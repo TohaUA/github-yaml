@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/members.schema.json",
   "title": "github-yaml org/members.yaml",
-  "description": "login -> admin | member. Authoritative: removing a login removes the user from the organization. protected_admins in org.yaml cannot be removed or demoted. Logins are case-insensitive: keys that differ only in case are rejected.",
+  "description": "login -> admin | member. Authoritative: removing a login removes the user from the organization. protected_admins in org.yaml cannot be removed or demoted. Logins are case-insensitive: keys that differ only in case fail the plan (not github-yaml validate).",
   "type": "object",
   "additionalProperties": {
     "enum": [

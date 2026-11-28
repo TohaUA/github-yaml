@@ -22,7 +22,7 @@ module "organization" {
 |---|---|---|
 | `github_organization_settings.this` | `settings` + `billing_email`; `prevent_destroy = true` | organization ID (numeric) |
 | `github_membership.this["<login>"]` | `members`; `role`, `downgrade_on_destroy = false` | `<org>:<login>` |
-| `github_team.this["<slug>"]` | `teams` | team ID or team name |
+| `github_team.this["<slug>"]` | `teams` | team ID or team slug |
 | `github_team_members.this["<slug>"]` | `teams.<slug>.members`, only for teams that list members | team slug or team ID |
 | `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
 | `github_actions_organization_permissions.this` | `actions` | organization name |
@@ -73,9 +73,9 @@ organization with `billing_email = "email@example.com"`
 ### `billing_email`
 
 The value comes from `TF_VAR_billing_email`, so it never sits in the config
-repo. It is still unknown whether the org's App installation token can read
-`billing_email` back; Task 11 checks this live. If it cannot, every plan would
-show `billing_email` as a change. The fallback then is
+repo. Whether the org's App installation token can read `billing_email` back
+is not yet verified against a live org (checked at the first org adoption).
+If it cannot, every plan would show `billing_email` as a change. The fallback then is
 `lifecycle { ignore_changes = [billing_email] }` on
 `github_organization_settings.this`, documented here. With that, the
 configured value is sent only on create. After that, Terraform plans the value

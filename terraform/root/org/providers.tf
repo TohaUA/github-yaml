@@ -1,5 +1,5 @@
-# Org stacks authenticate only as the org's GitHub App. The CLI unsets
-# GITHUB_TOKEN and sets GH_PATH=/nonexistent for org stacks.
+# Org stacks authenticate only as the org's GitHub App. The CLI removes
+# GITHUB_TOKEN and GH_TOKEN and sets GH_PATH=/nonexistent for org stacks.
 #
 # Provider v6.13.0 (github/provider.go getAppAuth, lines 668-708) reads
 # GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PEM_FILE even
@@ -18,7 +18,7 @@
 # github/provider.go:374-395). `organization` (DefaultFunc GITHUB_ORGANIZATION,
 # line 54) wins first, then the GITHUB_OWNER env var (line 383), and only then
 # the `owner` attribute (line 389). So GITHUB_ORGANIZATION or GITHUB_OWNER in
-# the environment silently retargets this stack; the CLI (Task 7) unsets both.
+# the environment silently retargets this stack; the CLI unsets both.
 # The deprecated `organization` argument is deliberately not set.
 #
 # Client: legacy_client = true is v6.13.0's default (provider.go:149-153,
@@ -26,8 +26,8 @@
 # on. It waits out primary and secondary rate limits itself
 # (github/transport.go:98,109); the non-legacy client fails at once on a
 # primary limit. Pinned as a literal so the shell cannot switch it (the CLI
-# also drops GITHUB_LEGACY_CLIENT); max_retries = 3 is its retry-transport
-# default, pinned with it.
+# also drops GITHUB_LEGACY_CLIENT); max_retries = 3 is the provider argument's
+# schema Default (provider.go:122-128), pinned with it.
 provider "github" {
   owner = var.org
 

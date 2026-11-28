@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/runner-groups.schema.json",
   "title": "github-yaml org/runner-groups.yaml",
-  "description": "runner group name -> group. The built-in Default group cannot be listed: provider integrations/github has no handling for it (create would collide with the existing group, destroy would try to delete it), so it stays unmanaged. With visibility selected, the repositories are those whose repos/<repo>.yaml sets runner_group: <name> and is not archived.",
+  "description": "runner group name -> group. The built-in Default group cannot be listed: provider integrations/github has no handling for it (create would collide with the existing group, destroy would try to delete it), so it stays unmanaged. With visibility selected, the repositories are the non-archived repos whose effective runner_group is <name>: the repo file's runner_group, or defaults.yaml's when the repo file has no runner_group key (runner_group: null opts out). Group names are case-insensitive: two names that differ only in case fail the plan (not github-yaml validate).",
   "type": "object",
   "propertyNames": {
     "not": {

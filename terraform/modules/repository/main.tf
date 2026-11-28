@@ -10,7 +10,7 @@ locals {
   # squash_merge_commit_title, squash_merge_commit_message, merge_commit_title,
   # merge_commit_message), so a real plan shows those defaults, not null. That
   # is harmless: Update returns early for archived repos (lines 914-917), and
-  # Task 7's Classify allowlist treats those nine as state-only. Tests assert
+  # the engine's Classify allowlist treats those nine as state-only. Tests assert
   # these locals, i.e. what the module passes, not what the provider plans.
   unread = {
     has_downloads               = local.archived ? null : local.c.features.downloads

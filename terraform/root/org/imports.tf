@@ -8,7 +8,7 @@
 # Import IDs (provider v6.13.0):
 #   settings            organization ID (numeric)
 #   memberships         <org>:<login>
-#   teams               team ID or team name
+#   teams               team ID or team slug
 #   team_members        team slug or team ID
 #   runner_groups       runner group ID (numeric)
 #   actions_permissions organization name
@@ -31,8 +31,8 @@ locals {
   # configured key whatever the case, and is re-keyed to it (lower(key) ->
   # configured keys). [0] is safe because the module guard
   # (modules/organization/members.tf) rejects YAML keys that differ only in
-  # case in all four sections: members, team members, team slugs and runner
-  # group names. Two live names that differ only in case would give a
+  # case for member logins (memberships), team slugs (teams and team_members)
+  # and runner group names (runner_groups). Two live names that differ only in case would give a
   # duplicate key here, and Terraform fails the plan.
   import_case_insensitive = ["memberships", "team_members", "teams", "runner_groups"]
   import_wanted_lc = {

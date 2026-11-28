@@ -113,7 +113,7 @@
       }
     },
     "runner_group": {
-      "description": "Orgs only. null = not managed.",
+      "description": "Orgs only. Name of an org/runner-groups.yaml group; the org stack adds the repo to that group when its visibility is selected. Absent = defaults.yaml's value; null = no group (overrides defaults.yaml).",
       "type": [
         "string",
         "null"
@@ -300,7 +300,7 @@
       ]
     },
     "pages": {
-      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null (the provider reads pages back only once they are in state, so an imported site would plan + pages).",
+      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null (the provider reads pages back only once they are in state, so an imported site would plan + pages). The module sets the github_repository pages block, which provider 6.13.0 deprecates in favour of github_repository_pages; a non-null value prints a deprecation warning.",
       "type": [
         "object",
         "null"

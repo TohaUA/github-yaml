@@ -5,8 +5,9 @@
 # effective config are kept: an import into a target that is not configured
 # fails with "Configuration for import target does not exist". Keys compare
 # exactly (environment, ruleset and deploy key names are case-sensitive;
-# variable names are uppercase by schema). Every live object the filter
-# drops is listed in output.unmanaged.
+# variable names are uppercase by schema). Every live object of a keyed
+# section the filter drops is listed in output.unmanaged; a dropped
+# collaborators entry (access: null) is not.
 
 locals {
   imports_raw = jsondecode(file(var.imports_file))

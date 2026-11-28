@@ -42,7 +42,8 @@ exception, `visibility = private`. "REST" is GitHub's OpenAPI description
 read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 `POST /orgs/{org}/repos` and `PATCH /repos/{owner}/{repo}`. "Provider" is the
 `github_repository` schema in provider v6.11.1
-(`github/resource_github_repository.go`).
+(`github/resource_github_repository.go`); rechecked against v6.13.0, the
+locked version, where only `web_commit_signoff_required` differs.
 
 | YAML key | Provider attribute | Default | Source |
 |---|---|---|---|
@@ -67,7 +68,7 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 | `merge.squash_message` | `squash_merge_commit_message` | `COMMIT_MESSAGES` | provider `Default`; REST lists the enum without a default |
 | `merge.merge_title` | `merge_commit_title` | `MERGE_MESSAGE` | provider `Default`; REST lists the enum without a default |
 | `merge.merge_message` | `merge_commit_message` | `PR_TITLE` | provider `Default`; REST lists the enum without a default |
-| `merge.web_commit_signoff_required` | `web_commit_signoff_required` | `false` | REST (`PATCH`) `default: false`; provider `Default: false` (6.11.1) |
+| `merge.web_commit_signoff_required` | `web_commit_signoff_required` | `false` | REST (`PATCH`) `default: false`; provider `Default: false` in 6.11.1, Optional+Computed without Default in 6.13.0 |
 | `security.vulnerability_alerts` | `vulnerability_alerts` | `false` | GitHub docs: Dependabot alerts are on for new repos only when the owner opts in ("Automatically enable for new repositories") |
 | `security.dependabot_security_updates` | `github_repository_dependabot_security_updates.enabled` | `false` | same opt-in as above |
 | `security.secret_scanning` | `security_and_analysis.secret_scanning` | null (not managed) | depends on visibility and licence |
@@ -77,7 +78,7 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 | `actions.selected` | `github_actions_repository_permissions.allowed_actions_config` | null (no allow-list sent) | only with `allowed: selected`; GitHub has no allow-list until one is set |
 | `actions.default_token` | `github_workflow_repository_permissions.default_workflow_permissions` | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
 | `actions.can_approve_prs` | `github_workflow_repository_permissions.can_approve_pull_request_reviews` | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
-| `pages` | `pages` | null (not managed) | Pages is off until enabled. null sends no `pages` block, so a live site is left alone; the provider reads `pages` back only when it is already in state (v6.13.0 Read: `repo.GetHasPages() && isPagesConfigured`), so `export` writes null and reports a live site as unsupported (adopt later via `github_repository_pages`) |
+| `pages` | `pages` | null (not managed) | Pages is off until enabled. null sends no `pages` block, so a live site is left alone; the provider reads `pages` back only when it is already in state (v6.13.0 Read: `repo.GetHasPages() && isPagesConfigured`), so `export` writes null and reports a live site as unsupported (adopt later via `github_repository_pages`). The `pages` block is deprecated in v6.13.0 in favour of `github_repository_pages`; setting `pages` produces a provider deprecation warning |
 | `pages.build_type` | `pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
 | `template.include_all_branches` | `template.include_all_branches` | `false` | provider `Default: false` |
 
@@ -133,9 +134,12 @@ Mapping from YAML to the provider (v6.13.0 schema):
 - **Dependabot alerts** stay on `github_repository.vulnerability_alerts`. It is
   deprecated in v6.13.0 in favour of `github_repository_vulnerability_alerts`;
   not switched yet.
+- **Pages** stay on the `github_repository.pages` block, deprecated in v6.13.0
+  in favour of `github_repository_pages`; not switched yet.
 - `runner_group` is not used by this module.
 
-Import IDs (provider docs, v6.13.0): ruleset `<repo>:<ruleset_id>`; classic
+Import IDs (provider docs, v6.13.0): repository and default branch `<repo>`;
+ruleset `<repo>:<ruleset_id>`; classic
 protection `<repo>:<pattern>`; collaborators, Dependabot security updates,
 Actions permissions and workflow permissions `<repo>`; deploy key
 `<repo>:<key_id>`; variable `<repo>:<name>`; environment `<repo>:<env>`;
@@ -180,7 +184,7 @@ The schema is at v6.11.1 lines 227-286. A real 6.13.0 plan of
 archived repo, which the provider never reads these into, they can show as
 in-place changes. That is harmless: Update returns early for an archived repo
 whose `archived` is unchanged (v6.11.1 lines 914-917; v6.13.0 lines 925-928),
-so nothing is sent. The engine's `adopt-clean` classifier (Task 7) treats these
+so nothing is sent. The engine's `adopt-clean` classifier treats these
 nine attributes on `github_repository.this` as state-only when `archived` is
 true both before and after.
 
