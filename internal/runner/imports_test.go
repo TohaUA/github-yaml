@@ -257,7 +257,7 @@ func TestPlan_RenamedRepoFailsStack(t *testing.T) {
 func TestPlan_CaseVariantFailsStack(t *testing.T) {
 	for _, tc := range []struct {
 		section, yaml, want string
-		routes             map[string]string
+		routes              map[string]string
 	}{
 		{"environments", "environments:\n  prod: {}\n", "environments 'prod' differs only in case from live 'Prod'",
 			map[string]string{"/repos/jdoe/a/environments": `{"total_count":1,"environments":[{"name":"Prod"}]}`}},
