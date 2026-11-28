@@ -1,0 +1,246 @@
+package internal
+
+import (
+	"bytes"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/repofile"
+)
+
+// The export -> Terraform seam: every exporter golden (repos/, org/,
+// imports/ as `github-yaml export` writes them) is planned by the real root
+// with a mock provider, and the root's output.import_keys must equal the
+// exported imports/*.json. An entry the root drops (key mismatch, case,
+// filtering) or a golden the root cannot load fails here.
+
+// Every import target of each root, overridden so the mock provider accepts
+// the imports (it refuses an import into a target without an override).
+var seamOverrides = map[string]string{
+	"repo": `
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_branch_default.this
+  }
+  override_resource {
+    target = module.repository.github_repository_ruleset.this
+  }
+  override_resource {
+    target = module.repository.github_branch_protection.this
+  }
+  override_resource {
+    target = module.repository.github_repository_collaborators.this
+  }
+  override_resource {
+    target = module.repository.github_repository_dependabot_security_updates.this
+  }
+  override_resource {
+    target = module.repository.github_actions_repository_permissions.this
+  }
+  override_resource {
+    target = module.repository.github_workflow_repository_permissions.this
+  }
+  override_resource {
+    target = module.repository.github_repository_deploy_key.this
+  }
+  override_resource {
+    target = module.repository.github_actions_variable.this
+  }
+  override_resource {
+    target = module.repository.github_repository_environment.this
+  }
+  override_resource {
+    target = module.repository.github_repository_environment_deployment_policy.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "%VISIBILITY%" }
+  }
+`,
+	"org": `
+  override_resource {
+    target = module.organization.github_organization_settings.this
+  }
+  override_resource {
+    target = module.organization.github_membership.this
+  }
+  override_resource {
+    target = module.organization.github_team.this
+  }
+  override_resource {
+    target = module.organization.github_team_members.this
+  }
+  override_resource {
+    target = module.organization.github_actions_runner_group.this
+  }
+  override_resource {
+    target = module.organization.github_actions_organization_permissions.this
+  }
+  override_data {
+    target = data.github_repository.runner_group
+    values = { repo_id = 555 }
+  }
+`,
+}
+
+// copyTree copies src into dst, skipping .terraform directories and the
+// roots' own tests (only the generated seam tests run).
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == ".terraform" || d.Name() == "tests") {
+			return fs.SkipDir
+		}
+		out := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(out, 0o755)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(out, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExportGoldensSeamTerraform(t *testing.T) {
+	tf, err := exec.LookPath("terraform")
+	if err != nil {
+		t.Skip("terraform not on PATH")
+	}
+	root := repoRoot(t)
+	work := t.TempDir()
+	for _, d := range []string{"terraform", "schema"} {
+		copyTree(t, filepath.Join(root, d), filepath.Join(work, d))
+	}
+
+	golden := filepath.Join(root, "internal", "export", "testdata")
+	entries, err := os.ReadDir(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string][]string{} // root -> run blocks
+	var cases []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		src := filepath.Join(golden, name)
+		var rootKind, imports string
+		switch {
+		case exists(filepath.Join(src, "imports", "org.json")):
+			rootKind, imports = "org", "org.json"
+		case exists(filepath.Join(src, "imports", "demo.json")):
+			rootKind, imports = "repo", "demo.json"
+		default:
+			continue // an error case: export writes nothing
+		}
+		cfg := filepath.Join(work, "configs", name)
+		for _, d := range []string{"repos", "org", "imports"} {
+			if exists(filepath.Join(src, d)) {
+				copyTree(t, filepath.Join(src, d), filepath.Join(cfg, d))
+			}
+		}
+		vars := fmt.Sprintf("    config_dir = %q\n", cfg)
+		if rootKind == "repo" {
+			owner, kind := "acme-org", "org"
+			if name == "user" {
+				owner, kind = "jdoe", "user"
+			}
+			vars += fmt.Sprintf("    owner      = %q\n    owner_kind = %q\n    repo       = \"demo\"\n", owner, kind)
+		}
+		overrides := seamOverrides[rootKind]
+		if rootKind == "repo" {
+			// The live repository has the exported visibility (no change).
+			meta, err := repofile.Effective(cfg, "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			overrides = strings.ReplaceAll(overrides, "%VISIBILITY%", meta.Visibility)
+		}
+		runs[rootKind] = append(runs[rootKind], fmt.Sprintf(`run %q {
+  command = plan
+
+  variables {
+%s  }
+%s
+  assert {
+    condition     = jsonencode(output.import_keys) == jsonencode(jsondecode(file(%q)))
+    error_message = "%s: output.import_keys is not imports/%s: ${jsonencode(output.import_keys)}"
+  }
+}
+`, name, vars, overrides, filepath.Join(cfg, "imports", imports), name, imports))
+		cases = append(cases, rootKind+"/"+name)
+	}
+	slices.Sort(cases)
+	// The goldens this seam was written for must all be covered.
+	for _, want := range []string{"repo/full", "repo/archived_children", "repo/deployment_policies", "org/org_members", "org/org_unmodeled"} {
+		if !slices.Contains(cases, want) {
+			t.Fatalf("golden %s not found; cases %v", want, cases)
+		}
+	}
+	t.Logf("cases: %v", cases)
+
+	for _, rootKind := range []string{"repo", "org"} {
+		t.Run(rootKind, func(t *testing.T) {
+			dir := filepath.Join(work, "terraform", "root", rootKind)
+			if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body := "mock_provider \"github\" {}\n\n"
+			if rootKind == "org" {
+				body += "variables {\n  org           = \"acme-org\"\n  billing_email = \"billing@example.test\"\n}\n\n"
+			}
+			body += strings.Join(runs[rootKind], "\n")
+			if err := os.WriteFile(filepath.Join(dir, "tests", "seam.tftest.hcl"), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := append(os.Environ(), "TF_DATA_DIR="+t.TempDir(), "TF_IN_AUTOMATION=1",
+				"GITHUB_APP_ID=1", "GITHUB_APP_INSTALLATION_ID=1", "GITHUB_APP_PEM_FILE=dummy")
+			run := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command(tf, append([]string{"-chdir=" + dir}, args...)...)
+				cmd.Env = env
+				var out bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &out, &out
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("terraform %v: %v\n%s", args, err, out.String())
+				}
+				if args[0] == "test" {
+					t.Logf("%s", lastLine(out.String()))
+				}
+			}
+			run("init", "-backend=false", "-input=false", "-lockfile=readonly")
+			run("test", "-no-color")
+		})
+	}
+}
+
+func exists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
+}
