@@ -175,7 +175,10 @@ any Terraform call:
 For an organization, preflight reads GitHub with the operator's own token,
 since the CLI does not mint a GitHub App token (future work). Export it before
 running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
-`read:org`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every Terraform
+`read:org`. The scaffolded Taskfile does this for an organization's `plan`,
+`plan-all`, `forget`, `export` and `unmanaged`; a user's `plan`, `plan-all`
+and `forget` keep the token from `op.env`, so the expiry warning checks the
+token Terraform uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every Terraform
 child of an organization, so Terraform still authenticates only as the App.
 
 ### Plan classification (`adopt-clean`)

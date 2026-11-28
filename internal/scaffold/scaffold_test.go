@@ -11,6 +11,7 @@ import (
 
 	githubyaml "github.com/TohaUA/github-yaml"
 	"github.com/TohaUA/github-yaml/internal/validate"
+	"gopkg.in/yaml.v3"
 )
 
 var update = flag.Bool("update", false, "rewrite golden trees")
@@ -215,4 +216,52 @@ func TestInitUsesInjectedRunner(t *testing.T) {
 func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(m.Run())
+}
+
+// taskCmd returns the command line of task name in a scaffolded Taskfile.
+func taskCmd(t *testing.T, taskfile []byte, name string) string {
+	t.Helper()
+	var tf struct {
+		Tasks map[string]struct {
+			Cmds []string `yaml:"cmds"`
+		} `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal(taskfile, &tf); err != nil {
+		t.Fatal(err)
+	}
+	task, ok := tf.Tasks[name]
+	if !ok || len(task.Cmds) != 1 {
+		t.Fatalf("task %s: %+v", name, task)
+	}
+	return task.Cmds[0]
+}
+
+// An org's op.env has only the GitHub App, so the GitHub reads the CLI makes
+// itself (preflight, forget's checks, export, unmanaged) need the
+// operator's gh token. A user's plan keeps the PAT from op.env, so the
+// token-expiry warning checks the token Terraform uses.
+func TestTaskfileTokens(t *testing.T) {
+	const gh = "GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml "
+	org := checkInit(t, "org")["Taskfile.yml"]
+	for _, task := range []string{"plan", "plan-all", "export", "unmanaged", "forget"} {
+		if got := taskCmd(t, org, task); !strings.HasPrefix(got, gh+task) {
+			t.Errorf("org task %s: %q, want the gh token prefix", task, got)
+		}
+	}
+	user := checkInit(t, "user")["Taskfile.yml"]
+	for _, task := range []string{"plan", "plan-all", "forget"} {
+		if got := taskCmd(t, user, task); strings.Contains(got, "GH_TOKEN") || !strings.HasPrefix(got, "go tool github-yaml "+task) {
+			t.Errorf("user task %s: %q, want the PAT from op.env", task, got)
+		}
+	}
+	for _, task := range []string{"export", "unmanaged"} {
+		if got := taskCmd(t, user, task); !strings.HasPrefix(got, gh+task) {
+			t.Errorf("user task %s: %q, want the gh token prefix", task, got)
+		}
+	}
+	for _, kind := range [][]byte{org, user} {
+		if got := taskCmd(t, kind, "forget"); !strings.Contains(got, "forget {{.CLI_ARGS}}") {
+			t.Errorf("forget task %q does not pass CLI_ARGS", got)
+		}
+	}
 }

@@ -24,10 +24,16 @@ task plan -- --repo <repo>     # must print adopt-clean for a first adoption
 task apply -- --repo <repo>
 task plan-all                  # every stack; apply-all applies the changed ones
 task unmanaged                 # repositories without a YAML file
+task forget -- --repo <repo> --reason transferred   # a repository that left
 ```
 
+`plan`, `plan-all` and `forget` use the token in `op.env`, so the expiry
+warning checks the token Terraform uses; `export` and `unmanaged` use your
+`gh auth token`.
+
 `export` prints what it cannot express as `unsupported:` lines. Settle each
-one by hand before the first apply.
+one in GitHub, or by an engine release that models it, before the first
+apply; never edit the YAML to hide a diff.
 
 ## Upgrading the engine
 

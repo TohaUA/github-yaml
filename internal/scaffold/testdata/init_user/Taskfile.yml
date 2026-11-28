@@ -26,6 +26,10 @@ tasks:
     desc: Apply every saved plan that has changes
     cmds:
       - go tool github-yaml apply-all
+  forget:
+    desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other [--new-location owner/repo]"
+    cmds:
+      - go tool github-yaml forget {{.CLI_ARGS}}
   export:
     desc: "Write live GitHub state as YAML: task export [-- --repo R | --org --protected-admins a,b]"
     # The operator's gh token, never a GITHUB_TOKEN from the environment.
