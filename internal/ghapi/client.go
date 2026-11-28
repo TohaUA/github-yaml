@@ -280,62 +280,98 @@ func (e *GraphQLError) Error() string {
 	return fmt.Sprintf("github: POST /graphql: %d %s", e.Status, strings.Join(e.Messages, "; "))
 }
 
-// isMutation reports whether any top-level definition of query (outside
+// isMutation reports whether checkReadOnly refuses query.
+func isMutation(query string) bool { return checkReadOnly(query) != nil }
+
+// checkReadOnly fails when any top-level definition of query (outside
 // braces, strings and # comments) is a mutation or subscription operation,
-// e.g. the second definition of `fragment F on X { a } mutation { b }`.
-func isMutation(query string) bool {
+// e.g. the second definition of `fragment F on X { a } mutation { b }`. It
+// fails closed: a query it cannot tokenise (an unterminated "…" or """…"""
+// string, a line break inside "…", unbalanced braces) is refused as well.
+// Inside a block string `\"""` is an escaped quote triple, not the end.
+func checkReadOnly(query string) error {
+	unparsable := func(why string) error {
+		return fmt.Errorf("ghapi: refusing a GraphQL query the read-only guard cannot parse (%s); this client only runs queries, never a mutation", why)
+	}
+	isName := func(c byte) bool {
+		return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	}
 	depth := 0
 	for i := 0; i < len(query); {
 		c := query[i]
 		switch {
 		case c == '#':
-			for i < len(query) && query[i] != '\n' {
+			for i < len(query) && query[i] != '\n' && query[i] != '\r' {
 				i++
 			}
 		case strings.HasPrefix(query[i:], `"""`):
-			end := strings.Index(query[i+3:], `"""`)
-			if end < 0 {
-				return false
-			}
-			i += 3 + end + 3
-		case c == '"':
-			i++
-			for i < len(query) && query[i] != '"' {
-				if query[i] == '\\' {
-					i++
+			j := i + 3
+			for {
+				if j >= len(query) {
+					return unparsable("unterminated block string")
 				}
-				i++
+				if strings.HasPrefix(query[j:], `\"""`) {
+					j += 4
+					continue
+				}
+				if strings.HasPrefix(query[j:], `"""`) {
+					break
+				}
+				j++
 			}
-			i++
+			i = j + 3
+		case c == '"':
+			j := i + 1
+			for {
+				if j >= len(query) || query[j] == '\n' || query[j] == '\r' {
+					return unparsable("unterminated string")
+				}
+				if query[j] == '\\' {
+					j += 2
+					continue
+				}
+				if query[j] == '"' {
+					break
+				}
+				j++
+			}
+			i = j + 1
 		case c == '{':
 			depth++
 			i++
 		case c == '}':
 			depth--
+			if depth < 0 {
+				return unparsable("unbalanced braces")
+			}
 			i++
 		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
 			j := i
-			for j < len(query) && (query[j] == '_' || query[j] >= 'a' && query[j] <= 'z' || query[j] >= 'A' && query[j] <= 'Z' || query[j] >= '0' && query[j] <= '9') {
+			for j < len(query) && isName(query[j]) {
 				j++
 			}
 			word := query[i:j]
 			if depth == 0 && (i == 0 || query[i-1] != '$') && (word == "mutation" || word == "subscription") {
-				return true
+				return errors.New("ghapi: refusing a GraphQL mutation; this client is read-only")
 			}
 			i = j
 		default:
 			i++
 		}
 	}
-	return false
+	if depth != 0 {
+		return unparsable("unbalanced braces")
+	}
+	return nil
 }
 
 // GraphQL runs one read-only GraphQL query (POST {base}/graphql with
-// {query, variables}) and decodes its "data" into out. A query whose first
-// token is mutation or subscription is refused without a request.
+// {query, variables}) and decodes its "data" into out. A query that holds a
+// mutation or subscription operation, or that the guard cannot parse, is
+// refused without a request (checkReadOnly).
 func (c *Client) GraphQL(ctx context.Context, query string, variables map[string]any, out any) error {
-	if isMutation(query) {
-		return errors.New("ghapi: refusing a GraphQL mutation; this client is read-only")
+	if err := checkReadOnly(query); err != nil {
+		return err
 	}
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {

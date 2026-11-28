@@ -27,10 +27,28 @@ func TestGraphQLRefusesMutations(t *testing.T) {
 			t.Errorf("%q: err = %v, want a refusal", q, err)
 		}
 	}
+	// Fail closed: a query the guard cannot tokenise is refused too.
+	for _, q := range []string{
+		// The reviewer's case: `\"""` is an escape inside a block string, so
+		// the block ends at the next `"""` and a mutation follows.
+		`fragment F on Mutation { addStar(input: {starrableId: "R_x", clientMutationId: """\""""""" }) { clientMutationId } } mutation { ...F }`,
+		`query { a(x: """\""" """) } mutation { b }`,
+		`query { a(x: "unterminated) } mutation { b }`,
+		`query { a(x: """unterminated) } mutation { b }`,
+		`query { a(x: "ends in a backslash\`,
+		`query { a(x: "a\nb") }` + "\n" + `mutation { b }`,
+	} {
+		if err := c.GraphQL(context.Background(), q, nil, nil); err == nil {
+			t.Errorf("%q: not refused", q)
+		}
+	}
 	if calls != 0 {
 		t.Fatalf("a refused query reached the server (%d calls)", calls)
 	}
 	for _, q := range []string{
+		`query { a(x: """ \""" mutation { b } """) { c } }`,
+		`query { a(x: "\" mutation { b }") { c } }`,
+		`query { a(x: """""") }`,
 		"query { mutationCount }", "{ viewer { login } }", "mutationish { a }",
 		"query { a(note: \"mutation\") { b } }", "# mutation\nquery { a }",
 		"query($mutation: String) { a(x: $mutation) }", "query { mutation { a } }",
