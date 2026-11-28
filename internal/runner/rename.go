@@ -186,9 +186,10 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", marker, err, out)
 	}
 	// The repo's unsupported.txt lines follow it, so task verify sees no
-	// stale baseline; the rewrite is staged with the moves.
+	// stale baseline; the rewrite is staged with the moves, or, in scope
+	// public, goes into the state commit (commitKeys).
 	fromPrefix := StackName(RepoStack(from)) + ": "
-	had, err := rewriteUnsupported(e.dir, func(l string) (string, bool) {
+	had, err := rewriteUnsupported(e.unsupportedPath(), func(l string) (string, bool) {
 		if rest, ok := strings.CutPrefix(l, fromPrefix); ok {
 			return StackName(RepoStack(to)) + ": " + rest, true
 		}
@@ -197,7 +198,7 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	if err != nil {
 		return fmt.Errorf("rename: files moved, but %s was not rewritten: %w", UnsupportedFile, err)
 	}
-	if had {
+	if had && cfg.Scope() != config.ScopePublic {
 		add := exec.Command("git", "add", "--", UnsupportedFile)
 		add.Dir = e.dir
 		if out, err := add.CombinedOutput(); err != nil {

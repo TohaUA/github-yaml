@@ -6,18 +6,65 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/statestore"
 )
 
-// UnsupportedFile is the committed baseline of what export reports as
-// unsupported, relative to the config dir: sorted `<stack>: <entry>` lines
-// (`repos/<r>` or `org`). `export --check-unsupported` compares it with live
-// GitHub.
+// UnsupportedFile is the baseline of what export reports as unsupported:
+// sorted `<stack>: <entry>` lines (`repos/<r>` or `org`). `export
+// --check-unsupported` compares it with live GitHub. Where it lives is
+// UnsupportedPath.
 const UnsupportedFile = "unsupported.txt"
 
-// ReadUnsupported returns the baseline's lines; ok is false when the file
-// does not exist.
-func ReadUnsupported(dir string) (lines []string, ok bool, err error) {
-	b, err := os.ReadFile(filepath.Join(dir, UnsupportedFile))
+// errNoBaseline: a public config repo without a state clone has nowhere to
+// keep the baseline (it is never written into the public config repo).
+var errNoBaseline = errors.New(UnsupportedFile + ": a public config repo keeps it in the state repository, which needs state.mode git")
+
+// UnsupportedPath is where the unsupported baseline of cfg lives (design
+// "Decisions after plan drafting" 1):
+//
+//   - scope public: <state clone>/<state path>/unsupported.txt in store, the
+//     state repository checkout, committed with every state commit
+//     (statePaths) and never written into the public config repo, whose
+//     listing names Actions secrets and webhooks. With no store (state mode
+//     s3) it is "", which ReadUnsupported and WriteUnsupported refuse;
+//   - any other scope: <config dir>/unsupported.txt, committed by the owner.
+func UnsupportedPath(cfg config.Config, store *statestore.Store) string {
+	if store == nil {
+		return unsupportedPath(cfg.Scope(), cfg.Dir, nil)
+	}
+	return unsupportedPath(cfg.Scope(), cfg.Dir, store)
+}
+
+// unsupportedPath is UnsupportedPath for a scope, a config dir and the
+// engine's state store (nil in state mode s3).
+func unsupportedPath(scope, dir string, store interface{ File(key string) string }) string {
+	if scope != config.ScopePublic {
+		return filepath.Join(dir, UnsupportedFile)
+	}
+	if store == nil {
+		return ""
+	}
+	return store.File(UnsupportedFile)
+}
+
+// statePaths is keys plus, in scope public, the unsupported baseline: the
+// paths (relative to the state path) of a state commit.
+func statePaths(cfg config.Config, keys []string) []string {
+	if cfg.Scope() != config.ScopePublic {
+		return keys
+	}
+	return append(slices.Clone(keys), UnsupportedFile)
+}
+
+// ReadUnsupported returns the lines of the baseline at path
+// (UnsupportedPath); ok is false when the file does not exist.
+func ReadUnsupported(path string) (lines []string, ok bool, err error) {
+	if path == "" {
+		return nil, false, errNoBaseline
+	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
@@ -42,9 +89,12 @@ func UnsupportedText(lines []string) []byte {
 	return []byte(strings.Join(lines, "\n") + "\n")
 }
 
-// WriteUnsupported writes the sorted baseline.
-func WriteUnsupported(dir string, lines []string) error {
-	return os.WriteFile(filepath.Join(dir, UnsupportedFile), UnsupportedText(lines), 0o644)
+// WriteUnsupported writes the sorted baseline to path (UnsupportedPath).
+func WriteUnsupported(path string, lines []string) error {
+	if path == "" {
+		return errNoBaseline
+	}
+	return os.WriteFile(path, UnsupportedText(lines), 0o644)
 }
 
 // UnsupportedStack is the `<stack>` of a baseline line.
@@ -53,10 +103,15 @@ func UnsupportedStack(line string) string {
 	return s
 }
 
-// rewriteUnsupported maps every baseline line through f (dropping it when f
-// returns false) and rewrites the file sorted. A missing file stays missing.
-func rewriteUnsupported(dir string, f func(line string) (string, bool)) (bool, error) {
-	lines, ok, err := ReadUnsupported(dir)
+// rewriteUnsupported maps every line of the baseline at path
+// (unsupportedPath) through f (dropping it when f returns false) and
+// rewrites the file sorted. A missing file stays missing, and so does one
+// with no location ("": scope public in state mode s3).
+func rewriteUnsupported(path string, f func(line string) (string, bool)) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	lines, ok, err := ReadUnsupported(path)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -66,5 +121,5 @@ func rewriteUnsupported(dir string, f func(line string) (string, bool)) (bool, e
 			out = append(out, n)
 		}
 	}
-	return true, WriteUnsupported(dir, out)
+	return true, WriteUnsupported(path, out)
 }

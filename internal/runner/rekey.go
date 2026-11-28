@@ -68,7 +68,7 @@ func Rekey(cfg config.Config) (res RekeyResult, err error) {
 		return res, fmt.Errorf("rekey: %w", err)
 	}
 	defer func() {
-		if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, []string{"rekey"}), keys); cerr != nil {
+		if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, []string{"rekey"}), statePaths(e.cfg, keys)); cerr != nil {
 			err = errors.Join(err, rekeyCommitErr(cerr))
 		}
 	}()

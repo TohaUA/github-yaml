@@ -87,7 +87,13 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
-	probs, err := validate.TreeOptions(*dir, githubyaml.FS, validate.Options{RunningVersion: validateVersion()})
+	// The scope comes from github-yaml.yaml when it loads; when it does not,
+	// the schema check reports why and the scope rule waits for a fix.
+	opts := validate.Options{RunningVersion: validateVersion()}
+	if cfg, err := config.Load(*dir); err == nil {
+		opts.Scope = cfg.Scope()
+	}
+	probs, err := validate.TreeOptions(*dir, githubyaml.FS, opts)
 	if err != nil {
 		fmt.Fprintln(stderr, "validate:", err)
 		return exitError
@@ -158,23 +164,38 @@ func cmdChanged(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// repoInfo is the part of a GitHub repository listing that unmanaged reads.
+// repoInfo is the part of a GitHub repository listing that listRepos reads.
 type repoInfo struct {
 	Name  string `json:"name"`
 	Owner struct {
 		Login string `json:"login"`
 	} `json:"owner"`
+	Visibility string `json:"visibility"`
 }
 
-// listRepos returns the names of every repository the owner has, private
-// included. An org is listed with /orgs/{o}/repos?type=all. For a user,
-// /users/{u}/repos would show public repositories only, so it lists
-// /user/repos?affiliation=owner (the authenticated user's own repositories,
-// private ones too) and keeps those whose owner is cfg.Owner; the token must
-// therefore belong to that user.
+// listRepos returns the names of the owner's repositories in the config's
+// scope (repos.visibility):
+//
+//   - all: every repository, private included. An org is listed with
+//     /orgs/{o}/repos?type=all. For a user, /users/{u}/repos would show
+//     public repositories only, so it lists /user/repos?affiliation=owner
+//     (the authenticated user's own repositories, private ones too) and
+//     keeps those whose owner is cfg.Owner; the token must therefore belong
+//     to that user.
+//   - private: the same listings, without what GitHub reports as public.
+//   - public: /users/{u}/repos?type=owner for a user ("Lists public
+//     repositories for the specified user", GitHub REST docs) or
+//     /orgs/{o}/repos?type=public for an org, so a private name is never
+//     fetched; only what GitHub reports as public is kept.
 func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]string, error) {
+	scope := cfg.Scope()
 	path := "/orgs/" + cfg.Owner + "/repos?type=all&per_page=100"
-	if cfg.Kind == "user" {
+	switch {
+	case scope == config.ScopePublic && cfg.Kind == "user":
+		path = "/users/" + cfg.Owner + "/repos?type=owner&per_page=100"
+	case scope == config.ScopePublic:
+		path = "/orgs/" + cfg.Owner + "/repos?type=public&per_page=100"
+	case cfg.Kind == "user":
 		path = "/user/repos?affiliation=owner&per_page=100"
 	}
 	repos, err := ghapi.GetAll[repoInfo](ctx, c, path)
@@ -184,6 +205,9 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 	var names []string
 	for _, r := range repos {
 		if cfg.Kind == "user" && !strings.EqualFold(r.Owner.Login, cfg.Owner) {
+			continue
+		}
+		if scope != config.ScopeAll && !validate.InScope(scope, r.Visibility) {
 			continue
 		}
 		names = append(names, r.Name)

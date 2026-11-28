@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/runner"
+	"github.com/TohaUA/github-yaml/internal/statestore"
+)
+
+// listServer answers every listing path in lists (path?query without
+// per_page/page -> JSON array) and records each request.
+func listServer(t *testing.T, lists map[string]string) (*ghapi.Client, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		q.Del("per_page")
+		q.Del("page")
+		key := r.URL.Path
+		if e := q.Encode(); e != "" {
+			key += "?" + e
+		}
+		mu.Lock()
+		seen = append(seen, key)
+		mu.Unlock()
+		body, ok := lists[key]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return ghapi.New(srv.URL, "tok"), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// Scope public lists /users/{u}/repos?type=owner (a user) or
+// /orgs/{o}/repos?type=public (an org), never /user/repos, and keeps only
+// repositories GitHub reports as public.
+func TestListRepos_PublicScopeUsesUsersEndpoint(t *testing.T) {
+	c, seen := listServer(t, map[string]string{
+		"/users/example-user/repos?type=owner": `[{"name":"pub","owner":{"login":"example-user"},"visibility":"public"},
+			{"name":"odd","owner":{"login":"example-user"},"visibility":"private"},
+			{"name":"unknown","owner":{"login":"example-user"}}]`,
+		"/orgs/acme-org/repos?type=public": `[{"name":"site","owner":{"login":"acme-org"},"visibility":"public"},
+			{"name":"inner","owner":{"login":"acme-org"},"visibility":"internal"}]`,
+		"/user/repos?affiliation=owner": `[{"name":"hidden","owner":{"login":"example-user"},"visibility":"private"}]`,
+	})
+	pub := config.Repos{Visibility: config.ScopePublic}
+	got, err := listRepos(context.Background(), c, config.Config{Owner: "example-user", Kind: "user", Repos: pub})
+	if err != nil || !slices.Equal(got, []string{"pub"}) {
+		t.Fatalf("user: %q, %v", got, err)
+	}
+	got, err = listRepos(context.Background(), c, config.Config{Owner: "acme-org", Kind: "org", Repos: pub})
+	if err != nil || !slices.Equal(got, []string{"site"}) {
+		t.Fatalf("org: %q, %v", got, err)
+	}
+	want := []string{"/users/example-user/repos?type=owner", "/orgs/acme-org/repos?type=public"}
+	if s := seen(); !slices.Equal(s, want) {
+		t.Fatalf("requests %q, want %q", s, want)
+	}
+}
+
+// Scope private lists as before and drops what GitHub reports as public;
+// scope all keeps everything.
+func TestListRepos_PrivateScopeDropsPublic(t *testing.T) {
+	c, _ := listServer(t, map[string]string{
+		"/user/repos?affiliation=owner": `[{"name":"pub","owner":{"login":"example-user"},"visibility":"public"},
+			{"name":"priv","owner":{"login":"example-user"},"visibility":"private"},
+			{"name":"theirs","owner":{"login":"someone-else"},"visibility":"private"}]`,
+		"/orgs/acme-org/repos?type=all": `[{"name":"site","owner":{"login":"acme-org"},"visibility":"public"},
+			{"name":"inner","owner":{"login":"acme-org"},"visibility":"internal"},
+			{"name":"priv","owner":{"login":"acme-org"},"visibility":"private"}]`,
+	})
+	for _, tc := range []struct {
+		kind, owner, scope string
+		want               []string
+	}{
+		{"user", "example-user", config.ScopePrivate, []string{"priv"}},
+		{"org", "acme-org", config.ScopePrivate, []string{"inner", "priv"}},
+		{"user", "example-user", config.ScopeAll, []string{"pub", "priv"}},
+		{"org", "acme-org", "", []string{"site", "inner", "priv"}},
+	} {
+		cfg := config.Config{Owner: tc.owner, Kind: tc.kind, Repos: config.Repos{Visibility: tc.scope}}
+		got, err := listRepos(context.Background(), c, cfg)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s scope %q: %q, %v; want %q", tc.kind, tc.scope, got, err, tc.want)
+		}
+	}
+}
+
+// publicGitTree is a user-kind (jdoe) public-scope config repo in state
+// mode git, its state in the private repository jdoe/state behind a bare
+// file:// remote; it returns the config dir and the bare remote. Git runs
+// without the machine's global or system config.
+func publicGitTree(t *testing.T, files map[string]string) (dir, bare string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GITHUB_REPOSITORY", "jdoe/cfg")
+	t.Setenv("GITHUB_SHA", "0123abc")
+	t.Setenv(statestore.EnvStateRepo, "jdoe/state")
+	t.Setenv(statestore.EnvStateBranch, "")
+	t.Setenv(statestore.EnvStatePath, "")
+	t.Setenv(runner.EnvStateKey, "k1:dummy-passphrase-for-scope-tests-0001")
+	base := t.TempDir()
+	old := statestore.GitHubURL
+	statestore.GitHubURL = "file://" + base
+	t.Cleanup(func() { statestore.GitHubURL = old })
+	bare = filepath.Join(base, "jdoe", "state.git")
+	if err := os.MkdirAll(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, bare, "init", "--quiet", "--bare", "--initial-branch=main")
+	dir = writeTree(t, files)
+	cfg := fmt.Sprintf(hdr, "config") + "owner: jdoe\nkind: user\nstate: {mode: git}\nrepos: {visibility: public}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, bare
+}
+
+// publicDemo serves user_base with jdoe/demo public and one webhook (an
+// unsupported line), the private state repository, and extra; it returns the
+// recorded request keys.
+func publicDemo(t *testing.T, extra map[string]string) func() []string {
+	t.Helper()
+	routes := fixtureRoutes(t, "user_base", "")
+	var v any
+	if err := json.Unmarshal(routes["/repos/jdoe/demo"], &v); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(v) // compact, so the replacements below match
+	demo := strings.NewReplacer(`"private":true`, `"private":false`, `"visibility":"private"`, `"visibility":"public"`).
+		Replace(string(b))
+	if !strings.Contains(demo, `"visibility":"public"`) {
+		t.Fatalf("fixture not made public: %s", demo)
+	}
+	routes["/repos/jdoe/demo"] = json.RawMessage(demo)
+	routes["/repos/jdoe/demo/hooks"] = json.RawMessage(`[{"id":1}]`)
+	routes["/repos/jdoe/state"] = json.RawMessage(`{"full_name":"jdoe/state","visibility":"private","private":true}`)
+	for k, v := range extra {
+		routes[k] = json.RawMessage(v)
+	}
+	srv, _ := serveRoutesSet(t, routes)
+	var mu sync.Mutex
+	var seen []string
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		inner.ServeHTTP(w, r)
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// In scope public, export writes unsupported.txt into the state clone
+// (.state/<path>/unsupported.txt), never into the config repo, and the next
+// state commit (here an apply's) carries it to the state repository.
+func TestPublicScope_UnsupportedGoesToStateRepo(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, bare := publicGitTree(t, map[string]string{})
+	publicDemo(t, nil)
+	mustExport(t, "--repo", "demo", "--dir", dir)
+	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unsupported.txt written into the config repo: %v", err)
+	}
+	const want = "repos/demo: webhooks: 1 (not managed)\n"
+	if got := readFile(t, filepath.Join(dir, statestore.Dir, "unsupported.txt")); got != want {
+		t.Fatalf(".state/unsupported.txt = %q, want %q", got, want)
+	}
+	for _, args := range [][]string{{"plan", "--repo", "demo"}, {"apply", "--repo", "demo"}} {
+		if code, out, errs := do(append(args, "--dir", dir)...); code != 0 {
+			t.Fatalf("%q: code %d stdout %q stderr %q", args, code, out, errs)
+		}
+	}
+	files := gitOut(t, bare, "show", "--name-only", "--format=%s", "tfstate")
+	lines := strings.Split(files, "\n")
+	if lines[0] != "state: repos/demo (jdoe/cfg@0123abc)" || !slices.Contains(lines, "unsupported.txt") ||
+		!slices.Contains(lines, "repos/demo.tfstate") {
+		t.Fatalf("the apply's state commit:\n%s", files)
+	}
+	if got := gitOut(t, bare, "show", "tfstate:unsupported.txt"); got+"\n" != want {
+		t.Fatalf("remote unsupported.txt = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unsupported.txt in the config repo after apply: %v", err)
+	}
+	// --check-unsupported reads the baseline from the state clone.
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 {
+		t.Fatalf("check-unsupported: code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A private repository's name never reaches a public config repo's output:
+// unmanaged and export --missing never even fetch it; plan-all with a repo
+// file naming it (live private) prints it only in the preflight refusal.
+func TestPublicScope_NoPrivateNamesInOutput(t *testing.T) {
+	const marker = "zz-private-marker"
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	priv := `{"name":"` + marker + `","owner":{"login":"jdoe"},"visibility":"private","private":true}`
+	demo := `{"name":"demo","owner":{"login":"jdoe"},"visibility":"public","private":false}`
+	seen := publicDemo(t, map[string]string{
+		"/users/jdoe/repos?type=owner":  "[" + demo + "]",
+		"/user/repos?affiliation=owner": "[" + demo + "," + priv + "]",
+		"/repos/jdoe/" + marker:         priv,
+	})
+	var all strings.Builder
+	for _, args := range [][]string{{"unmanaged"}, {"export", "--missing"}, {"unmanaged"}} {
+		code, out, errs := do(append(args, "--dir", dir)...)
+		fmt.Fprintf(&all, "%q: code %d\n%s%s", args, code, out, errs)
+	}
+	if strings.Contains(all.String(), marker) {
+		t.Fatalf("a private name in the output:\n%s", all.String())
+	}
+	if !strings.Contains(all.String(), "missing: demo has no repos/demo.yaml") || !strings.Contains(all.String(), "wrote repos/demo.yaml") {
+		t.Fatalf("the test cannot fail; output:\n%s", all.String())
+	}
+	for _, s := range seen() {
+		if strings.HasPrefix(s, "/user/repos") || strings.Contains(s, marker) {
+			t.Errorf("requested %s", s)
+		}
+	}
+
+	// An explicit --repo outside the scope is refused before anything is
+	// written, without saying what GitHub reports for it.
+	code, out, errs := do("export", "--repo", marker, "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "export: repo "+marker+" is not one this config repo manages") ||
+		strings.Contains(strings.ReplaceAll(out+errs, marker, ""), "private") {
+		t.Fatalf("export --repo out of scope: code %d stdout %q stderr %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "repos", marker+".yaml")); !os.IsNotExist(err) {
+		t.Fatalf("repos/%s.yaml written: %v", marker, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "repos", marker+".yaml"), []byte(fmt.Sprintf(hdr, "repo")+"visibility: public\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, ci := range []string{"", "true"} {
+		t.Setenv("CI", ci)
+		code, out, errs := do("plan-all", "--dir", dir)
+		if code != 2 {
+			t.Fatalf("CI=%q plan-all: code %d stdout %q stderr %q", ci, code, out, errs)
+		}
+		found := false
+		for _, l := range strings.Split(out+errs, "\n") {
+			if !strings.Contains(l, marker) {
+				continue
+			}
+			if !strings.Contains(l, "preflight: repo "+marker+" is private on GitHub; this config repo manages public repositories") {
+				t.Errorf("CI=%q: the name outside the preflight line: %q", ci, l)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("CI=%q: no preflight refusal:\nstdout %q\nstderr %q", ci, out, errs)
+		}
+	}
+}

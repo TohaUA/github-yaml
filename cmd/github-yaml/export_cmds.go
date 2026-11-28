@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/migrate"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
+	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -56,6 +58,12 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // (and, for an org, org/*.yaml) plus unsupported.txt and byte-compares them
 // with the committed files (`differs: <path>` / `missing: <path>`, exit 1);
 // it holds only between an adoption apply and the first edit.
+//
+// Scope (repos.visibility): a full export and --missing list only the
+// repositories in scope (listRepos); an explicit --repo outside it is
+// refused. unsupported.txt is wherever runner.UnsupportedPath puts it: in
+// scope public, the state repository checkout (.state/<path>/), opened
+// first and committed with the next state commit, never the config repo.
 // --check-unsupported compares only the unsupported list with unsupported.txt
 // (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
 // unsupported.txt instead and touches no other file.
@@ -126,7 +134,16 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	}
 	export.EngineVersion = engineVersion()
-	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr}
+	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil)}
+	if cfg.Scope() == config.ScopePublic {
+		// The baseline lives in the state repository checkout, never in a
+		// public config repo: open the state clone before anything is read.
+		st, err := runner.OpenStore(cfg, client)
+		if err != nil {
+			return usage(err.Error())
+		}
+		x.uns = runner.UnsupportedPath(cfg, st)
+	}
 
 	switch {
 	case *check:
@@ -148,6 +165,9 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		printUnsupported(stdout, "org", uns)
 		return 0
 	case *repo != "":
+		if code := x.inScope(*repo); code != 0 {
+			return code
+		}
 		return x.repos([]string{*repo}, false)
 	}
 
@@ -199,6 +219,36 @@ type exporter struct {
 	cfg            config.Config
 	c              *ghapi.Client
 	stdout, stderr io.Writer
+	uns            string // the unsupported baseline (runner.UnsupportedPath)
+}
+
+// inScope refuses, outside scope all, a --repo whose live visibility is
+// outside the config's scope. The refusal does not say what GitHub
+// reported: in a public config repo that would tell a private repository
+// apart from a missing one. A repo GitHub does not have is left to export,
+// which reports it as before.
+func (x exporter) inScope(repo string) int {
+	scope := x.cfg.Scope()
+	if scope == config.ScopeAll {
+		return 0
+	}
+	var r struct {
+		Visibility string `json:"visibility"`
+	}
+	err := x.c.Get(context.Background(), "/repos/"+x.cfg.Owner+"/"+repo, &r)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return 0
+	}
+	if err != nil {
+		fmt.Fprintf(x.stderr, "export: repo %s: %v\n", repo, err)
+		return exitError
+	}
+	if validate.InScope(scope, r.Visibility) {
+		return 0
+	}
+	fmt.Fprintf(x.stderr, "export: repo %s is not one this config repo manages (repos.visibility)\n", repo)
+	return exitError
 }
 
 // repos exports each repo to repos/<r>.yaml and merges its unsupported
@@ -246,7 +296,7 @@ func (x exporter) repos(names []string, full bool) int {
 // are replaced by its new entries, lines whose stack drop reports are
 // removed, and the rest is kept. The file is always written, also empty.
 func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack string) bool) error {
-	old, _, err := runner.ReadUnsupported(x.dir)
+	old, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		return err
 	}
@@ -263,7 +313,7 @@ func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack stri
 			lines = append(lines, st+": "+u)
 		}
 	}
-	return runner.WriteUnsupported(x.dir, lines)
+	return runner.WriteUnsupported(x.uns, lines)
 }
 
 // render exports every committed stack in memory: the files by config-dir
@@ -326,6 +376,14 @@ func (x exporter) check() int {
 		return code
 	}
 	files[runner.UnsupportedFile] = runner.UnsupportedText(lines)
+	// Each path is read from the config dir, except the baseline, which is
+	// read where it lives (in scope public, the state clone).
+	where := func(p string) string {
+		if p == runner.UnsupportedFile {
+			return x.uns
+		}
+		return filepath.Join(x.dir, filepath.FromSlash(p))
+	}
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
@@ -333,7 +391,7 @@ func (x exporter) check() int {
 	slices.Sort(paths)
 	code = 0
 	for _, p := range paths {
-		b, err := os.ReadFile(filepath.Join(x.dir, filepath.FromSlash(p)))
+		b, err := os.ReadFile(where(p))
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			fmt.Fprintln(x.stdout, "missing:", p)
@@ -356,14 +414,14 @@ func (x exporter) checkUnsupported(update bool) int {
 		return code
 	}
 	if update {
-		if err := runner.WriteUnsupported(x.dir, lines); err != nil {
+		if err := runner.WriteUnsupported(x.uns, lines); err != nil {
 			fmt.Fprintln(x.stderr, "export:", err)
 			return exitError
 		}
 		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
 		return 0
 	}
-	base, _, err := runner.ReadUnsupported(x.dir)
+	base, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export:", err)
 		return exitError

@@ -491,6 +491,10 @@ func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
 	fakeTofu(t)
 	dir := userTree(t)
 	publicScope(t, dir)
+	// A public config repo describes public repositories only (validate).
+	if err := os.WriteFile(filepath.Join(dir, "repos", "x.yaml"), []byte(fmt.Sprintf(hdr, "repo")+"visibility: public\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	const show = "Your infrastructure matches the configuration"
 	code, out, errs := do("plan", "--dir", dir, "--repo", "x", "--log", "full")
 	if code != 0 || !strings.Contains(out, show) {
@@ -520,7 +524,9 @@ func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
 // not-state-only objects.
 func TestLogSummary_UnmanagedPrintsCounts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[{"name":"demo"},{"name":"secret-extra"},{"name":"MixedCase"}]`)
+		// The public listing reports each repository's visibility, which a
+		// public-scope config repo requires.
+		fmt.Fprint(w, `[{"name":"demo","visibility":"public"},{"name":"secret-extra","visibility":"public"},{"name":"MixedCase","visibility":"public"}]`)
 	}))
 	defer srv.Close()
 	t.Setenv("GH_TOKEN", "tok")

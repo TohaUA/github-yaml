@@ -118,7 +118,8 @@ func (e *engine) commitState(err *error, stacks []Stack) {
 // commitKeys commits and pushes the state files keys (git mode only) in one
 // commit named after them (stateCommitMsg, each key without .tfstate), and
 // joins any failure into *err. Callers defer it, so it runs on success and
-// on failure; keys whose files were never written are skipped.
+// on failure; keys whose files were never written are skipped. In scope
+// public the unsupported baseline goes in the same commit (statePaths).
 func (e *engine) commitKeys(err *error, keys []string) {
 	if e.store == nil {
 		return
@@ -127,7 +128,7 @@ func (e *engine) commitKeys(err *error, keys []string) {
 	for _, k := range keys {
 		names = append(names, strings.TrimSuffix(k, ".tfstate"))
 	}
-	if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, names), keys); cerr != nil {
+	if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, names), statePaths(e.cfg, keys)); cerr != nil {
 		*err = errors.Join(*err, cerr)
 	}
 }
@@ -185,8 +186,8 @@ func (e *engine) checkStateBlob(s Stack, blobs map[string]string) error {
 	return nil
 }
 
-// StatePush commits and pushes every *.tfstate file in the existing state
-// clone (.state/) as it is, without fetching first: the recovery after a run
+// StatePush commits and pushes every *.tfstate file (and, in scope public,
+// the unsupported baseline) in the existing state clone (.state/) as it is, without fetching first: the recovery after a run
 // whose state push failed. Nothing is planned or applied.
 func StatePush(cfg config.Config) error {
 	if cfg.StateMode() != config.StateGit {
@@ -209,5 +210,26 @@ func StatePush(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	return st.CommitAndPush(ctx, stateCommitMsg(dir, []string{"push"}), keys)
+	return st.CommitAndPush(ctx, stateCommitMsg(dir, []string{"push"}), statePaths(cfg, keys))
+}
+
+// unsupportedPath is where this run keeps the unsupported baseline
+// (UnsupportedPath).
+func (e *engine) unsupportedPath() string {
+	return unsupportedPath(e.cfg.Scope(), e.dir, e.store)
+}
+
+// OpenStore opens the state clone of cfg (state mode git), after the same
+// checks as an OpenTofu run (openStore), with gh, or a client from the
+// environment when gh is nil. Export uses it in scope public, where the
+// unsupported baseline lives in the state repository.
+func OpenStore(cfg config.Config, gh *ghapi.Client) (*statestore.Store, error) {
+	if cfg.StateMode() != config.StateGit {
+		return nil, errNoBaseline
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("state: %w", err)
+	}
+	return openStore(context.Background(), cfg, dir, gh)
 }

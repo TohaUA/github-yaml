@@ -400,7 +400,7 @@ func checkStack(cfg config.Config, s Stack) error {
 
 // validateTree fails on any validate problem that is not a warning.
 func validateTree(cfg config.Config) error {
-	probs, err := validate.TreeOptions(cfg.Dir, githubyaml.FS, validate.Options{RunningVersion: EngineVersion})
+	probs, err := validate.TreeOptions(cfg.Dir, githubyaml.FS, validate.Options{RunningVersion: EngineVersion, Scope: cfg.Scope()})
 	if err != nil {
 		return fmt.Errorf("runner: validate: %w", err)
 	}

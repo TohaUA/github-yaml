@@ -111,7 +111,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	}
 	// The repo's unsupported.txt lines leave with it.
 	prefix := StackName(RepoStack(repo)) + ": "
-	if _, err := rewriteUnsupported(e.dir, func(l string) (string, bool) { return l, !strings.HasPrefix(l, prefix) }); err != nil {
+	if _, err := rewriteUnsupported(e.unsupportedPath(), func(l string) (string, bool) { return l, !strings.HasPrefix(l, prefix) }); err != nil {
 		return fmt.Errorf("forget: %s: %w", UnsupportedFile, err)
 	}
 	return os.RemoveAll(e.dataDir(RepoStack(repo)))

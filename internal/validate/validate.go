@@ -48,6 +48,9 @@ var RunningVersion string
 // Options configures TreeOptions.
 type Options struct {
 	RunningVersion string
+	// Scope is the config's repos.visibility (public, private or all; ""
+	// is all), for Semantic.
+	Scope string
 }
 
 // Tree validates dir with RunningVersion as the engine version.
@@ -136,7 +139,7 @@ func TreeOptions(dir string, schemas fs.FS, opts Options) ([]Problem, error) {
 		}
 		probs = append(probs, checkFile(t, b, sch[t.schema], opts)...)
 	}
-	return probs, nil
+	return append(probs, Semantic(dir, opts)...), nil
 }
 
 // locate maps files to schemas: github-yaml.yaml -> config, defaults.yaml and

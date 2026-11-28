@@ -14,6 +14,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/repofile"
+	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +31,10 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // Repo stack: a repository whose effective visibility is public must not
 // use self-hosted runners: it fails when the effective runner_group is set
 // (repofile.Effective) or GitHub reports total_count > 0 for its runners.
+//
+// Repo stack, scope public or private: the live repository (GET
+// /repos/{o}/{r}) must have a visibility inside the scope (preflightScope);
+// a 404 is a create and passes.
 //
 // Any stack: one info line gives the token's expiry date (or that GitHub
 // did not report one); a token expiring within 30 days warns. When the checks
@@ -73,6 +78,9 @@ func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 	if err != nil {
 		return err
 	}
+	if err := preflightScope(ctx, c, cfg, repo); err != nil {
+		return err
+	}
 	if m.Visibility != "public" {
 		return nil
 	}
@@ -93,6 +101,42 @@ func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 	}
 	if runners.TotalCount > 0 {
 		return fmt.Errorf("preflight: %s is public and has %d self-hosted runner(s); remove them or keep it private", full, runners.TotalCount)
+	}
+	return nil
+}
+
+// preflightScope refuses, in scope public or private, a repository whose
+// live visibility is outside the scope. The error names only repo, which
+// the repo file already names; scope all sends no request.
+func preflightScope(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) error {
+	scope := cfg.Scope()
+	if scope == config.ScopeAll {
+		return nil
+	}
+	var r struct {
+		Visibility string `json:"visibility"`
+		Private    *bool  `json:"private"`
+	}
+	err := c.Get(ctx, "/repos/"+cfg.Owner+"/"+repo, &r)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return nil // not created yet
+	}
+	if err != nil {
+		return fmt.Errorf("preflight: repo %s: %w", repo, err)
+	}
+	vis := r.Visibility
+	if vis == "" && r.Private != nil {
+		vis = "public"
+		if *r.Private {
+			vis = "private"
+		}
+	}
+	if vis == "" {
+		return fmt.Errorf("preflight: repo %s: GitHub did not report its visibility", repo)
+	}
+	if !validate.InScope(scope, vis) {
+		return fmt.Errorf("preflight: repo %s is %s on GitHub; this config repo manages %s repositories", repo, vis, scope)
 	}
 	return nil
 }
