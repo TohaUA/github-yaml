@@ -89,6 +89,28 @@ func mapPermission(p string) string {
 	return p
 }
 
+// empty reports whether the repository has no commits. A missing
+// default_branch is empty. GitHub's size is in KB, so a tiny repository with
+// commits reports 0; only then are the commits asked: HTTP 409 "Git
+// Repository is empty" is empty, 200 is not, any other error is returned.
+func (e *repoExport) empty(r map[string]any) (bool, error) {
+	if db, _ := r["default_branch"].(string); db == "" {
+		return true, nil
+	}
+	if size, _ := r["size"].(json.Number); size.String() != "0" {
+		return false, nil
+	}
+	var commits []json.RawMessage
+	err := e.f.get(e.base+"/commits?per_page=1", &commits)
+	switch {
+	case err == nil:
+		return len(commits) == 0, nil
+	case status(err, http.StatusConflict):
+		return true, nil
+	}
+	return false, fmt.Errorf("export: checking %s/%s for commits: %w", e.owner, e.repo, err)
+}
+
 func (e *repoExport) build() (obj, error) {
 	// imports.LookupRepo refuses a rename, a transfer and a case-variant name.
 	r, found, err := imports.LookupRepo(e.f.ctx, e.f.c, e.owner, e.repo)
@@ -103,7 +125,11 @@ func (e *repoExport) build() (obj, error) {
 		return nil, fmt.Errorf("export: %s has visibility %q; the contract supports private and public only", e.repo, vis)
 	}
 	archived := r["archived"] == true
-	if size, _ := r["size"].(json.Number); size.String() == "0" || r["default_branch"] == nil || r["default_branch"] == "" {
+	empty, err := e.empty(r)
+	if err != nil {
+		return nil, err
+	}
+	if empty {
 		e.report("empty repository: push a first commit before adopting")
 	}
 

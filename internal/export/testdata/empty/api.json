@@ -39,5 +39,9 @@
     "merge_commit_message": "PR_TITLE",
     "web_commit_signoff_required": false,
     "size": 0
+  },
+  "/repos/acme-org/demo/commits": {
+    "$status": 409,
+    "$message": "Git Repository is empty."
   }
 }

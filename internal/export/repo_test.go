@@ -1,6 +1,10 @@
 package export
 
 import (
+	"context"
+	"time"
+
+	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"os"
 	"path/filepath"
 	"strings"
@@ -321,5 +325,37 @@ func TestExportRepo_EnvSecretsAndRequiredReviewersReported(t *testing.T) {
 		if strings.Contains(u, "secrets:") || strings.Contains(u, "variables:") {
 			t.Errorf("unexpected %q", u)
 		}
+	}
+}
+
+// GitHub's size is in KB: a tiny repository with commits reports 0. No
+// golden: the case only differs from plain by size and the commits probe.
+func TestExportRepo_SizeZeroWithCommitsIsNotEmpty(t *testing.T) {
+	fake, c := newFake(t, loadRoutes(t, "repo_base", "tiny"))
+	y, uns, err := Repo(c, "acme-org", "org", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contains(uns, "empty repository: push a first commit before adopting") {
+		t.Errorf("a repository with a commit is reported empty: %q", uns)
+	}
+	if len(uns) != 0 {
+		t.Errorf("unsupported = %q, want none", uns)
+	}
+	if !strings.Contains(string(y), "default_branch: main") {
+		t.Errorf("not exported normally:\n%s", y)
+	}
+	mustValidate(t, "acme-org", "org", map[string][]byte{"repos/demo.yaml": y})
+	if got := fake.Requested("/repos/acme-org/demo/commits"); len(got) != 1 {
+		t.Errorf("commits requests = %v, want exactly one", got)
+	}
+}
+
+func TestExportRepo_CommitsProbeErrorIsSurfaced(t *testing.T) {
+	_, c := ghapitest.New(t, loadRoutes(t, "repo_base", "empty_error"),
+		ghapi.WithClock(time.Now, func(context.Context, time.Duration) error { return nil }))
+	_, _, err := Repo(c, "acme-org", "org", "demo")
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("err = %v, want the HTTP 500 from the commits probe", err)
 	}
 }
