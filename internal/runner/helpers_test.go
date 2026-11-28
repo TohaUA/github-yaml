@@ -36,7 +36,7 @@ func fakeCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	re, err := EnsureInOp(cfg)
+	re, err := EnsureInOp(cfg, false)
 	if err != nil || re {
 		fmt.Fprintln(os.Stderr, "fakeCLI: nested EnsureInOp:", re, err)
 		return 3

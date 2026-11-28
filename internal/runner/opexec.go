@@ -3,9 +3,11 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
 )
@@ -19,14 +21,85 @@ var (
 	reexecArgs = func() []string { return os.Args[1:] }
 )
 
-// EnsureInOp makes the CLI run inside exactly one `op run`. Unless
-// GITHUB_YAML_IN_OP is exactly "1", it runs
+// Values of the --secrets flag.
+const (
+	SecretsOp  = "op"  // re-execute under `op run --env-file`
+	SecretsEnv = "env" // credentials are already in the environment
+)
+
+// SecretsFromEnv reports whether credentials come from the environment
+// rather than from `op run` (the --secrets flag, design section 6 "Engine
+// secrets mode"). flag "env" means yes and "op" no; an empty flag means yes
+// only when CI is exactly "true" and the config's env file does not exist,
+// so a CI job needs no flag and a local run keeps using op. Any other flag
+// value is an error.
+func SecretsFromEnv(cfg config.Config, flag string) (bool, error) {
+	switch flag {
+	case SecretsEnv:
+		return true, nil
+	case SecretsOp:
+		return false, nil
+	case "":
+	default:
+		return false, fmt.Errorf("runner: --secrets must be %s or %s, got %q", SecretsOp, SecretsEnv, flag)
+	}
+	if os.Getenv("CI") != "true" {
+		return false, nil
+	}
+	envFile, err := envFilePath(cfg)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(envFile); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("runner: env file: %w", err)
+	}
+	return true, nil
+}
+
+// envFilePath is cfg.EnvFile, resolved against cfg.Dir when relative.
+func envFilePath(cfg config.Config) (string, error) {
+	if filepath.IsAbs(cfg.EnvFile) {
+		return cfg.EnvFile, nil
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return "", fmt.Errorf("runner: %w", err)
+	}
+	return filepath.Join(dir, cfg.EnvFile), nil
+}
+
+// requiredEnv is the environment a run in env mode needs: the GitHub
+// credential the OpenTofu children and git use (GITHUB_TOKEN for a user
+// owner, the three GitHub App variables for an org, see childEnv), and in
+// state mode git the state key.
+func requiredEnv(cfg config.Config) []string {
+	var names []string
+	if cfg.Kind == "org" {
+		names = []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"}
+	} else {
+		names = []string{"GITHUB_TOKEN"}
+	}
+	if cfg.StateMode() == config.StateGit {
+		names = append(names, EnvStateKey)
+	}
+	return names
+}
+
+// EnsureInOp makes the CLI run inside exactly one `op run`, or, with
+// fromEnv (SecretsFromEnv), checks that the environment already holds the
+// credentials (requiredEnv) and returns false, nil without executing
+// anything. A missing or empty variable is named in the error; no value
+// ever is.
+//
+// Without fromEnv, unless GITHUB_YAML_IN_OP is exactly "1", it runs
 //
 //	op run --env-file=<cfg.Dir>/<cfg.EnvFile> -- <self> <same args>
 //
 // with GITHUB_YAML_IN_OP=1, waits for it and returns reexeced=true; err is
 // the child's failure (see ExitCode). Inside one it returns false, nil and
-// the caller does the work; every Terraform child inherits that environment,
+// the caller does the work; every OpenTofu child inherits that environment,
 // so one invocation costs one 1Password request however many stacks it runs.
 //
 // The child is started with exec.Command and inherits stdin, stdout and
@@ -36,17 +109,25 @@ var (
 // With GITHUB_YAML_SOUND=1, `afplay /System/Library/Sounds/Glass.aiff` runs
 // first so an unattended 1Password prompt is noticed; it is skipped when
 // afplay is not on PATH, and its errors are ignored.
-func EnsureInOp(cfg config.Config) (reexeced bool, err error) {
+func EnsureInOp(cfg config.Config, fromEnv bool) (reexeced bool, err error) {
+	if fromEnv {
+		var missing []string
+		for _, k := range requiredEnv(cfg) {
+			if os.Getenv(k) == "" {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			return false, fmt.Errorf("runner: secrets from the environment (--secrets env): %s not set", strings.Join(missing, ", "))
+		}
+		return false, nil
+	}
 	if os.Getenv(InOpEnv) == "1" { // exactly 1; any other value re-executes
 		return false, nil
 	}
-	envFile := cfg.EnvFile
-	if !filepath.IsAbs(envFile) {
-		dir, err := filepath.Abs(cfg.Dir)
-		if err != nil {
-			return false, fmt.Errorf("runner: %w", err)
-		}
-		envFile = filepath.Join(dir, envFile)
+	envFile, err := envFilePath(cfg)
+	if err != nil {
+		return false, err
 	}
 	if _, err := os.Stat(envFile); err != nil {
 		return false, fmt.Errorf("runner: env file: %w", err)

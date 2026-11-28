@@ -12,17 +12,30 @@ import (
 	"github.com/TohaUA/github-yaml/internal/runner"
 )
 
+// secretsFlag adds --secrets op|env to a command that runs under op.
+func secretsFlag(fl *flag.FlagSet) *string {
+	return fl.String("secrets", "", "where credentials come from: "+runner.SecretsOp+" (op run --env-file) or "+
+		runner.SecretsEnv+" (the environment); default "+runner.SecretsEnv+" when CI=true and the env file is absent, else "+runner.SecretsOp)
+}
+
 // inOp loads the config and makes sure this process runs inside the single
-// `op run`. done is true when this process only re-executed itself; code is
-// then the child's exit code.
-func inOp(name, dir string, stderr io.Writer) (cfg config.Config, done bool, code int) {
+// `op run`, or, when credentials come from the environment (secrets, see
+// runner.SecretsFromEnv), that they are there. done is true when this
+// process only re-executed itself (code is then the child's exit code) or
+// failed.
+func inOp(name, dir, secrets string, stderr io.Writer) (cfg config.Config, done bool, code int) {
 	cfg, err := config.Load(dir)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return cfg, true, exitError
 	}
 	runner.EngineVersion = version()
-	re, err := runner.EnsureInOp(cfg)
+	fromEnv, err := runner.SecretsFromEnv(cfg, secrets)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return cfg, true, exitError
+	}
+	re, err := runner.EnsureInOp(cfg, fromEnv)
 	if re {
 		return cfg, true, runner.ExitCode(err)
 	}
@@ -97,6 +110,7 @@ func requireFlag(fl *flag.FlagSet, allowed ...string) func() (string, error) {
 
 func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan", stderr)
+	secrets := secretsFlag(fl)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges, runner.RequireCreatesRepo)
@@ -117,7 +131,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("plan", *dir, stderr)
+	cfg, done, code := inOp("plan", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -144,6 +158,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 // applies it. It runs under the one op run, like plan.
 func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("refresh", stderr)
+	secrets := secretsFlag(fl)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
@@ -159,7 +174,7 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "refresh:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("refresh", *dir, stderr)
+	cfg, done, code := inOp("refresh", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -195,6 +210,7 @@ func printResult(w io.Writer, name string, res runner.Result) {
 
 func cmdApply(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("apply", stderr)
+	secrets := secretsFlag(fl)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
@@ -210,7 +226,7 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "apply:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("apply", *dir, stderr)
+	cfg, done, code := inOp("apply", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -223,6 +239,7 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 
 func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan-all", stderr)
+	secrets := secretsFlag(fl)
 	jobs := fl.Int("jobs", 4, "repo stacks planned at once")
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
@@ -242,7 +259,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("plan-all", *dir, stderr)
+	cfg, done, code := inOp("plan-all", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -266,6 +283,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 
 func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("apply-all", stderr)
+	secrets := secretsFlag(fl)
 	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
@@ -275,7 +293,7 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "apply-all:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("apply-all", *dir, stderr)
+	cfg, done, code := inOp("apply-all", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -288,6 +306,7 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 
 func cmdRename(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("rename", stderr)
+	secrets := secretsFlag(fl)
 	from := fl.String("from", "", "current repository name")
 	to := fl.String("to", "", "new repository name")
 	if err := fl.Parse(args); err != nil {
@@ -303,7 +322,7 @@ func cmdRename(args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 	}
-	cfg, done, code := inOp("rename", *dir, stderr)
+	cfg, done, code := inOp("rename", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -317,6 +336,7 @@ func cmdRename(args []string, stdout, stderr io.Writer) int {
 
 func cmdForget(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("forget", stderr)
+	secrets := secretsFlag(fl)
 	repo := fl.String("repo", "", "repository that left this owner")
 	reason := fl.String("reason", "", "transferred | other")
 	loc := fl.String("new-location", "", "owner/repo it moved to")
@@ -331,7 +351,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "forget:", err)
 		return exitError
 	}
-	cfg, done, code := inOp("forget", *dir, stderr)
+	cfg, done, code := inOp("forget", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -351,10 +371,11 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	fl, dir := newFlags("state push", stderr)
+	secrets := secretsFlag(fl)
 	if err := fl.Parse(args[1:]); err != nil {
 		return exitError
 	}
-	cfg, done, code := inOp("state push", *dir, stderr)
+	cfg, done, code := inOp("state push", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
@@ -372,6 +393,7 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 // failed.
 func cmdRekey(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("rekey", stderr)
+	secrets := secretsFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -379,7 +401,7 @@ func cmdRekey(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: github-yaml rekey [--dir D]")
 		return exitError
 	}
-	cfg, done, code := inOp("rekey", *dir, stderr)
+	cfg, done, code := inOp("rekey", *dir, *secrets, stderr)
 	if done {
 		return code
 	}

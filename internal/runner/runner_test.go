@@ -769,7 +769,7 @@ func TestSingleOpRun(t *testing.T) {
 	reexecArgs = func() []string { return []string{"plan-all", cfg.Dir} }
 	t.Cleanup(func() { reexecArgs = oldArgs })
 
-	re, err := EnsureInOp(cfg)
+	re, err := EnsureInOp(cfg, false)
 	if err != nil || !re {
 		t.Fatalf("EnsureInOp %v %v; stderr %s", re, err, Stderr)
 	}
@@ -801,7 +801,7 @@ func TestSingleOpRun(t *testing.T) {
 	// Only GITHUB_YAML_IN_OP=1 counts as inside op.
 	for _, v := range []string{"yes", "0", "true"} {
 		t.Setenv("GITHUB_YAML_IN_OP", v)
-		if re, err := EnsureInOp(cfg); !re || err != nil {
+		if re, err := EnsureInOp(cfg, false); !re || err != nil {
 			t.Fatalf("GITHUB_YAML_IN_OP=%s: re-exec %v err %v", v, re, err)
 		}
 	}
@@ -811,7 +811,7 @@ func TestSingleOpRun(t *testing.T) {
 
 	// Already inside op: no re-exec.
 	t.Setenv("GITHUB_YAML_IN_OP", "1")
-	if re, err := EnsureInOp(cfg); re || err != nil {
+	if re, err := EnsureInOp(cfg, false); re || err != nil {
 		t.Fatalf("re-exec inside op: %v %v", re, err)
 	}
 	if len(readCalls(t, opLog)) != 4 {
@@ -827,7 +827,7 @@ func TestEnsureInOpPropagatesExit(t *testing.T) {
 	reexecExe = func() (string, error) { return "/bin/sh", nil }
 	reexecArgs = func() []string { return []string{"-c", "exit 7"} }
 	t.Cleanup(func() { reexecArgs, reexecExe = oldArgs, oldExe })
-	re, err := EnsureInOp(cfg)
+	re, err := EnsureInOp(cfg, false)
 	if !re || ExitCode(err) != 7 {
 		t.Fatalf("re %v err %v code %d", re, err, ExitCode(err))
 	}
@@ -835,8 +835,134 @@ func TestEnsureInOpPropagatesExit(t *testing.T) {
 		t.Fatal("afplay ran without GITHUB_YAML_SOUND=1")
 	}
 	os.Remove(filepath.Join(cfg.Dir, "op.env"))
-	if _, err := EnsureInOp(cfg); err == nil || !strings.Contains(err.Error(), "op.env") {
+	if _, err := EnsureInOp(cfg, false); err == nil || !strings.Contains(err.Error(), "op.env") {
 		t.Fatalf("missing env file: %v", err)
+	}
+}
+
+// secretsCfg is a config whose env file op.env exists only when withEnvFile.
+func secretsCfg(t *testing.T, kind, mode string, withEnvFile bool) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	if withEnvFile {
+		if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte("GITHUB_TOKEN=op://Vault/item/field\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return config.Config{Owner: "example-user", Kind: kind, EnvFile: "op.env", State: config.State{Mode: mode}, Dir: dir}
+}
+
+// With no --secrets flag, only CI=true and an absent env file mean env mode.
+func TestSecretsFromEnv_CIWithoutEnvFile(t *testing.T) {
+	for _, tc := range []struct {
+		ci      string
+		envFile bool
+		want    bool
+	}{
+		{"true", false, true},
+		{"true", true, false},
+		{"", false, false},
+		{"1", false, false},
+		{"TRUE", false, false},
+	} {
+		t.Setenv("CI", tc.ci)
+		cfg := secretsCfg(t, "user", "", tc.envFile)
+		got, err := SecretsFromEnv(cfg, "")
+		if err != nil || got != tc.want {
+			t.Errorf("CI=%q env file %v: got %v %v, want %v", tc.ci, tc.envFile, got, err, tc.want)
+		}
+	}
+}
+
+// An explicit --secrets value wins over CI and the env file; anything other
+// than op or env is an error.
+func TestSecretsFromEnv_FlagWins(t *testing.T) {
+	t.Setenv("CI", "")
+	if got, err := SecretsFromEnv(secretsCfg(t, "user", "", true), "env"); err != nil || !got {
+		t.Fatalf("--secrets env with env file: %v %v", got, err)
+	}
+	t.Setenv("CI", "true")
+	if got, err := SecretsFromEnv(secretsCfg(t, "user", "", false), "op"); err != nil || got {
+		t.Fatalf("--secrets op in CI without env file: %v %v", got, err)
+	}
+	if _, err := SecretsFromEnv(secretsCfg(t, "user", "", false), "vault"); err == nil || !strings.Contains(err.Error(), "--secrets") {
+		t.Fatalf("bad flag value: %v", err)
+	}
+}
+
+// In env mode EnsureInOp never re-executes: the reexec hook is not called
+// and op never runs, even with GITHUB_YAML_IN_OP unset and no env file.
+func TestEnsureInOp_EnvModeNoExec(t *testing.T) {
+	opLog := filepath.Join(t.TempDir(), "op.log")
+	t.Setenv("FAKE_OP_LOG", opLog)
+	t.Setenv("PATH", filepath.Join(mustAbs(t, "testdata"), "bin")+":/usr/bin:/bin")
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	oldExe, oldArgs := reexecExe, reexecArgs
+	t.Cleanup(func() { reexecExe, reexecArgs = oldExe, oldArgs })
+	reexecExe = func() (string, error) {
+		t.Error("reexecExe called in env mode")
+		return "", errors.New("no reexec")
+	}
+	reexecArgs = func() []string {
+		t.Error("reexecArgs called in env mode")
+		return nil
+	}
+	t.Setenv("GITHUB_TOKEN", "x")
+	t.Setenv(EnvStateKey, testStateKey)
+	t.Setenv("GITHUB_APP_ID", "1")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "1")
+	t.Setenv("GITHUB_APP_PEM_FILE", "dummy")
+	for _, cfg := range []config.Config{
+		secretsCfg(t, "user", "", false),
+		secretsCfg(t, "user", config.StateGit, false),
+		secretsCfg(t, "org", config.StateS3, true),
+	} {
+		if re, err := EnsureInOp(cfg, true); re || err != nil {
+			t.Fatalf("%s/%s: re %v err %v", cfg.Kind, cfg.StateMode(), re, err)
+		}
+	}
+	if _, err := os.Stat(opLog); !os.IsNotExist(err) {
+		t.Fatal("op ran in env mode")
+	}
+}
+
+// A missing (or empty) variable is named in the error; no value ever is.
+func TestEnsureInOp_EnvModeNamesMissingVar(t *testing.T) {
+	const tokenValue, keyValue = "tok-value-must-not-leak", "k1:value-must-not-leak-0123456789"
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_YAML_STATE_KEY", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"} {
+		t.Setenv(k, "")
+	}
+	check := func(cfg config.Config, want string) {
+		t.Helper()
+		_, err := EnsureInOp(cfg, true)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s/%s: err %v, want it to name %s", cfg.Kind, cfg.StateMode(), err, want)
+		}
+		if strings.Contains(err.Error(), tokenValue) || strings.Contains(err.Error(), keyValue) {
+			t.Fatalf("error echoes a value: %v", err)
+		}
+	}
+	user := secretsCfg(t, "user", "", false)
+	check(user, "GITHUB_TOKEN")
+	t.Setenv("GH_TOKEN", tokenValue) // the engine exports only GITHUB_TOKEN for the provider and git
+	check(user, "GITHUB_TOKEN")
+
+	t.Setenv("GITHUB_TOKEN", tokenValue)
+	t.Setenv(EnvStateKey, "")
+	check(secretsCfg(t, "user", config.StateGit, false), "GITHUB_YAML_STATE_KEY")
+	if _, err := EnsureInOp(user, true); err != nil {
+		t.Fatalf("s3 mode needs no state key: %v", err)
+	}
+
+	org := secretsCfg(t, "org", "", false)
+	check(org, "GITHUB_APP_ID") // a token does not stand in for the org's App
+	t.Setenv("GITHUB_APP_ID", "1")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "1")
+	check(org, "GITHUB_APP_PEM_FILE")
+	t.Setenv("GITHUB_APP_PEM_FILE", "dummy")
+	t.Setenv(EnvStateKey, keyValue)
+	if _, err := EnsureInOp(secretsCfg(t, "org", config.StateGit, false), true); err != nil {
+		t.Fatalf("complete org env: %v", err)
 	}
 }
 

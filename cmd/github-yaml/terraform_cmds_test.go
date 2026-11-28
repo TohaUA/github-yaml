@@ -318,3 +318,84 @@ func TestCmdRekey(t *testing.T) {
 		t.Fatalf("extra arg: code %d stderr %q", code, errs)
 	}
 }
+
+// fakeOpOnPath puts an `op` first on PATH that records that it ran and
+// fails, so a test that wrongly re-executes under op never reaches the real
+// one; ran reports whether it was called.
+func fakeOpOnPath(t *testing.T) (ran func() bool) {
+	t.Helper()
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "op.ran")
+	script := "#!/bin/sh\ntouch '" + marker + "'\nexit 97\n"
+	if err := os.WriteFile(filepath.Join(bin, "op"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() bool { _, err := os.Stat(marker); return err == nil }
+}
+
+// Every command that runs under op takes --secrets op|env; any other value
+// is a usage error before op is reached.
+func TestSecretsFlag_EveryOpCommand(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	dir := userTree(t)
+	for _, args := range [][]string{
+		{"plan", "--repo", "x"},
+		{"apply", "--repo", "x"},
+		{"refresh", "--repo", "x"},
+		{"plan-all"},
+		{"apply-all"},
+		{"rename", "--from", "x", "--to", "y"},
+		{"forget", "--repo", "x", "--reason", "other"},
+		{"state", "push"},
+		{"rekey"},
+	} {
+		args = append(args, "--dir", dir, "--secrets", "vault")
+		code, _, errs := do(args...)
+		if code != 2 || !strings.Contains(errs, "--secrets") {
+			t.Errorf("%q: code %d stderr %q", args, code, errs)
+		}
+	}
+	if ran() {
+		t.Fatal("op ran")
+	}
+}
+
+// --secrets env (or CI=true with no env file) runs the command in this
+// process without op; a missing credential is named, its value never is.
+func TestSecretsEnv_RunsWithoutOp(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	dir := userTree(t)
+	oldPush, oldRekey := runStatePush, runRekey
+	t.Cleanup(func() { runStatePush, runRekey = oldPush, oldRekey })
+	calls := 0
+	runStatePush = func(config.Config) error { calls++; return nil }
+	runRekey = func(config.Config) (runner.RekeyResult, error) { calls++; return runner.RekeyResult{Rekeyed: 1}, nil }
+
+	if code, _, errs := do("state", "push", "--dir", dir, "--secrets", "env"); code != 2 || !strings.Contains(errs, "GITHUB_TOKEN") || calls != 0 {
+		t.Fatalf("no token: code %d calls %d stderr %q", code, calls, errs)
+	}
+	t.Setenv("GITHUB_TOKEN", "tok-value-must-not-leak")
+	if code, _, errs := do("state", "push", "--dir", dir, "--secrets", "env"); code != 0 || errs != "" || calls != 1 {
+		t.Fatalf("--secrets env: code %d calls %d stderr %q", code, calls, errs)
+	}
+	t.Setenv("CI", "true") // no op.env in this tree
+	if code, out, errs := do("rekey", "--dir", dir); code != 0 || out != "rekeyed=1 failed=0\n" || errs != "" || calls != 2 {
+		t.Fatalf("CI without env file: code %d calls %d stdout %q stderr %q", code, calls, out, errs)
+	}
+	if ran() {
+		t.Fatal("op ran in env mode")
+	}
+	// --secrets op still goes through op (the fake one here, exit 97).
+	if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte("GITHUB_TOKEN=op://Vault/item/field\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := do("rekey", "--dir", dir, "--secrets", "op"); code != 97 || !ran() || calls != 2 {
+		t.Fatalf("--secrets op: code %d calls %d stderr %q", code, calls, errs)
+	}
+}
