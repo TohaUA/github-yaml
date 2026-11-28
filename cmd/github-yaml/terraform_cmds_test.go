@@ -22,6 +22,8 @@ func TestTerraformCommandFlags(t *testing.T) {
 		{"rename", "--dir", dir, "--from", "demo"},
 		{"forget", "--dir", dir, "--repo", "demo"},
 		{"plan-all", "--dir", dir, "--jobs", "0"},
+		{"refresh", "--dir", dir},
+		{"refresh", "--dir", dir, "--repo", "demo", "--org"},
 	} {
 		if code, _, errs := do(args...); code != 2 || errs == "" {
 			t.Errorf("%q: code %d err %q", args, code, errs)
@@ -41,6 +43,7 @@ func TestRepoNameFlagsRejected(t *testing.T) {
 	for _, bad := range []string{".", "..", "../demo", "a/b", "a b"} {
 		for _, args := range [][]string{
 			{"plan", "--dir", dir, "--repo", bad},
+			{"refresh", "--dir", dir, "--repo", bad},
 			{"apply", "--dir", dir, "--repo", bad},
 			{"rename", "--dir", dir, "--from", bad, "--to", "x"},
 			{"rename", "--dir", dir, "--from", "demo", "--to", bad},
@@ -153,10 +156,41 @@ func TestRetryFlags(t *testing.T) {
 		{[]string{"plan-all", "--dir", dir, "--max-attempts", "-1"}, "--max-attempts"},
 		{[]string{"apply", "--dir", dir, "--repo", "x", "--lock-timeout", "-1s"}, "--lock-timeout"},
 		{[]string{"apply-all", "--dir", dir, "--retry-budget", "-1s"}, "--retry-budget"},
+		{[]string{"refresh", "--dir", dir, "--repo", "x", "--max-attempts", "-1"}, "--max-attempts"},
 	} {
 		code, _, errs := do(tc.args...)
 		if code != 2 || !strings.Contains(errs, tc.flag+" must not be negative") {
 			t.Errorf("%q: code %d stderr %q", tc.args, code, errs)
 		}
+	}
+}
+
+// refresh runs runner.Refresh and prints the show text and its summary
+// line; a runner error exits through exitCodeFor.
+func TestCmdRefresh(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1") // never reach op
+	dir := userTree(t)
+	var got runner.Stack
+	old := runRefresh
+	t.Cleanup(func() { runRefresh = old })
+	runRefresh = func(_ config.Config, s runner.Stack, opt runner.Options) (runner.Result, error) {
+		got = s
+		if opt.MaxAttempts != 3 {
+			t.Errorf("--max-attempts not passed: %+v", opt)
+		}
+		return runner.Result{Text: "refresh text\n", Summary: "Refresh-only: 1 changed outside Terraform"}, nil
+	}
+	code, out, errs := do("refresh", "--dir", dir, "--repo", "x", "--max-attempts", "3")
+	if code != 0 || got != runner.RepoStack("x") {
+		t.Fatalf("code %d stack %+v err %q", code, got, errs)
+	}
+	if out != "refresh text\nrepos/x: Refresh-only: 1 changed outside Terraform\n" {
+		t.Errorf("stdout %q", out)
+	}
+	runRefresh = func(config.Config, runner.Stack, runner.Options) (runner.Result, error) {
+		return runner.Result{}, &runner.RecreatedError{Stack: runner.RepoStack("x"), Section: "rulesets", Key: "main", StateID: "1", LiveID: "2"}
+	}
+	if code, _, errs := do("refresh", "--dir", dir, "--repo", "x"); code != exitError || !strings.Contains(errs, "rulesets[main]") {
+		t.Errorf("runner error: code %d err %q", code, errs)
 	}
 }

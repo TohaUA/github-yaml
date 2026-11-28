@@ -36,6 +36,7 @@ func inOp(name, dir string, stderr io.Writer) (cfg config.Config, done bool, cod
 var (
 	runApply    = runner.Apply
 	runApplyAll = runner.ApplyAll
+	runRefresh  = runner.Refresh
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -110,6 +111,43 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprint(stdout, res.Text)
 	printResult(stdout, runner.StackName(s), res)
+	return 0
+}
+
+// cmdRefresh plans a refresh-only run of one stack into its plan file (the
+// recovery for an object re-created on GitHub); the normal owner-go apply
+// applies it. It runs under the one op run, like plan.
+func cmdRefresh(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("refresh", stderr)
+	stack := stackFlags(fl)
+	retry := retryFlags(fl)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "refresh:", err)
+		return exitError
+	}
+	opt, err := retry()
+	if err != nil {
+		fmt.Fprintln(stderr, "refresh:", err)
+		return exitError
+	}
+	cfg, done, code := inOp("refresh", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stderr = stderr
+	res, err := runRefresh(cfg, s, opt)
+	for _, w := range res.Warnings {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	if err != nil {
+		return reportRunErr(stderr, "", err)
+	}
+	fmt.Fprint(stdout, res.Text)
+	fmt.Fprintf(stdout, "%s: %s\n", runner.StackName(s), res.Summary)
 	return 0
 }
 

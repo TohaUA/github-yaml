@@ -249,3 +249,15 @@ func TestMarkersAndTombstonesIgnored(t *testing.T) {
 		}
 	}
 }
+
+// GitHub stores Actions variable names uppercase, so a lowercase key could
+// never meet its live variable at import: the schema rejects it.
+func TestVariableNamesUppercase(t *testing.T) {
+	p := only(t, tree(t, repo("variables: {foo: x}\n")))
+	if p.File != "repos/demo.yaml" || !strings.Contains(p.String(), "foo") {
+		t.Errorf("problem %q does not name foo", p.String())
+	}
+	if probs := tree(t, repo("variables: {FOO: x, _B2: y}\n")); len(probs) != 0 {
+		t.Errorf("uppercase names rejected: %+v", probs)
+	}
+}

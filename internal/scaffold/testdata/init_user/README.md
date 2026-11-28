@@ -10,7 +10,6 @@ Terraform plans; the repository itself holds no `.tf` files.
 | `op.env` | `op://` references for the credentials, never values |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
-| `imports/` | import IDs written by `export`, used to adopt existing resources |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
 editors complete and check keys.

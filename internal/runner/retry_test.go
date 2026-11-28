@@ -269,10 +269,11 @@ func TestRunner_StackWaitSharesBudget(t *testing.T) {
 	if n := countSub(t, env, "plan"); n != 1 {
 		t.Errorf("plan calls %d, want 1", n)
 	}
-	// planStack sends no GitHub request until Task 5 adds import
-	// resolution, so nothing waits on ghGate and no sleep is recorded.
-	if got := env.clock.sleeps(); slices.Contains(got, time.Minute) || len(got) != 0 {
-		t.Errorf("sleeps %v", got)
+	// Import resolution waits out the ghGate block once (1h59m30s); the
+	// terraform block that would follow exceeds the shared budget, so no
+	// stack-level sleep is recorded.
+	if got := env.clock.sleeps(); !slices.Equal(got, []time.Duration{time.Hour + 59*time.Minute + 30*time.Second}) {
+		t.Errorf("sleeps %v, want [1h59m30s]", got)
 	}
 }
 

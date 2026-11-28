@@ -7,9 +7,12 @@
 
 mock_provider "github" {}
 
+# imports_file is resolved by github-yaml plan; here a fixture file, {} for
+# the runs that import nothing.
 variables {
   org           = "acme-org"
   billing_email = "billing@example.test"
+  imports_file  = "tests/fixtures/empty_imports.json"
 }
 
 run "comment_only_and_empty_files_mean_empty" {
@@ -29,7 +32,7 @@ run "comment_only_and_empty_files_mean_empty" {
   }
   assert {
     condition     = output.import_keys == {}
-    error_message = "no imports file must mean no imports"
+    error_message = "an empty import map must mean no imports"
   }
 }
 
@@ -163,7 +166,8 @@ run "full_contract_imports_every_target" {
   command = plan
 
   variables {
-    config_dir = "tests/fixtures/full"
+    config_dir   = "tests/fixtures/full"
+    imports_file = "tests/fixtures/full/imports.json"
   }
 
   override_resource {
@@ -199,6 +203,10 @@ run "full_contract_imports_every_target" {
       actions_permissions = "acme-org"
     }
     error_message = "stale entries must be dropped, team_members kept only for teams with members, and case-variant entries (User2, Core) matched to the configured keys"
+  }
+  assert {
+    condition     = jsonencode(output.unmanaged) == jsonencode(["memberships[gone]", "runner_groups[old]", "teams[old]"])
+    error_message = "the stale entries must be reported as unmanaged: ${jsonencode(output.unmanaged)}"
   }
   assert {
     condition     = length(local.org_doc.settings) == 25

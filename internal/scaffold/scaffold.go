@@ -61,7 +61,6 @@ var files = []struct{ tmpl, path, kind string }{
 	{"README.md.tmpl", "README.md", ""},
 	{"dependabot.yml.tmpl", ".github/dependabot.yml", ""},
 	{"", "repos/.gitkeep", ""},
-	{"", "imports/.gitkeep", ""},
 	{"", "org/.gitkeep", "org"},
 }
 

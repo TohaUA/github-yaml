@@ -1,12 +1,15 @@
-# imports/<repo>.json (written by `github-yaml export`) maps resources of an
-# existing repository to their import IDs. Absent file: nothing is imported,
-# the repository is created. Only entries whose key exists in the effective
-# config are kept: an import into a target that is not configured fails with
-# "Configuration for import target does not exist".
+# var.imports_file (resolved from live GitHub by `github-yaml plan` into
+# .plans/imports/repos/<repo>.json) maps resources of an existing repository
+# to their import IDs. {} for a repository GitHub does not have: nothing is
+# imported, the repository is created. Only entries whose key exists in the
+# effective config are kept: an import into a target that is not configured
+# fails with "Configuration for import target does not exist". Keys compare
+# exactly (environment, ruleset and deploy key names are case-sensitive;
+# variable names are uppercase by schema). Every live object the filter
+# drops is listed in output.unmanaged.
 
 locals {
-  imports_path = "${var.config_dir}/imports/${var.repo}.json"
-  imports_raw  = jsondecode(fileexists(local.imports_path) ? file(local.imports_path) : "{}")
+  imports_raw = jsondecode(file(var.imports_file))
 
   # Always one instance in the module.
   import_single = ["repository", "branch_default", "dependabot_security_updates", "actions_permissions", "workflow_permissions"]
@@ -36,11 +39,24 @@ locals {
 
   # 0/1 maps for the singular targets.
   import_one = { for k in concat(local.import_single, ["collaborators"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
+
+  # Live objects of the keyed sections that the YAML does not declare.
+  unmanaged = sort(flatten([
+    for k in keys(local.import_instance_keys) : [
+      for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
+      if !contains(keys(lookup(local.import_keys, k, {})), name)
+    ]
+  ]))
 }
 
 output "import_keys" {
-  description = "Import map after filtering to the effective config (debug)."
+  description = "Import map after filtering to the effective config (debug). It changes whenever resolution finds a newly created object; gates ignore output changes."
   value       = local.import_keys
+}
+
+output "unmanaged" {
+  description = "Sorted <section>[<key>] of every live object of a keyed section (rulesets, branch_protections, deploy_keys, variables, environments, deployment_policies) that the YAML does not declare."
+  value       = local.unmanaged
 }
 
 import {

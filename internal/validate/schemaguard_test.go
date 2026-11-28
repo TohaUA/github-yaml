@@ -31,6 +31,9 @@ var leaf = []string{
 var invisible = map[string][]string{
 	"org":           {"if", "then"},
 	"runner-groups": {"propertyNames", "not"},
+	// variables.propertyNames: the uppercase-name pattern only constrains
+	// the key text, so the walk misses no key.
+	"repo": {"propertyNames"},
 }
 
 // maxLevel is the deepest value level whose object keys the HCL walk checks.

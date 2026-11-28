@@ -1,0 +1,393 @@
+package runner
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
+)
+
+// graphQLEmpty answers both GraphQL queries the import walk sends (branch
+// protection rules of a repository, members of a team) with no nodes.
+const graphQLEmpty = `{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}},"organization":{"team":{"members":{"pageInfo":{"hasNextPage":false,"endCursor":""},"edges":[]}}}}}`
+
+// liveRepo serves owner/repo as an existing repository with an empty list
+// for every section endpoint imports.Repo reads.
+func liveRepo(e *env, owner, repo string) {
+	b := "/repos/" + owner + "/" + repo
+	e.gh.routes[b] = `{"name":"` + repo + `","full_name":"` + owner + "/" + repo + `","owner":{"login":"` + owner + `"}}`
+	e.gh.routes[b+"/rulesets"] = `[]`
+	e.gh.routes[b+"/keys"] = `[]`
+	e.gh.routes[b+"/actions/variables"] = `{"total_count":0,"variables":[]}`
+	e.gh.routes[b+"/environments"] = `{"total_count":0,"environments":[]}`
+	e.gh.routes["/graphql"] = graphQLEmpty
+}
+
+// singletons is the import map of an existing repository with no keyed
+// objects.
+func singletons(repo string) imports.Map {
+	m := imports.Map{}
+	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions"} {
+		m[k] = repo
+	}
+	return m
+}
+
+func writtenMap(t *testing.T, m imports.Map) []byte {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "m.json")
+	if err := imports.Write(p, m); err != nil {
+		t.Fatal(err)
+	}
+	return mustRead(t, p)
+}
+
+// planCall is the plan call of the stack whose TF_DATA_DIR ends in dd.
+func planCalls(t *testing.T, e *env) []call {
+	t.Helper()
+	var out []call
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "plan" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// varValue is the value of `-var <name>=<value>` in argv.
+func varValue(args []string, name string) (string, bool) {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-var" {
+			if v, ok := strings.CutPrefix(args[i+1], name+"="); ok {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+func TestPlan_ResolvesImportsBeforeInit(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	seq := readSeq(t, e.tfLog)
+	firstInit, lastGH := -1, -1
+	for i, l := range seq {
+		if strings.HasPrefix(l, "TF init") && firstInit < 0 {
+			firstInit = i
+		}
+		if strings.HasPrefix(l, "GH /repos/jdoe/a") {
+			lastGH = i
+		}
+	}
+	if lastGH < 0 || firstInit < 0 || lastGH > firstInit {
+		t.Fatalf("GitHub reads must all come before the first init: %q", seq)
+	}
+	pc := planCalls(t, e)
+	if len(pc) != 1 {
+		t.Fatalf("plan calls %d", len(pc))
+	}
+	want := filepath.Join(cfg.Dir, ".plans", "imports", "repos", "a.json")
+	if got, ok := varValue(pc[0].args, "imports_file"); !ok || got != want {
+		t.Errorf("plan -var imports_file=%q, want %q", got, want)
+	}
+	if pc[0].env["IMPORTS_EXISTS"] != "1" {
+		t.Errorf("imports file did not exist at plan time: %v", pc[0].env)
+	}
+	if got, w := mustRead(t, want), writtenMap(t, singletons("a")); string(got) != string(w) {
+		t.Errorf("imports file\n%s\nwant\n%s", got, w)
+	}
+	if ImportsFile(RepoStack("a")) != filepath.Join(".plans", "imports", "repos", "a.json") || ImportsFile(OrgStack()) != filepath.Join(".plans", "imports", "org.json") {
+		t.Errorf("ImportsFile = %q, %q", ImportsFile(RepoStack("a")), ImportsFile(OrgStack()))
+	}
+}
+
+// countClients replaces newClient with a wrapper that counts its calls.
+func countClients(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	old := newClient
+	newClient = func(opts ...ghapi.Option) (*ghapi.Client, error) {
+		*n++
+		return ghapi.NewFromEnv(opts...)
+	}
+	t.Cleanup(func() { newClient = old })
+	return n
+}
+
+func TestPlanAll_ResolvesImportsPerStack(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b", "c"} {
+		liveRepo(e, "acme-org", r)
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	n := countClients(t)
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if *n != 1 {
+		t.Errorf("PlanAll built %d GitHub clients, want 1 shared by preflight and every job", *n)
+	}
+	got := map[string]bool{}
+	for _, c := range planCalls(t, e) {
+		f, ok := varValue(c.args, "imports_file")
+		if !ok || c.env["IMPORTS_EXISTS"] != "1" {
+			t.Errorf("plan call without an existing imports file: %q %v", c.args, c.env)
+		}
+		got[f] = true
+	}
+	for _, s := range []Stack{RepoStack("a"), RepoStack("b"), RepoStack("c"), OrgStack()} {
+		if !got[filepath.Join(cfg.Dir, ImportsFile(s))] {
+			t.Errorf("no plan call with the imports file of %s: %v", StackName(s), got)
+		}
+	}
+	if len(got) != 4 {
+		t.Errorf("imports files %v, want 4 distinct", got)
+	}
+
+	for name, run := range map[string]func() error{
+		"Plan":    func() error { _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); return err },
+		"Refresh": func() error { _, err := Refresh(cfg, RepoStack("a"), DefaultOptions()); return err },
+	} {
+		*n = 0
+		if err := run(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if *n != 1 {
+			t.Errorf("%s built %d GitHub clients, want 1", name, *n)
+		}
+	}
+}
+
+func hasTF(seq []string, sub string) bool {
+	return slices.ContainsFunc(seq, func(l string) bool { return l == "TF "+sub || strings.HasPrefix(l, "TF "+sub+" ") })
+}
+
+func TestPlan_ImportErrorFailsStack(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.gh.fail["/repos/jdoe/a/rulesets"] = ghFail{Status: 403, Body: `{"message":"Resource not accessible by integration"}`}
+	cfg := userTree(t, "a")
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "imports:") || !strings.Contains(err.Error(), "rulesets") {
+		t.Fatalf("err = %v, want an imports error naming rulesets", err)
+	}
+	if seq := readSeq(t, e.tfLog); hasTF(seq, "init") || hasTF(seq, "plan") {
+		t.Errorf("terraform ran after a failed resolution: %q", seq)
+	}
+}
+
+func TestPlanAll_ImportErrorFailsOnlyThatStack(t *testing.T) {
+	e := setup(t)
+	for _, r := range []string{"a", "b", "c"} {
+		liveRepo(e, "jdoe", r)
+	}
+	e.gh.fail["/repos/jdoe/b/rulesets"] = ghFail{Status: 403, Body: `{"message":"Resource not accessible by integration"}`}
+	cfg := userTree(t, "a", "b", "c")
+	res, err := PlanAll(cfg, 2, DefaultOptions())
+	if err == nil {
+		t.Fatal("PlanAll succeeded with a failed resolution")
+	}
+	sum := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))
+	if !strings.Contains(sum, "repos/b: error: repos/b: imports: ") {
+		t.Errorf("summary.txt:\n%s", sum)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, PlanFile(RepoStack("b")))); !os.IsNotExist(err) {
+		t.Errorf("repos/b has a plan file: %v", err)
+	}
+	for _, r := range []string{"a", "c"} {
+		if _, ok := res[RepoStack(r)]; !ok {
+			t.Errorf("repos/%s not planned", r)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, PlanFile(RepoStack(r)))); err != nil {
+			t.Errorf("repos/%s plan file: %v", r, err)
+		}
+	}
+}
+
+func TestPlan_RenamedRepoFailsStack(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "b")
+	e.gh.redirect["/repos/jdoe/a"] = "/repos/jdoe/b"
+	cfg := userTree(t, "a")
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "resolves to jdoe/b") {
+		t.Fatalf("err = %v, want 'resolves to jdoe/b'", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, ImportsFile(RepoStack("a")))); !os.IsNotExist(err) {
+		t.Errorf("imports file written for a renamed repo: %v", err)
+	}
+	if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+		t.Errorf("terraform init ran: %q", seq)
+	}
+}
+
+func TestPlan_CaseVariantEnvironmentFailsStack(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.gh.routes["/repos/jdoe/a/environments"] = `{"total_count":1,"environments":[{"name":"Prod"}]}`
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo environments:\n  prod: {}\n"})
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	want := "repos/a: imports: environments 'prod' differs only in case from live 'Prod'; use the live spelling"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if n := strings.Count(err.Error(), "repos/a: "); n != 1 {
+		t.Errorf("stack prefix occurs %d times: %v", n, err)
+	}
+	if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+		t.Errorf("terraform init ran: %q", seq)
+	}
+}
+
+func TestPlan_RepoNotFoundPlansWithEmptyMap(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(cfg.Dir, ImportsFile(RepoStack("a"))))); got != "{}\n" {
+		t.Errorf("imports file %q, want {}\\n", got)
+	}
+	if n := countSub(t, e, "plan"); n != 1 {
+		t.Errorf("plan calls %d, want 1", n)
+	}
+}
+
+// stateWith is a repo stack state holding one instance of a
+// module.repository resource.
+func stateWith(typ, indexKey, attrs string) string {
+	return `{"version":4,"terraform_version":"1.17.2","serial":5,"lineage":"lin-r","outputs":{},"resources":[` +
+		`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
+		`{"mode":"managed","type":"` + typ + `","name":"this","module":"module.repository","instances":[{"index_key":"` + indexKey + `","attributes":` + attrs + `}]}]}`
+}
+
+func liveRuleset(e *env, id string) {
+	e.gh.routes["/repos/jdoe/a/rulesets"] = `[{"id":` + id + `,"name":"main","source_type":"Repository"}]`
+	e.gh.routes["/repos/jdoe/a/rulesets/"+id] = `{"id":` + id + `,"name":"main","target":"branch","source_type":"Repository"}`
+}
+
+func TestPlan_RecreatedRulesetFailsWithRefreshHint(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	liveRuleset(e, "202")
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_ruleset", "main", `{"ruleset_id":101,"name":"main"}`))
+	cfg := userTree(t, "a")
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	var re *RecreatedError
+	if !errors.As(err, &re) {
+		t.Fatalf("err %T %v, want a RecreatedError", err, err)
+	}
+	want := "rulesets[main] was recreated on GitHub (state 101, live 202); run: task refresh -- --repo a, then (owner go) task apply -- --repo a"
+	if re.Error() != want {
+		t.Errorf("error\n %q\nwant\n %q", re.Error(), want)
+	}
+	if countSub(t, e, "plan") != 0 {
+		t.Error("terraform plan ran for a recreated object")
+	}
+}
+
+func TestPlan_RecreatedDeployKeyFailsWithRefreshHint(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.gh.routes["/repos/jdoe/a/keys"] = `[{"id":6,"title":"bot","key":"ssh-ed25519 AAAA","read_only":true}]`
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_deploy_key", "bot", `{"id":"a:5","title":"bot"}`))
+	cfg := userTree(t, "a")
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	var re *RecreatedError
+	if !errors.As(err, &re) {
+		t.Fatalf("err %T %v, want a RecreatedError", err, err)
+	}
+	if re.Section != "deploy_keys" || re.Key != "bot" || re.StateID != "a:5" || re.LiveID != "a:6" {
+		t.Errorf("RecreatedError %+v", re)
+	}
+	if countSub(t, e, "plan") != 0 {
+		t.Error("terraform plan ran for a recreated object")
+	}
+}
+
+func TestPlan_SameIDsPass(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	liveRuleset(e, "101")
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_ruleset", "main", `{"ruleset_id":101,"name":"main"}`))
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if countSub(t, e, "plan") != 1 {
+		t.Error("plan did not run")
+	}
+}
+
+func TestPlan_RetriesStatePullOnS3SlowDown(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	liveRuleset(e, "101")
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_ruleset", "main", `{"ruleset_id":101,"name":"main"}`))
+	script(t, e, "state", 1, "", lineS3SlowDown, 1)
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if n := countSub(t, e, "state"); n != 2 {
+		t.Errorf("state calls %d, want 2", n)
+	}
+	if n := countSub(t, e, "plan"); n != 1 {
+		t.Errorf("plan calls %d, want 1", n)
+	}
+}
+
+func TestRefresh_PlansRefreshOnly(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	cfg := userTree(t, "a")
+	sum := filepath.Join(cfg.Dir, SummaryFile)
+	if err := os.MkdirAll(filepath.Dir(sum), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := "repos/a: error: repos/a: rulesets[main] was recreated on GitHub\n# retries: 0, waited: 0s\n"
+	if err := os.WriteFile(sum, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	js := filepath.Join(e.tmp, "drift.json")
+	if err := os.WriteFile(js, []byte(`{"format_version":"1.2","resource_drift":[{"address":"x"},{"address":"y"}],"resource_changes":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_SHOW_JSON", js)
+	res, err := Refresh(cfg, RepoStack("a"), DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := planCalls(t, e)
+	if len(pc) != 1 {
+		t.Fatalf("plan calls %d", len(pc))
+	}
+	args := pc[0].args
+	if !slices.Contains(args, "-refresh-only") || !slices.Contains(args, "-out="+filepath.Join(cfg.Dir, PlanFile(RepoStack("a")))) {
+		t.Errorf("refresh argv %q", args)
+	}
+	if f, ok := varValue(args, "imports_file"); !ok || f != filepath.Join(cfg.Dir, ImportsFile(RepoStack("a"))) {
+		t.Errorf("refresh imports_file %q", f)
+	}
+	if got := string(mustRead(t, sum)); got != before {
+		t.Errorf("summary.txt changed:\n%s", got)
+	}
+	if res.Summary != "Refresh-only: 2 changed outside Terraform" {
+		t.Errorf("Summary %q", res.Summary)
+	}
+	if countSub(t, e, "state") != 0 {
+		t.Error("refresh ran the recreated-object guard")
+	}
+}

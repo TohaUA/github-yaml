@@ -10,10 +10,13 @@
 
 mock_provider "github" {}
 
+# imports_file is resolved by github-yaml plan; here a fixture file, {} for
+# the runs that import nothing.
 variables {
-  owner      = "acme-org"
-  owner_kind = "user"
-  repo       = "demo"
+  owner        = "acme-org"
+  owner_kind   = "user"
+  repo         = "demo"
+  imports_file = "tests/fixtures/empty_imports.json"
 }
 
 run "empty_repo_file_gives_defaults" {
@@ -193,7 +196,8 @@ run "stale_import_entry_ignored" {
   command = plan
 
   variables {
-    config_dir = "tests/fixtures/stale_import"
+    config_dir   = "tests/fixtures/stale_import"
+    imports_file = "tests/fixtures/stale_import/imports.json"
   }
 
   override_resource {
@@ -230,7 +234,7 @@ run "stale_import_entry_ignored" {
 }
 
 # No override_resource here: any import attempt would fail the run.
-run "imports_file_absent_means_create" {
+run "empty_imports_means_create" {
   command = plan
 
   variables {
@@ -239,7 +243,7 @@ run "imports_file_absent_means_create" {
 
   assert {
     condition     = output.import_keys == {}
-    error_message = "no imports file must mean no imports"
+    error_message = "an empty import map must mean no imports"
   }
   assert {
     condition     = length(data.github_repository.live) == 0
@@ -276,7 +280,8 @@ run "visibility_change_warns" {
   command = plan
 
   variables {
-    config_dir = "tests/fixtures/visibility"
+    config_dir   = "tests/fixtures/visibility"
+    imports_file = "tests/fixtures/visibility/imports.json"
   }
 
   override_resource {
@@ -294,7 +299,8 @@ run "visibility_unchanged_passes" {
   command = plan
 
   variables {
-    config_dir = "tests/fixtures/visibility"
+    config_dir   = "tests/fixtures/visibility"
+    imports_file = "tests/fixtures/visibility/imports.json"
   }
 
   override_resource {
@@ -318,8 +324,9 @@ run "full_contract_org_imports_every_target" {
   command = plan
 
   variables {
-    owner_kind = "org"
-    config_dir = "tests/fixtures/full"
+    owner_kind   = "org"
+    config_dir   = "tests/fixtures/full"
+    imports_file = "tests/fixtures/full/imports.json"
   }
 
   override_resource {

@@ -89,8 +89,11 @@
       }
     },
     "variables": {
-      "description": "Actions variable name -> value.",
+      "description": "Actions variable name -> value. GitHub stores names uppercase, so a name must be uppercase to meet its live variable.",
       "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z_][A-Z0-9_]*$"
+      },
       "additionalProperties": {
         "$ref": "#/$defs/variable"
       }

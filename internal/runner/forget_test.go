@@ -45,8 +45,7 @@ func forgetTree(t *testing.T, e *env) (*s3Fake, string, func() []string) {
 	srv := httptest.NewServer(s3)
 	t.Cleanup(srv.Close)
 	cfg := tree(t, "org", srv.URL, orgFiles(map[string]string{
-		"repos/demo.yaml":   "@repo description: d\n",
-		"imports/demo.json": `{"repository":"demo"}`,
+		"repos/demo.yaml": "@repo description: d\n",
 	}))
 	keys := func() []string {
 		var seq []string
@@ -111,7 +110,7 @@ func TestForgetWritesTombstone(t *testing.T) {
 					t.Errorf("tombstone lacks %q:\n%s", w, tomb)
 				}
 			}
-			for _, f := range []string{"repos/demo.yaml", "imports/demo.json"} {
+			for _, f := range []string{"repos/demo.yaml"} {
 				if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 					t.Errorf("%s still there", f)
 				}
@@ -168,7 +167,7 @@ func TestForgetChecksRepositoryID(t *testing.T) {
 			if got := string(mustRead(t, e.object(orig))); got != c.state || len(s3.reqs) != 0 {
 				t.Fatal("original state touched")
 			}
-			for _, f := range []string{"repos/demo.yaml", "imports/demo.json"} {
+			for _, f := range []string{"repos/demo.yaml"} {
 				if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 					t.Errorf("%s removed", f)
 				}
@@ -192,7 +191,7 @@ func TestForgetRefusesWhileRepoResolves(t *testing.T) {
 	if len(readCalls(t, e.tfLog)) != 0 || len(s3.reqs) != 0 {
 		t.Fatal("state touched")
 	}
-	for _, f := range []string{"repos/demo.yaml", "imports/demo.json"} {
+	for _, f := range []string{"repos/demo.yaml"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 			t.Errorf("%s removed", f)
 		}

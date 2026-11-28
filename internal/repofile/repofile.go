@@ -1,5 +1,6 @@
 // Package repofile computes the few effective repository settings the CLI
-// itself needs (visibility, runner_group, archived) from repos/<repo>.yaml
+// itself needs (visibility, runner_group, archived, the keys of the keyed
+// sections) from repos/<repo>.yaml
 // and defaults.yaml, with the same layering as terraform/root/repo:
 //
 //   - a key the repo file sets (even to null) wins over defaults.yaml;
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -52,6 +54,51 @@ func Effective(dir, repo string) (Meta, error) {
 	}
 	m.RunnerGroup = pick("runner_group")
 	return m, nil
+}
+
+// keyedSections are the sections merged by key (load.tf keyed_sections).
+var keyedSections = []string{"rulesets", "branch_protections", "deploy_keys", "variables", "environments", "environment_branch_patterns"}
+
+// KeyedKeys returns, per keyed section, the sorted keys of the effective
+// config of dir/repos/<repo>.yaml: defaults.yaml and the repo file merged by
+// key, a null entry removing the defaults entry, a section the repo file
+// sets to null dropped whole, and defaults.yaml ignored for an archived
+// repo. A section with no keys is absent.
+func KeyedKeys(dir, repo string) (map[string][]string, error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return nil, err
+	}
+	d := map[string]any{}
+	if r["archived"] != true {
+		if d, err = load(filepath.Join(dir, "defaults.yaml"), false); err != nil {
+			return nil, err
+		}
+	}
+	out := map[string][]string{}
+	for _, k := range keyedSections {
+		if v, set := r[k]; set && v == nil {
+			continue
+		}
+		merged := map[string]any{}
+		for _, src := range []map[string]any{d, r} {
+			m, _ := src[k].(map[string]any)
+			for ek, ev := range m {
+				merged[ek] = ev
+			}
+		}
+		var keys []string
+		for ek, ev := range merged {
+			if ev != nil {
+				keys = append(keys, ek)
+			}
+		}
+		if len(keys) > 0 {
+			sort.Strings(keys)
+			out[k] = keys
+		}
+	}
+	return out, nil
 }
 
 // load decodes a YAML mapping; an empty or comment-only file is {}.

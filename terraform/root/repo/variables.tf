@@ -16,9 +16,21 @@ variable "owner_kind" {
 }
 
 variable "config_dir" {
-  description = "Absolute path to the config repository (holds repos/, defaults.yaml, imports/)."
+  description = "Absolute path to the config repository (holds repos/ and defaults.yaml)."
   type        = string
   nullable    = false
+}
+
+# Resolved from live GitHub by `github-yaml plan`, never written by hand.
+variable "imports_file" {
+  description = "Path to the stack's import map (.plans/imports/repos/<repo>.json), resolved from live GitHub by github-yaml plan."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = fileexists(var.imports_file)
+    error_message = "imports_file does not exist; it is resolved from live GitHub by `github-yaml plan` (run task plan, never terraform directly)."
+  }
 }
 
 # Validated here so a missing or malformed file stops the run before anything

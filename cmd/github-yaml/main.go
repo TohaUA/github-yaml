@@ -31,6 +31,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdPlan(args[1:], stdout, stderr)
 		case "apply":
 			return cmdApply(args[1:], stdout, stderr)
+		case "refresh":
+			return cmdRefresh(args[1:], stdout, stderr)
 		case "plan-all":
 			return cmdPlanAll(args[1:], stdout, stderr)
 		case "apply-all":
@@ -48,11 +50,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
-		"  plan --repo R|--org | apply --repo R|--org | plan-all [--jobs N] | apply-all |\n"+
+		"  plan --repo R|--org | apply --repo R|--org | refresh --repo R|--org | plan-all [--jobs N] | apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
 		"  export [--repo R | --org --protected-admins a,b] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org --bucket B --endpoint URL --region R --key-prefix P [--engine-version vX.Y.Z]\n"+
-		"  (each takes --dir, default .; plan, apply, plan-all and apply-all also take\n"+
+		"  (each takes --dir, default .; plan, apply, refresh, plan-all and apply-all also take\n"+
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m))")
 	return 2
 }

@@ -33,7 +33,8 @@ func orgRoutes(e *env) {
 	e.gh.routes["/orgs/acme-org/members"] = `[{"login":"Admin1"},{"login":"jdoe"}]`
 	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"Core","name":"Core"}]`
 	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":2,"runner_groups":[{"name":"Default","default":true},{"name":"CI"}]}`
-	e.gh.routes["/orgs/acme-org"] = `{"login":"acme-org","plan":{"name":"team","seats":10,"filled_seats":2}}`
+	e.gh.routes["/orgs/acme-org"] = `{"login":"acme-org","id":1000001,"plan":{"name":"team","seats":10,"filled_seats":2}}`
+	e.gh.routes["/graphql"] = graphQLEmpty // the org's import walk reads team members
 }
 
 func TestPlanRepoArgs(t *testing.T) {
@@ -63,7 +64,8 @@ func TestPlanRepoArgs(t *testing.T) {
 		"-backend-config=max_retries=10",
 	}
 	wantPlan := []string{chdir, "plan", "-input=false", "-lock-timeout=5m0s", "-out=" + planFile,
-		"-var", "owner=jdoe", "-var", "owner_kind=user", "-var", "repo=demo", "-var", "config_dir=" + cfg.Dir}
+		"-var", "owner=jdoe", "-var", "owner_kind=user", "-var", "repo=demo", "-var", "config_dir=" + cfg.Dir,
+		"-var", "imports_file=" + filepath.Join(cfg.Dir, ".plans", "imports", "repos", "demo.json")}
 	var gotInit, gotPlan *call
 	for i := range calls {
 		switch calls[i].sub() {
@@ -593,8 +595,7 @@ func git(t *testing.T, dir string, args ...string) {
 func TestRenameMovesFiles(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{
-		"repos/old.yaml":   "@repo description: d\n",
-		"imports/old.json": `{"repository":"old"}`,
+		"repos/old.yaml": "@repo description: d\n",
 	})
 	git(t, cfg.Dir, "init", "-q")
 	git(t, cfg.Dir, "add", "-A")
@@ -629,12 +630,10 @@ func TestRenameMovesFiles(t *testing.T) {
 		t.Fatalf("new key holds %s", got)
 	}
 	assertEmptied(t, mustRead(t, e.object("github/jdoe/repos/old.tfstate")))
-	for _, f := range []string{"repos/new.yaml", "imports/new.json"} {
-		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); err != nil {
-			t.Errorf("%s: %v", f, err)
-		}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", "new.yaml")); err != nil {
+		t.Errorf("repos/new.yaml: %v", err)
 	}
-	for _, f := range []string{"repos/old.yaml", "imports/old.json"} {
+	for _, f := range []string{"repos/old.yaml"} {
 		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s still there", f)
 		}

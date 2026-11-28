@@ -24,7 +24,7 @@ var repoNameRe = regexp.MustCompile(`^[-A-Za-z0-9_.]{1,100}$`)
 // 1-100 ASCII letters, digits, '-', '_' or '.', and not "." or "..". Every
 // repository name from a flag or from GitHub goes through it before it is
 // used in a file or state path, so a name can never leave repos/ or
-// imports/ (it holds no '/' and is never a dot directory).
+// .plans/imports/repos/ (it holds no '/' and is never a dot directory).
 func ValidRepoName(n string) error {
 	if !repoNameRe.MatchString(n) || n == "." || n == ".." {
 		return fmt.Errorf("invalid repository name %q (1-100 of A-Z a-z 0-9 - _ ., not . or ..)", n)

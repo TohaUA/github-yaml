@@ -4,6 +4,11 @@ locals {
   members_lc = { for k, v in var.members : lower(k) => v... }
 
   member_case_duplicates = [for lk, roles in local.members_lc : lk if length(roles) > 1]
+  # The org root re-keys case-variant live teams and runner groups to the
+  # YAML key under lower(), so two YAML keys that differ only in case would
+  # be ambiguous.
+  team_slug_case_duplicates    = [for lk, slugs in { for k in keys(var.teams) : lower(k) => k... } : lk if length(slugs) > 1]
+  runner_group_case_duplicates = [for lk, names in { for k in keys(var.runner_groups) : lower(k) => k... } : lk if length(names) > 1]
   team_case_duplicates = flatten([
     for slug, t in var.teams : [
       for lk, roles in { for k, v in t.members : lower(k) => v... } : "${slug}: ${lk}" if length(roles) > 1
@@ -26,6 +31,14 @@ resource "terraform_data" "guard" {
     precondition {
       condition     = length(local.team_case_duplicates) == 0
       error_message = "teams.yaml team members differ only in case: ${join(", ", local.team_case_duplicates)}."
+    }
+    precondition {
+      condition     = length(local.team_slug_case_duplicates) == 0
+      error_message = "teams.yaml lists team slugs that differ only in case: ${join(", ", local.team_slug_case_duplicates)}."
+    }
+    precondition {
+      condition     = length(local.runner_group_case_duplicates) == 0
+      error_message = "runner-groups.yaml lists group names that differ only in case: ${join(", ", local.runner_group_case_duplicates)}."
     }
     precondition {
       condition     = length(local.protected_missing) == 0

@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 )
 
 // Repository export: endpoint -> YAML key (provider v6.13.0 Read in
@@ -39,12 +39,17 @@ import (
 // Archived repos omit what the provider never reads back for them:
 // merge.*, features.downloads, allow_forking (and so
 // merge.web_commit_signoff_required).
+//
+// The repository lookup and its identity check, and the endpoint walk of
+// the keyed sections (rulesets, branch protections, deploy keys, variables,
+// environments with their deployment policies) with their skip rules, are
+// internal/imports': the import map `plan` resolves comes from the same
+// walk.
 
 type repoExport struct {
 	f                 fetcher
 	owner, kind, repo string
 	base              string
-	imports           map[string]any
 	uns               []string
 }
 
@@ -53,23 +58,22 @@ func (e *repoExport) report(format string, args ...any) {
 }
 
 // Repo exports one repository of owner (kind user|org) as repos/<repo>.yaml
-// content, its imports/<repo>.json and the list of live settings the
-// contract cannot express. It only reads (REST GET, read-only GraphQL).
-func Repo(c *ghapi.Client, owner, kind, repo string) (yamlDoc, importsJSON []byte, unsupported []string, err error) {
+// content and the list of live settings the contract cannot express. It
+// only reads (REST GET, read-only GraphQL).
+func Repo(c *ghapi.Client, owner, kind, repo string) (yamlDoc []byte, unsupported []string, err error) {
 	if kind != "user" && kind != "org" {
-		return nil, nil, nil, fmt.Errorf("export: kind must be user or org, got %q", kind)
+		return nil, nil, fmt.Errorf("export: kind must be user or org, got %q", kind)
 	}
 	e := &repoExport{
 		f:     fetcher{c: c, ctx: context.Background()},
 		owner: owner, kind: kind, repo: repo,
-		base:    "/repos/" + seg(owner) + "/" + seg(repo),
-		imports: map[string]any{},
+		base: "/repos/" + seg(owner) + "/" + seg(repo),
 	}
 	doc, err := e.build()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return render("repo", doc), renderJSON(e.imports), e.uns, nil
+	return render("repo", doc), e.uns, nil
 }
 
 // mapPermission turns read/write into the provider's pull/push
@@ -84,31 +88,14 @@ func mapPermission(p string) string {
 	return p
 }
 
-// escapeIDPart is the provider's escapeIDPart (util.go): ":" -> "??".
-func escapeIDPart(s string) string { return strings.ReplaceAll(s, ":", "??") }
-
-func (e *repoExport) id(parts ...string) string {
-	return strings.Join(append([]string{e.repo}, parts...), ":")
-}
-
 func (e *repoExport) build() (obj, error) {
-	var r map[string]any
-	if err := e.f.get(e.base, &r); err != nil {
-		if status(err, http.StatusNotFound) {
-			return nil, fmt.Errorf("export: repository %s/%s not found", e.owner, e.repo)
-		}
+	// imports.LookupRepo refuses a rename, a transfer and a case-variant name.
+	r, found, err := imports.LookupRepo(e.f.ctx, e.f.c, e.owner, e.repo)
+	if err != nil {
 		return nil, err
 	}
-	ownerLogin := ""
-	if o, ok := r["owner"].(map[string]any); ok {
-		ownerLogin, _ = o["login"].(string)
-	}
-	if !strings.EqualFold(ownerLogin, e.owner) {
-		full, _ := r["full_name"].(string)
-		return nil, fmt.Errorf("export: %s/%s resolves to %s (transferred or renamed?); it is not owned by %s", e.owner, e.repo, full, e.owner)
-	}
-	if name, _ := r["name"].(string); name != e.repo {
-		return nil, fmt.Errorf("export: GitHub names the repository %q, not %q; use the exact name (it is also the file name)", name, e.repo)
+	if !found {
+		return nil, fmt.Errorf("export: repository %s/%s not found", e.owner, e.repo)
 	}
 	vis, _ := r["visibility"].(string)
 	if vis != "private" && vis != "public" {
@@ -224,9 +211,6 @@ func (e *repoExport) build() (obj, error) {
 		return nil, err
 	}
 
-	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions"} {
-		e.imports[k] = e.repo
-	}
 	return doc, nil
 }
 
@@ -361,54 +345,23 @@ func selectedActions(f fetcher, path string) (obj, error) {
 	return obj{{"github_owned_allowed", s.GitHubOwned}, {"verified_allowed", s.Verified}, {"patterns_allowed", s.Patterns}}, nil
 }
 
-type ghRuleset struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Target       string `json:"target"`
-	Enforcement  string `json:"enforcement"`
-	SourceType   string `json:"source_type"`
-	BypassActors []struct {
-		ActorID    *int64 `json:"actor_id"`
-		ActorType  string `json:"actor_type"`
-		BypassMode string `json:"bypass_mode"`
-	} `json:"bypass_actors"`
-	Conditions map[string]json.RawMessage `json:"conditions"`
-	Rules      []struct {
-		Type       string                     `json:"type"`
-		Parameters map[string]json.RawMessage `json:"parameters"`
-	} `json:"rules"`
-}
-
 func (e *repoExport) rulesets() (obj, error) {
-	all, err := list[ghRuleset](e.f, e.base+"/rulesets?includes_parents=false")
+	all, err := imports.Rulesets(e.f.ctx, e.f.c, e.owner, e.repo)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
 	out := obj{}
-	ids := map[string]any{}
-	for _, s := range all {
-		if s.SourceType != "" && s.SourceType != "Repository" {
-			continue // inherited from the org; the org export reports those
-		}
-		var rs ghRuleset
-		if err := e.f.get(fmt.Sprintf("%s/rulesets/%d", e.base, s.ID), &rs); err != nil {
-			return nil, err
-		}
-		if rs.Target != "branch" && rs.Target != "tag" {
-			e.report("ruleset %s: target %s is not modeled; not exported", rs.Name, rs.Target)
+	for _, rs := range all {
+		if rs.Skip {
+			e.report("%s", rs.Unsupported)
 			continue
 		}
 		out.set(rs.Name, e.ruleset(rs))
-		ids[rs.Name] = e.id(strconv.FormatInt(rs.ID, 10))
-	}
-	if len(ids) > 0 {
-		e.imports["rulesets"] = ids
 	}
 	return out, nil
 }
 
-func (e *repoExport) ruleset(rs ghRuleset) obj {
+func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	o := obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
 	var ref struct {
 		Include []string `json:"include"`
@@ -512,64 +465,6 @@ func remarshal(m map[string]json.RawMessage, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-// branchProtectionQuery lists classic protection rules by pattern, with
-// every field the provider's Read (resource_github_branch_protection.go,
-// util_v4_branch_protection.go, v6.13.0) sets. Allowance lists are only
-// counted: the contract does not model them.
-const branchProtectionQuery = `query BranchProtectionRules($owner: String!, $name: String!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    branchProtectionRules(first: 100, after: $cursor) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        id pattern
-        allowsDeletions allowsForcePushes blocksCreations dismissesStaleReviews isAdminEnforced lockBranch
-        requiredApprovingReviewCount requiredStatusCheckContexts requireLastPushApproval
-        requiresApprovingReviews requiresCodeOwnerReviews requiresCommitSignatures requiresConversationResolution
-        requiresLinearHistory requiresStatusChecks requiresStrictStatusChecks restrictsPushes restrictsReviewDismissals
-        pushAllowances(first: 1) { totalCount }
-        reviewDismissalAllowances(first: 1) { totalCount }
-        bypassPullRequestAllowances(first: 1) { totalCount }
-        bypassForcePushAllowances(first: 1) { totalCount }
-      }
-    }
-  }
-}`
-
-type pageInfo struct {
-	HasNextPage bool   `json:"hasNextPage"`
-	EndCursor   string `json:"endCursor"`
-}
-
-type counted struct {
-	TotalCount int `json:"totalCount"`
-}
-
-type ghProtectionRule struct {
-	Pattern                        string   `json:"pattern"`
-	AllowsDeletions                bool     `json:"allowsDeletions"`
-	AllowsForcePushes              bool     `json:"allowsForcePushes"`
-	BlocksCreations                bool     `json:"blocksCreations"`
-	DismissesStaleReviews          bool     `json:"dismissesStaleReviews"`
-	IsAdminEnforced                bool     `json:"isAdminEnforced"`
-	LockBranch                     bool     `json:"lockBranch"`
-	RequiredApprovingReviewCount   *int     `json:"requiredApprovingReviewCount"`
-	RequiredStatusCheckContexts    []string `json:"requiredStatusCheckContexts"`
-	RequireLastPushApproval        bool     `json:"requireLastPushApproval"`
-	RequiresApprovingReviews       bool     `json:"requiresApprovingReviews"`
-	RequiresCodeOwnerReviews       bool     `json:"requiresCodeOwnerReviews"`
-	RequiresCommitSignatures       bool     `json:"requiresCommitSignatures"`
-	RequiresConversationResolution bool     `json:"requiresConversationResolution"`
-	RequiresLinearHistory          bool     `json:"requiresLinearHistory"`
-	RequiresStatusChecks           bool     `json:"requiresStatusChecks"`
-	RequiresStrictStatusChecks     bool     `json:"requiresStrictStatusChecks"`
-	RestrictsPushes                bool     `json:"restrictsPushes"`
-	RestrictsReviewDismissals      bool     `json:"restrictsReviewDismissals"`
-	PushAllowances                 counted  `json:"pushAllowances"`
-	ReviewDismissalAllowances      counted  `json:"reviewDismissalAllowances"`
-	BypassPullRequestAllowances    counted  `json:"bypassPullRequestAllowances"`
-	BypassForcePushAllowances      counted  `json:"bypassForcePushAllowances"`
-}
-
 // branchProtections exports classic protection keyed by rule pattern (so a
 // wildcard rule such as release/* is one entry), mapped as the provider's
 // Read sets each attribute:
@@ -588,33 +483,11 @@ type ghProtectionRule struct {
 // pull request bypassers and force push bypassers; the contract has no keys
 // for them, so a non-default value is reported.
 func (e *repoExport) branchProtections() (obj, error) {
-	var rules []ghProtectionRule
-	vars := map[string]any{"owner": e.owner, "name": e.repo, "cursor": nil}
-	for {
-		var data struct {
-			Repository *struct {
-				BranchProtectionRules struct {
-					PageInfo pageInfo           `json:"pageInfo"`
-					Nodes    []ghProtectionRule `json:"nodes"`
-				} `json:"branchProtectionRules"`
-			} `json:"repository"`
-		}
-		if err := e.f.c.GraphQL(e.f.ctx, branchProtectionQuery, vars, &data); err != nil {
-			return nil, err
-		}
-		if data.Repository == nil {
-			return nil, fmt.Errorf("export: GraphQL found no repository %s/%s", e.owner, e.repo)
-		}
-		bpr := data.Repository.BranchProtectionRules
-		rules = append(rules, bpr.Nodes...)
-		if !bpr.PageInfo.HasNextPage {
-			break
-		}
-		vars["cursor"] = bpr.PageInfo.EndCursor
+	rules, err := imports.BranchProtections(e.f.ctx, e.f.c, e.owner, e.repo)
+	if err != nil {
+		return nil, err
 	}
-	sort.Slice(rules, func(i, j int) bool { return rules[i].Pattern < rules[j].Pattern })
 	out := obj{}
-	ids := map[string]any{}
 	for _, r := range rules {
 		bp := obj{
 			{"enforce_admins", r.IsAdminEnforced},
@@ -661,10 +534,6 @@ func (e *repoExport) branchProtections() (obj, error) {
 			e.report("branch protection %s: force push bypassers are not modeled", r.Pattern)
 		}
 		out.set(r.Pattern, bp)
-		ids[r.Pattern] = e.id(r.Pattern)
-	}
-	if len(ids) > 0 {
-		e.imports["branch_protections"] = ids
 	}
 	return out, nil
 }
@@ -725,74 +594,39 @@ func (e *repoExport) access() (obj, error) {
 }
 
 func (e *repoExport) deployKeys() (obj, error) {
-	type key struct {
-		ID       int64  `json:"id"`
-		Title    string `json:"title"`
-		Key      string `json:"key"`
-		ReadOnly bool   `json:"read_only"`
-	}
-	keys, err := list[key](e.f, e.base+"/keys")
+	keys, err := imports.DeployKeys(e.f.ctx, e.f.c, e.owner, e.repo)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].ID < keys[j].ID })
 	byTitle := map[string]obj{}
-	ids := map[string]any{}
 	for _, k := range keys {
-		if _, dup := byTitle[k.Title]; dup {
-			e.report("deploy key %q: title used by more than one key; only the oldest (id %v) is exported", k.Title, ids[k.Title])
+		if k.Skip {
+			e.report("%s", k.Unsupported)
 			continue
 		}
 		byTitle[k.Title] = obj{{"key", k.Key}, {"read_only", k.ReadOnly}}
-		ids[k.Title] = e.id(strconv.FormatInt(k.ID, 10))
-	}
-	if len(ids) > 0 {
-		e.imports["deploy_keys"] = ids
 	}
 	return sortedObj(byTitle, nil), nil
 }
 
 func (e *repoExport) variables() (obj, error) {
-	type variable struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	}
-	vars, err := wrapped[variable](e.f, e.base+"/actions/variables", "variables")
+	vars, err := imports.Variables(e.f.ctx, e.f.c, e.owner, e.repo)
 	if err != nil {
 		return nil, err
 	}
 	vals := map[string]string{}
-	ids := map[string]any{}
 	for _, v := range vars {
 		vals[v.Name] = v.Value
-		ids[v.Name] = e.id(v.Name)
-	}
-	if len(ids) > 0 {
-		e.imports["variables"] = ids
 	}
 	return sortedObj(vals, nil), nil
 }
 
 func (e *repoExport) environments() (envs, patterns obj, err error) {
-	type env struct {
-		Name            string `json:"name"`
-		CanAdminsBypass *bool  `json:"can_admins_bypass"`
-		ProtectionRules []struct {
-			Type      string `json:"type"`
-			WaitTimer *int   `json:"wait_timer"`
-		} `json:"protection_rules"`
-		DeploymentBranchPolicy *struct {
-			Protected bool `json:"protected_branches"`
-			Custom    bool `json:"custom_branch_policies"`
-		} `json:"deployment_branch_policy"`
-	}
-	list, err := wrapped[env](e.f, e.base+"/environments", "environments")
+	list, err := imports.Environments(e.f.ctx, e.f.c, e.owner, e.repo)
 	if err != nil {
 		return nil, nil, err
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	envs, patterns = obj{}, obj{}
-	envIDs, policyIDs := map[string]any{}, map[string]any{}
 	for _, en := range list {
 		wait := 0
 		for _, r := range en.ProtectionRules {
@@ -809,37 +643,17 @@ func (e *repoExport) environments() (envs, patterns obj, err error) {
 		if en.CanAdminsBypass != nil && !*en.CanAdminsBypass {
 			e.report("environment %s: can_admins_bypass false is not modeled", en.Name)
 		}
-		policy := "none"
-		if p := en.DeploymentBranchPolicy; p != nil {
-			switch {
-			case p.Protected:
-				policy = "protected"
-			case p.Custom:
-				policy = "custom"
-			}
-		}
-		envs.set(en.Name, obj{{"wait_timer", wait}, {"branch_policy", policy}})
-		envIDs[en.Name] = e.id(escapeIDPart(en.Name))
-		if policy != "custom" {
+		envs.set(en.Name, obj{{"wait_timer", wait}, {"branch_policy", en.BranchPolicy}})
+		if en.BranchPolicy != "custom" {
 			continue
 		}
-		type bp struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-			Type string `json:"type"`
-		}
-		pols, err := wrapped[bp](e.f, e.base+"/environments/"+seg(en.Name)+"/deployment-branch-policies", "branch_policies")
-		if err != nil {
-			return nil, nil, err
-		}
 		var pats []string
-		for _, p := range pols {
-			if p.Type != "" && p.Type != "branch" {
-				e.report("environment %s: %s deployment policy %q is not modeled", en.Name, p.Type, p.Name)
+		for _, p := range en.Policies {
+			if p.Skip {
+				e.report("%s", p.Unsupported)
 				continue
 			}
 			pats = append(pats, p.Name)
-			policyIDs[en.Name+"/"+p.Name] = e.id(escapeIDPart(en.Name), strconv.FormatInt(p.ID, 10))
 		}
 		if len(pats) == 0 {
 			e.report("environment %s: custom branch policy without branch patterns cannot be expressed", en.Name)
@@ -847,12 +661,6 @@ func (e *repoExport) environments() (envs, patterns obj, err error) {
 		}
 		sort.Strings(pats)
 		patterns.set(en.Name, pats)
-	}
-	if len(envIDs) > 0 {
-		e.imports["environments"] = envIDs
-	}
-	if len(policyIDs) > 0 {
-		e.imports["deployment_policies"] = policyIDs
 	}
 	return envs, patterns, nil
 }
@@ -865,7 +673,7 @@ func (e *repoExport) runnerGroup() (any, error) {
 	if e.kind != "org" {
 		return nil, nil
 	}
-	groups, err := wrapped[ghRunnerGroup](e.f, "/orgs/"+seg(e.owner)+"/actions/runner-groups", "runner_groups")
+	groups, err := wrapped[imports.RunnerGroup](e.f, "/orgs/"+seg(e.owner)+"/actions/runner-groups", "runner_groups")
 	if err != nil {
 		if optional(err) {
 			e.report("%s", unreadable("runner_group", err))

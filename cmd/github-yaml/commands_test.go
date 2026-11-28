@@ -113,22 +113,20 @@ func TestChangedCommand(t *testing.T) {
 	}
 }
 
-// What `github-yaml rename --from a --to c` stages (git mv of the repo and
-// import files plus the renamed/a.yaml marker) is accepted by changed.
+// What `github-yaml rename --from a --to c` stages (git mv of the repo
+// file plus the renamed/a.yaml marker) is accepted by changed.
 func TestChangedAcceptsRenameWithMarker(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
 	dir := writeTree(t, map[string]string{
-		"repos/a.yaml":   fmt.Sprintf(hdr, "repo") + "description: a\n",
-		"imports/a.json": `{"repository":"a"}`,
+		"repos/a.yaml": fmt.Sprintf(hdr, "repo") + "description: a\n",
 	})
 	git(t, dir, "init", "-q", "-b", "main")
 	git(t, dir, "add", ".")
 	git(t, dir, "commit", "-q", "-m", "base")
 	git(t, dir, "checkout", "-q", "-b", "topic")
 	git(t, dir, "mv", "repos/a.yaml", "repos/c.yaml")
-	git(t, dir, "mv", "imports/a.json", "imports/c.json")
 	git(t, dir, "commit", "-q", "-m", "rename without marker")
 	if code, _, errs := do("changed", "--base", "main", "--dir", dir); code != 1 || !strings.Contains(errs, "github-yaml rename") {
 		t.Fatalf("rename without marker: code %d err %q", code, errs)

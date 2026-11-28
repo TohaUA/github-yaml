@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"github.com/TohaUA/github-yaml/internal/changes"
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
 
@@ -264,6 +267,18 @@ func PlanFile(s Stack) string {
 
 func (e *engine) planFile(s Stack) string { return filepath.Join(e.dir, PlanFile(s)) }
 
+// ImportsFile is where plan writes a stack's import map, resolved from live
+// GitHub, relative to the config dir. It lives under the git-ignored .plans/
+// and survives plan-all's cleanup: a saved plan re-reads it at apply.
+func ImportsFile(s Stack) string {
+	if s.Kind == "org" {
+		return filepath.Join(".plans", "imports", "org.json")
+	}
+	return filepath.Join(".plans", "imports", "repos", s.Repo+".json")
+}
+
+func (e *engine) importsFile(s Stack) string { return filepath.Join(e.dir, ImportsFile(s)) }
+
 // initArgs is `init` against the S3 backend at key, with the SDK's own retries
 // raised to 10. State locking (use_lockfile) is off unless backend.lock: true
 // is set, once the lock probe has passed on the state store (README "Limits").
@@ -290,12 +305,16 @@ func (e *engine) initArgs(key string) []string {
 func (e *engine) lockTimeoutArg() string { return "-lock-timeout=" + e.opt.LockTimeout.String() }
 
 func (e *engine) planArgs(s Stack) []string {
-	args := []string{"plan", "-input=false", e.lockTimeoutArg(), "-out=" + e.planFile(s)}
+	return append([]string{"plan", "-input=false", e.lockTimeoutArg(), "-out=" + e.planFile(s)}, e.planVars(s)...)
+}
+
+// planVars are the root variables of a plan (and a refresh-only plan).
+func (e *engine) planVars(s Stack) []string {
 	if s.Kind == "org" {
-		return append(args, "-var", "org="+e.cfg.Owner, "-var", "config_dir="+e.dir)
+		return []string{"-var", "org=" + e.cfg.Owner, "-var", "config_dir=" + e.dir, "-var", "imports_file=" + e.importsFile(s)}
 	}
-	return append(args, "-var", "owner="+e.cfg.Owner, "-var", "owner_kind="+e.cfg.Kind,
-		"-var", "repo="+s.Repo, "-var", "config_dir="+e.dir)
+	return []string{"-var", "owner=" + e.cfg.Owner, "-var", "owner_kind=" + e.cfg.Kind,
+		"-var", "repo=" + s.Repo, "-var", "config_dir=" + e.dir, "-var", "imports_file=" + e.importsFile(s)}
 }
 
 // checkStack refuses a stack the config does not describe.
@@ -382,10 +401,11 @@ func plan(cfg config.Config, s Stack, opt Options) (Result, error) {
 	return res, wrapStackErr(s, err, &log)
 }
 
-// planStack is init, plan, show and classification of one stack. Terraform
-// output is collected in log; init and plan are retried on limits and
-// transient errors (retryStack). `stack <name>: started` and `… done (<summary
-// line>) in <d>` are logged around it.
+// planStack is import resolution, init, the recreated-object guard, plan,
+// show and classification of one stack. Terraform output is collected in
+// log; init, the state pull and plan are retried on limits and transient
+// errors (retryStack). `stack <name>: started` and `… done (<summary line>)
+// in <d>` are logged around it.
 func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	name, start := StackName(s), now()
 	logf("stack %s: started", name)
@@ -405,10 +425,19 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			_ = os.Remove(pf)
 		}
 	}()
+	ids, err := e.resolveImports(s)
+	if err != nil {
+		return res, err
+	}
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
 	}); err != nil {
 		return res, err
+	}
+	if s.Kind == "repo" {
+		if err := e.checkRecreated(s, ids, log); err != nil {
+			return res, err
+		}
 	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, e.planArgs(s)...)
@@ -506,6 +535,7 @@ type tfState struct {
 		Name      string `json:"name"`
 		Module    string `json:"module"`
 		Instances []struct {
+			IndexKey   any            `json:"index_key"`
 			Attributes map[string]any `json:"attributes"`
 		} `json:"instances"`
 	} `json:"resources"`
@@ -534,6 +564,11 @@ func (e *engine) pullState(chdir, dataDir string, log io.Writer) (*tfState, erro
 	if err != nil {
 		return nil, err
 	}
+	return parseState(out)
+}
+
+// parseState reads `terraform state pull` output; empty output is no state.
+func parseState(out []byte) (*tfState, error) {
 	if len(bytes.TrimSpace(out)) == 0 {
 		return nil, nil
 	}
@@ -693,4 +728,235 @@ func parseVersion(s string) ([3]int, error) {
 		v[i] = n
 	}
 	return v, nil
+}
+
+// resolveImports resolves the stack's import map from live GitHub on the
+// invocation's client (so every job shares its gate and budget), runs the
+// case guard for a repo stack, and writes the map to ImportsFile(s). A
+// repository GitHub does not have resolves to {}. Any error fails the stack
+// before Terraform runs; nothing is written then.
+func (e *engine) resolveImports(s Stack) (imports.Map, error) {
+	if e.gh == nil {
+		return nil, errors.New("runner: no GitHub client to resolve imports with")
+	}
+	ctx := e.opt.ctx()
+	var ids imports.Map
+	var err error
+	if s.Kind == "org" {
+		ids, err = imports.Org(ctx, e.gh, e.cfg.Owner)
+	} else {
+		ids, _, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.Kind == "repo" {
+		if err := checkCase(e.dir, s.Repo, ids); err != nil {
+			return nil, err
+		}
+	}
+	if err := imports.Write(e.importsFile(s), ids); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// caseSections are the repo sections whose keys the root compares exactly
+// with the live names (variables are uppercase by schema).
+var caseSections = []string{"rulesets", "deploy_keys", "environments"}
+
+// checkCase fails when a key of an exact-match section in the effective repo
+// YAML equals a live key only when case is ignored: the root would plan a
+// second object next to the live one.
+func checkCase(dir, repo string, ids imports.Map) error {
+	yamlKeys, err := repofile.KeyedKeys(dir, repo)
+	if err != nil {
+		return err
+	}
+	for _, section := range caseSections {
+		live, _ := ids[section].(map[string]any)
+		liveKeys := make([]string, 0, len(live))
+		for k := range live {
+			liveKeys = append(liveKeys, k)
+		}
+		slices.Sort(liveKeys)
+		for _, y := range yamlKeys[section] {
+			if _, exact := live[y]; exact {
+				continue
+			}
+			for _, l := range liveKeys {
+				if strings.EqualFold(l, y) {
+					return fmt.Errorf("imports: %s '%s' differs only in case from live '%s'; use the live spelling", section, y, l)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// RecreatedError is an object whose ID in state differs from its live ID:
+// it was deleted and re-created on GitHub. Terraform would skip its import
+// (the address is in state), drop the old ID on refresh and plan a
+// duplicate, so the plan stops; `task refresh` removes the stale instance.
+type RecreatedError struct {
+	Stack                         Stack
+	Section, Key, StateID, LiveID string
+}
+
+func (e *RecreatedError) Error() string {
+	f := stackFlag(e.Stack)
+	return fmt.Sprintf("%s[%s] was recreated on GitHub (state %s, live %s); run: task refresh -- %s, then (owner go) task apply -- %s",
+		e.Section, e.Key, e.StateID, e.LiveID, f, f)
+}
+
+// recreatedSections are the repo sections whose state IDs can be compared
+// with the import map: a ruleset's ruleset_id with the number after the last
+// ':' of <repo>:<id>, a deploy key's id (<repo>:<id>, the provider's
+// buildTwoPartID) with the map ID itself. Classic branch protections store
+// a node ID and are not covered.
+var recreatedSections = []struct {
+	section, typ string
+	stateID      func(attrs map[string]any) (string, bool)
+	liveID       func(id string) string
+}{
+	{"rulesets", "github_repository_ruleset", func(a map[string]any) (string, bool) {
+		f, ok := a["ruleset_id"].(float64)
+		return strconv.FormatInt(int64(f), 10), ok
+	}, func(id string) string { return id[strings.LastIndex(id, ":")+1:] }},
+	{"deploy_keys", "github_repository_deploy_key", func(a map[string]any) (string, bool) {
+		s, ok := a["id"].(string)
+		return s, ok
+	}, func(id string) string { return id }},
+}
+
+// checkRecreated pulls the stack's state (retried like init) and fails with
+// *RecreatedError on the first key, by section then key, present both in
+// state and in ids with different IDs. A state instance without a live
+// object is not an error: the plan re-creates it.
+func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
+	name, chdir, dd := StackName(s), e.rootDir(s), e.dataDir(s)
+	var st *tfState
+	if err := e.retryStack(s, "state", func() (string, error) {
+		var out bytes.Buffer
+		o, err := e.tfCall(name, chdir, dd, &out, log, "state", "pull")
+		if err != nil {
+			return o, err
+		}
+		st, err = parseState(out.Bytes())
+		return o, err
+	}); err != nil || st == nil {
+		return err
+	}
+	for _, sec := range recreatedSections {
+		live, _ := ids[sec.section].(map[string]any)
+		var found []*RecreatedError
+		for _, r := range st.Resources {
+			if r.Mode != "managed" || r.Module != "module.repository" || r.Type != sec.typ || r.Name != "this" {
+				continue
+			}
+			for _, in := range r.Instances {
+				key, ok := in.IndexKey.(string)
+				if !ok {
+					continue
+				}
+				l, ok := live[key].(string)
+				if !ok {
+					continue
+				}
+				sid, ok := sec.stateID(in.Attributes)
+				if lid := sec.liveID(l); ok && sid != lid {
+					found = append(found, &RecreatedError{Stack: s, Section: sec.section, Key: key, StateID: sid, LiveID: lid})
+				}
+			}
+		}
+		if len(found) > 0 {
+			slices.SortFunc(found, func(a, b *RecreatedError) int { return strings.Compare(a.Key, b.Key) })
+			return found[0]
+		}
+	}
+	return nil
+}
+
+// Refresh plans a refresh-only run of one stack into its plan file: the same
+// validation, budget, client, gates and preflight as Plan, the same import
+// resolution, then init and `terraform plan -refresh-only`. Applying that
+// plan (the normal owner-go apply) drops a stale instance from state without
+// `state rm`, so the next plan imports the live ID. It skips the
+// recreated-object guard and never writes summary.txt. Summary is
+// `Refresh-only: <n> changed outside Terraform` (resource_drift).
+func Refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
+	if err := checkStack(cfg, s); err != nil {
+		return Result{}, err
+	}
+	res, err := refresh(cfg, s, opt)
+	if err != nil {
+		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
+	}
+	return res, err
+}
+
+func refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
+	if err := validateTree(cfg); err != nil {
+		return Result{}, err
+	}
+	gh, budget, err := invocationClient(opt)
+	if err != nil {
+		return Result{}, err
+	}
+	warns, err := Preflight(gh, cfg, []Stack{s})
+	if err != nil {
+		return Result{}, err
+	}
+	e, err := prepare(cfg, opt, gh, budget)
+	if err != nil {
+		return Result{}, err
+	}
+	var log bytes.Buffer
+	res, err := e.refreshStack(s, &log)
+	res.Warnings = append(warns, res.Warnings...)
+	return res, wrapStackErr(s, err, &log)
+}
+
+func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error) {
+	name, chdir, dd, pf := StackName(s), e.rootDir(s), e.dataDir(s), e.planFile(s)
+	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
+		return res, err
+	}
+	_ = os.Remove(pf)
+	defer func() {
+		if err != nil {
+			_ = os.Remove(pf)
+		}
+	}()
+	if _, err := e.resolveImports(s); err != nil {
+		return res, err
+	}
+	if err := e.retryStack(s, "init", func() (string, error) {
+		return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
+	}); err != nil {
+		return res, err
+	}
+	args := append([]string{"plan", "-refresh-only", "-input=false", "-out=" + pf, e.lockTimeoutArg()}, e.planVars(s)...)
+	if err := e.retryStack(s, "plan", func() (string, error) {
+		return e.tfCall(name, chdir, dd, log, log, args...)
+	}); err != nil {
+		return res, err
+	}
+	text, err := e.tfOut(chdir, dd, log, "show", "-no-color", pf)
+	if err != nil {
+		return res, err
+	}
+	res.Text = string(text)
+	js, err := e.tfOut(chdir, dd, log, "show", "-json", pf)
+	if err != nil {
+		return res, err
+	}
+	var drift struct {
+		ResourceDrift []json.RawMessage `json:"resource_drift"`
+	}
+	if err := json.Unmarshal(js, &drift); err != nil {
+		return res, fmt.Errorf("terraform show -json: %w", err)
+	}
+	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside Terraform", len(drift.ResourceDrift))
+	return res, nil
 }

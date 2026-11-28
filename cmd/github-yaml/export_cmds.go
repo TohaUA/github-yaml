@@ -36,13 +36,13 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 	return nil
 }
 
-// cmdExport writes live GitHub state as YAML and import maps. It only
-// reads GitHub (REST GET, read-only GraphQL), with the token from GH_TOKEN
+// cmdExport writes live GitHub state as YAML (import IDs are resolved by
+// plan, never written). It only reads GitHub (REST GET, read-only GraphQL), with the token from GH_TOKEN
 // (the Taskfile passes the operator's `gh auth token`) or GITHUB_TOKEN.
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("export", stderr)
-	repo := fl.String("repo", "", "export one repository: repos/R.yaml and imports/R.json")
-	org := fl.Bool("org", false, "export the organization: org/*.yaml and imports/org.json")
+	repo := fl.String("repo", "", "export one repository: repos/R.yaml")
+	org := fl.Bool("org", false, "export the organization: org/*.yaml")
 	admins := fl.String("protected-admins", "", "with --org: comma-separated admin logins that may never be removed or demoted")
 	if err := fl.Parse(args); err != nil {
 		return exitError
@@ -88,12 +88,11 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	export.EngineVersion = engineVersion()
 
 	if *org {
-		files, imp, uns, err := export.Org(client, cfg.Owner, protected)
+		files, uns, err := export.Org(client, cfg.Owner, protected)
 		if err != nil {
 			fmt.Fprintln(stderr, "export:", err)
 			return exitError
 		}
-		files["imports/org.json"] = imp
 		if err := writeFiles(*dir, files, stdout); err != nil {
 			fmt.Fprintln(stderr, "export:", err)
 			return exitError
@@ -118,9 +117,9 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			code = exitError
 			continue
 		}
-		y, imp, uns, err := export.Repo(client, cfg.Owner, cfg.Kind, r)
+		y, uns, err := export.Repo(client, cfg.Owner, cfg.Kind, r)
 		if err == nil {
-			err = writeFiles(*dir, map[string][]byte{"repos/" + r + ".yaml": y, "imports/" + r + ".json": imp}, stdout)
+			err = writeFiles(*dir, map[string][]byte{"repos/" + r + ".yaml": y}, stdout)
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "export: %s: %v\n", r, err)

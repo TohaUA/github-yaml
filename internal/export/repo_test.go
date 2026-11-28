@@ -1,10 +1,12 @@
 package export
 
 import (
-	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/TohaUA/github-yaml/internal/ghapi/ghapitest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -18,15 +20,15 @@ var orgRepo = repoCase{"acme-org", "org", "repo_base"}
 
 // exportRepo runs Repo against the fixture, checks the goldens and the
 // schema, and returns the decoded outputs for case-specific assertions.
-func exportRepo(t *testing.T, tc string, rc repoCase) (doc map[string]any, imports map[string]any, unsupported []string, fake *fakeGitHub) {
+// The import IDs of the same fixtures are internal/imports' goldens.
+func exportRepo(t *testing.T, tc string, rc repoCase) (doc map[string]any, unsupported []string, fake *ghapitest.Fake) {
 	t.Helper()
 	fake, c := newFake(t, loadRoutes(t, rc.base, tc))
-	y, imp, uns, err := Repo(c, rc.owner, rc.kind, "demo")
+	y, uns, err := Repo(c, rc.owner, rc.kind, "demo")
 	if err != nil {
 		t.Fatalf("Repo: %v", err)
 	}
 	golden(t, tc, "repos/demo.yaml", y)
-	golden(t, tc, "imports/demo.json", imp)
 	golden(t, tc, "unsupported.txt", unsupportedText(uns))
 	if !strings.HasPrefix(string(y), header) {
 		t.Errorf("missing versioned $schema header:\n%s", y)
@@ -35,10 +37,10 @@ func exportRepo(t *testing.T, tc string, rc repoCase) (doc map[string]any, impor
 	if err := yaml.Unmarshal(y, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(imp, &imports); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join("testdata", tc, "imports")); !os.IsNotExist(err) {
+		t.Errorf("testdata/%s/imports exists; import goldens live in internal/imports", tc)
 	}
-	return doc, imports, uns, fake
+	return doc, uns, fake
 }
 
 func sub(t *testing.T, m map[string]any, path ...string) any {
@@ -73,7 +75,7 @@ func has(m map[string]any, path ...string) bool {
 }
 
 func TestExportRepo_Plain(t *testing.T) {
-	doc, imp, _, _ := exportRepo(t, "plain", orgRepo)
+	doc, _, _ := exportRepo(t, "plain", orgRepo)
 	for _, k := range []string{
 		"description", "homepage", "visibility", "archived", "is_template", "allow_forking", "template",
 		"topics", "default_branch", "features", "merge", "security", "actions", "pages", "rulesets",
@@ -105,16 +107,10 @@ func TestExportRepo_Plain(t *testing.T) {
 	if c, ok := acc["teams"].(map[string]any); !ok || len(c) != 0 {
 		t.Errorf("access.teams = %v, want {}", acc["teams"])
 	}
-	if imp["repository"] != "demo" {
-		t.Errorf("imports.repository = %v", imp["repository"])
-	}
-	if _, ok := imp["rulesets"]; ok {
-		t.Errorf("imports has rulesets: %v", imp)
-	}
 }
 
 func TestExportRepo_Archived(t *testing.T) {
-	doc, imp, _, _ := exportRepo(t, "archived", orgRepo)
+	doc, _, _ := exportRepo(t, "archived", orgRepo)
 	if sub(t, doc, "archived") != true {
 		t.Fatal("archived not true")
 	}
@@ -123,18 +119,10 @@ func TestExportRepo_Archived(t *testing.T) {
 			t.Errorf("%s missing", k)
 		}
 	}
-	if imp["repository"] != "demo" {
-		t.Errorf("imports.repository = %v", imp["repository"])
-	}
-	for k, v := range imp {
-		if _, keyed := v.(map[string]any); keyed {
-			t.Errorf("archived repo without children has keyed import %q", k)
-		}
-	}
 }
 
 func TestExportRepo_ArchivedOmitsUnread(t *testing.T) {
-	doc, imp, _, _ := exportRepo(t, "archived_children", orgRepo)
+	doc, _, _ := exportRepo(t, "archived_children", orgRepo)
 	for _, p := range [][]string{{"merge"}, {"features", "downloads"}, {"allow_forking"}, {"merge", "web_commit_signoff_required"}} {
 		if has(doc, p...) {
 			t.Errorf("archived repo writes %v", p)
@@ -149,12 +137,6 @@ func TestExportRepo_ArchivedOmitsUnread(t *testing.T) {
 	if sub(t, doc, "variables", "SOME_NAME") != "plain value" {
 		t.Errorf("variable not exported: %v", doc["variables"])
 	}
-	if dk, _ := imp["deploy_keys"].(map[string]any); dk["gitops-bot"] != "demo:202" {
-		t.Errorf("deploy key import: %v", imp["deploy_keys"])
-	}
-	if v, _ := imp["variables"].(map[string]any); v["SOME_NAME"] != "demo:SOME_NAME" {
-		t.Errorf("variable import: %v", imp["variables"])
-	}
 }
 
 func mustYAML(t *testing.T, v any) string {
@@ -167,20 +149,14 @@ func mustYAML(t *testing.T, v any) string {
 }
 
 func TestExportRepo_RulesetAndClassic(t *testing.T) {
-	doc, imp, _, _ := exportRepo(t, "ruleset_classic", orgRepo)
+	doc, _, _ := exportRepo(t, "ruleset_classic", orgRepo)
 	if !has(doc, "rulesets", "main") || !has(doc, "branch_protections", "main") {
 		t.Fatalf("ruleset or classic protection missing: %v / %v", doc["rulesets"], doc["branch_protections"])
-	}
-	if rs, _ := imp["rulesets"].(map[string]any); rs["main"] != "demo:101" {
-		t.Errorf("ruleset import: %v", imp["rulesets"])
-	}
-	if bp, _ := imp["branch_protections"].(map[string]any); bp["main"] != "demo:main" {
-		t.Errorf("classic import: %v", imp["branch_protections"])
 	}
 }
 
 func TestExportRepo_WebhookReported(t *testing.T) {
-	_, _, uns, _ := exportRepo(t, "webhook", orgRepo)
+	_, uns, _ := exportRepo(t, "webhook", orgRepo)
 	if !contains(uns, "webhooks: 1") {
 		t.Errorf("unsupported = %q, want webhooks: 1", uns)
 	}
@@ -196,11 +172,11 @@ func contains(list []string, want string) bool {
 }
 
 func TestExportRepo_UserSkipsTeams(t *testing.T) {
-	doc, _, _, fake := exportRepo(t, "user", repoCase{"jdoe", "user", "user_base"})
-	if got := fake.requested("/repos/jdoe/demo/teams"); len(got) != 0 {
+	doc, _, fake := exportRepo(t, "user", repoCase{"jdoe", "user", "user_base"})
+	if got := fake.Requested("/repos/jdoe/demo/teams"); len(got) != 0 {
 		t.Errorf("teams requested for a user repo: %v", got)
 	}
-	if got := fake.requested("/orgs/"); len(got) != 0 {
+	if got := fake.Requested("/orgs/"); len(got) != 0 {
 		t.Errorf("org endpoints requested for a user repo: %v", got)
 	}
 	col, _ := sub(t, doc, "access", "collaborators").(map[string]any)
@@ -210,18 +186,18 @@ func TestExportRepo_UserSkipsTeams(t *testing.T) {
 }
 
 func TestExportRepo_SecretScanning(t *testing.T) {
-	doc, _, _, _ := exportRepo(t, "secret_scanning", orgRepo)
+	doc, _, _ := exportRepo(t, "secret_scanning", orgRepo)
 	if sub(t, doc, "security", "secret_scanning") != "enabled" || sub(t, doc, "security", "secret_scanning_push_protection") != "enabled" {
 		t.Errorf("public repo security = %v", doc["security"])
 	}
-	doc, _, _, _ = exportRepo(t, "plain", orgRepo)
+	doc, _, _ = exportRepo(t, "plain", orgRepo)
 	if sub(t, doc, "security", "secret_scanning") != nil || sub(t, doc, "security", "secret_scanning_push_protection") != nil {
 		t.Errorf("private repo without the feature: security = %v, want both null", doc["security"])
 	}
 }
 
 func TestExportRepo_DeploymentPolicies(t *testing.T) {
-	doc, imp, _, _ := exportRepo(t, "deployment_policies", orgRepo)
+	doc, _, _ := exportRepo(t, "deployment_policies", orgRepo)
 	if sub(t, doc, "environments", "production", "branch_policy") != "custom" {
 		t.Errorf("production env = %v", doc["environments"])
 	}
@@ -229,18 +205,12 @@ func TestExportRepo_DeploymentPolicies(t *testing.T) {
 	if len(pats) != 1 || pats[0] != "main" {
 		t.Errorf("patterns = %v", pats)
 	}
-	if dp, _ := imp["deployment_policies"].(map[string]any); dp["production/main"] != "demo:production:303" {
-		t.Errorf("deployment_policies import: %v", imp["deployment_policies"])
-	}
-	if env, _ := imp["environments"].(map[string]any); env["production"] != "demo:production" || env["staging"] != "demo:staging" {
-		t.Errorf("environments import: %v", imp["environments"])
-	}
 }
 
 // TestExportRepo_Full covers a live Pages site (reported, not managed), the Actions allow-list, collaborators,
 // invitations, teams, runner group membership and unmodeled rules.
 func TestExportRepo_Full(t *testing.T) {
-	doc, imp, uns, _ := exportRepo(t, "full", orgRepo)
+	doc, uns, _ := exportRepo(t, "full", orgRepo)
 	if sub(t, doc, "actions", "selected", "github_owned_allowed") != true {
 		t.Errorf("actions = %v", doc["actions"])
 	}
@@ -256,9 +226,6 @@ func TestExportRepo_Full(t *testing.T) {
 	if sub(t, doc, "runner_group") != "ci" {
 		t.Errorf("runner_group = %v", doc["runner_group"])
 	}
-	if imp["collaborators"] != "demo" {
-		t.Errorf("imports = %v", imp)
-	}
 	for _, w := range []string{"pages: not managed (adopt via github_repository_pages later)", "actions secrets: 2", "ruleset main: rule creation", "branch protection release/1.x: required_conversation_resolution", "environment production: required_reviewers"} {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
@@ -270,7 +237,7 @@ func TestExportRepo_Full(t *testing.T) {
 // pattern (GraphQL), so a wildcard rule is one entry imported as
 // <repo>:<pattern>; rules span two GraphQL pages.
 func TestExportRepo_WildcardProtection(t *testing.T) {
-	doc, imp, uns, _ := exportRepo(t, "wildcard_protection", orgRepo)
+	doc, uns, _ := exportRepo(t, "wildcard_protection", orgRepo)
 	if !has(doc, "branch_protections", "release/*") || !has(doc, "branch_protections", "main") {
 		t.Fatalf("branch_protections = %v", doc["branch_protections"])
 	}
@@ -283,10 +250,6 @@ func TestExportRepo_WildcardProtection(t *testing.T) {
 	if has(doc, "branch_protections", "main", "required_status_checks") {
 		t.Error("required_status_checks written for a rule without status checks (the provider reads none)")
 	}
-	bp, _ := imp["branch_protections"].(map[string]any)
-	if len(bp) != 2 || bp["release/*"] != "demo:release/*" || bp["main"] != "demo:main" {
-		t.Errorf("branch_protections import = %v", imp["branch_protections"])
-	}
 	for _, w := range []string{"branch protection main: push restrictions", "branch protection release/*: force push bypassers"} {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
@@ -295,7 +258,7 @@ func TestExportRepo_WildcardProtection(t *testing.T) {
 }
 
 func TestExportRepo_SecurityAdvancedSecurity(t *testing.T) {
-	doc, _, uns, _ := exportRepo(t, "sa_advanced", orgRepo)
+	doc, uns, _ := exportRepo(t, "sa_advanced", orgRepo)
 	if sub(t, doc, "security", "secret_scanning") != nil || sub(t, doc, "security", "secret_scanning_push_protection") != nil {
 		t.Errorf("security = %v, want both null when GitHub returns advanced_security", doc["security"])
 	}
@@ -306,7 +269,7 @@ func TestExportRepo_SecurityAdvancedSecurity(t *testing.T) {
 }
 
 func TestExportRepo_SecurityPartial(t *testing.T) {
-	doc, _, uns, _ := exportRepo(t, "sa_partial", orgRepo)
+	doc, uns, _ := exportRepo(t, "sa_partial", orgRepo)
 	if sub(t, doc, "security", "secret_scanning") != nil || sub(t, doc, "security", "secret_scanning_push_protection") != nil {
 		t.Errorf("security = %v, want both null when only one key is returned", doc["security"])
 	}
@@ -316,11 +279,11 @@ func TestExportRepo_SecurityPartial(t *testing.T) {
 }
 
 func TestExportRepo_EmptyRepository(t *testing.T) {
-	_, _, uns, _ := exportRepo(t, "empty", orgRepo)
+	_, uns, _ := exportRepo(t, "empty", orgRepo)
 	if want := "empty repository: push a first commit before adopting"; !contains(uns, want) {
 		t.Errorf("unsupported %q lacks %q", uns, want)
 	}
-	_, _, uns, _ = exportRepo(t, "plain", orgRepo)
+	_, uns, _ = exportRepo(t, "plain", orgRepo)
 	if contains(uns, "empty repository: push a first commit before adopting") {
 		t.Error("a repository with commits is reported empty")
 	}
@@ -328,13 +291,13 @@ func TestExportRepo_EmptyRepository(t *testing.T) {
 
 func TestExportRepo_TransferredRedirect(t *testing.T) {
 	_, c := newFake(t, loadRoutes(t, "repo_base", "transferred"))
-	_, _, _, err := Repo(c, "acme-org", "org", "demo")
-	if err == nil || !strings.Contains(err.Error(), "other-org/demo") {
+	_, _, err := Repo(c, "acme-org", "org", "demo")
+	if err == nil || !strings.Contains(err.Error(), "resolves to other-org/demo") {
 		t.Fatalf("err = %v, want an error naming the new full_name other-org/demo", err)
 	}
 	// GitHub's owner login differs only in case: still the same owner.
 	_, c = newFake(t, loadRoutes(t, "repo_base", "owner_case"))
-	if _, _, _, err := Repo(c, "acme-org", "org", "demo"); err != nil {
+	if _, _, err := Repo(c, "acme-org", "org", "demo"); err != nil {
 		t.Errorf("owner compared case-sensitively: %v", err)
 	}
 }

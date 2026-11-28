@@ -5,26 +5,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 )
 
 // Organization export: endpoint -> file and key.
 //
-//	GET /orgs/{org}                                org.yaml settings (table below); imports settings = id
+//	GET /orgs/{org}                                org.yaml settings (table below)
 //	GET /orgs/{org}/members?role=admin|member      members.yaml
 //	GET /orgs/{org}/teams                          teams.yaml name, description, privacy, parent (slug),
-//	                                               notification_setting; imports teams = id
+//	                                               notification_setting
 //	GraphQL organization.team.members(membership: IMMEDIATE)   teams.yaml members (direct only,
 //	                                               as the provider's github_team_members Read)
-//	GET /orgs/{org}/actions/runner-groups          runner-groups.yaml (Default skipped); imports runner_groups = id
+//	GET /orgs/{org}/actions/runner-groups          runner-groups.yaml (Default and inherited skipped)
 //	GET /orgs/{org}/actions/permissions            org.yaml actions.enabled_repositories, allowed_actions
 //	GET /orgs/{org}/actions/permissions/selected-actions  org.yaml actions.selected (allowed_actions: selected)
 //	GET /orgs/{org}/rulesets, /hooks, /actions/variables, /actions/secrets, /properties/schema
 //	                                               counts only, reported as unsupported
+//
+// Members, teams, team members and runner groups come from internal/imports'
+// endpoint walk, the one `plan` resolves the org's import map from.
 //
 // org.yaml settings: github_organization_settings argument <- GET /orgs/{org}
 // field. The provider's Read (resource_github_organization_settings.go,
@@ -61,23 +63,11 @@ var orgSettingFields = []struct {
 	{"web_commit_signoff_required", false},
 }
 
-type ghRunnerGroup struct {
-	ID                       int64    `json:"id"`
-	Name                     string   `json:"name"`
-	Visibility               string   `json:"visibility"`
-	Default                  bool     `json:"default"`
-	Inherited                bool     `json:"inherited"`
-	AllowsPublicRepositories bool     `json:"allows_public_repositories"`
-	RestrictedToWorkflows    bool     `json:"restricted_to_workflows"`
-	SelectedWorkflows        []string `json:"selected_workflows"`
-}
-
 type orgExport struct {
-	f       fetcher
-	org     string
-	base    string
-	imports map[string]any
-	uns     []string
+	f    fetcher
+	org  string
+	base string
+	uns  []string
 }
 
 func (e *orgExport) report(format string, args ...any) {
@@ -85,16 +75,16 @@ func (e *orgExport) report(format string, args ...any) {
 }
 
 // Org exports an organization as org/{org,members,teams,runner-groups}.yaml
-// (keys are those paths), imports/org.json and the unsupported list. Every
-// login in protectedAdmins must be an org admin; it is written with
-// GitHub's casing. It only reads (REST GET, read-only GraphQL).
-func Org(c *ghapi.Client, org string, protectedAdmins []string) (files map[string][]byte, importsJSON []byte, unsupported []string, err error) {
-	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org), imports: map[string]any{}}
+// (keys are those paths) and the unsupported list. Every login in
+// protectedAdmins must be an org admin; it is written with GitHub's casing.
+// It only reads (REST GET, read-only GraphQL).
+func Org(c *ghapi.Client, org string, protectedAdmins []string) (files map[string][]byte, unsupported []string, err error) {
+	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org)}
 	files, err = e.build(protectedAdmins)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return files, renderJSON(e.imports), e.uns, nil
+	return files, e.uns, nil
 }
 
 func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
@@ -108,11 +98,9 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 	if login, _ := o["login"].(string); login != "" {
 		e.org = login
 	}
-	id, ok := o["id"].(json.Number)
-	if !ok {
+	if _, ok := o["id"].(json.Number); !ok {
 		return nil, fmt.Errorf("export: GET /orgs/%s returned no id", e.org)
 	}
-	e.imports["settings"] = id.String()
 
 	settings := obj{}
 	for _, s := range orgSettingFields {
@@ -169,7 +157,6 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 	if err := e.unmodeled(); err != nil {
 		return nil, err
 	}
-	e.imports["actions_permissions"] = e.org
 
 	return map[string][]byte{
 		"org/org.yaml":           render("org", obj{{"protected_admins", pa}, {"settings", settings}, {"actions", actions}}),
@@ -179,27 +166,8 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 	}, nil
 }
 
-type login struct {
-	Login string `json:"login"`
-}
-
 func (e *orgExport) members() (map[string]string, error) {
-	out := map[string]string{}
-	ids := map[string]any{}
-	for _, role := range []string{"admin", "member"} {
-		ls, err := list[login](e.f, e.base+"/members?role="+role)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range ls {
-			out[l.Login] = role
-			ids[l.Login] = e.org + ":" + l.Login
-		}
-	}
-	if len(ids) > 0 {
-		e.imports["memberships"] = ids
-	}
-	return out, nil
+	return imports.Members(e.f.ctx, e.f.c, e.org)
 }
 
 func (e *orgExport) actions() (obj, error) {
@@ -232,26 +200,13 @@ func (e *orgExport) actions() (obj, error) {
 }
 
 func (e *orgExport) teams() (obj, error) {
-	type team struct {
-		ID                  int64   `json:"id"`
-		Slug                string  `json:"slug"`
-		Name                string  `json:"name"`
-		Description         *string `json:"description"`
-		Privacy             string  `json:"privacy"`
-		NotificationSetting string  `json:"notification_setting"`
-		Parent              *struct {
-			Slug string `json:"slug"`
-		} `json:"parent"`
-	}
-	ts, err := list[team](e.f, e.base+"/teams")
+	ts, err := imports.Teams(e.f.ctx, e.f.c, e.org)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(ts, func(i, j int) bool { return ts[i].Slug < ts[j].Slug })
 	out := obj{}
-	ids, memberIDs := map[string]any{}, map[string]any{}
 	for _, t := range ts {
-		members, err := e.teamMembers(t.Slug)
+		members, err := imports.TeamMembers(e.f.ctx, e.f.c, e.org, t.Slug)
 		if err != nil {
 			return nil, err
 		}
@@ -272,41 +227,21 @@ func (e *orgExport) teams() (obj, error) {
 		}
 		o.set("members", sortedObj(members, caseless))
 		out.set(t.Slug, o)
-		ids[t.Slug] = strconv.FormatInt(t.ID, 10)
-		if len(members) > 0 {
-			memberIDs[t.Slug] = t.Slug
-		}
-	}
-	if len(ids) > 0 {
-		e.imports["teams"] = ids
-	}
-	if len(memberIDs) > 0 {
-		e.imports["team_members"] = memberIDs
 	}
 	return out, nil
 }
 
 func (e *orgExport) runnerGroups() (obj, error) {
-	gs, err := wrapped[ghRunnerGroup](e.f, e.base+"/actions/runner-groups", "runner_groups")
+	gs, err := imports.RunnerGroups(e.f.ctx, e.f.c, e.org)
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(gs, func(i, j int) bool { return gs[i].Name < gs[j].Name })
 	out := obj{}
-	ids := map[string]any{}
 	for _, g := range gs {
-		if g.SelectedWorkflows == nil {
-			g.SelectedWorkflows = []string{}
-		}
-		if g.Default {
-			// GitHub's defaults for the built-in group.
-			if g.Visibility != "all" || g.AllowsPublicRepositories || g.RestrictedToWorkflows || len(g.SelectedWorkflows) > 0 {
-				e.report("runner group Default: not managed (its settings differ from GitHub's defaults)")
+		if g.Skip {
+			if g.Unsupported != "" {
+				e.report("%s", g.Unsupported)
 			}
-			continue
-		}
-		if g.Inherited {
-			e.report("runner group %s: inherited from the enterprise; not managed", g.Name)
 			continue
 		}
 		out.set(g.Name, obj{
@@ -315,10 +250,6 @@ func (e *orgExport) runnerGroups() (obj, error) {
 			{"restricted_to_workflows", g.RestrictedToWorkflows},
 			{"selected_workflows", g.SelectedWorkflows},
 		})
-		ids[g.Name] = strconv.FormatInt(g.ID, 10)
-	}
-	if len(ids) > 0 {
-		e.imports["runner_groups"] = ids
 	}
 	return out, nil
 }
@@ -356,62 +287,4 @@ func (e *orgExport) unmodeled() error {
 		}
 	}
 	return nil
-}
-
-const teamMembersQuery = `query TeamMembers($org: String!, $slug: String!, $cursor: String) {
-  organization(login: $org) {
-    team(slug: $slug) {
-      members(membership: IMMEDIATE, first: 100, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
-        edges { role node { login } }
-      }
-    }
-  }
-}`
-
-// teamMembers lists a team's direct members. The REST members endpoint
-// also returns members of child teams; the provider reads IMMEDIATE members
-// over GraphQL (resource_github_team_members.go getTeamMembers), so this
-// does too. Role MAINTAINER/MEMBER -> maintainer/member.
-func (e *orgExport) teamMembers(slug string) (map[string]string, error) {
-	out := map[string]string{}
-	vars := map[string]any{"org": e.org, "slug": slug, "cursor": nil}
-	for {
-		var data struct {
-			Organization *struct {
-				Team *struct {
-					Members struct {
-						PageInfo pageInfo `json:"pageInfo"`
-						Edges    []struct {
-							Role string `json:"role"`
-							Node struct {
-								Login string `json:"login"`
-							} `json:"node"`
-						} `json:"edges"`
-					} `json:"members"`
-				} `json:"team"`
-			} `json:"organization"`
-		}
-		if err := e.f.c.GraphQL(e.f.ctx, teamMembersQuery, vars, &data); err != nil {
-			return nil, err
-		}
-		if data.Organization == nil || data.Organization.Team == nil {
-			return nil, fmt.Errorf("export: GraphQL found no team %s in %s", slug, e.org)
-		}
-		m := data.Organization.Team.Members
-		for _, ed := range m.Edges {
-			switch ed.Role {
-			case "MAINTAINER":
-				out[ed.Node.Login] = "maintainer"
-			case "MEMBER":
-				out[ed.Node.Login] = "member"
-			default:
-				return nil, fmt.Errorf("export: team %s: unknown member role %q for %s", slug, ed.Role, ed.Node.Login)
-			}
-		}
-		if !m.PageInfo.HasNextPage {
-			return out, nil
-		}
-		vars["cursor"] = m.PageInfo.EndCursor
-	}
 }

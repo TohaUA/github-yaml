@@ -78,8 +78,7 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 
 // Rename moves a repository's stack from name from to name to: it copies
 // the state object to the new key, empties the old object (emptyState; it is
-// not deleted), `git mv`s repos/<from>.yaml and imports/<from>.json, and
-// writes and stages the marker renamed/<from>.yaml ({to, renamed_on}) that
+// not deleted), `git mv`s repos/<from>.yaml, and writes and stages the marker renamed/<from>.yaml ({to, renamed_on}) that
 // `changed` needs to accept the move. The next plan of <to> renames the
 // repository on GitHub in place.
 func Rename(cfg config.Config, from, to string) error {
@@ -100,10 +99,8 @@ func Rename(cfg config.Config, from, to string) error {
 	}
 	// Same-name-different-case targets collide on case-insensitive disks,
 	// which is what a case-only rename is; only refuse a different file.
-	for _, rel := range []string{"repos/" + to + ".yaml", "imports/" + to + ".json"} {
-		if exists(rel) && !strings.EqualFold(from, to) {
-			return fmt.Errorf("rename: %s already exists", rel)
-		}
+	if rel := "repos/" + to + ".yaml"; exists(rel) && !strings.EqualFold(from, to) {
+		return fmt.Errorf("rename: %s already exists", rel)
 	}
 	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
@@ -129,18 +126,13 @@ func Rename(cfg config.Config, from, to string) error {
 			return fmt.Errorf("rename: state copied to %s but %s was not emptied: %w", newKey, oldKey, err)
 		}
 	}
-	moves := [][2]string{{"repos/" + from + ".yaml", "repos/" + to + ".yaml"}}
-	if exists("imports/" + from + ".json") {
-		moves = append(moves, [2]string{"imports/" + from + ".json", "imports/" + to + ".json"})
+	fromFile, toFile := "repos/"+from+".yaml", "repos/"+to+".yaml"
+	mv := exec.Command("git", "mv", fromFile, toFile)
+	mv.Dir = e.dir
+	if out, err := mv.CombinedOutput(); err != nil {
+		return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromFile, toFile, err, out)
 	}
-	for _, m := range moves {
-		cmd := exec.Command("git", "mv", m[0], m[1])
-		cmd.Dir = e.dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), m[0], m[1], err, out)
-		}
-	}
-	// The marker lets `changed` accept the moves above (changes.Affected).
+	// The marker lets `changed` accept the move above (changes.Affected).
 	// Plain YAML without a $schema header, like forgotten/ tombstones.
 	marker := filepath.Join("renamed", from+".yaml")
 	body := fmt.Sprintf("to: %s\nrenamed_on: %s\n", to, strconv.Quote(now().UTC().Format("2006-01-02")))

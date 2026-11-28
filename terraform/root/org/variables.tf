@@ -11,7 +11,7 @@ variable "org" {
 # into {}. Same blank/comment-only rule as load.tf (a validation must read
 # var.config_dir itself, so it cannot use the locals).
 variable "config_dir" {
-  description = "Absolute path to the config repository (holds org/, repos/, imports/)."
+  description = "Absolute path to the config repository (holds org/ and repos/)."
   type        = string
   nullable    = false
 
@@ -38,6 +38,18 @@ variable "config_dir" {
       ])) == "" ? "{}" : file("${var.config_dir}/defaults.yaml")
     ))
     error_message = "defaults.yaml is not valid YAML; run github-yaml validate for the position."
+  }
+}
+
+# Resolved from live GitHub by `github-yaml plan`, never written by hand.
+variable "imports_file" {
+  description = "Path to the org stack's import map (.plans/imports/org.json), resolved from live GitHub by github-yaml plan."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = fileexists(var.imports_file)
+    error_message = "imports_file does not exist; it is resolved from live GitHub by `github-yaml plan` (run task plan, never terraform directly)."
   }
 }
 

@@ -1,8 +1,9 @@
-# imports/org.json (written by `github-yaml export`) maps existing org
-# resources to their import IDs. Absent file: nothing is imported. Keyed
-# entries are kept only for instances the module creates: an import into a
-# target that is not configured fails with "Configuration for import target
-# does not exist".
+# var.imports_file (resolved from live GitHub by `github-yaml plan` into
+# .plans/imports/org.json) maps existing org resources to their import IDs.
+# Keyed entries are kept only for instances the module creates: an import
+# into a target that is not configured fails with "Configuration for import
+# target does not exist". Every live member, team or runner group the YAML
+# does not declare is listed in output.unmanaged.
 #
 # Import IDs (provider v6.13.0):
 #   settings            organization ID (numeric)
@@ -13,8 +14,7 @@
 #   actions_permissions organization name
 
 locals {
-  imports_path = "${var.config_dir}/imports/org.json"
-  imports_raw  = jsondecode(fileexists(local.imports_path) ? file(local.imports_path) : "{}")
+  imports_raw = jsondecode(file(var.imports_file))
 
   # Always one instance in the module.
   import_single = ["settings", "actions_permissions"]
@@ -26,11 +26,15 @@ locals {
     runner_groups = keys(local.runner_groups)
   }
 
-  # Logins and slugs are case-insensitive on GitHub: an entry for these keys
-  # matches its configured key whatever the case, and is re-keyed to it
-  # (lower(key) -> configured keys; [0] because the module guard rejects
-  # case-variant duplicates anyway).
-  import_case_insensitive = ["memberships", "team_members"]
+  # Logins and slugs are case-insensitive on GitHub, and a team's or runner
+  # group's name updates in place: an entry for these keys matches its
+  # configured key whatever the case, and is re-keyed to it (lower(key) ->
+  # configured keys). [0] is safe because the module guard
+  # (modules/organization/members.tf) rejects YAML keys that differ only in
+  # case in all four sections: members, team members, team slugs and runner
+  # group names. Two live names that differ only in case would give a
+  # duplicate key here, and Terraform fails the plan.
+  import_case_insensitive = ["memberships", "team_members", "teams", "runner_groups"]
   import_wanted_lc = {
     for k, wanted in local.import_instance_keys : k => { for w in wanted : lower(w) => w... }
   }
@@ -52,11 +56,26 @@ locals {
 
   # 0/1 maps for the singular targets.
   import_one = { for k in local.import_single : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
+
+  # Live members, teams and runner groups that the YAML does not declare,
+  # compared on lower(). team_members never appears: a team without a
+  # members key leaves its membership unmanaged by design.
+  unmanaged = sort(flatten([
+    for k in ["memberships", "teams", "runner_groups"] : [
+      for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
+      if !contains(keys(local.import_wanted_lc[k]), lower(name))
+    ]
+  ]))
 }
 
 output "import_keys" {
-  description = "Import map after filtering to the effective config (debug)."
+  description = "Import map after filtering to the effective config (debug). It changes whenever resolution finds a newly created object; gates ignore output changes."
   value       = local.import_keys
+}
+
+output "unmanaged" {
+  description = "Sorted <section>[<key>] of every live member, team or runner group that the YAML does not declare (compared case-insensitively)."
+  value       = local.unmanaged
 }
 
 import {

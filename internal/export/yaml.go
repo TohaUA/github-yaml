@@ -116,12 +116,3 @@ func render(schema string, doc obj) []byte {
 	_ = enc.Close()
 	return b.Bytes()
 }
-
-// renderJSON writes an import map: sorted keys, two-space indent.
-func renderJSON(m map[string]any) []byte {
-	b, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		panic(err)
-	}
-	return append(b, '\n')
-}

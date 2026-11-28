@@ -35,8 +35,8 @@ func markers(files map[string]string) func(string) ([]byte, error) {
 
 const markerAB = "to: b\nrenamed_on: \"2026-11-28\"\n"
 
-// `github-yaml rename --from a --to b` stages repos/a.yaml -> repos/b.yaml,
-// imports/a.json -> imports/b.json and the marker renamed/a.yaml {to: b}.
+// `github-yaml rename --from a --to b` stages repos/a.yaml -> repos/b.yaml
+// and the marker renamed/a.yaml {to: b}.
 func TestAffectedRename(t *testing.T) {
 	ab := markers(map[string]string{"renamed/a.yaml": markerAB})
 	tests := []struct {
@@ -48,9 +48,7 @@ func TestAffectedRename(t *testing.T) {
 		{"R100 with marker, user", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, "user", r("b")},
 		{"R100 with marker, org", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, "org", org(r("b"))},
 		{"R087 edited too", []string{"A\trenamed/a.yaml", "R087\trepos/a.yaml\trepos/b.yaml"}, "user", r("b")},
-		{"R with imports", []string{"R100\trepos/a.yaml\trepos/b.yaml", "R100\timports/a.json\timports/b.json", "A\trenamed/a.yaml"}, "org", org(r("b"))},
 		{"D + A", []string{"D\trepos/a.yaml", "A\trepos/b.yaml", "A\trenamed/a.yaml"}, "user", r("b")},
-		{"D + A with imports", []string{"D\trepos/a.yaml", "D\timports/a.json", "A\timports/b.json", "A\trepos/b.yaml", "A\trenamed/a.yaml"}, "org", org(r("b"))},
 		{"marker updated by a second rename", []string{"R100\trepos/a.yaml\trepos/b.yaml", "M\trenamed/a.yaml"}, "user", r("b")},
 		{"plus another change", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml", "M\trepos/c.yaml"}, "user", r("b", "c")},
 	}
@@ -119,17 +117,12 @@ func TestAffected(t *testing.T) {
 		{"workflows", []string{"M\t.github/workflows/ci.yml"}, "org", []Stack{}},
 		{"docs", []string{"A\tdocs/x.md"}, "org", []Stack{}},
 		{"new repo", []string{"A\trepos/new.yaml"}, "user", r("new")},
-		{"import", []string{"A\timports/x.json"}, "user", r("x")},
-		{"org import", []string{"M\timports/org.json"}, "org", org(nil)},
 		{"type change", []string{"T\trepos/b.yaml"}, "user", r("b")},
 		{"copy", []string{"C075\trepos/a.yaml\trepos/z.yaml"}, "user", r("z")},
 		{"forgotten alone", []string{"A\tforgotten/x.yaml"}, "org", []Stack{}},
 		{"delete with tombstone, org", []string{"D\trepos/x.yaml", "A\tforgotten/x.yaml"}, "org", org(nil)},
 		{"delete with tombstone, user", []string{"D\trepos/x.yaml", "A\tforgotten/x.yaml"}, "user", []Stack{}},
-		{"forget full, org", []string{"D\trepos/x.yaml", "D\timports/x.json", "A\tforgotten/x.yaml"}, "org", org(nil)},
-		{"forget full, user", []string{"D\trepos/x.yaml", "D\timports/x.json", "A\tforgotten/x.yaml"}, "user", []Stack{}},
-		{"dropped import keeps repo stack", []string{"D\timports/a.json"}, "user", r("a")},
-		{"sorted, deduped, org last", []string{"M\trepos/c.yaml", "M\trepos/a.yaml", "M\timports/a.json", "M\torg/teams.yaml"}, "org", org(r("a", "c"))},
+		{"sorted, deduped, org last", []string{"M\trepos/c.yaml", "M\trepos/a.yaml", "M\trepos/a.yaml", "M\torg/teams.yaml"}, "org", org(r("a", "c"))},
 		{"org dir ignored for user", []string{"M\torg/members.yaml"}, "user", []Stack{}},
 		{"space separated", []string{"M repos/a.yaml"}, "user", r("a")},
 		{"empty lines", []string{"", "M\trepos/a.yaml"}, "user", r("a")},
@@ -168,5 +161,29 @@ func TestAffectedErrors(t *testing.T) {
 				t.Fatalf("got err %v, want containing %q", err, tc.msg)
 			}
 		})
+	}
+}
+
+// Import maps are resolved at plan time into the git-ignored .plans/imports/;
+// a leftover imports/ path in a diff (from a config written by an older
+// engine) affects no stack.
+func TestAffected_ImportsPathIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		diff []string
+		kind string
+	}{
+		{[]string{"M\timports/x.json"}, "user"},
+		{[]string{"M\timports/x.json"}, "org"},
+		{[]string{"M\timports/org.json"}, "org"},
+		{[]string{"D\timports/a.json"}, "user"},
+		{[]string{"R100\timports/a.json\timports/b.json"}, "org"},
+	} {
+		got, err := Affected(tc.diff, repos, tc.kind, noMarkers)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.diff, err)
+		}
+		if len(got) != 0 {
+			t.Errorf("%v (%s): got %+v, want no stacks", tc.diff, tc.kind, got)
+		}
 	}
 }

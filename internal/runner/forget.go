@@ -29,7 +29,7 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // replaces the original object with an empty state (emptyState); the
 // original object is not deleted. Finally it writes forgotten/<repo>.yaml
 // (state_key = the copy, original_key = the emptied object) and removes
-// repos/<repo>.yaml and imports/<repo>.json. reason is transferred or other;
+// repos/<repo>.yaml. reason is transferred or other;
 // newLocation is owner/repo or empty.
 func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	if err := config.ValidRepoName(repo); err != nil {
@@ -101,7 +101,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	if err := os.WriteFile(filepath.Join(e.dir, "forgotten", repo+".yaml"), []byte(tomb), 0o644); err != nil {
 		return err
 	}
-	for _, p := range []string{repoFile, filepath.Join(e.dir, "imports", repo+".json"), e.planFile(RepoStack(repo))} {
+	for _, p := range []string{repoFile, e.planFile(RepoStack(repo))} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("forget: %w", err)
 		}

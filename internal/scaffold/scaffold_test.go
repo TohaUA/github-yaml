@@ -111,6 +111,11 @@ func checkInit(t *testing.T, kind string) map[string][]byte {
 	}
 	got := tree(t, dir)
 	compareTree(t, got, filepath.Join("testdata", "init_"+kind))
+	// Import IDs are resolved at plan time into the git-ignored .plans/;
+	// a config repo never holds imports/.
+	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
+		t.Errorf("init created imports/: %v", err)
+	}
 
 	calls, _ := os.ReadFile(log)
 	wantCalls := "mod init github.com/" + o.Owner + "/github-config\n" +

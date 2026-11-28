@@ -1,0 +1,370 @@
+package imports
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/ghapi/ghapitest"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+// exportData is the exporter's fixture tree: its routes serve these tests,
+// so the IDs are checked against the very API responses export reads.
+const exportData = "../export/testdata"
+
+// instantClock advances its time by every sleep and returns at once, so no
+// retry or wait sleeps for real.
+type instantClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *instantClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *instantClock) sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+	return nil
+}
+
+func newFake(t *testing.T, routes map[string]json.RawMessage) (*ghapitest.Fake, *ghapi.Client) {
+	t.Helper()
+	ck := &instantClock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	return ghapitest.New(t, routes, ghapi.WithClock(ck.now, ck.sleep), ghapi.WithLogger(t.Logf))
+}
+
+func exportRoutes(t *testing.T, base, tc string) map[string]json.RawMessage {
+	t.Helper()
+	return ghapitest.LoadRoutes(t, filepath.Join(exportData, base), filepath.Join(exportData, tc))
+}
+
+// golden compares got with testdata/<tc>/<name>, or rewrites it with -update.
+func golden(t *testing.T, tc, name string, got []byte) {
+	t.Helper()
+	p := filepath.Join("testdata", tc, name)
+	if *update {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("golden %s: %v (run with -update)", p, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%s differs from golden\n--- got ---\n%s\n--- want ---\n%s", p, got, want)
+	}
+}
+
+func written(t *testing.T, m Map) []byte {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "sub", "m.json")
+	if err := Write(p, m); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// repoCases are the exporter fixture dirs that write repos/demo.yaml, with
+// the owner, kind and base routes the export golden test uses for each.
+var repoCases = map[string][3]string{
+	"archived":            {"acme-org", "org", "repo_base"},
+	"archived_children":   {"acme-org", "org", "repo_base"},
+	"deployment_policies": {"acme-org", "org", "repo_base"},
+	"empty":               {"acme-org", "org", "repo_base"},
+	"full":                {"acme-org", "org", "repo_base"},
+	"plain":               {"acme-org", "org", "repo_base"},
+	"ruleset_classic":     {"acme-org", "org", "repo_base"},
+	"sa_advanced":         {"acme-org", "org", "repo_base"},
+	"sa_partial":          {"acme-org", "org", "repo_base"},
+	"secret_scanning":     {"acme-org", "org", "repo_base"},
+	"user":                {"jdoe", "user", "user_base"},
+	"webhook":             {"acme-org", "org", "repo_base"},
+	"wildcard_protection": {"acme-org", "org", "repo_base"},
+}
+
+var orgCases = []string{"org_members", "org_unmodeled"}
+
+func TestRepo_Goldens(t *testing.T) {
+	union := map[string]bool{}
+	for tc, rc := range repoCases {
+		t.Run(tc, func(t *testing.T) {
+			_, c := newFake(t, exportRoutes(t, rc[2], tc))
+			ids, found, err := Repo(context.Background(), c, rc[0], rc[1], "demo")
+			if err != nil || !found {
+				t.Fatalf("Repo: found=%v err=%v", found, err)
+			}
+			for k := range ids {
+				union[k] = true
+			}
+			golden(t, tc, "demo.json", written(t, ids))
+		})
+	}
+	want := []string{"actions_permissions", "branch_default", "branch_protections", "collaborators",
+		"dependabot_security_updates", "deploy_keys", "deployment_policies", "environments",
+		"repository", "rulesets", "variables", "workflow_permissions"}
+	var got []string
+	for k := range union {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("top-level keys across the goldens = %v, want the 12 Import-map keys %v", got, want)
+	}
+}
+
+func TestGoldens_CaseSet(t *testing.T) {
+	dirs := func(root string, keep func(string) bool) []string {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			if e.IsDir() && keep(filepath.Join(root, e.Name())) {
+				out = append(out, e.Name())
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	isDir := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && st.IsDir()
+	}
+	got := dirs("testdata", func(string) bool { return true })
+	want := dirs(exportData, func(p string) bool { return isDir(filepath.Join(p, "repos")) || isDir(filepath.Join(p, "org")) })
+	if !slices.Equal(got, want) {
+		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
+	}
+	if len(got) != 15 {
+		t.Errorf("%d golden cases, want 15", len(got))
+	}
+	var tables []string
+	for tc := range repoCases {
+		tables = append(tables, tc)
+	}
+	tables = append(tables, orgCases...)
+	sort.Strings(tables)
+	if !slices.Equal(tables, got) {
+		t.Errorf("test tables cover %v, goldens are %v", tables, got)
+	}
+}
+
+func TestOrg_Goldens(t *testing.T) {
+	for _, tc := range orgCases {
+		t.Run(tc, func(t *testing.T) {
+			_, c := newFake(t, exportRoutes(t, "org_base", tc))
+			ids, err := Org(context.Background(), c, "acme-org")
+			if err != nil {
+				t.Fatal(err)
+			}
+			golden(t, tc, "org.json", written(t, ids))
+			if tc != "org_members" {
+				return
+			}
+			for _, k := range []string{"settings", "memberships", "teams", "team_members", "runner_groups", "actions_permissions"} {
+				if _, ok := ids[k]; !ok {
+					t.Errorf("org_members: section %s missing: %v", k, ids)
+				}
+			}
+			// core's child team holds user2; team_members follows the
+			// immediate members only, so core is imported for its own.
+			if tm, _ := ids["team_members"].(map[string]any); tm["core"] != "core" {
+				t.Errorf("team_members = %v", ids["team_members"])
+			}
+		})
+	}
+}
+
+// minimal serves an empty repository o/<repo> for every section Repo reads.
+func minimal(owner, repo string) map[string]json.RawMessage {
+	b := "/repos/" + owner + "/" + repo
+	return map[string]json.RawMessage{
+		b:                                      json.RawMessage(`{"name":"` + repo + `","full_name":"` + owner + "/" + repo + `","owner":{"login":"` + owner + `"}}`),
+		b + "/rulesets?includes_parents=false": json.RawMessage(`[]`),
+		`graphql BranchProtectionRules {"cursor":null,"name":"` + repo + `","owner":"` + owner + `"}`: json.RawMessage(`{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}`),
+		b + "/keys":              json.RawMessage(`[]`),
+		b + "/actions/variables": json.RawMessage(`{"total_count":0,"variables":[]}`),
+		b + "/environments":      json.RawMessage(`{"total_count":0,"environments":[]}`),
+	}
+}
+
+func TestRepo_NotFound(t *testing.T) {
+	_, c := newFake(t, map[string]json.RawMessage{"/repos/o/demo": json.RawMessage(`{"$status":404}`)})
+	ids, found, err := Repo(context.Background(), c, "o", "org", "demo")
+	if err != nil || found || len(ids) != 0 {
+		t.Fatalf("ids=%v found=%v err=%v, want an empty map, not found, no error", ids, found, err)
+	}
+}
+
+func TestRepo_APIErrorIsError(t *testing.T) {
+	t.Run("403", func(t *testing.T) {
+		routes := minimal("o", "demo")
+		routes["/repos/o/demo/rulesets?includes_parents=false"] = json.RawMessage(`{"$status":403,"$message":"Resource not accessible by integration"}`)
+		f, c := newFake(t, routes)
+		ids, _, err := Repo(context.Background(), c, "o", "org", "demo")
+		if err == nil || !strings.Contains(err.Error(), "rulesets") || ids != nil {
+			t.Fatalf("ids=%v err=%v, want nil ids and an error naming rulesets", ids, err)
+		}
+		if n := len(f.Requested("/repos/o/demo/rulesets")); n != 1 {
+			t.Errorf("%d requests to /rulesets, want 1 (a plain 403 is not retried)", n)
+		}
+	})
+	t.Run("502", func(t *testing.T) {
+		routes := minimal("o", "demo")
+		routes["/repos/o/demo/environments"] = json.RawMessage(`{"$status":502}`)
+		f, c := newFake(t, routes)
+		ids, _, err := Repo(context.Background(), c, "o", "org", "demo")
+		if err == nil || !strings.Contains(err.Error(), "environments") || ids != nil {
+			t.Fatalf("ids=%v err=%v, want nil ids and an error naming environments", ids, err)
+		}
+		if n := len(f.Requested("/repos/o/demo/environments")); n != 10 {
+			t.Errorf("%d GETs of /environments, want 10", n)
+		}
+	})
+}
+
+func TestRepo_UserKindNoTeams(t *testing.T) {
+	f, c := newFake(t, minimal("o", "demo"))
+	if _, _, err := Repo(context.Background(), c, "o", "user", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Requested("/repos/o/demo/teams"); len(got) != 0 {
+		t.Errorf("teams requested for kind user: %v", got)
+	}
+}
+
+func TestRepo_RedirectedRenameIsError(t *testing.T) {
+	routes := minimal("o", "B")
+	routes["/repos/o/A"] = json.RawMessage(`{"$redirect":"/repos/o/B"}`)
+	f, c := newFake(t, routes)
+	ids, found, err := Repo(context.Background(), c, "o", "org", "A")
+	if err == nil || !strings.Contains(err.Error(), "resolves to o/B") || found || ids != nil {
+		t.Fatalf("ids=%v found=%v err=%v, want an error containing 'resolves to o/B'", ids, found, err)
+	}
+	if !strings.Contains(err.Error(), "use task rename or task forget") {
+		t.Errorf("err = %v, want the rename/forget hint", err)
+	}
+	if got := f.Requested("/repos/o/"); !slices.Equal(got, []string{"GET /repos/o/A", "GET /repos/o/B"}) {
+		t.Errorf("requests = %v, want only the repository lookup and its redirect target", got)
+	}
+}
+
+func TestRepo_TransferredIsError(t *testing.T) {
+	_, c := newFake(t, exportRoutes(t, "repo_base", "transferred"))
+	_, _, err := Repo(context.Background(), c, "acme-org", "org", "demo")
+	if err == nil || !strings.Contains(err.Error(), "resolves to") || !strings.Contains(err.Error(), "use task rename or task forget") {
+		t.Fatalf("err = %v, want 'resolves to … use task rename or task forget'", err)
+	}
+}
+
+func TestRepo_CaseMismatchIsError(t *testing.T) {
+	routes := minimal("o", "Madlibs")
+	routes["/repos/o/madlibs"] = routes["/repos/o/Madlibs"]
+	_, c := newFake(t, routes)
+	_, _, err := Repo(context.Background(), c, "o", "user", "madlibs")
+	if err == nil || !strings.Contains(err.Error(), "resolves to o/Madlibs; use the exact name") {
+		t.Fatalf("err = %v, want 'resolves to o/Madlibs; use the exact name'", err)
+	}
+	// The owner login may differ in case: still the same owner.
+	_, c = newFake(t, exportRoutes(t, "repo_base", "owner_case"))
+	if _, _, err := LookupRepo(context.Background(), c, "acme-org", "demo"); err != nil {
+		t.Errorf("owner compared case-sensitively: %v", err)
+	}
+}
+
+func TestRepo_SkipRules(t *testing.T) {
+	routes := minimal("o", "demo")
+	routes["/repos/o/demo/rulesets?includes_parents=false"] = json.RawMessage(`[
+		{"id":1,"name":"push-rs","source_type":"Repository"},
+		{"id":2,"name":"org-rs","source_type":"Organization"},
+		{"id":3,"name":"main","source_type":"Repository"}]`)
+	routes["/repos/o/demo/rulesets/1"] = json.RawMessage(`{"id":1,"name":"push-rs","target":"push","source_type":"Repository"}`)
+	routes["/repos/o/demo/rulesets/3"] = json.RawMessage(`{"id":3,"name":"main","target":"branch","source_type":"Repository"}`)
+	routes["/repos/o/demo/keys"] = json.RawMessage(`[{"id":6,"title":"bot","key":"k2"},{"id":5,"title":"bot","key":"k1"}]`)
+	routes["/repos/o/demo/environments"] = json.RawMessage(`{"total_count":1,"environments":[
+		{"name":"prod","deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}]}`)
+	routes["/repos/o/demo/environments/prod/deployment-branch-policies"] = json.RawMessage(`{"total_count":2,"branch_policies":[
+		{"id":7,"name":"main","type":"branch"},{"id":8,"name":"v*","type":"tag"}]}`)
+	_, c := newFake(t, routes)
+	ids, _, err := Repo(context.Background(), c, "o", "org", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(section string, want map[string]any) {
+		t.Helper()
+		got, _ := json.Marshal(ids[section])
+		w, _ := json.Marshal(want)
+		if string(got) != string(w) {
+			t.Errorf("%s = %s, want %s", section, got, w)
+		}
+	}
+	check("rulesets", map[string]any{"main": "demo:3"})
+	check("deploy_keys", map[string]any{"bot": "demo:5"})
+	check("deployment_policies", map[string]any{"prod/main": "demo:prod:7"})
+	check("environments", map[string]any{"prod": "demo:prod"})
+}
+
+func TestOrg_DefaultRunnerGroupExcluded(t *testing.T) {
+	routes := ghapitest.LoadRoutes(t, filepath.Join(exportData, "org_base"))
+	routes["/orgs/acme-org/members?role=admin"] = json.RawMessage(`[]`)
+	routes["/orgs/acme-org/members?role=member"] = json.RawMessage(`[]`)
+	routes["/orgs/acme-org/teams"] = json.RawMessage(`[]`)
+	routes["/orgs/acme-org/actions/runner-groups"] = json.RawMessage(`{"total_count":2,"runner_groups":[
+		{"id":1,"name":"Default","default":true,"visibility":"all"},
+		{"id":7,"name":"ci","default":false,"visibility":"all"}]}`)
+	_, c := newFake(t, routes)
+	ids, err := Org(context.Background(), c, "acme-org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rg, _ := ids["runner_groups"].(map[string]any); len(rg) != 1 || rg["ci"] != "7" {
+		t.Errorf("runner_groups = %v, want only ci (Default excluded)", ids["runner_groups"])
+	}
+}
+
+func TestWrite_Deterministic(t *testing.T) {
+	m := Map{"rulesets": map[string]any{"b": "r:2", "a": "r:1"}, "repository": "r"}
+	a, b := written(t, m), written(t, m)
+	if !bytes.Equal(a, b) {
+		t.Errorf("two writes differ:\n%s\n%s", a, b)
+	}
+	want := "{\n  \"repository\": \"r\",\n  \"rulesets\": {\n    \"a\": \"r:1\",\n    \"b\": \"r:2\"\n  }\n}\n"
+	if string(a) != want {
+		t.Errorf("got %q, want %q", a, want)
+	}
+	for _, empty := range []Map{{}, nil} {
+		if got := written(t, empty); string(got) != "{}\n" {
+			t.Errorf("empty map wrote %q, want {}\\n", got)
+		}
+	}
+}

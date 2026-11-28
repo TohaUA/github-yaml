@@ -14,11 +14,12 @@ import (
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
-// The export -> Terraform seam: every exporter golden (repos/, org/,
-// imports/ as `github-yaml export` writes them) is planned by the real root
-// with a mock provider, and the root's output.import_keys must equal the
-// exported imports/*.json. An entry the root drops (key mismatch, case,
-// filtering) or a golden the root cannot load fails here.
+// The export -> Terraform seam: every exporter golden (repos/ and org/ as
+// `github-yaml export` writes them) is planned by the real root with a mock
+// provider and, as var.imports_file, the import map internal/imports
+// resolves from the same API fixture; the root's output.import_keys must
+// equal that map. An entry the root drops (key mismatch, case, filtering)
+// or a golden the root cannot load fails here.
 
 // Every import target of each root, overridden so the mock provider accepts
 // the imports (it refuses an import into a target without an override).
@@ -132,8 +133,9 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 		copyTree(t, filepath.Join(root, d), filepath.Join(work, d))
 	}
 
-	golden := filepath.Join(root, "internal", "export", "testdata")
-	entries, err := os.ReadDir(golden)
+	exported := filepath.Join(root, "internal", "export", "testdata")
+	goldens := filepath.Join(root, "internal", "imports", "testdata")
+	entries, err := os.ReadDir(goldens)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,23 +146,23 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 			continue
 		}
 		name := e.Name()
-		src := filepath.Join(golden, name)
 		var rootKind, imports string
 		switch {
-		case exists(filepath.Join(src, "imports", "org.json")):
-			rootKind, imports = "org", "org.json"
-		case exists(filepath.Join(src, "imports", "demo.json")):
-			rootKind, imports = "repo", "demo.json"
+		case exists(filepath.Join(goldens, name, "org.json")):
+			rootKind, imports = "org", filepath.Join(goldens, name, "org.json")
+		case exists(filepath.Join(goldens, name, "demo.json")):
+			rootKind, imports = "repo", filepath.Join(goldens, name, "demo.json")
 		default:
-			continue // an error case: export writes nothing
+			t.Fatalf("imports golden %s holds neither demo.json nor org.json", name)
 		}
+		src := filepath.Join(exported, name)
 		cfg := filepath.Join(work, "configs", name)
-		for _, d := range []string{"repos", "org", "imports"} {
+		for _, d := range []string{"repos", "org"} {
 			if exists(filepath.Join(src, d)) {
 				copyTree(t, filepath.Join(src, d), filepath.Join(cfg, d))
 			}
 		}
-		vars := fmt.Sprintf("    config_dir = %q\n", cfg)
+		vars := fmt.Sprintf("    config_dir   = %q\n    imports_file = %q\n", cfg, imports)
 		if rootKind == "repo" {
 			owner, kind := "acme-org", "org"
 			if name == "user" {
@@ -185,10 +187,10 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 %s
   assert {
     condition     = jsonencode(output.import_keys) == jsonencode(jsondecode(file(%q)))
-    error_message = "%s: output.import_keys is not imports/%s: ${jsonencode(output.import_keys)}"
+    error_message = "%s: output.import_keys is not %s: ${jsonencode(output.import_keys)}"
   }
 }
-`, name, vars, overrides, filepath.Join(cfg, "imports", imports), name, imports))
+`, name, vars, overrides, imports, name, filepath.Base(imports)))
 		cases = append(cases, rootKind+"/"+name)
 	}
 	slices.Sort(cases)

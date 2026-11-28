@@ -23,21 +23,20 @@ type Stack struct {
 // config's kind (user or org). Repo stacks come back sorted, then the org
 // stack; the result is never nil.
 //
-// Rules: repos/<r>.yaml and imports/<r>.json affect <r>; defaults.yaml,
-// github-yaml.yaml, go.mod and go.sum affect every repo; org/*.yaml and
-// imports/org.json affect the org. For an org config the org stack also reads
-// runner_group and archived from repo files and runner_group from
-// defaults.yaml, so any repo or defaults change adds it. Everything else
-// (README, Taskfile, .github, docs, forgotten tombstones, rename markers)
-// affects nothing.
+// Rules: repos/<r>.yaml affects <r>; defaults.yaml, github-yaml.yaml, go.mod
+// and go.sum affect every repo; org/*.yaml affects the org. For an org config
+// the org stack also reads runner_group and archived from repo files and
+// runner_group from defaults.yaml, so any repo or defaults change adds it.
+// Everything else (README, Taskfile, .github, docs, forgotten tombstones,
+// rename markers, and an imports/ path: import IDs are resolved at plan time,
+// never committed) affects nothing.
 // A deleted repo file is an error unless the same diff adds its tombstone.
 //
 // A rename of a repo file (R* repos/a.yaml repos/b.yaml, or D repos/a.yaml
 // with A repos/b.yaml) is accepted only when the same diff adds (or updates)
 // the marker renamed/a.yaml that `github-yaml rename` writes, and the
 // marker's `to` is b: it affects b only (plus the org for an org config).
-// The moved imports/a.json -> imports/b.json is part of it. Without the
-// marker a rename is an error (use `github-yaml rename`, which moves the
+// Without the marker a rename is an error (use `github-yaml rename`, which moves the
 // state). readFile returns a marker's content as of the diff's new side
 // (`git show HEAD:<path>`); it is called only for renamed/*.yaml in the diff.
 func Affected(nameStatus []string, repos []string, kind string, readFile func(path string) ([]byte, error)) ([]Stack, error) {
@@ -115,13 +114,9 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 			orgHit = orgHit || kind == "org"
 		case strings.HasPrefix(p, "org/") && strings.HasSuffix(p, ".yaml"):
 			orgHit = orgHit || kind == "org"
-		case p == "imports/org.json":
-			orgHit = orgHit || kind == "org"
 		default:
 			if n, ok := fileName(p, "repos/", ".yaml"); ok {
 				touchRepo(n)
-			} else if n, ok := fileName(p, "imports/", ".json"); ok {
-				repoSet[n] = true
 			}
 		}
 	}
@@ -140,9 +135,6 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 				orgHit = orgHit || kind == "org"
 				continue
 			}
-			if n, ok := fileName(c.paths[0], "imports/", ".json"); ok && (tombstones[n] || renamedAway(n)) {
-				continue // forget removes the import with the repo; rename moves it
-			}
 			touch(c.paths[0])
 		case "R":
 			from, to := c.paths[0], c.paths[len(c.paths)-1]
@@ -153,12 +145,6 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 					return nil, fmt.Errorf("changes: %s -> %s renames a repository file; use `github-yaml rename --from A --to B` so the Terraform state moves with it (it also writes the renamed/ marker this check needs)", from, to)
 				}
 				touchRepo(tr)
-				continue
-			}
-			fi, fok := fileName(from, "imports/", ".json")
-			ti, tok := fileName(to, "imports/", ".json")
-			if fok && tok && moved(fi, ti) {
-				repoSet[ti] = true
 				continue
 			}
 			for _, p := range c.paths {

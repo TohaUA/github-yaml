@@ -94,8 +94,12 @@ func TestExportCommandRepo(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(y), "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json\n") {
 		t.Fatalf("repos/demo.yaml: %v\n%s", err, y)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "imports", "demo.json")); err != nil {
-		t.Fatal(err)
+	// Import IDs are resolved at plan time; export writes no imports/.
+	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
+		t.Errorf("export wrote imports/: %v", err)
+	}
+	if strings.Contains(out, "imports/") {
+		t.Errorf("export reports an imports/ write: %q", out)
 	}
 	if !strings.Contains(out, "unsupported: demo: webhooks: 1") {
 		t.Errorf("unsupported not printed: %q", out)
@@ -128,10 +132,13 @@ func TestExportCommandOrg(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code %d out %q err %q", code, out, errs)
 	}
-	for _, f := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml", "imports/org.json"} {
+	for _, f := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml"} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil {
 			t.Error(err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
+		t.Errorf("export wrote imports/: %v", err)
 	}
 	if code, out, _ := do("validate", "--dir", dir); code != 0 {
 		t.Errorf("exported tree does not validate: %s", out)

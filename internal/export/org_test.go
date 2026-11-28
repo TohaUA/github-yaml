@@ -1,7 +1,6 @@
 package export
 
 import (
-	"encoding/json"
 	"sort"
 	"strings"
 	"testing"
@@ -9,10 +8,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[string]any, imports map[string]any, unsupported []string) {
+func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[string]any, unsupported []string) {
 	t.Helper()
 	_, c := newFake(t, loadRoutes(t, "org_base", tc))
-	out, imp, uns, err := Org(c, "acme-org", admins)
+	out, uns, err := Org(c, "acme-org", admins)
 	if err != nil {
 		t.Fatalf("Org: %v", err)
 	}
@@ -35,17 +34,13 @@ func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[s
 		}
 		files[n] = m
 	}
-	golden(t, tc, "imports/org.json", imp)
 	golden(t, tc, "unsupported.txt", unsupportedText(uns))
 	mustValidate(t, "acme-org", "org", out)
-	if err := json.Unmarshal(imp, &imports); err != nil {
-		t.Fatal(err)
-	}
-	return files, imports, uns
+	return files, uns
 }
 
 func TestExportOrg_Members(t *testing.T) {
-	files, imp, uns := exportOrg(t, "org_members", []string{"Admin1"})
+	files, uns := exportOrg(t, "org_members", []string{"Admin1"})
 	for _, n := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml"} {
 		if _, ok := files[n]; !ok {
 			t.Errorf("%s not written", n)
@@ -69,12 +64,6 @@ func TestExportOrg_Members(t *testing.T) {
 	if settings["company"] != "" {
 		t.Errorf("null company = %v, want empty string (what the provider reads back)", settings["company"])
 	}
-	if imp["settings"] != "1000001" || imp["actions_permissions"] != "acme-org" {
-		t.Errorf("imports = %v", imp)
-	}
-	if ms, _ := imp["memberships"].(map[string]any); ms["Admin1"] != "acme-org:Admin1" || ms["user2"] != "acme-org:user2" {
-		t.Errorf("memberships import = %v", imp["memberships"])
-	}
 	core, _ := files["org/teams.yaml"]["core"].(map[string]any)
 	cm, _ := core["members"].(map[string]any)
 	if len(cm) != 2 || cm["Admin1"] != "maintainer" || cm["jdoe"] != "member" {
@@ -88,22 +77,13 @@ func TestExportOrg_Members(t *testing.T) {
 			t.Errorf("stale nested-team entry: %q", u)
 		}
 	}
-	if tm, _ := imp["team_members"].(map[string]any); len(tm) != 2 || tm["core"] != "core" {
-		t.Errorf("team_members import = %v (teams without members have none)", imp["team_members"])
-	}
-	if tms, _ := imp["teams"].(map[string]any); tms["core"] != "2001" || tms["empty-team"] != "2003" {
-		t.Errorf("teams import = %v", imp["teams"])
-	}
-	if rg, _ := imp["runner_groups"].(map[string]any); len(rg) != 1 || rg["ci"] != "7" {
-		t.Errorf("runner_groups import = %v (Default must not appear)", imp["runner_groups"])
-	}
 	if _, ok := files["org/runner-groups.yaml"]["Default"]; ok {
 		t.Error("runner-groups.yaml lists Default")
 	}
 }
 
 func TestExportOrg_ReportsUnmodeled(t *testing.T) {
-	_, _, uns := exportOrg(t, "org_unmodeled", []string{"Admin1"})
+	_, uns := exportOrg(t, "org_unmodeled", []string{"Admin1"})
 	for _, w := range []string{
 		"org rulesets: 1", "org webhooks: 1", "org actions variables: 1", "org custom properties: 1",
 		"runner group Default: not managed",

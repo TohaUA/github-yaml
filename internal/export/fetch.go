@@ -1,9 +1,7 @@
 package export
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 )
 
 // fetcher wraps the read-only client with the helpers export needs. Every
@@ -31,47 +30,17 @@ func withPerPage(path string) string {
 
 // get decodes one object; numbers stay json.Number.
 func (f fetcher) get(path string, out any) error {
-	var raw json.RawMessage
-	if err := f.c.Get(f.ctx, path, &raw); err != nil {
-		return err
-	}
-	return decode(raw, out)
-}
-
-func decode(raw []byte, out any) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	return d.Decode(out)
+	return imports.GetJSON(f.ctx, f.c, path, out)
 }
 
 // list GETs every page of a JSON-array endpoint.
 func list[T any](f fetcher, path string) ([]T, error) {
-	return ghapi.GetAll[T](f.ctx, f.c, withPerPage(path))
+	return imports.List[T](f.ctx, f.c, path)
 }
 
 // wrapped GETs every page of an endpoint that returns {total_count, <key>: [...]}.
 func wrapped[T any](f fetcher, path, key string) ([]T, error) {
-	var all []T
-	for page := 1; ; page++ {
-		var raw map[string]json.RawMessage
-		if err := f.c.Get(f.ctx, fmt.Sprintf("%s&page=%d", withPerPage(path), page), &raw); err != nil {
-			return nil, err
-		}
-		var total int
-		if err := json.Unmarshal(raw["total_count"], &total); err != nil {
-			return nil, fmt.Errorf("export: GET %s: total_count: %w", path, err)
-		}
-		var items []T
-		if b, ok := raw[key]; ok {
-			if err := decode(b, &items); err != nil {
-				return nil, fmt.Errorf("export: GET %s: %s: %w", path, key, err)
-			}
-		}
-		all = append(all, items...)
-		if len(items) == 0 || len(all) >= total {
-			return all, nil
-		}
-	}
+	return imports.Wrapped[T](f.ctx, f.c, path, key)
 }
 
 // count returns the total_count of a wrapped list.
@@ -84,10 +53,7 @@ func (f fetcher) count(path string) (int, error) {
 }
 
 // status reports whether err is a GitHub API error with that status.
-func status(err error, code int) bool {
-	var ae *ghapi.APIError
-	return errors.As(err, &ae) && ae.Status == code
-}
+func status(err error, code int) bool { return imports.IsStatus(err, code) }
 
 // unreadable formats an optional endpoint the token could not read.
 func unreadable(what string, err error) string {

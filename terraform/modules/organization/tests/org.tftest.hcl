@@ -388,3 +388,32 @@ run "protected_admin_case_variant_demoted_fails" {
 
   expect_failures = [terraform_data.guard]
 }
+
+# The org root re-keys a case-variant live team or runner group to the one
+# YAML key that matches it under lower(); two YAML keys that differ only in
+# case would make that ambiguous, so the guard rejects them.
+run "team_slug_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    teams = {
+      platform = { name = "platform" }
+      Platform = { name = "Platform" }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "runner_group_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    runner_groups = {
+      linux = { visibility = "all" }
+      Linux = { visibility = "all" }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}

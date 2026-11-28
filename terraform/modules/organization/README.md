@@ -41,7 +41,9 @@ lock file: `terraform/root/org` pins the provider.
 - two members of one team differ only in case;
 - a login in `protected_admins` is missing from `members`;
 - a login in `protected_admins` has role `member`;
-- `runner_groups` names the built-in `Default` group (any case).
+- `runner_groups` names the built-in `Default` group (any case);
+- two `teams` slugs differ only in case;
+- two `runner_groups` names differ only in case.
 
 Removing a login that is not protected is allowed and removes the user from
 the organization (see Members).
@@ -50,9 +52,10 @@ GitHub logins are case-insensitive, so every login comparison uses `lower()`.
 A protected `Admin1` matches `admin1` in `members.yaml`. Without the duplicate
 check, `Admin1: admin` and `admin1: member` would be two memberships of one
 user, and deleting one of them would call `RemoveOrgMembership` for that user.
-`terraform/root/org` also matches `imports/org.json` entries for
-`memberships` and `team_members` case-insensitively, and re-keys each entry to
-the configured key.
+`terraform/root/org` also matches the import map (`var.imports_file`, which
+`github-yaml plan` resolves) for `memberships`, `team_members`, `teams` and
+`runner_groups` case-insensitively, and re-keys each entry to the configured
+key; the slug and name checks above keep that re-keying unambiguous.
 
 ## Settings
 
