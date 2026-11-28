@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+description: Old project, kept read-only
+homepage: https://example.test
+visibility: private
+archived: true
+is_template: false
+template: null
+topics: []
+default_branch: master
+features:
+  issues: false
+  wiki: false
+  projects: true
+  discussions: false
+security:
+  vulnerability_alerts: false
+  dependabot_security_updates: false
+  secret_scanning: null
+  secret_scanning_push_protection: null
+actions:
+  enabled: true
+  allowed: all
+  default_token: read
+  can_approve_prs: false
+  selected: null
+pages: null
+rulesets: {}
+branch_protections: {}
+access:
+  collaborators: {}
+  teams: {}
+deploy_keys: {}
+variables: {}
+environments: {}
+environment_branch_patterns: {}
+runner_group: null

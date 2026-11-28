@@ -36,11 +36,23 @@ key is accepted with a warning for one release, then removed) and rewrites
 
 ## Proof before release
 
-Starting with v0.1.0 (plan Task 9), the engine keeps synthetic config-repo
-fixtures from every previous minor, and CI asserts they still validate,
-migrate cleanly and produce the same resource values (mock provider). That
-compatibility suite does not exist yet; until v0.1.0 there is no earlier
-release to prove against.
+The engine keeps one synthetic config repo per minor release under
+`compat/<v>/` (fake owner `example-org`, kind org, no `imports/`), with the
+planned resource values in `compat/<v>/expected.json`. `TestCompat`
+(`internal/compat_test.go`) runs for every fixture:
+
+1. validate it against the latest release (the highest migration target or
+   fixture version);
+2. `migrate` it from `<v>` to that release, and validate it again;
+3. plan every stack (each repo, then the org) with the shipped roots, a mock
+   provider and an empty import map, and compare each planned resource's
+   values with `expected.json`.
+
+A difference names the resource address. The committed fixture is never
+written by the test. Each minor release adds its own `compat/<v>/`, generated
+once with `go test ./internal -run TestCompat -update` and reviewed as data in
+the commit diff; patch releases add none. The test skips when `terraform` is
+not on `PATH`; CI has it.
 
 ## Version checks
 

@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+description: App deployed through environments
+homepage: https://app.example.test
+topics: [app]
+default_branch: main
+variables:
+  REGION: eu-1
+  LOG_LEVEL: info
+environments:
+  production:
+    wait_timer: 10
+    branch_policy: custom
+  staging:
+    wait_timer: 0
+    branch_policy: protected
+environment_branch_patterns:
+  production: [main, release/*]

@@ -1,0 +1,68 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+description: Service with a ruleset and a classic protection
+homepage: null
+topics: [service, protected]
+default_branch: main
+features:
+  issues: true
+  discussions: false
+  downloads: true
+actions:
+  enabled: true
+  allowed: selected
+  default_token: write
+  can_approve_prs: true
+  selected:
+    github_owned_allowed: true
+    verified_allowed: false
+    patterns_allowed: [example-org/*]
+rulesets:
+  main:
+    target: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    exclude: []
+    bypass:
+      - actor_type: RepositoryRole
+        actor_id: 5
+        mode: always
+      - actor_type: OrganizationAdmin
+        mode: pull_request
+    rules:
+      deletion: true
+      non_fast_forward: true
+      required_linear_history: true
+      required_signatures: false
+      pull_request:
+        required_approvals: 1
+        dismiss_stale: true
+        code_owner_review: false
+        last_push_approval: false
+        resolve_threads: true
+      required_checks:
+        strict: true
+        checks:
+          - context: ci
+          - context: lint
+            integration_id: 15368
+branch_protections:
+  release/1.x:
+    enforce_admins: true
+    require_signed_commits: false
+    required_linear_history: true
+    allows_deletions: false
+    allows_force_pushes: false
+    required_status_checks:
+      strict: true
+      contexts: [ci]
+    required_pull_request_reviews:
+      required_approving_review_count: 1
+      dismiss_stale_reviews: true
+      require_code_owner_reviews: false
+      require_last_push_approval: false
+access:
+  collaborators:
+    outside-dev: push
+  teams:
+    core: maintain
+runner_group: ci
