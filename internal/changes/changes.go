@@ -97,7 +97,12 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 				if !tombstones[n] {
 					return nil, fmt.Errorf("changes: %s was deleted; a repository is never deleted: set `archived: true` in the file instead, or run `github-yaml forget` for a repository that left this owner", c.paths[0])
 				}
+				// The org stack reads archived and runner_group from repo files.
+				orgHit = orgHit || kind == "org"
 				continue
+			}
+			if n, ok := fileName(c.paths[0], "imports/", ".json"); ok && tombstones[n] {
+				continue // forget removes the import with the repo
 			}
 			touch(c.paths[0])
 		case "R":
