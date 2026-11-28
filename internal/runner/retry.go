@@ -114,6 +114,7 @@ const (
 	rateLimit markerKind = iota
 	transient
 	lock
+	decrypt
 )
 
 // marker is a retryable (or lock) error in tofu output.
@@ -147,15 +148,18 @@ var retryableMarkers = []marker{
 	{name: "S3 backend", re: regexp.MustCompile(`operation error S3: .*(StatusCode: 50[0234]|api error SlowDown)|` + regexp.QuoteMeta("send request failed")), kind: transient},
 	{name: "provider install", re: anyOf("Failed to query available provider packages", "Failed to install provider"), kind: transient, initOnly: true},
 	{name: "state lock", re: anyOf("Error acquiring the state lock"), kind: lock},
+	// Not retryable: a wrong state key (DecryptError). OpenTofu's plan wraps
+	// it in a state-lock error, so it wins over the lock marker.
+	{name: "state decryption", re: decryptFailRe, kind: decrypt},
 }
 
 var logLevelTag = regexp.MustCompile(`\[(WARN|INFO|DEBUG|TRACE)\]`)
 
 // matchMarker finds the marker of a failed call's output. Lines carrying a
 // log-level tag are skipped, so a provider WARN line quoting an earlier,
-// already waited-out limit never makes a failure retryable. A state lock
-// wins over any other marker (it is never retried). It returns the marker
-// and the trimmed line it matched.
+// already waited-out limit never makes a failure retryable. A decrypt
+// failure wins over any other marker, then a state lock (neither is
+// retried). It returns the marker and the trimmed line it matched.
 func matchMarker(output, op string) (marker, string, bool) {
 	var lines []string
 	for _, l := range strings.Split(output, "\n") {
@@ -163,7 +167,7 @@ func matchMarker(output, op string) (marker, string, bool) {
 			lines = append(lines, l)
 		}
 	}
-	for _, kinds := range [][]markerKind{{lock}, {rateLimit, transient}} {
+	for _, kinds := range [][]markerKind{{decrypt}, {lock}, {rateLimit, transient}} {
 		for _, l := range lines {
 			for _, m := range retryableMarkers {
 				if m.initOnly && op != "init" {
@@ -293,6 +297,13 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 		m, line, ok := matchMarker(out, op)
 		if !ok {
 			return err
+		}
+		if m.kind == decrypt {
+			de := &DecryptError{Stack: s, KeyID: e.keyID}
+			if g := decryptFailRe.FindStringSubmatch(line); g != nil {
+				de.Reason = g[1] + ": " + strings.TrimSpace(g[2])
+			}
+			return de
 		}
 		if m.kind == lock {
 			var id string

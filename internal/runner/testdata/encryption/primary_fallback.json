@@ -1,0 +1,36 @@
+{
+  "key_provider": {
+    "pbkdf2": {
+      "k1": {
+        "passphrase": "dummy-old-passphrase-for-tests-0001"
+      },
+      "k2": {
+        "passphrase": "dummy-new-passphrase-for-tests-0002"
+      }
+    }
+  },
+  "method": {
+    "aes_gcm": {
+      "k1": {
+        "keys": "key_provider.pbkdf2.k1"
+      },
+      "k2": {
+        "keys": "key_provider.pbkdf2.k2"
+      }
+    }
+  },
+  "plan": {
+    "method": "method.aes_gcm.k2",
+    "enforced": true,
+    "fallback": {
+      "method": "method.aes_gcm.k1"
+    }
+  },
+  "state": {
+    "method": "method.aes_gcm.k2",
+    "enforced": true,
+    "fallback": {
+      "method": "method.aes_gcm.k1"
+    }
+  }
+}

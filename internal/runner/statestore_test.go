@@ -24,13 +24,15 @@ type stateRemote struct {
 // gitMode switches cfg (a user tree from userTree, owner jdoe) to state.mode
 // git with its state on the tfstate branch of jdoe/cfg itself, the config
 // repo (GITHUB_REPOSITORY), whose live visibility the fake GitHub reports as
-// private. Git runs without the machine's global or system config.
+// private. Git runs without the machine's global or system config. The
+// state key is testStateKey.
 func gitMode(t *testing.T, e *env, cfg *config.Config) stateRemote {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GITHUB_REPOSITORY", "jdoe/cfg")
 	t.Setenv("GITHUB_SHA", "0123abc")
+	t.Setenv(EnvStateKey, testStateKey)
 	for _, k := range []string{statestore.EnvStateRepo, statestore.EnvStateBranch, statestore.EnvStatePath} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)

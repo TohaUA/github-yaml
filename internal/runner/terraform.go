@@ -94,9 +94,15 @@ type engine struct {
 	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
 
 	store stateStore // git mode: the state clone; nil in s3 mode
+
+	// encryption is the TF_ENCRYPTION every OpenTofu child gets (nil: none)
+	// and keyID the id of its key (stateEncryption).
+	encryption []byte
+	keyID      string
 }
 
-// prepare checks the OpenTofu version, extracts the engine tree and, in
+// prepare reads the state key (stateEncryption: required in state mode
+// git), checks the OpenTofu version, extracts the engine tree and, in
 // state mode git, opens the state clone (openStore: the state repository is
 // checked on GitHub before anything is cloned). gh is
 // the invocation's client (nil when the command reads nothing from GitHub)
@@ -108,6 +114,12 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
+	}
+	// The key comes first: a missing or malformed key fails before any
+	// OpenTofu call or clone.
+	enc, keyID, err := stateEncryption(cfg)
+	if err != nil {
+		return nil, err
 	}
 	if err := CheckTofuVersion(); err != nil {
 		return nil, err
@@ -127,7 +139,8 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	if budget == nil {
 		budget = ghapi.NewBudget(opt.RetryBudget)
 	}
-	e := &engine{cfg: cfg, dir: dir, root: root, plugins: plugins, opt: opt, gh: gh, budget: budget}
+	e := &engine{cfg: cfg, dir: dir, root: root, plugins: plugins, opt: opt, gh: gh, budget: budget,
+		encryption: enc, keyID: keyID}
 	if cfg.StateMode() == config.StateGit {
 		st, err := openStore(opt.ctx(), cfg, dir, gh)
 		if err != nil {
@@ -163,7 +176,10 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 //   - TF_LOG, TF_LOG_CORE, TF_LOG_PATH and TF_LOG_PROVIDER replaced by
 //     TF_LOG_PROVIDER=WARN, so the legacy client's own rate-limit waits reach
 //     stderr (providerWarnWriter forwards them); show -json stdout stays clean;
-//   - TF_PLUGIN_CACHE_DIR shared by all stacks, TF_DATA_DIR per stack.
+//   - TF_PLUGIN_CACHE_DIR shared by all stacks, TF_DATA_DIR per stack;
+//   - TF_ENCRYPTION, GITHUB_YAML_STATE_KEY and GITHUB_YAML_STATE_KEY_NEXT
+//     removed; TF_ENCRYPTION is then the engine's own (e.encryption) when it
+//     has one: always in state mode git, in s3 mode when the key is set.
 func (e *engine) childEnv(dataDir string) []string {
 	drop := map[string]bool{
 		"GITHUB_OWNER": true, "GITHUB_ORGANIZATION": true,
@@ -179,11 +195,14 @@ func (e *engine) childEnv(dataDir string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !drop[k] && !tfOverride(k) {
+		if !drop[k] && !tfOverride(k) && !encryptionEnv(k) {
 			out = append(out, kv)
 		}
 	}
 	out = append(out, "TF_PLUGIN_CACHE_DIR="+e.plugins, "TF_DATA_DIR="+dataDir, "TF_LOG_PROVIDER=WARN")
+	if e.encryption != nil {
+		out = append(out, "TF_ENCRYPTION="+string(e.encryption))
+	}
 	if e.cfg.Kind == "org" {
 		out = append(out, "GH_PATH=/nonexistent")
 	}
@@ -196,14 +215,14 @@ func tfOverride(k string) bool {
 	return k == "TF_CLI_ARGS" || strings.HasPrefix(k, "TF_CLI_ARGS_") || k == "TF_WORKSPACE"
 }
 
-// credentialFreeEnv is the environment without any GitHub credential or
-// owner override, for the one OpenTofu call that is not tied to a stack
-// (`tofu version`).
+// credentialFreeEnv is the environment without any GitHub credential,
+// owner override or state key (encryptionEnv), for the one OpenTofu call
+// that is not tied to a stack (`tofu version`).
 func credentialFreeEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if tfOverride(k) {
+		if tfOverride(k) || encryptionEnv(k) {
 			continue
 		}
 		switch k {

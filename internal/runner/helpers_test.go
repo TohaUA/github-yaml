@@ -218,7 +218,7 @@ func setup(t *testing.T) *env {
 	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_CONC_DIR", "FAKE_TF_DIR",
 		"FAKE_TF_SHOW_JSON", "FAKE_TF_SHOW_FAIL", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
 		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR",
-		"FAKE_TF_SCRIPT_DIR"} {
+		"FAKE_TF_SCRIPT_DIR", "TF_ENCRYPTION", EnvStateKey, EnvStateKeyNext} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
