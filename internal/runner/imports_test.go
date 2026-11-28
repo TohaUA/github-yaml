@@ -317,6 +317,24 @@ func TestPlan_RecreatedDeployKeyFailsWithRefreshHint(t *testing.T) {
 	}
 }
 
+// A repo renamed on GitHub and moved with `task rename --from a --to b`
+// keeps deploy key ID a:5 in state (the provider's Read parses the repo
+// from the ID and the GET follows GitHub's redirect), while the import map
+// for b says b:5. The key was not recreated: only the number is compared.
+func TestPlan_RenamedRepoDeployKeyIsNotRecreated(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "b")
+	e.gh.routes["/repos/jdoe/b/keys"] = `[{"id":5,"title":"bot","key":"ssh-ed25519 AAAA","read_only":true}]`
+	e.seed(t, "github/jdoe/repos/b.tfstate", stateWith("github_repository_deploy_key", "bot", `{"id":"a:5","title":"bot"}`))
+	cfg := userTree(t, "b")
+	if _, err := Plan(cfg, RepoStack("b"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if countSub(t, e, "plan") != 1 {
+		t.Error("plan did not run")
+	}
+}
+
 func TestPlan_SameIDsPass(t *testing.T) {
 	e := setup(t)
 	liveRepo(e, "jdoe", "a")

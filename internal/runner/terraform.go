@@ -812,8 +812,11 @@ func (e *RecreatedError) Error() string {
 // recreatedSections are the repo sections whose state IDs can be compared
 // with the import map: a ruleset's ruleset_id with the number after the last
 // ':' of <repo>:<id>, a deploy key's id (<repo>:<id>, the provider's
-// buildTwoPartID) with the map ID itself. Classic branch protections store
-// a node ID and are not covered.
+// buildTwoPartID) with the map ID. Only the number after the last ':' is
+// compared (objectNum): a repo renamed on GitHub and moved with task rename
+// keeps <old>:<id> in state, and the provider still reads that key through
+// GitHub's redirect, so a different repo prefix is not a recreation. Classic
+// branch protections store a node ID and are not covered.
 var recreatedSections = []struct {
 	section, typ string
 	stateID      func(attrs map[string]any) (string, bool)
@@ -822,12 +825,16 @@ var recreatedSections = []struct {
 	{"rulesets", "github_repository_ruleset", func(a map[string]any) (string, bool) {
 		f, ok := a["ruleset_id"].(float64)
 		return strconv.FormatInt(int64(f), 10), ok
-	}, func(id string) string { return id[strings.LastIndex(id, ":")+1:] }},
+	}, objectNum},
 	{"deploy_keys", "github_repository_deploy_key", func(a map[string]any) (string, bool) {
 		s, ok := a["id"].(string)
 		return s, ok
 	}, func(id string) string { return id }},
 }
+
+// objectNum is the text after the last ':' of an ID: the numeric object
+// ID of <repo>:<id>, or the whole ID when it has no ':'.
+func objectNum(id string) string { return id[strings.LastIndex(id, ":")+1:] }
 
 // checkRecreated pulls the stack's state (retried like init) and fails with
 // *RecreatedError on the first key, by section then key, present both in
@@ -864,7 +871,7 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
 					continue
 				}
 				sid, ok := sec.stateID(in.Attributes)
-				if lid := sec.liveID(l); ok && sid != lid {
+				if lid := sec.liveID(l); ok && objectNum(sid) != objectNum(lid) {
 					found = append(found, &RecreatedError{Stack: s, Section: sec.section, Key: key, StateID: sid, LiveID: lid})
 				}
 			}
