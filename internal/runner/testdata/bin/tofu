@@ -86,11 +86,16 @@ version)
   printf '{"terraform_version":"%s","platform":"fake"}\n' "${FAKE_TF_VERSION:-1.13.9}"
   ;;
 init)
-  # Remember the backend key per data dir, like a real init does.
+  # Remember the backend key (s3) or state file (local, git mode) per data
+  # dir, like a real init does.
   for a in "$@"; do
-    case "$a" in -backend-config=key=*)
+    case "$a" in
+    -backend-config=key=*)
       mkdir -p "$TF_DATA_DIR"
       printf '%s\n' "${a#-backend-config=key=}" >"$TF_DATA_DIR/fake-key" ;;
+    -backend-config=path=*)
+      mkdir -p "$TF_DATA_DIR"
+      printf '%s\n' "${a#-backend-config=path=}" >"$TF_DATA_DIR/fake-path" ;;
     esac
   done
   ;;
@@ -136,20 +141,28 @@ show)
   fi
   ;;
 state)
-  # A tiny backend: one file per key under $FAKE_TF_BACKEND.
+  # A tiny backend: one file per key under $FAKE_TF_BACKEND, or the local
+  # backend's state file after an init with -backend-config=path=.
   sub=$1
-  obj="$FAKE_TF_BACKEND/$(tr / _ <"$TF_DATA_DIR/fake-key")"
+  if [ -f "$TF_DATA_DIR/fake-path" ]; then obj=$(cat "$TF_DATA_DIR/fake-path")
+  else obj="$FAKE_TF_BACKEND/$(tr / _ <"$TF_DATA_DIR/fake-key")"; fi
   case "$sub" in
   pull) [ -f "$obj" ] && cat "$obj" ;;
   push)
     # The state file is the last argument (flags such as -lock-timeout come first).
     for src in "$@"; do :; done
-    mkdir -p "$FAKE_TF_BACKEND"; cp "$src" "$obj" ;;
+    mkdir -p "$(dirname "$obj")"; cp "$src" "$obj" ;;
   list) echo "fake tofu: state list is not used by the engine" >&2; exit 9 ;;
   esac
   ;;
 apply)
   [ -n "$FAKE_TF_APPLY_FAIL" ] && { echo "apply failed" >&2; exit 1; }
+  # Git mode: apply writes the local backend's state file.
+  if [ -f "$TF_DATA_DIR/fake-path" ]; then
+    obj=$(cat "$TF_DATA_DIR/fake-path")
+    mkdir -p "$(dirname "$obj")"
+    printf '{"version":4,"terraform_version":"1.13.9","serial":9,"lineage":"fake-apply","outputs":{},"resources":[]}\n' >"$obj"
+  fi
   ;;
 esac
 exit 0

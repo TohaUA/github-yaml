@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -1220,7 +1221,9 @@ func TestExtract_WritesBackendPerMode(t *testing.T) {
 
 type fakeStore string
 
-func (s fakeStore) File(key string) string { return filepath.Join(string(s), key) }
+func (s fakeStore) File(key string) string                                { return filepath.Join(string(s), key) }
+func (s fakeStore) BlobID(string) (string, error)                         { return "", nil }
+func (s fakeStore) CommitAndPush(context.Context, string, []string) error { return nil }
 
 // In git mode init points the local backend at the state file in the clone,
 // and no S3 flag is passed.
@@ -1246,21 +1249,5 @@ func TestInitArgs_GitModeUsesPath(t *testing.T) {
 	}
 	if args := s3.initArgs("k"); !slices.Contains(args, "-backend-config=bucket=b") || slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "path=") }) {
 		t.Errorf("s3 argv %q", args)
-	}
-}
-
-// Until the git state store lands, a git-mode config refuses every command
-// that runs OpenTofu before any child starts.
-func TestPrepare_GitModeNotImplemented(t *testing.T) {
-	e := setup(t)
-	cfg := userTree(t, "a")
-	cfg.State.Mode = config.StateGit
-	cfg.Backend = config.Backend{}
-	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
-	if err == nil || !strings.Contains(err.Error(), "state mode git: not implemented") {
-		t.Fatalf("err = %v", err)
-	}
-	if n := countSub(t, e, "init"); n != 0 {
-		t.Errorf("init calls %d, want 0", n)
 	}
 }

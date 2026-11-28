@@ -95,6 +95,7 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 
 	results := map[Stack]Result{}
 	errs := map[Stack]error{}
+	blobs := map[string]string{}
 	var mu sync.Mutex
 	run := func(s Stack) {
 		var log bytes.Buffer
@@ -106,6 +107,7 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 			return
 		}
 		results[s] = res
+		blobs[StackName(s)] = res.stateBlob
 	}
 
 	var repos []Stack
@@ -170,6 +172,11 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	if err := os.WriteFile(filepath.Join(e.dir, SummaryFile), []byte(sum.String()), 0o644); err != nil {
 		return results, err
 	}
+	if e.store != nil {
+		if err := writeStateBlobs(e.dir, blobs); err != nil {
+			return results, err
+		}
+	}
 	fmt.Fprintln(stdWriter{}, stats)
 	if len(all) == 0 && len(failed) > 0 {
 		return results, &GateError{Require: opt.Require, Failed: failed}
@@ -177,17 +184,19 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	return results, errors.Join(all...)
 }
 
-// removeStalePlans deletes .plans/summary.txt and every *.tfplan under
-// .plans/, and nothing else: .plans/imports/ must survive, because a saved
-// plan re-reads its imports file at apply. A missing .plans/ is not an error.
+// removeStalePlans deletes .plans/summary.txt, .plans/state-blobs.json and
+// every *.tfplan under .plans/, and nothing else: .plans/imports/ must
+// survive, because a saved plan re-reads its imports file at apply. A missing
+// .plans/ is not an error.
 func removeStalePlans(dir string) error {
 	plans := filepath.Join(dir, ".plans")
 	summary := filepath.Join(dir, SummaryFile)
+	blobs := filepath.Join(dir, StateBlobsFile)
 	err := filepath.WalkDir(plans, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && !strings.HasSuffix(p, ".tfplan")) {
+		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan")) {
 			return nil
 		}
 		return os.Remove(p)
@@ -254,7 +263,12 @@ func updateSummary(dir string, s Stack, entry string) error {
 // stack has no saved plan. Lines that start with `#` or whitespace are not
 // stacks. An apply interrupted after writes began returns
 // *ApplyInterruptedError with Batch set.
-func ApplyAll(cfg config.Config, opt Options) error {
+//
+// In git mode it first refuses the batch when any stack's state file differs
+// from the one plan-all read (`state moved since plan`), and it commits and
+// pushes the state files of every stack it started applying once, in a
+// defer, on success and on failure.
+func ApplyAll(cfg config.Config, opt Options) (err error) {
 	b, err := os.ReadFile(filepath.Join(cfg.Dir, SummaryFile))
 	if err != nil {
 		return fmt.Errorf("apply-all: %w; run plan-all first", err)
@@ -296,6 +310,8 @@ func ApplyAll(cfg config.Config, opt Options) error {
 	if err != nil {
 		return err
 	}
+	var started []Stack
+	defer func() { e.commitState(&err, started) }()
 	// Decide every stack before applying any.
 	var todo []Stack
 	for _, s := range attempted {
@@ -307,8 +323,20 @@ func ApplyAll(cfg config.Config, opt Options) error {
 			todo = append(todo, s)
 		}
 	}
+	if e.store != nil {
+		blobs, err := readStateBlobs(e.dir)
+		if err != nil {
+			return fmt.Errorf("apply-all: %w", err)
+		}
+		for _, s := range todo {
+			if err := e.checkStateBlob(s, blobs); err != nil {
+				return err
+			}
+		}
+	}
 	for _, s := range todo {
 		fmt.Fprintf(stdWriter{}, "== apply %s\n", StackName(s))
+		started = append(started, s)
 		if err := e.apply(s); err != nil {
 			var ai *ApplyInterruptedError
 			if errors.As(err, &ai) {

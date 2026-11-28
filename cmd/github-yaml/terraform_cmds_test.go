@@ -260,3 +260,30 @@ func TestPrintResult_CreatesRepositorySuffix(t *testing.T) {
 		t.Fatalf("no live-not-in-YAML line:\n%s", buf.String())
 	}
 }
+
+// state push runs runner.StatePush on the loaded config and reports its
+// error; any other state subcommand is a usage error.
+func TestCmdStatePush(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	old := runStatePush
+	t.Cleanup(func() { runStatePush = old })
+	var got string
+	runStatePush = func(cfg config.Config) error {
+		got = cfg.Dir
+		return errors.New("state not pushed (x)")
+	}
+	code, _, errs := do("state", "push", "--dir", dir)
+	if code != 2 || got != dir || !strings.Contains(errs, "state push: state not pushed") {
+		t.Fatalf("code %d dir %q stderr %q", code, got, errs)
+	}
+	runStatePush = func(config.Config) error { return nil }
+	if code, _, errs := do("state", "push", "--dir", dir); code != 0 || errs != "" {
+		t.Fatalf("code %d stderr %q", code, errs)
+	}
+	for _, args := range [][]string{{"state"}, {"state", "pull"}} {
+		if code, _, errs := do(args...); code != 2 || !strings.Contains(errs, "state push") {
+			t.Errorf("%q: code %d stderr %q", args, code, errs)
+		}
+	}
+}

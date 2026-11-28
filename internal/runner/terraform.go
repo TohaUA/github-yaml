@@ -59,6 +59,10 @@ type Result struct {
 	// a no-op or read, and `<address> (import)` for every import (planChanges);
 	// output changes never count.
 	Changes []string
+
+	// stateBlob is the git blob ID of the stack's state file when it was
+	// planned ("" for none); git mode only (StateBlobsFile).
+	stateBlob string
 }
 
 // Stdout and Stderr receive streamed OpenTofu output (apply, state moves).
@@ -89,20 +93,12 @@ type engine struct {
 	ghGate *ghapi.Gate // gh's gate; nil without gh
 	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
 
-	store stateFiles // git mode: the state clone; nil in s3 mode
+	store stateStore // git mode: the state clone; nil in s3 mode
 }
 
-// stateFiles maps a state key to the absolute path of its file in the git
-// state clone.
-type stateFiles interface {
-	File(key string) string
-}
-
-// errGitModeNotImplemented refuses state.mode git until the git state store
-// exists.
-var errGitModeNotImplemented = errors.New("state mode git: not implemented")
-
-// prepare checks the OpenTofu version and extracts the engine tree. gh is
+// prepare checks the OpenTofu version, extracts the engine tree and, in
+// state mode git, opens the state clone (openStore: the state repository is
+// checked on GitHub before anything is cloned). gh is
 // the invocation's client (nil when the command reads nothing from GitHub)
 // and budget the one budget its gates charge. With gh, ghGate is gh's gate;
 // tfGate is that same gate for a user (the provider and the CLI share one
@@ -112,9 +108,6 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
-	}
-	if cfg.StateMode() == config.StateGit {
-		return nil, errGitModeNotImplemented
 	}
 	if err := CheckTofuVersion(); err != nil {
 		return nil, err
@@ -135,6 +128,13 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 		budget = ghapi.NewBudget(opt.RetryBudget)
 	}
 	e := &engine{cfg: cfg, dir: dir, root: root, plugins: plugins, opt: opt, gh: gh, budget: budget}
+	if cfg.StateMode() == config.StateGit {
+		st, err := openStore(opt.ctx(), cfg, dir, gh)
+		if err != nil {
+			return nil, err
+		}
+		e.store = st
+	}
 	if gh != nil {
 		e.ghGate = gh.Gate()
 	}
@@ -476,6 +476,9 @@ func plan(cfg config.Config, s Stack, opt Options) (Result, *ghapi.Client, error
 	var log bytes.Buffer
 	res, err := e.planStack(s, &log)
 	res.Warnings = append(warns, res.Warnings...)
+	if err == nil && e.store != nil {
+		err = writeStateBlobs(e.dir, map[string]string{StackName(s): res.stateBlob})
+	}
 	return res, gh, wrapStackErr(s, err, &log)
 }
 
@@ -505,6 +508,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}()
 	ids, err := e.resolveImports(s)
 	if err != nil {
+		return res, err
+	}
+	if res.stateBlob, err = e.stateBlob(s); err != nil {
 		return res, err
 	}
 	if err := e.retryStack(s, "init", func() (string, error) {
@@ -568,6 +574,15 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		res.Summary += fmt.Sprintf(" live-not-in-yaml=%d", n)
 	}
 	return res, nil
+}
+
+// stateBlob is the blob ID of the stack's state file in git mode, before
+// any OpenTofu call reads it; "" in s3 mode.
+func (e *engine) stateBlob(s Stack) (string, error) {
+	if e.store == nil {
+		return "", nil
+	}
+	return e.store.BlobID(e.key(s))
 }
 
 // VanishedError is a repository that the stack's state holds but GitHub
@@ -694,7 +709,12 @@ func summaryLine(text string) string {
 // saved plan exists; it never plans. A retryable error before any write is
 // retried with the same plan file; after a write began, the plan is deleted
 // and *ApplyInterruptedError returned. A held lock is *LockedError.
-func Apply(cfg config.Config, s Stack, opt Options) error {
+//
+// In git mode it refuses, before any OpenTofu call, a stack whose state file
+// differs from the one its plan read (`state moved since plan`), and it
+// commits and pushes the stack's state file in a defer, on success and on
+// failure; a failed push joins `state not pushed` into the error.
+func Apply(cfg config.Config, s Stack, opt Options) (err error) {
 	if err := checkStack(cfg, s); err != nil {
 		return err
 	}
@@ -709,6 +729,7 @@ func Apply(cfg config.Config, s Stack, opt Options) error {
 	if err != nil {
 		return err
 	}
+	defer e.commitState(&err, []Stack{s})
 	return e.apply(s)
 }
 
@@ -720,6 +741,15 @@ func (e *engine) apply(s Stack) error {
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	if _, err := os.Stat(pf); err != nil {
 		return fmt.Errorf("%s: no saved plan at %s; run plan first", name, PlanFile(s))
+	}
+	if e.store != nil {
+		blobs, err := readStateBlobs(e.dir)
+		if err != nil {
+			return stackErr(s, err)
+		}
+		if err := e.checkStateBlob(s, blobs); err != nil {
+			return err
+		}
 	}
 	out, errw := stdWriter{}, stdWriter{err: true}
 	if err := e.retryStack(s, "init", func() (string, error) {
@@ -1022,6 +1052,9 @@ func refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
 	var log bytes.Buffer
 	res, err := e.refreshStack(s, &log)
 	res.Warnings = append(warns, res.Warnings...)
+	if err == nil && e.store != nil {
+		err = writeStateBlobs(e.dir, map[string]string{StackName(s): res.stateBlob})
+	}
 	return res, wrapStackErr(s, err, &log)
 }
 
@@ -1037,6 +1070,9 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		}
 	}()
 	if _, err := e.resolveImports(s); err != nil {
+		return res, err
+	}
+	if res.stateBlob, err = e.stateBlob(s); err != nil {
 		return res, err
 	}
 	if err := e.retryStack(s, "init", func() (string, error) {

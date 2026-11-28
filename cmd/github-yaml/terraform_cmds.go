@@ -35,10 +35,11 @@ func inOp(name, dir string, stderr io.Writer) (cfg config.Config, done bool, cod
 
 // Seams: the CLI tests replace them to drive the real command functions.
 var (
-	runApply    = runner.Apply
-	runApplyAll = runner.ApplyAll
-	runRefresh  = runner.Refresh
-	runPlanAll  = runner.PlanAll
+	runApply     = runner.Apply
+	runApplyAll  = runner.ApplyAll
+	runRefresh   = runner.Refresh
+	runPlanAll   = runner.PlanAll
+	runStatePush = runner.StatePush
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -336,6 +337,29 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 	runner.Stdout, runner.Stderr = stdout, stderr
 	if err := runner.Forget(cfg, *repo, *reason, *loc); err != nil {
 		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
+}
+
+// cmdState is `state push`: commit and push what a failed run left in the
+// git state clone (.state/), without planning or applying.
+func cmdState(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "push" {
+		fmt.Fprintln(stderr, "usage: github-yaml state push [--dir D]")
+		return exitError
+	}
+	fl, dir := newFlags("state push", stderr)
+	if err := fl.Parse(args[1:]); err != nil {
+		return exitError
+	}
+	cfg, done, code := inOp("state push", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	if err := runStatePush(cfg); err != nil {
+		fmt.Fprintln(stderr, "state push:", err)
 		return exitError
 	}
 	return 0

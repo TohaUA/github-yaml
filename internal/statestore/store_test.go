@@ -1,0 +1,440 @@
+package statestore
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+)
+
+// The tests run git against a local bare repository through file://, with
+// no global or system git config, so no identity, signing or helper of the
+// machine applies.
+func TestMain(m *testing.M) {
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{EnvStateRepo, EnvStateBranch, EnvStatePath, "GITHUB_REPOSITORY", "GITHUB_TOKEN"} {
+		os.Unsetenv(k)
+	}
+	os.Exit(m.Run())
+}
+
+const stateRepo = "acme-org/cfg-state"
+
+type remote struct {
+	bare string // the bare repository
+	loc  Location
+}
+
+// newRemote creates an empty bare repository for stateRepo and points
+// GitHubURL at its parent.
+func newRemote(t *testing.T) remote {
+	t.Helper()
+	base := t.TempDir()
+	old := GitHubURL
+	GitHubURL = "file://" + base
+	t.Cleanup(func() { GitHubURL = old })
+	bare := filepath.Join(base, stateRepo+".git")
+	if err := os.MkdirAll(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, bare, "init", "--quiet", "--bare", "--initial-branch=main")
+	return remote{bare: bare, loc: Location{Repo: stateRepo, Branch: DefaultBranch, Path: "."}}
+}
+
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	full := append([]string{"-c", "user.name=test", "-c", "user.email=test@example.invalid"}, args...)
+	cmd := exec.Command("git", full...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// seed pushes a commit with files onto the state branch from a scratch clone.
+func (r remote) seed(t *testing.T, files map[string]string) {
+	t.Helper()
+	w := t.TempDir()
+	gitT(t, w, "init", "--quiet", "--initial-branch="+r.loc.Branch)
+	if gitT(t, r.bare, "for-each-ref", "refs/heads/"+r.loc.Branch) != "" {
+		gitT(t, w, "fetch", "--quiet", r.bare, r.loc.Branch)
+		gitT(t, w, "reset", "--quiet", "--hard", "FETCH_HEAD")
+	}
+	for p, body := range files {
+		writeFile(t, filepath.Join(w, p), body)
+		gitT(t, w, "add", "--", p)
+	}
+	gitT(t, w, "commit", "--quiet", "-m", "seed")
+	gitT(t, w, "push", "--quiet", r.bare, "HEAD:refs/heads/"+r.loc.Branch)
+}
+
+// show is the remote's copy of p on the state branch.
+func (r remote) show(t *testing.T, p string) string {
+	t.Helper()
+	return gitT(t, r.bare, "show", r.loc.Branch+":"+p)
+}
+
+func (r remote) tree(t *testing.T) []string {
+	t.Helper()
+	return strings.Fields(gitT(t, r.bare, "ls-tree", "-r", "--name-only", r.loc.Branch))
+}
+
+func writeFile(t *testing.T, p, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func open(t *testing.T, r remote, git GitRunner) (*Store, string) {
+	t.Helper()
+	cfgDir := t.TempDir()
+	s, err := Open(context.Background(), r.loc, cfgDir, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, cfgDir
+}
+
+func TestOpen_ClonesExistingBranch(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "v1"})
+	s, cfgDir := open(t, r, nil)
+	if got := string(mustRead(t, s.File("repos/a.tfstate"))); got != "v1" {
+		t.Fatalf("repos/a.tfstate = %q", got)
+	}
+	if want := filepath.Join(cfgDir, ".state", "repos", "a.tfstate"); s.File("repos/a.tfstate") != want {
+		t.Errorf("File = %s, want %s", s.File("repos/a.tfstate"), want)
+	}
+	fi, err := os.Stat(filepath.Join(cfgDir, ".state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Errorf(".state mode %v, want 0700", fi.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, ".state", ".git", "shallow")); err != nil {
+		t.Errorf("not a shallow clone: %v", err)
+	}
+	id, err := s.BlobID("repos/a.tfstate")
+	if err != nil || len(id) < 40 {
+		t.Errorf("BlobID = %q, %v", id, err)
+	}
+	if id, err := s.BlobID("repos/missing.tfstate"); err != nil || id != "" {
+		t.Errorf("BlobID of a missing file = %q, %v; want empty", id, err)
+	}
+
+	// A second Open of the same clone fetches what another clone pushed.
+	r.seed(t, map[string]string{"repos/a.tfstate": "v2"})
+	again, err := Open(context.Background(), r.loc, cfgDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, again.File("repos/a.tfstate"))); got != "v2" {
+		t.Fatalf("after reopen repos/a.tfstate = %q, want v2", got)
+	}
+}
+
+func TestOpen_BootstrapsOrphanBranch(t *testing.T) {
+	r := newRemote(t)
+	s, cfgDir := open(t, r, nil)
+	for name, want := range map[string]string{"README.md": "encrypted OpenTofu state; do not edit", ".gitignore": "*.lock.info"} {
+		b := string(mustRead(t, filepath.Join(cfgDir, ".state", name)))
+		if !strings.Contains(b, want) {
+			t.Errorf("%s = %q, want it to contain %q", name, b, want)
+		}
+	}
+	ign := string(mustRead(t, filepath.Join(cfgDir, ".state", ".gitignore")))
+	for _, p := range []string{"*.lock.info", "*.backup", "*.tfstate.backup"} {
+		if !slices.Contains(strings.Split(ign, "\n"), p) {
+			t.Errorf(".gitignore lacks %s", p)
+		}
+	}
+	if got := gitT(t, s.dir, "log", "--format=%s"); got != "state: bootstrap" {
+		t.Errorf("log = %q, want one bootstrap commit", got)
+	}
+	if refs := gitT(t, r.bare, "for-each-ref"); refs != "" {
+		t.Fatalf("bootstrap pushed: %q", refs)
+	}
+	fi, _ := os.Stat(filepath.Join(cfgDir, ".state"))
+	if fi.Mode().Perm() != 0o700 {
+		t.Errorf(".state mode %v, want 0700", fi.Mode().Perm())
+	}
+
+	// The first CommitAndPush pushes the bootstrap commit with the state.
+	writeFile(t, s.File("repos/a.tfstate"), "A")
+	if err := s.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.tree(t); !slices.Equal(got, []string{".gitignore", "README.md", "repos/a.tfstate"}) {
+		t.Errorf("remote tree %q", got)
+	}
+}
+
+func TestCommitAndPush_OnlyGivenPathspec(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{".gitignore": bootstrapIgnore})
+	s, _ := open(t, r, nil)
+	writeFile(t, s.File("repos/a.tfstate"), "A")
+	writeFile(t, s.File("repos/b.tfstate"), "B") // not in paths
+	writeFile(t, s.File("x.lock.info"), "lock")
+	writeFile(t, s.File("foo.txt"), "stray")
+	if err := s.CommitAndPush(context.Background(), "state: repos/a (local@abc)", []string{"repos/a.tfstate", "repos/gone.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.tree(t); !slices.Equal(got, []string{".gitignore", "repos/a.tfstate"}) {
+		t.Errorf("remote tree %q, want only .gitignore and repos/a.tfstate", got)
+	}
+	if got := gitT(t, r.bare, "log", "-1", "--format=%s", r.loc.Branch); got != "state: repos/a (local@abc)" {
+		t.Errorf("message %q", got)
+	}
+	st := gitT(t, s.dir, "status", "--porcelain", "--untracked-files=all")
+	for _, want := range []string{"?? foo.txt", "?? repos/b.tfstate"} {
+		if !strings.Contains(st, want) {
+			t.Errorf("status lacks %q:\n%s", want, st)
+		}
+	}
+	if strings.Contains(st, "lock.info") {
+		t.Errorf("x.lock.info not ignored:\n%s", st)
+	}
+
+	// Nothing staged: no commit, no push.
+	before := gitT(t, r.bare, "rev-parse", r.loc.Branch)
+	if err := s.CommitAndPush(context.Background(), "state: again", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := gitT(t, r.bare, "rev-parse", r.loc.Branch); after != before {
+		t.Errorf("a no-op CommitAndPush moved the branch")
+	}
+}
+
+func TestCommitAndPush_RebasesDisjointChange(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1", "repos/b.tfstate": "b1"})
+	ours, _ := open(t, r, nil)
+	theirs, _ := open(t, r, nil)
+	writeFile(t, theirs.File("repos/b.tfstate"), "b2")
+	if err := theirs.CommitAndPush(context.Background(), "state: repos/b", []string{"repos/b.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ours.File("repos/a.tfstate"), "a2")
+	if err := ours.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := r.show(t, "repos/a.tfstate"), r.show(t, "repos/b.tfstate"); a != "a2" || b != "b2" {
+		t.Fatalf("remote a=%q b=%q, want a2 b2", a, b)
+	}
+}
+
+func TestCommitAndPush_SameFileConflictIsStateMoved(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	ours, _ := open(t, r, nil)
+	theirs, _ := open(t, r, nil)
+	writeFile(t, theirs.File("repos/a.tfstate"), "theirs")
+	if err := theirs.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ours.File("repos/a.tfstate"), "ours")
+	err := ours.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"})
+	if !errors.Is(err, ErrStateMoved) || !strings.Contains(err.Error(), "repos/a.tfstate") {
+		t.Fatalf("err = %v, want ErrStateMoved naming repos/a.tfstate", err)
+	}
+	if _, err := os.Stat(filepath.Join(ours.dir, ".git", "rebase-merge")); !os.IsNotExist(err) {
+		t.Errorf("rebase not aborted: %v", err)
+	}
+	if got := r.show(t, "repos/a.tfstate"); got != "theirs" {
+		t.Errorf("remote a = %q, want theirs", got)
+	}
+	if got := gitT(t, ours.dir, "log", "-1", "--format=%s"); got != "state: repos/a" {
+		t.Errorf("local commit lost: %q", got)
+	}
+}
+
+func TestCommitAndPush_RemoteUnreachable_KeepsCommit(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	s, cfgDir := open(t, r, nil)
+	moved := r.bare + ".away"
+	if err := os.Rename(r.bare, moved); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.File("repos/a.tfstate"), "a2")
+	err := s.CommitAndPush(context.Background(), "state: repos/a (local@abc)", []string{"repos/a.tfstate"})
+	if !errors.Is(err, ErrNotPushed) || !strings.Contains(err.Error(), "state not pushed") {
+		t.Fatalf("err = %v, want state not pushed", err)
+	}
+	if strings.Contains(err.Error(), stateRepo) || strings.Contains(err.Error(), "cfg-state") {
+		t.Errorf("error names the state repository: %v", err)
+	}
+	if got := gitT(t, s.dir, "log", "-1", "--format=%s"); got != "state: repos/a (local@abc)" {
+		t.Fatalf("local commit %q, want the state commit", got)
+	}
+	if err := os.Rename(moved, r.bare); err != nil {
+		t.Fatal(err)
+	}
+	// The recovery (`state push`) attaches to the clone as it is and pushes
+	// the kept commit; nothing new is staged.
+	again, err := Attach(context.Background(), r.loc, cfgDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := again.StateKeys()
+	if err != nil || !slices.Equal(keys, []string{"repos/a.tfstate"}) {
+		t.Fatalf("StateKeys = %q, %v", keys, err)
+	}
+	if err := again.CommitAndPush(context.Background(), "state: push", keys); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.show(t, "repos/a.tfstate"); got != "a2" {
+		t.Fatalf("remote a = %q, want a2", got)
+	}
+	if got := gitT(t, r.bare, "log", "-1", "--format=%s", r.loc.Branch); got != "state: repos/a (local@abc)" {
+		t.Errorf("pushed commit %q", got)
+	}
+}
+
+// recorder wraps ExecGit and keeps every argv.
+type recorder struct {
+	mu    sync.Mutex
+	calls [][]string
+}
+
+func (r *recorder) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, append([]string(nil), args...))
+	r.mu.Unlock()
+	return ExecGit(ctx, dir, args...)
+}
+
+func TestCommitAndPush_NeverForces(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "tok-never-in-argv")
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1", "repos/b.tfstate": "b1"})
+	rec := &recorder{}
+	ours, _ := open(t, r, rec.run)
+	theirs, _ := open(t, r, nil)
+	writeFile(t, theirs.File("repos/b.tfstate"), "b2")
+	if err := theirs.CommitAndPush(context.Background(), "state: repos/b", []string{"repos/b.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ours.File("repos/a.tfstate"), "a2")
+	if err := ours.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	pushes := 0
+	for _, c := range rec.calls {
+		if len(c) < 2 || c[0] != "-c" || c[1] != "credential.helper=" {
+			t.Errorf("git %q runs without an empty credential.helper", c)
+		}
+		if subcommand(c) == "push" {
+			pushes++
+		}
+		for _, a := range c {
+			if a == "-f" || strings.HasPrefix(a, "--force") || strings.HasPrefix(a, "+") && subcommand(c) == "push" {
+				t.Errorf("forcing argument %q in git %q", a, c)
+			}
+			if strings.Contains(a, "tok-never-in-argv") {
+				t.Errorf("token in argv: %q", c)
+			}
+			if a == "-A" || a == "--all" {
+				t.Errorf("git %q stages everything", c)
+			}
+		}
+	}
+	if pushes < 2 {
+		t.Errorf("%d pushes, want a rejected push and its retry", pushes)
+	}
+}
+
+func TestGitEnv_TokenAsExtraHeader(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_DIR", "/elsewhere")
+	env := gitEnv()
+	want := []string{
+		"GIT_CONFIG_KEY_1=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_1=AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46dG9r", // base64("x-access-token:tok")
+		"GIT_CONFIG_COUNT=2", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+	}
+	for _, w := range want {
+		if !slices.Contains(env, w) {
+			t.Errorf("env lacks %q", w)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_DIR=") || kv == "GIT_CONFIG_COUNT=1" {
+			t.Errorf("env keeps %q", kv)
+		}
+	}
+}
+
+func TestLocationFromEnv_PublicScopeRequiresStateRepo(t *testing.T) {
+	public := config.Config{Repos: config.Repos{Visibility: config.ScopePublic}}
+	private := config.Config{Repos: config.Repos{Visibility: config.ScopePrivate}}
+
+	_, err := LocationFromEnv(public, "acme-org/cfg")
+	if err == nil || !strings.Contains(err.Error(), "GITHUB_YAML_STATE_REPO is required for a public config repo") {
+		t.Fatalf("public, unset: err = %v", err)
+	}
+
+	loc, err := LocationFromEnv(private, "acme-org/cfg")
+	if err != nil || loc != (Location{Repo: "acme-org/cfg", Branch: "tfstate", Path: "."}) {
+		t.Fatalf("private, unset: %+v, %v", loc, err)
+	}
+
+	t.Setenv(EnvStateRepo, "acme-org/cfg-state")
+	t.Setenv(EnvStateBranch, "state/main")
+	t.Setenv(EnvStatePath, "github/./acme")
+	loc, err = LocationFromEnv(public, "acme-org/cfg")
+	if err != nil || loc != (Location{Repo: "acme-org/cfg-state", Branch: "state/main", Path: "github/acme"}) {
+		t.Fatalf("public, set: %+v, %v", loc, err)
+	}
+
+	for k, bad := range map[string]string{EnvStateRepo: "secret-name-no-slash", EnvStateBranch: "-x", EnvStatePath: "../up"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, bad)
+			_, err := LocationFromEnv(public, "acme-org/cfg")
+			if err == nil || strings.Contains(err.Error(), bad) {
+				t.Fatalf("err = %v, want an error that does not echo %q", err, bad)
+			}
+		})
+	}
+}
+
+func TestParseRemote(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://github.com/acme-org/cfg.git":     "acme-org/cfg",
+		"https://github.com/acme-org/cfg":         "acme-org/cfg",
+		"git@github.com:acme-org/cfg.git":         "acme-org/cfg",
+		"ssh://git@github.com/example-user/c.git": "example-user/c",
+		"/local/path": "local/path",
+		"nothing":     "",
+	} {
+		if got := parseRemote(in); got != want {
+			t.Errorf("parseRemote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
