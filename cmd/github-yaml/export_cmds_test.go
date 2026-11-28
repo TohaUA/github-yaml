@@ -202,7 +202,7 @@ func TestExportCommandOrg(t *testing.T) {
 func TestInitCommand(t *testing.T) {
 	setEngineVersion(t, "(devel)")
 	dir := filepath.Join(t.TempDir(), "cfg")
-	args := []string{"init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--bucket", "state",
+	args := []string{"init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--state", "s3", "--bucket", "state",
 		"--endpoint", "https://s3.example.test", "--region", "main", "--key-prefix", "github/acme-org"}
 	code, _, errs := do(args...)
 	if code != 2 || !strings.Contains(errs, "--engine-version") {
@@ -213,6 +213,16 @@ func TestInitCommand(t *testing.T) {
 	}
 	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org"); code != 2 || !strings.Contains(errs, "--kind") {
 		t.Fatalf("missing flags: code %d err %q", code, errs)
+	}
+	// s3 needs the backend flags; git (the default) needs none and refuses them.
+	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--state", "s3"); code != 2 || !strings.Contains(errs, "--bucket") {
+		t.Fatalf("s3 without bucket: code %d err %q", code, errs)
+	}
+	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--visibility", "public", "--engine-version", "x"); code != 2 || !strings.Contains(errs, "vX.Y.Z") {
+		t.Fatalf("git without bucket: code %d err %q (want the engine-version error, past the flag checks)", code, errs)
+	}
+	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--bucket", "state", "--engine-version", "v0.1.0"); code != 2 || !strings.Contains(errs, "only for --state s3") {
+		t.Fatalf("git with bucket: code %d err %q", code, errs)
 	}
 }
 

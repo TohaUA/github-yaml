@@ -27,7 +27,7 @@ writes all of them:
 
 ```sh
 go run github.com/TohaUA/github-yaml/cmd/github-yaml@<version> init \
-  --owner <owner> --kind user|org --bucket <bucket> \
+  --owner <owner> --kind user|org --state s3 --bucket <bucket> \
   --endpoint <https://s3...> --region <region> --key-prefix github/<owner>
 ```
 

@@ -60,7 +60,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	date := now().UTC().Format("2006-01-02")
 	from := e.key(RepoStack(repo))
 	to := strings.TrimRight(cfg.Backend.KeyPrefix, "/") + "/forgotten/" + repo + "-" + date + ".tfstate"
-	root, err := stateRoot()
+	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
 		return err
 	}

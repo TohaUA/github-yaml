@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,20 +45,63 @@ type Backend struct {
 	Lock bool `yaml:"lock"`
 }
 
+// State modes (state.mode) and visibility scopes (repos.visibility).
+const (
+	StateGit = "git" // encrypted state files on a branch of a git repository
+	StateS3  = "s3"  // the S3 backend in `backend`; the default
+
+	ScopeAll     = "all" // the default
+	ScopePublic  = "public"
+	ScopePrivate = "private"
+)
+
+// State selects where OpenTofu state lives.
+type State struct {
+	Mode string `yaml:"mode"` // git | s3; empty means s3
+}
+
+// Repos limits which repositories the config repo manages.
+type Repos struct {
+	Visibility string `yaml:"visibility"` // public | private | all; empty means all
+}
+
 // Config is a loaded github-yaml.yaml.
 type Config struct {
 	Owner   string  `yaml:"owner"`
 	Kind    string  `yaml:"kind"` // user | org
 	EnvFile string  `yaml:"env_file"`
+	State   State   `yaml:"state"`
+	Repos   Repos   `yaml:"repos"`
 	Backend Backend `yaml:"backend"`
 
 	// Dir is the config repository root the file was loaded from.
 	Dir string `yaml:"-"`
 }
 
-// Load reads dir/github-yaml.yaml and applies the env_file default.
+// StateMode is state.mode, or s3 when it is absent, so a config repo
+// written for v0.1.x (S3 only, no `state` key) keeps working unchanged.
+func (c Config) StateMode() string {
+	if c.State.Mode == "" {
+		return StateS3
+	}
+	return c.State.Mode
+}
+
+// Scope is repos.visibility, or all when it is absent.
+func (c Config) Scope() string {
+	if c.Repos.Visibility == "" {
+		return ScopeAll
+	}
+	return c.Repos.Visibility
+}
+
+// Load reads dir/github-yaml.yaml and applies the env_file default. The
+// backend.* keys are required in state mode s3 and refused in git mode.
 func Load(dir string) (Config, error) {
 	var c Config
+	var raw struct {
+		Backend *yaml.Node `yaml:"backend"`
+	}
 	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
 		return c, fmt.Errorf("config: %w", err)
@@ -67,16 +111,35 @@ func Load(dir string) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return Config{}, fmt.Errorf("config: %s: %w", FileName, err)
 	}
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", FileName, err)
+	}
 	c.Dir = dir
 	if c.EnvFile == "" {
 		c.EnvFile = "op.env"
 	}
+	switch c.StateMode() {
+	case StateS3, StateGit:
+	default:
+		return Config{}, fmt.Errorf("config: %s: state.mode must be %q or %q, got %q", FileName, StateGit, StateS3, c.State.Mode)
+	}
+	switch c.Scope() {
+	case ScopeAll, ScopePublic, ScopePrivate:
+	default:
+		return Config{}, fmt.Errorf("config: %s: repos.visibility must be %q, %q or %q, got %q", FileName, ScopePublic, ScopePrivate, ScopeAll, c.Repos.Visibility)
+	}
+	if c.StateMode() == StateGit && raw.Backend != nil {
+		return Config{}, errors.New("config: backend is only for state.mode s3 (" + FileName + " sets state.mode git)")
+	}
+	required := map[string]string{"owner": c.Owner, "kind": c.Kind}
+	if c.StateMode() == StateS3 {
+		maps.Copy(required, map[string]string{
+			"backend.bucket": c.Backend.Bucket, "backend.endpoint": c.Backend.Endpoint,
+			"backend.region": c.Backend.Region, "backend.key_prefix": c.Backend.KeyPrefix,
+		})
+	}
 	var missing []string
-	for name, v := range map[string]string{
-		"owner": c.Owner, "kind": c.Kind,
-		"backend.bucket": c.Backend.Bucket, "backend.endpoint": c.Backend.Endpoint,
-		"backend.region": c.Backend.Region, "backend.key_prefix": c.Backend.KeyPrefix,
-	} {
+	for name, v := range required {
 		if v == "" {
 			missing = append(missing, name)
 		}

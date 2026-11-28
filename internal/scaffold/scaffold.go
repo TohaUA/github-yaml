@@ -17,6 +17,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
 
@@ -30,14 +31,22 @@ var templates embed.FS
 // command's output.
 type CommandRunner func(dir, name string, args ...string) error
 
-// InitOptions configures Init. Every field but Module and Exec is required.
+// InitOptions configures Init. Owner, Kind and EngineVersion are required;
+// Bucket, Endpoint, Region and KeyPrefix are required for State s3 and
+// refused otherwise.
 type InitOptions struct {
-	Owner     string // GitHub user or organization login
-	Kind      string // user | org
-	Bucket    string // S3 state backend
-	Endpoint  string
-	Region    string
-	KeyPrefix string
+	Owner string // GitHub user or organization login
+	Kind  string // user | org
+	// State is the state mode written to github-yaml.yaml: git (the
+	// default) or s3.
+	State string
+	// Visibility is the repos.visibility scope: public, private or all (the
+	// default).
+	Visibility string
+	Bucket     string // S3 state backend (State s3 only)
+	Endpoint   string
+	Region     string
+	KeyPrefix  string
 	// Module is the config repo's Go module path; default
 	// github.com/<owner>/github-config.
 	Module string
@@ -88,13 +97,55 @@ func (o *InitOptions) check() error {
 	if o.Kind != "user" && o.Kind != "org" {
 		return fmt.Errorf("init: kind must be user or org, got %q", o.Kind)
 	}
-	var missing []string
-	for _, f := range []struct{ name, v string }{
+	if o.State == "" {
+		o.State = config.StateGit
+	}
+	if o.State != config.StateGit && o.State != config.StateS3 {
+		return fmt.Errorf("init: state must be git or s3, got %q", o.State)
+	}
+	if o.Visibility == "" {
+		o.Visibility = config.ScopeAll
+	}
+	switch o.Visibility {
+	case config.ScopePublic, config.ScopePrivate, config.ScopeAll:
+	default:
+		return fmt.Errorf("init: visibility must be public, private or all, got %q", o.Visibility)
+	}
+	if err := o.checkBackend(); err != nil {
+		return err
+	}
+	if o.Module == "" {
+		o.Module = "github.com/" + o.Owner + "/github-config"
+	}
+	if o.Exec == nil {
+		o.Exec = runReal
+	}
+	return nil
+}
+
+// backendFlags are the S3 settings and their init flags.
+func (o *InitOptions) backendFlags() []struct{ name, v string } {
+	return []struct{ name, v string }{
 		{"bucket", o.Bucket}, {"endpoint", o.Endpoint}, {"region", o.Region}, {"key-prefix", o.KeyPrefix},
-	} {
+	}
+}
+
+// checkBackend requires every S3 setting for state s3 and refuses them for
+// git, whose github-yaml.yaml has no backend block.
+func (o *InitOptions) checkBackend() error {
+	var missing, set []string
+	for _, f := range o.backendFlags() {
 		if f.v == "" {
 			missing = append(missing, "--"+f.name)
+		} else {
+			set = append(set, "--"+f.name)
 		}
+	}
+	if o.State != config.StateS3 {
+		if len(set) > 0 {
+			return fmt.Errorf("init: %s are only for --state s3", strings.Join(set, ", "))
+		}
+		return nil
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("init: missing %s", strings.Join(missing, ", "))
@@ -104,12 +155,6 @@ func (o *InitOptions) check() error {
 	}
 	if strings.HasPrefix(o.KeyPrefix, "/") || strings.HasSuffix(o.KeyPrefix, "/") {
 		return fmt.Errorf("init: key prefix %q must not start or end with /", o.KeyPrefix)
-	}
-	if o.Module == "" {
-		o.Module = "github.com/" + o.Owner + "/github-config"
-	}
-	if o.Exec == nil {
-		o.Exec = runReal
 	}
 	return nil
 }

@@ -39,10 +39,11 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// `providers schema` refuses to run while the root's `backend "s3" {}` is
-	// not initialised, and `init -backend=false` does not initialise it. The
-	// provider is fixed by versions.tf and the lock file alone, so those two
-	// files are copied into a temporary directory and the schema is read there.
+	// The provider is fixed by versions.tf and the lock file alone, so those
+	// two files are copied into a temporary directory and the schema is read
+	// there, with nothing else of the root (`providers schema` refuses to run
+	// on a root whose backend is not initialised, and the extracted roots
+	// carry a generated backend.tf).
 	dir := t.TempDir()
 	for _, f := range []string{"versions.tf", ".terraform.lock.hcl"} {
 		b, err := os.ReadFile(filepath.Join(root, "terraform", "root", "org", f))

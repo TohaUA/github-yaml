@@ -7,8 +7,7 @@
   "additionalProperties": false,
   "required": [
     "owner",
-    "kind",
-    "backend"
+    "kind"
   ],
   "properties": {
     "owner": {
@@ -22,8 +21,38 @@
         "org"
       ]
     },
+    "state": {
+      "description": "Where OpenTofu state lives. Absent means s3, so a v0.1.x config repo stays valid unchanged.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "description": "git: encrypted state files on a branch of a git repository (no backend block). s3: the S3 backend in backend.",
+          "enum": [
+            "git",
+            "s3"
+          ],
+          "default": "s3"
+        }
+      }
+    },
+    "repos": {
+      "description": "Which repositories this config repo manages, by their live visibility.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "visibility": {
+          "enum": [
+            "public",
+            "private",
+            "all"
+          ],
+          "default": "all"
+        }
+      }
+    },
     "backend": {
-      "description": "S3 state backend. Path style and the skip_* flags are set by the CLI.",
+      "description": "S3 state backend, for state.mode s3 only (required there, refused for git). Path style and the skip_* flags are set by the CLI.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -65,5 +94,34 @@
       "minLength": 1,
       "default": "op.env"
     }
+  },
+  "if": {
+    "required": [
+      "state"
+    ],
+    "properties": {
+      "state": {
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "const": "git"
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "not": {
+      "required": [
+        "backend"
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "backend"
+    ]
   }
 }

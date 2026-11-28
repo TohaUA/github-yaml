@@ -1,9 +1,15 @@
 {{.Header "config"}}
 owner: {{.Owner}}
 kind: {{.Kind}}
+state:
+  mode: {{.State}}
+repos:
+  visibility: {{.Visibility}}
+{{- if eq .State "s3"}}
 backend:
   bucket: {{.Bucket}}
   endpoint: {{.Endpoint}}
   region: {{.Region}}
   key_prefix: {{.KeyPrefix}}
+{{- end}}
 env_file: op.env

@@ -88,7 +88,19 @@ type engine struct {
 	budget *ghapi.Budget
 	ghGate *ghapi.Gate // gh's gate; nil without gh
 	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
+
+	store stateFiles // git mode: the state clone; nil in s3 mode
 }
+
+// stateFiles maps a state key to the absolute path of its file in the git
+// state clone.
+type stateFiles interface {
+	File(key string) string
+}
+
+// errGitModeNotImplemented refuses state.mode git until the git state store
+// exists.
+var errGitModeNotImplemented = errors.New("state mode git: not implemented")
 
 // prepare checks the OpenTofu version and extracts the engine tree. gh is
 // the invocation's client (nil when the command reads nothing from GitHub)
@@ -101,10 +113,13 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
 	}
+	if cfg.StateMode() == config.StateGit {
+		return nil, errGitModeNotImplemented
+	}
 	if err := CheckTofuVersion(); err != nil {
 		return nil, err
 	}
-	root, err := Extract(EngineVersion)
+	root, err := Extract(EngineVersion, cfg.StateMode())
 	if err != nil {
 		return nil, err
 	}
@@ -245,12 +260,18 @@ func (e *engine) tfOut(chdir, dataDir string, log io.Writer, args ...string) ([]
 	return out.Bytes(), err
 }
 
+// key is the stack's state key: org.tfstate or repos/<repo>.tfstate, under
+// backend.key_prefix in s3 mode. In git mode it is relative to the state
+// path in the clone.
 func (e *engine) key(s Stack) string {
-	p := strings.TrimRight(e.cfg.Backend.KeyPrefix, "/")
+	k := "repos/" + s.Repo + ".tfstate"
 	if s.Kind == "org" {
-		return p + "/org.tfstate"
+		k = "org.tfstate"
 	}
-	return p + "/repos/" + s.Repo + ".tfstate"
+	if e.cfg.StateMode() == config.StateGit {
+		return k
+	}
+	return strings.TrimRight(e.cfg.Backend.KeyPrefix, "/") + "/" + k
 }
 
 func (e *engine) rootDir(s Stack) string {
@@ -289,10 +310,15 @@ func ImportsFile(s Stack) string {
 
 func (e *engine) importsFile(s Stack) string { return filepath.Join(e.dir, ImportsFile(s)) }
 
-// initArgs is `init` against the S3 backend at key, with the SDK's own retries
-// raised to 10. State locking (use_lockfile) is off unless backend.lock: true
-// is set, once the lock probe has passed on the state store (README "Limits").
+// initArgs is `init` against the state at key. In git mode that is the local
+// backend at the key's file in the state clone. In s3 mode it is the S3
+// backend, with the SDK's own retries raised to 10; state locking
+// (use_lockfile) is off unless backend.lock: true is set, once the lock probe
+// has passed on the state store (README "Limits").
 func (e *engine) initArgs(key string) []string {
+	if e.cfg.StateMode() == config.StateGit {
+		return []string{"init", "-input=false", "-reconfigure", "-backend-config=path=" + e.store.File(key)}
+	}
 	b := e.cfg.Backend
 	args := []string{"init", "-input=false", "-reconfigure",
 		"-backend-config=bucket=" + b.Bucket,

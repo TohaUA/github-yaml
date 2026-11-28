@@ -187,9 +187,11 @@ reads a secret value.
 | `twitter_username` | `twitter_username` | null: written as `""`; absent: reported, not written |
 | `web_commit_signoff_required` | `web_commit_signoff_required` | reported, not written |
 
-`init --owner O --kind user|org --bucket B --endpoint URL --region R
---key-prefix P [--module M] [--engine-version vX.Y.Z] [--dir D]` creates a
-config repository: `github-yaml.yaml`, `op.env`
+`init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]
+[--bucket B --endpoint URL --region R --key-prefix P] [--module M]
+[--engine-version vX.Y.Z] [--dir D]` creates a config repository. `--state`
+defaults to `git` and `--visibility` to `all`; the four S3 flags are required
+with `--state s3` and refused otherwise. It writes `github-yaml.yaml`, `op.env`
 (commented `op://<vault>/<item>/<field>` placeholders only), `defaults.yaml`,
 `repos/`, `org/` (orgs), `.gitignore`, `Taskfile.yml`,
 `README.md` and `.github/dependabot.yml`. `go.mod` and `go.sum` come from

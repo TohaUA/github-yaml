@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/config"
 )
 
 // EngineVersion is the running engine version; the CLI sets it from build
@@ -40,8 +41,9 @@ func devVersion(v string) bool {
 
 const extractedMarker = ".extracted"
 
-// Extract writes the embedded terraform/ and schema/ trees to
-// $XDG_CACHE_HOME/github-yaml/<version>/ and returns that directory. A
+// Extract writes the embedded terraform/ and schema/ trees, with each root's
+// backend.tf for state mode (config.StateGit or config.StateS3), to
+// $XDG_CACHE_HOME/github-yaml/<version>-<mode>/ and returns that directory. A
 // released version is extracted once; a development build ("(devel)") is
 // re-extracted on every call, since its tree may have changed.
 //
@@ -55,7 +57,11 @@ const extractedMarker = ".extracted"
 //     differs is first renamed aside, then replaced, then deleted.
 //
 // A target without the marker (an interrupted older engine) is replaced.
-func Extract(version string) (string, error) {
+func Extract(version, mode string) (string, error) {
+	backend, ok := backendTypes[mode]
+	if !ok {
+		return "", fmt.Errorf("runner: unknown state mode %q", mode)
+	}
 	cache, err := cacheDir()
 	if err != nil {
 		return "", err
@@ -66,7 +72,7 @@ func Extract(version string) (string, error) {
 	if strings.ContainsAny(version, `/\`) || version == "." || version == ".." {
 		return "", fmt.Errorf("runner: unusable engine version %q", version)
 	}
-	dir := filepath.Join(cache, version)
+	dir := filepath.Join(cache, version+"-"+mode)
 	dev := devVersion(version)
 	if !dev && complete(dir) {
 		return dir, nil
@@ -79,7 +85,7 @@ func Extract(version string) (string, error) {
 		return "", fmt.Errorf("runner: %w", err)
 	}
 	defer os.RemoveAll(tmp) // a no-op once tmp is renamed into place
-	if err := writeTree(tmp); err != nil {
+	if err := writeTree(tmp, backend); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, extractedMarker), []byte(version+"\n"), 0o644); err != nil {
@@ -168,13 +174,24 @@ const (
 	importBlocksFile   = "imports_blocks.tf"
 )
 
-// importBlockRoots are the roots whose import blocks Extract generates.
+// importBlockRoots are the roots whose import blocks and backend.tf Extract
+// generates.
 var importBlockRoots = []string{"terraform/root/repo", "terraform/root/org"}
 
+// backendTypes maps a state mode to the backend type its roots declare. The
+// block is empty: every setting comes from -backend-config (initArgs).
+var backendTypes = map[string]string{config.StateGit: "local", config.StateS3: "s3"}
+
+// backendTF is the generated backend.tf of a root for backend type typ.
+func backendTF(typ string) []byte {
+	return []byte("terraform {\n  backend \"" + typ + "\" {}\n}\n")
+}
+
 // writeTree copies terraform/ and schema/ from githubyaml.FS into dst, then
-// writes each root's import blocks as importBlocksFile. A local .terraform
-// directory (left by a developer's init) is skipped.
-func writeTree(dst string) error {
+// writes each root's import blocks as importBlocksFile and its backend.tf
+// for backend type backend. A local .terraform directory (left by a
+// developer's init) is skipped.
+func writeTree(dst, backend string) error {
 	for _, root := range []string{"terraform", "schema"} {
 		err := fs.WalkDir(githubyaml.FS, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -204,6 +221,9 @@ func writeTree(dst string) error {
 		}
 		if err := os.WriteFile(filepath.Join(dst, filepath.FromSlash(root), importBlocksFile), b, 0o644); err != nil {
 			return fmt.Errorf("runner: extract import blocks: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, filepath.FromSlash(root), "backend.tf"), backendTF(backend), 0o644); err != nil {
+			return fmt.Errorf("runner: extract backend: %w", err)
 		}
 	}
 	return nil

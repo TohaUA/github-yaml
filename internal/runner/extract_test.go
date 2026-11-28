@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/config"
 )
 
 // importBlockRe matches the start of a top-level import block.
@@ -23,7 +24,7 @@ var importBlockRe = regexp.MustCompile(`(?m)^import\s*\{`)
 // imports_blocks.tf, byte for byte, so every plan and apply has them.
 func TestExtract_WritesImportBlocks(t *testing.T) {
 	setup(t)
-	dir, err := Extract("v1.2.3")
+	dir, err := Extract("v1.2.3", config.StateS3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestExtract_ImportBlocksValidate(t *testing.T) {
 		t.Skip("tofu not on PATH")
 	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	dir, err := Extract("v1.2.3")
+	dir, err := Extract("v1.2.3", config.StateS3)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,6 +38,7 @@ func opts(kind string) InitOptions {
 	return InitOptions{
 		Owner:         owner,
 		Kind:          kind,
+		State:         "s3",
 		Bucket:        "state",
 		Endpoint:      "https://s3.example.test",
 		Region:        "main",
@@ -611,5 +612,57 @@ func TestTokenPrefixFailsClosed(t *testing.T) {
 	}
 	if out, err := run("echo gho_operator"); err != nil || out != "GH_TOKEN=[gho_operator] GITHUB_TOKEN=[]" {
 		t.Errorf("working gh: out %q, err %v", out, err)
+	}
+}
+
+// git state is the default and needs no S3 settings; the scaffolded
+// github-yaml.yaml names the mode and the scope and has no backend block.
+func TestInit_GitStateNeedsNoBucket(t *testing.T) {
+	useFakeGo(t)
+	for _, vis := range []string{"", "public"} {
+		dir := filepath.Join(t.TempDir(), "github-config")
+		o := InitOptions{Owner: "example-user", Kind: "user", Visibility: vis, EngineVersion: "v0.1.0"}
+		if err := Init(dir, o); err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "github-yaml.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(b)
+		want := vis
+		if want == "" {
+			want = "all"
+		}
+		if !strings.Contains(got, "\nstate:\n  mode: git\n") || !strings.Contains(got, "\nrepos:\n  visibility: "+want+"\n") || strings.Contains(got, "backend:") {
+			t.Errorf("visibility %q: github-yaml.yaml:\n%s", vis, got)
+		}
+		probs, err := validate.TreeOptions(dir, githubyaml.FS, validate.Options{RunningVersion: "v0.1.0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range probs {
+			t.Errorf("visibility %q: validate: %s", vis, p)
+		}
+	}
+}
+
+func TestInit_StateAndVisibilityChecked(t *testing.T) {
+	useFakeGo(t)
+	for name, tc := range map[string]struct {
+		o    func(*InitOptions)
+		want string
+	}{
+		"unknown state":      {func(o *InitOptions) { o.State = "gcs" }, "state must be git or s3"},
+		"unknown visibility": {func(o *InitOptions) { o.Visibility = "internal" }, "visibility must be public, private or all"},
+		"s3 needs bucket":    {func(o *InitOptions) { o.Bucket = "" }, "--bucket"},
+		"git refuses bucket": {func(o *InitOptions) { o.State = "git" }, "only for --state s3"},
+	} {
+		o := opts("org")
+		tc.o(&o)
+		err := Init(filepath.Join(t.TempDir(), "x"), o)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
 	}
 }

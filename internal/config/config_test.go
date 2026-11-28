@@ -90,3 +90,70 @@ func TestLoadBackendLock(t *testing.T) {
 		t.Fatalf("lock: true: lock %v err %v", c.Backend.Lock, err)
 	}
 }
+
+const gitOK = `owner: acme-org
+kind: org
+state:
+  mode: git
+`
+
+func TestLoad_GitModeNeedsNoBackend(t *testing.T) {
+	c, err := Load(write(t, gitOK))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.StateMode() != StateGit || c.Scope() != ScopeAll {
+		t.Fatalf("mode %q scope %q", c.StateMode(), c.Scope())
+	}
+	c, err = Load(write(t, gitOK+"repos:\n  visibility: public\n"))
+	if err != nil || c.Scope() != ScopePublic {
+		t.Fatalf("scope %q err %v", c.Scope(), err)
+	}
+}
+
+func TestLoad_GitModeRefusesBackend(t *testing.T) {
+	_, err := Load(write(t, gitOK+"backend:\n  bucket: state\n"))
+	if err == nil || !strings.Contains(err.Error(), "config: backend is only for state.mode s3") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoad_DefaultModeIsS3AndNeedsBackend(t *testing.T) {
+	c, err := Load(write(t, ok))
+	if err != nil || c.StateMode() != StateS3 || c.Scope() != ScopeAll {
+		t.Fatalf("mode %q scope %q err %v", c.StateMode(), c.Scope(), err)
+	}
+	c, err = Load(write(t, ok+"state:\n  mode: s3\n"))
+	if err != nil || c.StateMode() != StateS3 {
+		t.Fatalf("explicit s3: mode %q err %v", c.StateMode(), err)
+	}
+	_, err = Load(write(t, "owner: acme-org\nkind: org\n"))
+	if err == nil || !strings.Contains(err.Error(), "missing [backend.bucket backend.endpoint backend.key_prefix backend.region]") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoad_UnknownMode(t *testing.T) {
+	_, err := Load(write(t, "owner: acme-org\nkind: org\nstate:\n  mode: gcs\n"))
+	if err == nil || !strings.Contains(err.Error(), "state.mode") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Load(write(t, gitOK+"  branch: x\n")); err == nil {
+		t.Fatal("unknown key under state accepted")
+	}
+}
+
+func TestLoad_UnknownScope(t *testing.T) {
+	_, err := Load(write(t, gitOK+"repos:\n  visibility: internal\n"))
+	if err == nil || !strings.Contains(err.Error(), "repos.visibility") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, v := range []string{ScopeAll, ScopePublic, ScopePrivate} {
+		if c, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil || c.Scope() != v {
+			t.Errorf("%s: scope %q err %v", v, c.Scope(), err)
+		}
+	}
+	if _, err := Load(write(t, ok+"repos:\n  other: 1\n")); err == nil {
+		t.Fatal("unknown key under repos accepted")
+	}
+}

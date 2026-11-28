@@ -397,20 +397,25 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	var o scaffold.InitOptions
 	fl.StringVar(&o.Owner, "owner", "", "GitHub user or organization login (required)")
 	fl.StringVar(&o.Kind, "kind", "", "user | org (required)")
-	fl.StringVar(&o.Bucket, "bucket", "", "S3 state bucket (required)")
-	fl.StringVar(&o.Endpoint, "endpoint", "", "S3 endpoint URL (required)")
-	fl.StringVar(&o.Region, "region", "", "S3 region (required)")
-	fl.StringVar(&o.KeyPrefix, "key-prefix", "", "state key prefix, e.g. github/<owner> (required)")
+	fl.StringVar(&o.State, "state", "git", "state mode: git | s3")
+	fl.StringVar(&o.Visibility, "visibility", "all", "repositories this config repo manages: public | private | all")
+	fl.StringVar(&o.Bucket, "bucket", "", "S3 state bucket (required with --state s3)")
+	fl.StringVar(&o.Endpoint, "endpoint", "", "S3 endpoint URL (required with --state s3)")
+	fl.StringVar(&o.Region, "region", "", "S3 region (required with --state s3)")
+	fl.StringVar(&o.KeyPrefix, "key-prefix", "", "state key prefix, e.g. github/<owner> (required with --state s3)")
 	fl.StringVar(&o.Module, "module", "", "Go module path of the config repo (default github.com/<owner>/github-config)")
 	fl.StringVar(&o.EngineVersion, "engine-version", "", "engine release to pin (default: the running version)")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	var missing []string
-	for _, f := range []struct{ name, v string }{
-		{"owner", o.Owner}, {"kind", o.Kind}, {"bucket", o.Bucket}, {"endpoint", o.Endpoint},
-		{"region", o.Region}, {"key-prefix", o.KeyPrefix},
-	} {
+	required := []struct{ name, v string }{{"owner", o.Owner}, {"kind", o.Kind}}
+	if o.State == "s3" {
+		required = append(required, []struct{ name, v string }{
+			{"bucket", o.Bucket}, {"endpoint", o.Endpoint}, {"region", o.Region}, {"key-prefix", o.KeyPrefix},
+		}...)
+	}
+	for _, f := range required {
 		if f.v == "" {
 			missing = append(missing, "--"+f.name)
 		}

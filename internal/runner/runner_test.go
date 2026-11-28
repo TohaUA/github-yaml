@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/TohaUA/github-yaml/internal/config"
 )
 
 // orgFiles is a valid org config whose YAML matches orgRoutes.
@@ -48,7 +50,7 @@ func TestPlanRepoArgs(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 	calls := readCalls(t, e.tfLog)
-	extract := filepath.Join(e.tmp, "cache", "github-yaml", "(devel)")
+	extract := filepath.Join(e.tmp, "cache", "github-yaml", "(devel)-s3")
 	chdir := "-chdir=" + filepath.Join(extract, "terraform", "root", "repo")
 	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
 	wantInit := []string{chdir, "init", "-input=false", "-reconfigure",
@@ -568,7 +570,7 @@ func TestPlanUnknownRepo(t *testing.T) {
 
 func TestExtractIsIdempotent(t *testing.T) {
 	setup(t)
-	dir, err := Extract("v1.2.3")
+	dir, err := Extract("v1.2.3", config.StateS3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +583,7 @@ func TestExtractIsIdempotent(t *testing.T) {
 	if err := os.WriteFile(stray, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dir2, err := Extract("v1.2.3")
+	dir2, err := Extract("v1.2.3", config.StateS3)
 	if err != nil || dir2 != dir {
 		t.Fatalf("second extract %q %v", dir2, err)
 	}
@@ -589,12 +591,12 @@ func TestExtractIsIdempotent(t *testing.T) {
 		t.Fatal("released version was re-extracted")
 	}
 
-	dev, err := Extract("(devel)")
+	dev, err := Extract("(devel)", config.StateS3)
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(dev, "stray"), nil, 0o644)
-	if _, err := Extract("(devel)"); err != nil {
+	if _, err := Extract("(devel)", config.StateS3); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dev, "stray")); !os.IsNotExist(err) {
@@ -1144,7 +1146,7 @@ func TestExtractConcurrent(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					dir, err := Extract(version)
+					dir, err := Extract(version, config.StateS3)
 					mu.Lock()
 					defer mu.Unlock()
 					if err != nil {
@@ -1178,5 +1180,87 @@ func TestExtractConcurrent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The embedded roots hold no backend.tf; Extract writes one per state mode,
+// into a cache dir of its own, so a git-mode and an s3-mode config repo on
+// one machine never share an extracted root.
+func TestExtract_WritesBackendPerMode(t *testing.T) {
+	setup(t)
+	for _, kind := range []string{"repo", "org"} {
+		if _, err := os.Stat(filepath.Join("..", "..", "terraform", "root", kind, "backend.tf")); !os.IsNotExist(err) {
+			t.Errorf("terraform/root/%s/backend.tf is committed (err %v); Extract generates it", kind, err)
+		}
+	}
+	dirs := map[string]string{}
+	for mode, backend := range map[string]string{config.StateGit: "local", config.StateS3: "s3"} {
+		dir, err := Extract("v1.2.3", mode)
+		if err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		dirs[mode] = dir
+		for _, kind := range []string{"repo", "org"} {
+			b, err := os.ReadFile(filepath.Join(dir, "terraform", "root", kind, "backend.tf"))
+			if err != nil {
+				t.Fatalf("%s %s: %v", mode, kind, err)
+			}
+			if want := "terraform {\n  backend \"" + backend + "\" {}\n}\n"; string(b) != want {
+				t.Errorf("%s %s backend.tf:\n%s\nwant:\n%s", mode, kind, b, want)
+			}
+		}
+	}
+	if dirs[config.StateGit] == dirs[config.StateS3] {
+		t.Fatalf("both modes extracted to %s", dirs[config.StateGit])
+	}
+	if _, err := Extract("v1.2.3", "gcs"); err == nil {
+		t.Fatal("unknown mode extracted")
+	}
+}
+
+type fakeStore string
+
+func (s fakeStore) File(key string) string { return filepath.Join(string(s), key) }
+
+// In git mode init points the local backend at the state file in the clone,
+// and no S3 flag is passed.
+func TestInitArgs_GitModeUsesPath(t *testing.T) {
+	cfg := config.Config{Owner: "acme-org", Kind: "org", State: config.State{Mode: config.StateGit}}
+	e := &engine{cfg: cfg, store: fakeStore("/cfg/.state")}
+	if k := e.key(RepoStack("demo")); k != "repos/demo.tfstate" {
+		t.Errorf("repo key %q", k)
+	}
+	if k := e.key(OrgStack()); k != "org.tfstate" {
+		t.Errorf("org key %q", k)
+	}
+	got := e.initArgs(e.key(RepoStack("demo")))
+	want := []string{"init", "-input=false", "-reconfigure", "-backend-config=path=/cfg/.state/repos/demo.tfstate"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("argv %q, want %q", got, want)
+	}
+
+	// s3 keeps its key_prefix and its flags.
+	s3 := &engine{cfg: config.Config{Backend: config.Backend{Bucket: "b", KeyPrefix: "github/acme-org/"}}}
+	if k := s3.key(RepoStack("demo")); k != "github/acme-org/repos/demo.tfstate" {
+		t.Errorf("s3 key %q", k)
+	}
+	if args := s3.initArgs("k"); !slices.Contains(args, "-backend-config=bucket=b") || slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "path=") }) {
+		t.Errorf("s3 argv %q", args)
+	}
+}
+
+// Until the git state store lands, a git-mode config refuses every command
+// that runs OpenTofu before any child starts.
+func TestPrepare_GitModeNotImplemented(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "a")
+	cfg.State.Mode = config.StateGit
+	cfg.Backend = config.Backend{}
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "state mode git: not implemented") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := countSub(t, e, "init"); n != 0 {
+		t.Errorf("init calls %d, want 0", n)
 	}
 }

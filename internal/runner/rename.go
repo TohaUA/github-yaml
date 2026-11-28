@@ -12,15 +12,20 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 )
 
-// stateRoot writes a throwaway root holding only `backend "s3" {}`. State
-// moves run there rather than in terraform/root/repo: `init` and
-// `state pull/push` then need no provider, no variables and no repo file.
-func stateRoot() (string, error) {
+// stateRoot writes a throwaway root holding only the backend block of state
+// mode mode (`backend "s3" {}` or `backend "local" {}`). State moves run
+// there rather than in terraform/root/repo: `init` and `state pull/push`
+// then need no provider, no variables and no repo file.
+func stateRoot(mode string) (string, error) {
+	typ, ok := backendTypes[mode]
+	if !ok {
+		return "", fmt.Errorf("runner: unknown state mode %q", mode)
+	}
 	dir, err := os.MkdirTemp("", "github-yaml-state-")
 	if err != nil {
 		return "", fmt.Errorf("runner: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "backend.tf"), []byte("terraform {\n  backend \"s3\" {}\n}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "backend.tf"), backendTF(typ), 0o644); err != nil {
 		os.RemoveAll(dir)
 		return "", fmt.Errorf("runner: %w", err)
 	}
@@ -107,7 +112,7 @@ func Rename(cfg config.Config, from, to string) error {
 	if err != nil {
 		return err
 	}
-	root, err := stateRoot()
+	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
 		return err
 	}

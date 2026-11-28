@@ -261,3 +261,42 @@ func TestVariableNamesUppercase(t *testing.T) {
 		t.Errorf("uppercase names rejected: %+v", probs)
 	}
 }
+
+// github-yaml.yaml: state.mode and repos.visibility are accepted; backend is
+// required for s3 (also when state is absent) and refused for git; unknown
+// keys and values under state and repos are problems.
+func TestConfigStateAndScope(t *testing.T) {
+	cfgTree := func(body string) map[string]string {
+		return map[string]string{"github-yaml.yaml": header("config") + "owner: acme-org\nkind: org\n" + body}
+	}
+	const backend = "backend: {bucket: b, endpoint: \"https://s3.example.test\", region: main, key_prefix: github/acme-org}\n"
+	for name, body := range map[string]string{
+		"git":                 "state: {mode: git}\n",
+		"git public":          "state: {mode: git}\nrepos: {visibility: public}\n",
+		"s3 explicit private": "state: {mode: s3}\nrepos: {visibility: private}\n" + backend,
+		"s3 by default":       "repos: {visibility: all}\n" + backend,
+	} {
+		if probs := tree(t, cfgTree(body)); len(probs) != 0 {
+			t.Errorf("%s: unexpected %+v", name, probs)
+		}
+	}
+	for name, body := range map[string]string{
+		"git with backend":    "state: {mode: git}\n" + backend,
+		"s3 without backend":  "state: {mode: s3}\n",
+		"no state no backend": "",
+		"unknown mode":        "state: {mode: gcs}\n" + backend,
+		"unknown state key":   "state: {mode: git, branch: x}\n",
+		"unknown scope":       "state: {mode: git}\nrepos: {visibility: internal}\n",
+		"unknown repos key":   "state: {mode: git}\nrepos: {visibility: all, x: 1}\n",
+	} {
+		probs := tree(t, cfgTree(body))
+		if len(probs) == 0 {
+			t.Errorf("%s: no problem reported", name)
+		}
+		for _, p := range probs {
+			if p.File != "github-yaml.yaml" {
+				t.Errorf("%s: problem in %s: %+v", name, p.File, p)
+			}
+		}
+	}
+}
