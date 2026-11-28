@@ -1,0 +1,20 @@
+{
+  "actions_permissions": "acme-org",
+  "memberships": {
+    "Admin1": "acme-org:Admin1",
+    "user2": "acme-org:user2"
+  },
+  "runner_groups": {
+    "ci": "7"
+  },
+  "settings": "1000001",
+  "team_members": {
+    "core": "core",
+    "core-bots": "core-bots"
+  },
+  "teams": {
+    "core": "2001",
+    "core-bots": "2002",
+    "empty-team": "2003"
+  }
+}

@@ -39,11 +39,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdRename(args[1:], stdout, stderr)
 		case "forget":
 			return cmdForget(args[1:], stdout, stderr)
+		case "export":
+			return cmdExport(args[1:], stdout, stderr)
+		case "init":
+			return cmdInit(args[1:], stdout, stderr)
+		case "upgrade":
+			return cmdUpgrade(args[1:], stdout, stderr)
 		}
 	}
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
 		"  plan --repo R|--org | apply --repo R|--org | plan-all [--jobs N] | apply-all |\n"+
-		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R]\n"+
+		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
+		"  export [--repo R | --org --protected-admins a,b] | upgrade [--from vX.Y.Z] |\n"+
+		"  init --owner O --kind user|org --bucket B --endpoint URL --region R --key-prefix P [--engine-version vX.Y.Z]\n"+
 		"  (each takes --dir, default .)")
 	return 2
 }

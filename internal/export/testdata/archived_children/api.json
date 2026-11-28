@@ -1,0 +1,57 @@
+{
+  "/repos/acme-org/demo": {
+    "id": 900002,
+    "node_id": "R_kgDOold01",
+    "name": "demo",
+    "full_name": "acme-org/demo",
+    "owner": {
+      "login": "acme-org",
+      "type": "Organization"
+    },
+    "private": true,
+    "visibility": "private",
+    "description": "Old project",
+    "homepage": "https://example.test",
+    "fork": false,
+    "archived": true,
+    "is_template": false,
+    "allow_forking": false,
+    "topics": [],
+    "default_branch": "master",
+    "has_issues": false,
+    "has_wiki": false,
+    "has_projects": true,
+    "has_discussions": false,
+    "has_downloads": true,
+    "has_pages": false,
+    "allow_merge_commit": true,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": true,
+    "allow_auto_merge": false,
+    "delete_branch_on_merge": false,
+    "allow_update_branch": false,
+    "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+    "squash_merge_commit_message": "COMMIT_MESSAGES",
+    "merge_commit_title": "MERGE_MESSAGE",
+    "merge_commit_message": "PR_TITLE",
+    "web_commit_signoff_required": false
+  },
+  "/repos/acme-org/demo/keys": [
+    {
+      "id": 202,
+      "title": "gitops-bot",
+      "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake",
+      "read_only": false,
+      "verified": true
+    }
+  ],
+  "/repos/acme-org/demo/actions/variables": {
+    "total_count": 1,
+    "variables": [
+      {
+        "name": "SOME_NAME",
+        "value": "plain value"
+      }
+    ]
+  }
+}

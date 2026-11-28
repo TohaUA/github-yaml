@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/teams.schema.json
+core:
+  name: Core
+  description: Core team
+  privacy: closed
+  parent: null
+  notification_setting: notifications_enabled
+  members:
+    Admin1: maintainer
+    user2: member
+core-bots:
+  name: Core Bots
+  description: null
+  privacy: closed
+  parent: core
+  notification_setting: notifications_disabled
+  members:
+    user2: member
+empty-team:
+  name: Empty Team
+  description: null
+  privacy: secret
+  parent: null
+  notification_setting: notifications_enabled
+  members: {}

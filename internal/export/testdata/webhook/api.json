@@ -1,0 +1,1 @@
+{"/repos/acme-org/demo/hooks": [{"id": 5001, "name": "web", "active": true, "events": ["push"], "config": {"url": "https://hooks.example.test/x", "content_type": "json"}}]}

@@ -1,0 +1,15 @@
+{
+  "actions_permissions": "demo",
+  "branch_default": "demo",
+  "collaborators": "demo",
+  "dependabot_security_updates": "demo",
+  "deployment_policies": {
+    "production/main": "demo:production:303"
+  },
+  "environments": {
+    "production": "demo:production",
+    "staging": "demo:staging"
+  },
+  "repository": "demo",
+  "workflow_permissions": "demo"
+}

@@ -62,6 +62,53 @@ const schemaURLBase = "https://raw.githubusercontent.com/TohaUA/github-yaml/"
 
 var urlRe = regexp.MustCompile("^" + regexp.QuoteMeta(schemaURLBase) + `([^/]+)/schema/([a-z-]+)\.schema\.json$`)
 
+// SchemaRef is the URL path segment for an engine version: the version
+// itself, or "main" for a build without one ("", "(devel)", "(unknown)").
+func SchemaRef(engineVersion string) string {
+	switch engineVersion {
+	case "", "(devel)", "(unknown)":
+		return "main"
+	}
+	return engineVersion
+}
+
+// Header is the first line of every config file: the yaml-language-server
+// $schema comment for schema name (config, repo, org, members, teams,
+// runner-groups) at engineVersion. No trailing newline.
+func Header(name, engineVersion string) string {
+	return "# yaml-language-server: $schema=" + schemaURLBase + SchemaRef(engineVersion) + "/schema/" + name + ".schema.json"
+}
+
+// ParseHeader reads a header line written by Header; ok is false for any
+// other line.
+func ParseHeader(line string) (version, name string, ok bool) {
+	m := headerRe.FindStringSubmatch(strings.TrimSpace(line))
+	if m == nil {
+		return "", "", false
+	}
+	u := urlRe.FindStringSubmatch(m[1])
+	if u == nil {
+		return "", "", false
+	}
+	return u[1], u[2], true
+}
+
+// Locate lists the config files validate checks, as slash paths relative to
+// dir, each with its schema name (github-yaml.yaml only when it exists).
+func Locate(dir string) (files, schemas []string, err error) {
+	ts, err := locate(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, t := range ts {
+		if t.schema != "" {
+			files = append(files, t.file)
+			schemas = append(schemas, t.schema)
+		}
+	}
+	return files, schemas, nil
+}
+
 type target struct{ file, schema string }
 
 // TreeOptions validates every YAML file of the config repo at dir, mapped to

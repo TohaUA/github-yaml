@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1/schema/repo.schema.json
+# a comment the migration must keep
+description: orig
+visibility: private

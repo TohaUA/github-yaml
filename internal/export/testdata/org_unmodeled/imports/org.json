@@ -1,0 +1,8 @@
+{
+  "actions_permissions": "acme-org",
+  "memberships": {
+    "Admin1": "acme-org:Admin1",
+    "user2": "acme-org:user2"
+  },
+  "settings": "1000001"
+}

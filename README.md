@@ -34,7 +34,71 @@ go tool github-yaml <command>
 | `upgrade` | run YAML migrations to the running engine version |
 | `version` | engine version from Go build info |
 
-`export`, `init` and `upgrade` land in later releases.
+## Export, init and upgrade
+
+`export` reads GitHub with `GET` requests only (token from `GH_TOKEN`, else
+`GITHUB_TOKEN`; the scaffolded Taskfile passes `gh auth token`). It never
+reads a secret value.
+
+- `export --repo R` writes `repos/R.yaml` and `imports/R.json`; plain
+  `export` does that for every repository the owner has.
+- `export --org --protected-admins a,b` writes `org/{org,members,teams,runner-groups}.yaml`
+  and `imports/org.json`. Each protected admin must be an org admin.
+- Each run prints `unsupported: <stack>: <item>` for live settings the YAML
+  contract cannot express (webhooks, Actions secrets, org rulesets, custom
+  properties, unmodeled ruleset rules, environment reviewers, the built-in
+  `Default` runner group when it is not at GitHub's defaults, settings the
+  token cannot read, and so on). Settle each before the first apply.
+- Every value is the one the provider reads back, so an adoption plan is
+  import-only. Archived repositories omit `merge`, `features.downloads` and
+  `allow_forking`, which the provider does not read for them; their child
+  resources are still exported. Collaborators of a personal repository are
+  written as `push` (the provider requires it) and the owner is left out.
+  Logins keep GitHub's casing. `internal/export/repo.go` and `org.go` list
+  the endpoint behind every key.
+
+`org.yaml` `settings` is filled from `GET /orgs/{org}`; every argument of
+`github_organization_settings` except `billing_email`:
+
+| `settings` key (provider argument) | `GET /orgs/{org}` field | When the field is null or absent |
+|---|---|---|
+| `advanced_security_enabled_for_new_repositories` | `advanced_security_enabled_for_new_repositories` | reported, not written |
+| `blog` | `blog` | null: written as `""`; absent: reported, not written |
+| `company` | `company` | null: written as `""`; absent: reported, not written |
+| `default_repository_permission` | `default_repository_permission` | reported, not written |
+| `dependabot_alerts_enabled_for_new_repositories` | `dependabot_alerts_enabled_for_new_repositories` | reported, not written |
+| `dependabot_security_updates_enabled_for_new_repositories` | `dependabot_security_updates_enabled_for_new_repositories` | reported, not written |
+| `dependency_graph_enabled_for_new_repositories` | `dependency_graph_enabled_for_new_repositories` | reported, not written |
+| `description` | `description` | null: written as `""`; absent: reported, not written |
+| `email` | `email` | null: written as `""`; absent: reported, not written |
+| `has_organization_projects` | `has_organization_projects` | reported, not written |
+| `has_repository_projects` | `has_repository_projects` | reported, not written |
+| `location` | `location` | null: written as `""`; absent: reported, not written |
+| `members_can_create_internal_repositories` | `members_can_create_internal_repositories` | reported, not written |
+| `members_can_create_pages` | `members_can_create_pages` | reported, not written |
+| `members_can_create_private_pages` | `members_can_create_private_pages` | reported, not written |
+| `members_can_create_private_repositories` | `members_can_create_private_repositories` | reported, not written |
+| `members_can_create_public_pages` | `members_can_create_public_pages` | reported, not written |
+| `members_can_create_public_repositories` | `members_can_create_public_repositories` | reported, not written |
+| `members_can_create_repositories` | `members_can_create_repositories` | reported, not written |
+| `members_can_fork_private_repositories` | `members_can_fork_private_repositories` | reported, not written |
+| `name` | `name` | null: written as `""`; absent: reported, not written |
+| `secret_scanning_enabled_for_new_repositories` | `secret_scanning_enabled_for_new_repositories` | reported, not written |
+| `secret_scanning_push_protection_enabled_for_new_repositories` | `secret_scanning_push_protection_enabled_for_new_repositories` | reported, not written |
+| `twitter_username` | `twitter_username` | null: written as `""`; absent: reported, not written |
+| `web_commit_signoff_required` | `web_commit_signoff_required` | reported, not written |
+
+`init --owner O --kind user|org --bucket B --endpoint URL --region R
+--key-prefix P` creates a config repository: `github-yaml.yaml`, `op.env`
+(commented `op://<vault>/<item>/<field>` placeholders only), `defaults.yaml`,
+`repos/`, `imports/`, `org/` (orgs), `.gitignore`, `Taskfile.yml`,
+`README.md` and `.github/dependabot.yml`. `go.mod` and `go.sum` come from
+`go mod init` and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
+A build without a release version (`(devel)`) needs `--engine-version vX.Y.Z`.
+
+`upgrade` reads the config's engine version from its `$schema` headers (they
+must agree; `--from` overrides), runs the registered YAML migrations up to the
+running version, then rewrites every header. v0.1.0 registers no migrations.
 
 ## Running Terraform
 

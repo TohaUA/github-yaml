@@ -1,0 +1,273 @@
+{
+  "/repos/acme-org/demo": {
+    "id": 900001,
+    "node_id": "R_kgDOdemo01",
+    "name": "demo",
+    "full_name": "acme-org/demo",
+    "owner": {
+      "login": "acme-org",
+      "type": "Organization"
+    },
+    "private": true,
+    "visibility": "private",
+    "description": "Demo repository",
+    "homepage": null,
+    "fork": false,
+    "archived": false,
+    "is_template": false,
+    "allow_forking": false,
+    "topics": [
+      "demo",
+      "test"
+    ],
+    "default_branch": "main",
+    "has_issues": true,
+    "has_wiki": true,
+    "has_projects": true,
+    "has_discussions": false,
+    "has_downloads": true,
+    "has_pages": true,
+    "allow_merge_commit": true,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false,
+    "allow_auto_merge": false,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+    "merge_commit_title": "MERGE_MESSAGE",
+    "merge_commit_message": "PR_TITLE",
+    "web_commit_signoff_required": false
+  },
+  "/repos/acme-org/demo/pages": {
+    "url": "https://api.example.test/p",
+    "status": "built",
+    "cname": "docs.example.test",
+    "build_type": "legacy",
+    "source": {
+      "branch": "gh-pages",
+      "path": "/"
+    },
+    "public": true
+  },
+  "/repos/acme-org/demo/vulnerability-alerts": {
+    "$status": 204
+  },
+  "/repos/acme-org/demo/automated-security-fixes": {
+    "enabled": true,
+    "paused": false
+  },
+  "/repos/acme-org/demo/actions/permissions": {
+    "enabled": true,
+    "allowed_actions": "selected"
+  },
+  "/repos/acme-org/demo/actions/permissions/selected-actions": {
+    "github_owned_allowed": true,
+    "verified_allowed": false,
+    "patterns_allowed": [
+      "acme-org/*"
+    ]
+  },
+  "/repos/acme-org/demo/actions/permissions/workflow": {
+    "default_workflow_permissions": "write",
+    "can_approve_pull_request_reviews": true
+  },
+  "/repos/acme-org/demo/collaborators?affiliation=direct": [
+    {
+      "login": "user2",
+      "id": 3002,
+      "role_name": "write"
+    }
+  ],
+  "/repos/acme-org/demo/invitations": [
+    {
+      "id": 78,
+      "invitee": {
+        "login": "jdoe",
+        "id": 3001
+      },
+      "permissions": "read"
+    }
+  ],
+  "/repos/acme-org/demo/teams": [
+    {
+      "id": 2001,
+      "slug": "core",
+      "name": "Core",
+      "permission": "maintain"
+    }
+  ],
+  "/repos/acme-org/demo/actions/secrets": {
+    "total_count": 2,
+    "secrets": [
+      {
+        "name": "A"
+      },
+      {
+        "name": "B"
+      }
+    ]
+  },
+  "/repos/acme-org/demo/actions/variables": {
+    "total_count": 2,
+    "variables": [
+      {
+        "name": "ON",
+        "value": "yes"
+      },
+      {
+        "name": "REGION",
+        "value": "eu-1"
+      }
+    ]
+  },
+  "/repos/acme-org/demo/rulesets?includes_parents=false": [
+    {
+      "id": 101,
+      "name": "main",
+      "source_type": "Repository"
+    },
+    {
+      "id": 102,
+      "name": "org-wide",
+      "source_type": "Organization"
+    }
+  ],
+  "/repos/acme-org/demo/rulesets/101": {
+    "id": 101,
+    "name": "main",
+    "target": "branch",
+    "source_type": "Repository",
+    "enforcement": "evaluate",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "refs/heads/main"
+        ],
+        "exclude": [
+          "refs/heads/tmp/*"
+        ]
+      }
+    },
+    "rules": [
+      {
+        "type": "creation"
+      },
+      {
+        "type": "required_linear_history"
+      },
+      {
+        "type": "required_signatures"
+      }
+    ]
+  },
+  "/repos/acme-org/demo/branches?protected=true": [
+    {
+      "name": "release/1.x",
+      "protected": true
+    }
+  ],
+  "/repos/acme-org/demo/branches/release/1.x/protection": {
+    "required_signatures": {
+      "enabled": true
+    },
+    "enforce_admins": {
+      "enabled": false
+    },
+    "required_linear_history": {
+      "enabled": false
+    },
+    "allow_force_pushes": {
+      "enabled": false
+    },
+    "allow_deletions": {
+      "enabled": true
+    },
+    "required_conversation_resolution": {
+      "enabled": true
+    },
+    "lock_branch": {
+      "enabled": false
+    },
+    "block_creations": {
+      "enabled": false
+    },
+    "allow_fork_syncing": {
+      "enabled": false
+    }
+  },
+  "/repos/acme-org/demo/environments": {
+    "total_count": 1,
+    "environments": [
+      {
+        "id": 1,
+        "name": "production",
+        "can_admins_bypass": false,
+        "protection_rules": [
+          {
+            "id": 1,
+            "node_id": "GA",
+            "type": "required_reviewers",
+            "prevent_self_review": false,
+            "reviewers": [
+              {
+                "type": "User",
+                "reviewer": {
+                  "login": "admin1",
+                  "id": 3003
+                }
+              }
+            ]
+          }
+        ],
+        "deployment_branch_policy": null
+      }
+    ]
+  },
+  "/orgs/acme-org/actions/runner-groups": {
+    "total_count": 3,
+    "runner_groups": [
+      {
+        "id": 1,
+        "name": "Default",
+        "visibility": "all",
+        "default": true,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": false,
+        "selected_workflows": []
+      },
+      {
+        "id": 7,
+        "name": "ci",
+        "visibility": "selected",
+        "default": false,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": false,
+        "selected_workflows": []
+      },
+      {
+        "id": 8,
+        "name": "open",
+        "visibility": "all",
+        "default": false,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": false,
+        "selected_workflows": []
+      }
+    ]
+  },
+  "/orgs/acme-org/actions/runner-groups/7/repositories": {
+    "total_count": 2,
+    "repositories": [
+      {
+        "id": 900001,
+        "name": "demo"
+      },
+      {
+        "id": 900003,
+        "name": "old-thing"
+      }
+    ]
+  }
+}

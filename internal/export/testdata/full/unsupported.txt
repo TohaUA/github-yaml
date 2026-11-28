@@ -1,0 +1,5 @@
+ruleset main: rule creation is not modeled
+branch protection release/1.x: required_conversation_resolution is not modeled
+environment production: required_reviewers is not modeled
+environment production: can_admins_bypass false is not modeled
+actions secrets: 2 (values are never read; not managed)

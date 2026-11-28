@@ -1,0 +1,14 @@
+{
+  "actions_permissions": "demo",
+  "branch_default": "demo",
+  "branch_protections": {
+    "main": "demo:main"
+  },
+  "collaborators": "demo",
+  "dependabot_security_updates": "demo",
+  "repository": "demo",
+  "rulesets": {
+    "main": "demo:101"
+  },
+  "workflow_permissions": "demo"
+}

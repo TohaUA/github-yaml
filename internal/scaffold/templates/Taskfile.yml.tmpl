@@ -1,0 +1,37 @@
+version: "3"
+
+# GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
+# prompt, so an unattended prompt does not time out.
+env:
+  GITHUB_YAML_SOUND: "1"
+
+tasks:
+  validate:
+    desc: Schema-check every YAML file
+    cmds:
+      - go tool github-yaml validate
+  plan:
+    desc: "Plan one stack: task plan -- --repo R | --org"
+    cmds:
+      - go tool github-yaml plan {{"{{"}}.CLI_ARGS{{"}}"}}
+  apply:
+    desc: "Apply the saved plan of one stack: task apply -- --repo R | --org"
+    cmds:
+      - go tool github-yaml apply {{"{{"}}.CLI_ARGS{{"}}"}}
+  plan-all:
+    desc: Plan every repository, then the organization
+    cmds:
+      - go tool github-yaml plan-all {{"{{"}}.CLI_ARGS{{"}}"}}
+  apply-all:
+    desc: Apply every saved plan that has changes
+    cmds:
+      - go tool github-yaml apply-all
+  export:
+    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org --protected-admins a,b]"
+    # The operator's gh token, never a GITHUB_TOKEN from the environment.
+    cmds:
+      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export {{"{{"}}.CLI_ARGS{{"}}"}}
+  unmanaged:
+    desc: List repositories on GitHub without a repos/<repo>.yaml
+    cmds:
+      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml unmanaged

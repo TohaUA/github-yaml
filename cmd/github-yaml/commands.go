@@ -189,3 +189,6 @@ func repoNames(dir string) ([]string, error) {
 	slices.Sort(names)
 	return names, nil
 }
+
+// engineVersion is the running engine version export, init and upgrade use.
+var engineVersion = version

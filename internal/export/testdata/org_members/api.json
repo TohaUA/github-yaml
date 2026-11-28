@@ -1,0 +1,88 @@
+{
+  "/orgs/acme-org/teams": [
+    {
+      "id": 2001,
+      "slug": "core",
+      "name": "Core",
+      "description": "Core team",
+      "privacy": "closed",
+      "notification_setting": "notifications_enabled",
+      "parent": null
+    },
+    {
+      "id": 2002,
+      "slug": "core-bots",
+      "name": "Core Bots",
+      "description": null,
+      "privacy": "closed",
+      "notification_setting": "notifications_disabled",
+      "parent": {
+        "id": 2001,
+        "slug": "core"
+      }
+    },
+    {
+      "id": 2003,
+      "slug": "empty-team",
+      "name": "Empty Team",
+      "description": "",
+      "privacy": "secret",
+      "notification_setting": "notifications_enabled",
+      "parent": null
+    }
+  ],
+  "/orgs/acme-org/teams/core/members?role=maintainer": [
+    {
+      "login": "Admin1"
+    }
+  ],
+  "/orgs/acme-org/teams/core/members?role=member": [
+    {
+      "login": "user2"
+    }
+  ],
+  "/orgs/acme-org/teams/core-bots/members?role=maintainer": [],
+  "/orgs/acme-org/teams/core-bots/members?role=member": [
+    {
+      "login": "user2"
+    }
+  ],
+  "/orgs/acme-org/teams/empty-team/members?role=maintainer": [],
+  "/orgs/acme-org/teams/empty-team/members?role=member": [],
+  "/orgs/acme-org/actions/runner-groups": {
+    "total_count": 2,
+    "runner_groups": [
+      {
+        "id": 1,
+        "name": "Default",
+        "visibility": "all",
+        "default": true,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": false,
+        "selected_workflows": []
+      },
+      {
+        "id": 7,
+        "name": "ci",
+        "visibility": "selected",
+        "default": false,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": true,
+        "selected_workflows": [
+          "acme-org/demo/.github/workflows/ci.yml@refs/heads/main"
+        ]
+      }
+    ]
+  },
+  "/orgs/acme-org/actions/permissions": {
+    "enabled_repositories": "all",
+    "allowed_actions": "selected"
+  },
+  "/orgs/acme-org/actions/permissions/selected-actions": {
+    "github_owned_allowed": true,
+    "verified_allowed": false,
+    "patterns_allowed": [
+      "acme-org/*"
+    ]
+  }
+}

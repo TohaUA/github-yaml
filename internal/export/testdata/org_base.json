@@ -1,0 +1,80 @@
+{
+  "/orgs/acme-org": {
+    "login": "acme-org",
+    "id": 1000001,
+    "node_id": "O_kgDOacme",
+    "name": "Acme",
+    "company": null,
+    "blog": "https://example.test",
+    "location": null,
+    "email": "org@example.test",
+    "twitter_username": null,
+    "description": "Acme test org",
+    "type": "Organization",
+    "has_organization_projects": true,
+    "has_repository_projects": true,
+    "default_repository_permission": "read",
+    "members_can_create_repositories": false,
+    "members_can_create_internal_repositories": false,
+    "members_can_create_private_repositories": false,
+    "members_can_create_public_repositories": false,
+    "members_can_create_pages": true,
+    "members_can_create_public_pages": true,
+    "members_can_create_private_pages": true,
+    "members_can_fork_private_repositories": false,
+    "web_commit_signoff_required": false,
+    "advanced_security_enabled_for_new_repositories": false,
+    "dependabot_alerts_enabled_for_new_repositories": true,
+    "dependabot_security_updates_enabled_for_new_repositories": true,
+    "dependency_graph_enabled_for_new_repositories": true,
+    "secret_scanning_enabled_for_new_repositories": true,
+    "secret_scanning_push_protection_enabled_for_new_repositories": true,
+    "two_factor_requirement_enabled": true,
+    "billing_email": "billing@example.test",
+    "plan": {
+      "name": "team"
+    }
+  },
+  "/orgs/acme-org/members?role=admin": [
+    {
+      "login": "Admin1",
+      "id": 3003
+    }
+  ],
+  "/orgs/acme-org/members?role=member": [
+    {
+      "login": "user2",
+      "id": 3002
+    }
+  ],
+  "/orgs/acme-org/teams": [],
+  "/orgs/acme-org/actions/runner-groups": {
+    "total_count": 1,
+    "runner_groups": [
+      {
+        "id": 1,
+        "name": "Default",
+        "visibility": "all",
+        "default": true,
+        "allows_public_repositories": false,
+        "restricted_to_workflows": false,
+        "selected_workflows": []
+      }
+    ]
+  },
+  "/orgs/acme-org/actions/permissions": {
+    "enabled_repositories": "all",
+    "allowed_actions": "all"
+  },
+  "/orgs/acme-org/rulesets": [],
+  "/orgs/acme-org/hooks": [],
+  "/orgs/acme-org/actions/variables": {
+    "total_count": 0,
+    "variables": []
+  },
+  "/orgs/acme-org/actions/secrets": {
+    "total_count": 0,
+    "secrets": []
+  },
+  "/orgs/acme-org/properties/schema": []
+}

@@ -1,0 +1,1 @@
+team core: has child teams; the REST API lists their members too, so check members against the team's direct members

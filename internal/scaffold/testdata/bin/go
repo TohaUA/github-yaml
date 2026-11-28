@@ -1,0 +1,24 @@
+#!/bin/sh
+# Fake go for internal/scaffold tests. Logs argv (one call per line, args
+# joined by spaces) to $FAKE_GO_LOG and writes what the real commands would:
+#   go mod init M             -> go.mod with the module line
+#   go get -tool PKG@VERSION  -> require + tool lines, and a go.sum
+log=${FAKE_GO_LOG:-/dev/null}
+printf '%s\n' "$*" >>"$log"
+case "$1 $2" in
+"mod init")
+  [ -e go.mod ] && { echo "go: go.mod already exists" >&2; exit 1; }
+  printf 'module %s\n\ngo 1.27\n' "$3" >go.mod
+  ;;
+"get -tool")
+  pkg=${3%@*}
+  ver=${3##*@}
+  mod=github.com/TohaUA/github-yaml
+  printf '\ntool %s\n\nrequire %s %s // indirect\n' "$pkg" "$mod" "$ver" >>go.mod
+  printf '%s %s h1:fake=\n%s %s/go.mod h1:fake=\n' "$mod" "$ver" "$mod" "$ver" >go.sum
+  ;;
+*)
+  echo "fake go: unexpected arguments: $*" >&2
+  exit 2
+  ;;
+esac

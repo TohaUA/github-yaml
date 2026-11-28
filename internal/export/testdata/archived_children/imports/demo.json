@@ -1,0 +1,14 @@
+{
+  "actions_permissions": "demo",
+  "branch_default": "demo",
+  "collaborators": "demo",
+  "dependabot_security_updates": "demo",
+  "deploy_keys": {
+    "gitops-bot": "demo:202"
+  },
+  "repository": "demo",
+  "variables": {
+    "SOME_NAME": "demo:SOME_NAME"
+  },
+  "workflow_permissions": "demo"
+}

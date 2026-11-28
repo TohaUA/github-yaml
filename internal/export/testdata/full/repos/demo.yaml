@@ -1,0 +1,82 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+description: Demo repository
+homepage: null
+visibility: private
+archived: false
+is_template: false
+allow_forking: false
+template: null
+topics: [demo, test]
+default_branch: main
+features:
+  issues: true
+  wiki: true
+  projects: true
+  discussions: false
+  downloads: true
+merge:
+  merge_commit: true
+  squash: true
+  rebase: false
+  auto_merge: false
+  delete_branch_on_merge: true
+  update_branch: false
+  squash_title: PR_TITLE
+  squash_message: PR_BODY
+  merge_title: MERGE_MESSAGE
+  merge_message: PR_TITLE
+  web_commit_signoff_required: false
+security:
+  vulnerability_alerts: true
+  dependabot_security_updates: true
+  secret_scanning: null
+  secret_scanning_push_protection: null
+actions:
+  enabled: true
+  allowed: selected
+  default_token: write
+  can_approve_prs: true
+  selected:
+    github_owned_allowed: true
+    verified_allowed: false
+    patterns_allowed: [acme-org/*]
+pages:
+  build_type: legacy
+  source_branch: gh-pages
+  source_path: /
+  cname: docs.example.test
+rulesets:
+  main:
+    target: branch
+    enforcement: evaluate
+    include: [refs/heads/main]
+    exclude: [refs/heads/tmp/*]
+    bypass: []
+    rules:
+      deletion: false
+      non_fast_forward: false
+      required_linear_history: true
+      required_signatures: true
+branch_protections:
+  release/1.x:
+    enforce_admins: false
+    require_signed_commits: true
+    required_linear_history: false
+    allows_deletions: true
+    allows_force_pushes: false
+access:
+  collaborators:
+    jdoe: pull
+    user2: push
+  teams:
+    core: maintain
+deploy_keys: {}
+variables:
+  "ON": "yes"
+  REGION: eu-1
+environments:
+  production:
+    wait_timer: 0
+    branch_policy: none
+environment_branch_patterns: {}
+runner_group: ci

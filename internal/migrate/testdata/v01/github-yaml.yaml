@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1/schema/config.schema.json
+owner: acme-org
+kind: org
+backend: {bucket: state, endpoint: "https://s3.example.test", region: main, key_prefix: github/acme-org}

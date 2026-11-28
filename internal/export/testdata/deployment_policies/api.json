@@ -1,0 +1,13 @@
+{
+  "/repos/acme-org/demo/environments": {"total_count": 2, "environments": [
+    {"id": 1, "name": "production", "can_admins_bypass": true,
+     "protection_rules": [{"id": 11, "node_id": "GA_1", "type": "branch_policy"}],
+     "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}},
+    {"id": 2, "name": "staging", "can_admins_bypass": true,
+     "protection_rules": [{"id": 12, "node_id": "GA_2", "type": "wait_timer", "wait_timer": 5}, {"id": 13, "node_id": "GA_3", "type": "branch_policy"}],
+     "deployment_branch_policy": {"protected_branches": true, "custom_branch_policies": false}}
+  ]},
+  "/repos/acme-org/demo/environments/production/deployment-branch-policies": {"total_count": 1, "branch_policies": [
+    {"id": 303, "node_id": "DBP_1", "name": "main", "type": "branch"}
+  ]}
+}
