@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,23 +79,42 @@ func TestForgetWritesTombstone(t *testing.T) {
 			fixNow(t, "2026-11-28T10:00:00Z")
 			route(e)
 			s3, dir, keys := forgetTree(t, e)
+			orig, forgotten := "github/acme-org/repos/demo.tfstate", "github/acme-org/forgotten/demo-2026-11-28.tfstate"
+			e.seed(t, orig, stateWithRepo)
 			cfg := loadCfg(t, dir)
 			if err := Forget(cfg, "demo", "transferred", "other-org/demo"); err != nil {
 				t.Fatal(err)
 			}
-			seq := keys()
 			want := []string{
-				"init github/acme-org/repos/demo.tfstate", "state pull",
-				"init github/acme-org/forgotten/demo-2026-11-28.tfstate", "state list", "state push",
+				"init " + orig, "state pull",
+				"init " + forgotten, "state pull", "state push", "state pull",
+				"init " + orig, "state pull", "state push", "state pull",
 			}
-			if len(seq) < len(want) || !slices.Equal(seq[:len(want)], want) {
-				t.Fatalf("sequence %q\nwant prefix %q", seq, want)
+			if seq := keys(); !slices.Equal(seq, want) {
+				t.Fatalf("sequence %q\nwant %q", seq, want)
 			}
-			if len(s3.reqs) != 1 || !strings.HasPrefix(s3.reqs[0], "DELETE /tf-state/github/acme-org/repos/demo.tfstate AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261128/main/s3/aws4_request") {
-				t.Fatalf("s3 requests %q", s3.reqs)
+			if len(s3.reqs) != 0 {
+				t.Fatalf("S3 HTTP calls %q", s3.reqs)
+			}
+			if got := string(mustRead(t, e.object(forgotten))); got != stateWithRepo {
+				t.Fatalf("forgotten copy %s", got)
+			}
+			var emptied struct {
+				Version          int    `json:"version"`
+				TerraformVersion string `json:"terraform_version"`
+				Serial           int    `json:"serial"`
+				Lineage          string `json:"lineage"`
+				Resources        []any  `json:"resources"`
+			}
+			if err := json.Unmarshal(mustRead(t, e.object(orig)), &emptied); err != nil {
+				t.Fatal(err)
+			}
+			if emptied.Version != 4 || emptied.TerraformVersion != "1.17.2" || emptied.Serial != 4 || emptied.Lineage != "lin-1" || emptied.Resources == nil || len(emptied.Resources) != 0 {
+				t.Fatalf("original key not emptied: %+v", emptied)
 			}
 			tomb := string(mustRead(t, filepath.Join(dir, "forgotten", "demo.yaml")))
-			for _, w := range []string{"forgotten_on: \"2026-11-28\"", "reason: transferred", "new_location: other-org/demo", "state_key: github/acme-org/forgotten/demo-2026-11-28.tfstate"} {
+			for _, w := range []string{"forgotten_on: \"2026-11-28\"", "reason: transferred", "new_location: other-org/demo",
+				"state_key: " + forgotten, "original_key: " + orig} {
 				if !strings.Contains(tomb, w) {
 					t.Errorf("tombstone lacks %q:\n%s", w, tomb)
 				}
@@ -145,15 +165,21 @@ func TestForgetArgs(t *testing.T) {
 	}
 }
 
-func TestSigV4Vector(t *testing.T) {
-	// AWS Signature Version 4 test suite, "get-vanilla".
-	ts, _ := time.Parse("20060102T150405Z", "20150830T123600Z")
-	auth := signV4("GET", "/", "", map[string]string{
-		"host":       "example.amazonaws.com",
-		"x-amz-date": "20150830T123600Z",
-	}, emptySHA256, "AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "us-east-1", "service", ts)
-	want := "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
-	if auth != want {
-		t.Fatalf("got  %s\nwant %s", auth, want)
+func TestForgetWithoutState(t *testing.T) {
+	e := setup(t)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	s3, dir, keys := forgetTree(t, e)
+	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	if seq := keys(); !slices.Equal(seq, []string{"init github/acme-org/repos/demo.tfstate", "state pull"}) {
+		t.Fatalf("sequence %q", seq)
+	}
+	if len(s3.reqs) != 0 {
+		t.Fatal("S3 HTTP call")
+	}
+	tomb := string(mustRead(t, filepath.Join(dir, "forgotten", "demo.yaml")))
+	if !strings.Contains(tomb, "state_key: null") || !strings.Contains(tomb, "original_key: github/acme-org/repos/demo.tfstate") || !strings.Contains(tomb, "new_location: null") {
+		t.Fatalf("tombstone:\n%s", tomb)
 	}
 }

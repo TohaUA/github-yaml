@@ -1,8 +1,6 @@
 package runner
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,61 +26,47 @@ func stateRoot() (string, error) {
 	return dir, nil
 }
 
-type stateMeta struct {
-	Lineage string `json:"lineage"`
-	Serial  int    `json:"serial"`
+// copyState copies the state object at from to the key to, which must hold
+// no managed resources, using `terraform state pull` and `state push`, and
+// checks the copy by pulling it back. It returns the source state, nil when
+// from holds none (nothing is copied).
+func (e *engine) copyState(root, from, to string) (*tfState, error) {
+	srcData, dstData := filepath.Join(root, "data-src"), filepath.Join(root, "data-dst")
+	if err := e.tf(root, srcData, Stdout, Stderr, e.initArgs(from)...); err != nil {
+		return nil, err
+	}
+	src, err := e.pullState(root, srcData, Stderr)
+	if err != nil || src == nil {
+		return nil, err
+	}
+	if err := e.tf(root, dstData, Stdout, Stderr, e.initArgs(to)...); err != nil {
+		return nil, err
+	}
+	if has, err := e.stateHasResources(root, dstData, Stderr); err != nil {
+		return nil, err
+	} else if has {
+		return nil, fmt.Errorf("runner: %s already holds state; refusing to overwrite it", to)
+	}
+	if err := e.pushState(root, dstData, "copy.tfstate", src.raw); err != nil {
+		return nil, err
+	}
+	back, err := e.pullState(root, dstData, Stderr)
+	if err != nil {
+		return nil, err
+	}
+	if back == nil || back.Lineage != src.Lineage || back.Serial < src.Serial || len(back.Resources) != len(src.Resources) {
+		return nil, fmt.Errorf("runner: copy at %s does not match %s (lineage/serial/resources); the source is untouched", to, from)
+	}
+	return src, nil
 }
 
-// copyState copies the state object at from to the empty key to, using
-// `terraform state pull` and `state push`, and checks the copy by pulling it
-// back. copied is false when from holds no state (nothing to copy).
-func (e *engine) copyState(from, to string) (copied bool, err error) {
-	root, err := stateRoot()
-	if err != nil {
-		return false, err
+// pushState writes state to a file in root and runs `terraform state push`.
+func (e *engine) pushState(root, dataDir, name string, state []byte) error {
+	file := filepath.Join(root, name)
+	if err := os.WriteFile(file, state, 0o600); err != nil {
+		return fmt.Errorf("runner: %w", err)
 	}
-	defer os.RemoveAll(root)
-	srcData, dstData := filepath.Join(root, "data-src"), filepath.Join(root, "data-dst")
-
-	if err := e.tf(root, srcData, Stdout, Stderr, e.initArgs(from)...); err != nil {
-		return false, err
-	}
-	src, err := e.tfOut(root, srcData, Stderr, "state", "pull")
-	if err != nil {
-		return false, err
-	}
-	if len(bytes.TrimSpace(src)) == 0 {
-		return false, nil
-	}
-	var sm stateMeta
-	if err := json.Unmarshal(src, &sm); err != nil || sm.Lineage == "" {
-		return false, fmt.Errorf("runner: state at %s is not a Terraform state", from)
-	}
-
-	if err := e.tf(root, dstData, Stdout, Stderr, e.initArgs(to)...); err != nil {
-		return false, err
-	}
-	if has, err := e.stateNonEmpty(root, dstData, Stderr); err != nil {
-		return false, err
-	} else if has {
-		return false, fmt.Errorf("runner: %s already holds state; refusing to overwrite it", to)
-	}
-	file := filepath.Join(root, "pulled.tfstate")
-	if err := os.WriteFile(file, src, 0o600); err != nil {
-		return false, fmt.Errorf("runner: %w", err)
-	}
-	if err := e.tf(root, dstData, Stdout, Stderr, "state", "push", file); err != nil {
-		return false, err
-	}
-	back, err := e.tfOut(root, dstData, Stderr, "state", "pull")
-	if err != nil {
-		return false, err
-	}
-	var bm stateMeta
-	if err := json.Unmarshal(back, &bm); err != nil || bm.Lineage != sm.Lineage || bm.Serial < sm.Serial {
-		return false, fmt.Errorf("runner: copy at %s does not match %s (lineage/serial); the source is untouched", to, from)
-	}
-	return true, nil
+	return e.tf(root, dataDir, Stdout, Stderr, "state", "push", file)
 }
 
 // Rename moves a repository's stack from name from to name to: it copies
@@ -117,7 +101,12 @@ func Rename(cfg config.Config, from, to string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := e.copyState(e.key(RepoStack(from)), e.key(RepoStack(to))); err != nil {
+	root, err := stateRoot()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	if _, err := e.copyState(root, e.key(RepoStack(from)), e.key(RepoStack(to))); err != nil {
 		return fmt.Errorf("rename: %w", err)
 	}
 	moves := [][2]string{{"repos/" + from + ".yaml", "repos/" + to + ".yaml"}}

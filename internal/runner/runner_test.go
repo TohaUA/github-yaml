@@ -545,6 +545,7 @@ func TestRenameMovesFiles(t *testing.T) {
 	})
 	git(t, cfg.Dir, "init", "-q")
 	git(t, cfg.Dir, "add", "-A")
+	e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
 	if err := Rename(cfg, "old", "new"); err != nil {
 		t.Fatal(err)
 	}
@@ -563,10 +564,16 @@ func TestRenameMovesFiles(t *testing.T) {
 	}
 	want := []string{
 		"init github/jdoe/repos/old.tfstate", "state pull",
-		"init github/jdoe/repos/new.tfstate", "state list", "state push", "state pull",
+		"init github/jdoe/repos/new.tfstate", "state pull", "state push", "state pull",
 	}
 	if !slices.Equal(seq, want) {
 		t.Fatalf("sequence %q\nwant %q", seq, want)
+	}
+	if got := string(mustRead(t, e.object("github/jdoe/repos/new.tfstate"))); got != stateWithRepo {
+		t.Fatalf("new key holds %s", got)
+	}
+	if got := string(mustRead(t, e.object("github/jdoe/repos/old.tfstate"))); got != stateWithRepo {
+		t.Fatalf("rename changed the old key: %s", got)
 	}
 	for _, f := range []string{"repos/new.yaml", "imports/new.json"} {
 		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); err != nil {
@@ -597,7 +604,8 @@ func TestRenameRefuses(t *testing.T) {
 	}
 	// target key already holds state
 	cfg = tree(t, "user", "", map[string]string{"repos/old.yaml": "@repo description: d\n"})
-	t.Setenv("FAKE_TF_STATE", "module.repository.github_repository.this")
+	e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+	e.seed(t, "github/jdoe/repos/new.tfstate", strings.Replace(stateWithRepo, "lin-1", "lin-9", 1))
 	if err := Rename(cfg, "old", "new"); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatalf("err %v", err)
 	}
@@ -697,7 +705,8 @@ func TestVanishedRepoBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("FAKE_TF_STATE", "module.repository.github_repository.this\nterraform_data.schema")
+	key := "github/jdoe/repos/demo.tfstate"
+	e.seed(t, key, stateWithRepo)
 	_, err := Plan(cfg, RepoStack("demo"))
 	want := "vanished: jdoe/demo exists in state but not on GitHub — investigate; use forget if it was transferred"
 	if err == nil || err.Error() != want {
@@ -706,18 +715,28 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	if _, err := os.Stat(planFile); !os.IsNotExist(err) {
 		t.Fatal("plan file kept for a vanished repo")
 	}
-	stateList := false
+	statePull := false
 	for _, c := range readCalls(t, e.tfLog) {
-		if c.sub() == "state" && c.args[2] == "list" {
-			stateList = true
+		if c.sub() == "state" && c.args[2] == "pull" {
+			statePull = true
 			if c.env["TF_DATA_DIR"] != filepath.Join(cfg.Dir, ".terraform-data", "repos", "demo") {
-				t.Errorf("state list TF_DATA_DIR %q", c.env["TF_DATA_DIR"])
+				t.Errorf("state pull TF_DATA_DIR %q", c.env["TF_DATA_DIR"])
 			}
 		}
 	}
-	if !stateList {
-		t.Fatal("state was not listed")
+	if !statePull {
+		t.Fatal("state was not read")
 	}
+
+	// A state emptied by forget (no resources) or holding only data
+	// sources counts as empty: the create is a new repository again.
+	for _, st := range []string{stateEmptied, stateDataOnly} {
+		e.seed(t, key, st)
+		if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+			t.Fatalf("state %s: %v", st, err)
+		}
+	}
+	e.seed(t, key, stateWithRepo)
 
 	// The root-level visibility lookup fails first when the repo is gone.
 	t.Setenv("FAKE_TF_SHOW_JSON", "")
@@ -725,10 +744,16 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	if _, err := Plan(cfg, RepoStack("demo")); err == nil || err.Error() != want {
 		t.Fatalf("plan-failure path: %v", err)
 	}
-	// Same failure with empty state is an ordinary plan error.
-	t.Setenv("FAKE_TF_STATE", "")
-	if _, err := Plan(cfg, RepoStack("demo")); err == nil || strings.HasPrefix(err.Error(), "vanished:") {
-		t.Fatalf("empty state: %v", err)
+	// Same failure with an empty or emptied state is an ordinary plan error.
+	for _, st := range []string{"", stateEmptied} {
+		if st == "" {
+			os.Remove(e.object(key))
+		} else {
+			e.seed(t, key, st)
+		}
+		if _, err := Plan(cfg, RepoStack("demo")); err == nil || strings.HasPrefix(err.Error(), "vanished:") {
+			t.Fatalf("state %q: %v", st, err)
+		}
 	}
 }
 

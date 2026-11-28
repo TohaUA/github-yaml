@@ -316,7 +316,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (Result, error) {
 	w := io.MultiWriter(log, &planErr) // one writer for both streams: no concurrent writes
 	if err := e.tf(chdir, dd, w, w, e.planArgs(s)...); err != nil {
 		if s.Kind == "repo" && vanishedPlanErr.Match(planErr.Bytes()) {
-			if has, serr := e.stateNonEmpty(chdir, dd, log); serr == nil && has {
+			if has, serr := e.stateHasResources(chdir, dd, log); serr == nil && has {
 				return res, e.vanished(s)
 			}
 		}
@@ -337,7 +337,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (Result, error) {
 		pc, _ := parsePlan(js)
 		res.Warnings = append(res.Warnings, visibilityWarnings(pc, e.cfg.Owner, s.Repo)...)
 		if pc.createsRepository() {
-			has, err := e.stateNonEmpty(chdir, dd, log)
+			has, err := e.stateHasResources(chdir, dd, log)
 			if err != nil {
 				_ = os.Remove(pf)
 				return res, err
@@ -372,13 +372,50 @@ func wrapStackErr(s Stack, err error, log *bytes.Buffer) error {
 	return fmt.Errorf("%s: %w\n%s", StackName(s), err, strings.TrimSpace(log.String()))
 }
 
-// stateNonEmpty runs `terraform state list` with the stack's env.
-func (e *engine) stateNonEmpty(chdir, dataDir string, log io.Writer) (bool, error) {
-	out, err := e.tfOut(chdir, dataDir, log, "state", "list")
-	if err != nil {
+// stateHasResources pulls the stack's state (`terraform state pull`, same
+// env) and reports whether it holds any managed resource. A missing state,
+// and one emptied by forget (no resources) or holding only data sources,
+// count as empty.
+func (e *engine) stateHasResources(chdir, dataDir string, log io.Writer) (bool, error) {
+	st, err := e.pullState(chdir, dataDir, log)
+	if err != nil || st == nil {
 		return false, err
 	}
-	return strings.TrimSpace(string(out)) != "", nil
+	for _, r := range st.Resources {
+		if r.Mode == "managed" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// tfState is the part of a state file the engine reads.
+type tfState struct {
+	Version          int    `json:"version"`
+	TerraformVersion string `json:"terraform_version"`
+	Serial           int    `json:"serial"`
+	Lineage          string `json:"lineage"`
+	Resources        []struct {
+		Mode string `json:"mode"`
+	} `json:"resources"`
+	raw []byte
+}
+
+// pullState returns the state at the initialised backend, nil when none.
+func (e *engine) pullState(chdir, dataDir string, log io.Writer) (*tfState, error) {
+	out, err := e.tfOut(chdir, dataDir, log, "state", "pull")
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil
+	}
+	var st tfState
+	if err := json.Unmarshal(out, &st); err != nil || st.Lineage == "" {
+		return nil, errors.New("runner: `terraform state pull` did not return a Terraform state")
+	}
+	st.raw = out
+	return &st, nil
 }
 
 // summaryLine is the "Plan: …" or "No changes." line of `terraform show`.

@@ -49,9 +49,32 @@ func fakeCLI(args []string) int {
 const hdr = "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/%s.schema.json\n"
 
 type env struct {
-	tmp   string
-	tfLog string
-	gh    *ghFake
+	tmp     string
+	tfLog   string
+	backend string // the fake terraform's state store, one file per key
+	gh      *ghFake
+}
+
+// Sample states for the fake backend.
+const (
+	stateWithRepo = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[]}]}`
+	stateEmptied  = `{"version":4,"terraform_version":"1.17.2","serial":4,"lineage":"lin-1","outputs":{},"resources":[]}`
+	stateDataOnly = `{"version":4,"terraform_version":"1.17.2","serial":2,"lineage":"lin-2","outputs":{},"resources":[{"mode":"data","type":"github_repository","name":"live","instances":[]}]}`
+)
+
+// seed stores a state object at key in the fake backend.
+func (e *env) seed(t *testing.T, key, state string) {
+	t.Helper()
+	if err := os.MkdirAll(e.backend, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.object(key), []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *env) object(key string) string {
+	return filepath.Join(e.backend, strings.ReplaceAll(key, "/", "_"))
 }
 
 // ghFake is a GitHub API stand-in: path (query stripped) -> JSON body.
@@ -93,7 +116,7 @@ func setup(t *testing.T) *env {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 	t.Setenv("FAKE_TF_LOG", e.tfLog)
 	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_CONC_DIR", "FAKE_TF_DIR",
-		"FAKE_TF_SHOW_JSON", "FAKE_TF_STATE", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
+		"FAKE_TF_SHOW_JSON", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
 		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
@@ -106,9 +129,8 @@ func setup(t *testing.T) *env {
 	t.Setenv("GITHUB_APP_ID", "1")
 	t.Setenv("GITHUB_APP_INSTALLATION_ID", "2")
 	t.Setenv("GITHUB_APP_PEM_FILE", "/dev/null")
-	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
-	t.Setenv("AWS_SESSION_TOKEN", "")
+	e.backend = filepath.Join(tmp, "backend")
+	t.Setenv("FAKE_TF_BACKEND", e.backend)
 
 	e.gh = &ghFake{routes: map[string]string{}, header: map[string]string{}}
 	e.gh.srv = httptest.NewServer(e.gh)

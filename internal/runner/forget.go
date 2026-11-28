@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,11 +21,14 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // Forget retires a repository that left this owner (transferred, or gone
 // for another reason). It first checks that GET /repos/<owner>/<repo> no
 // longer resolves under this owner (404, or a redirect to another owner);
-// otherwise it fails and touches nothing. Then it copies the state object
-// to <prefix>/forgotten/<repo>-<date>.tfstate, deletes the original key,
-// writes forgotten/<repo>.yaml and removes repos/<repo>.yaml and
-// imports/<repo>.json. reason is transferred or other; newLocation is
-// owner/repo or empty.
+// otherwise it fails and touches nothing. Then, all through Terraform from a
+// backend-only root, it copies the state object to
+// <prefix>/forgotten/<repo>-<date>.tfstate (verified by reading it back) and
+// replaces the original object with an empty state (emptyState); the
+// original object is not deleted. Finally it writes forgotten/<repo>.yaml
+// (state_key = the copy, original_key = the emptied object) and removes
+// repos/<repo>.yaml and imports/<repo>.json. reason is transferred or other;
+// newLocation is owner/repo or empty.
 func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	if !repoNameRe.MatchString(repo) {
 		return fmt.Errorf("forget: invalid repository name %q", repo)
@@ -54,14 +58,19 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	date := now().UTC().Format("2006-01-02")
 	from := e.key(RepoStack(repo))
 	to := strings.TrimRight(cfg.Backend.KeyPrefix, "/") + "/forgotten/" + repo + "-" + date + ".tfstate"
-	copied, err := e.copyState(from, to)
+	root, err := stateRoot()
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	src, err := e.copyState(root, from, to)
 	if err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
 	stateKey := "null"
-	if copied {
-		if err := deleteObject(cfg.Backend.Endpoint, cfg.Backend.Region, cfg.Backend.Bucket, from); err != nil {
-			return fmt.Errorf("forget: state copied to %s but the original was not deleted: %w", to, err)
+	if src != nil {
+		if err := e.emptyState(root, from, src); err != nil {
+			return fmt.Errorf("forget: state copied to %s but the original was not emptied: %w", to, err)
 		}
 		stateKey = to
 	}
@@ -70,7 +79,8 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	if newLocation != "" {
 		loc = newLocation
 	}
-	tomb := fmt.Sprintf("forgotten_on: %s\nreason: %s\nnew_location: %s\nstate_key: %s\n", strconv.Quote(date), reason, loc, stateKey)
+	tomb := fmt.Sprintf("forgotten_on: %s\nreason: %s\nnew_location: %s\nstate_key: %s\noriginal_key: %s\n",
+		strconv.Quote(date), reason, loc, stateKey, from)
 	if err := os.MkdirAll(filepath.Join(e.dir, "forgotten"), 0o755); err != nil {
 		return err
 	}
@@ -83,6 +93,51 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 		}
 	}
 	return os.RemoveAll(e.dataDir(RepoStack(repo)))
+}
+
+// emptyState replaces the state at key, which must still be src, with a
+// state holding no resources: same lineage, serial src.Serial+1, pushed
+// with `terraform state push` (accepted because the lineage matches and the
+// serial is higher; checked with terraform 1.17.2 on the local backend, not
+// yet on the S3 store). The object stays; deleting it is left to the operator.
+// The result is pulled back and checked.
+func (e *engine) emptyState(root, key string, src *tfState) error {
+	dd := filepath.Join(root, "data-orig")
+	if err := e.tf(root, dd, Stdout, Stderr, e.initArgs(key)...); err != nil {
+		return err
+	}
+	cur, err := e.pullState(root, dd, Stderr)
+	if err != nil {
+		return err
+	}
+	if cur == nil || cur.Lineage != src.Lineage || cur.Serial != src.Serial {
+		return fmt.Errorf("runner: %s changed since it was copied; not emptied", key)
+	}
+	empty, err := json.Marshal(map[string]any{
+		"version":           4,
+		"terraform_version": src.TerraformVersion,
+		"serial":            src.Serial + 1,
+		"lineage":           src.Lineage,
+		"outputs":           map[string]any{},
+		"resources":         []any{},
+		"check_results":     nil,
+	})
+	if err != nil {
+		return err
+	}
+	if err := e.pushState(root, dd, "empty.tfstate", empty); err != nil {
+		return err
+	}
+	back, err := e.pullState(root, dd, Stderr)
+	if err != nil {
+		return err
+	}
+	// Terraform may bump the serial again when it persists the push (the
+	// local backend reads back serial+2), so only "newer" is checked.
+	if back == nil || back.Lineage != src.Lineage || back.Serial <= src.Serial || len(back.Resources) != 0 {
+		return fmt.Errorf("runner: %s did not read back as an empty state", key)
+	}
+	return nil
 }
 
 // checkGone fails unless owner/repo is gone (404) or now belongs to another

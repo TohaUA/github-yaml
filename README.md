@@ -85,6 +85,12 @@ any Terraform call:
   `defaults.yaml` (ignored for archived repos), else `private` / none.
 - warns when the token expires within 30 days.
 
+For an organization, preflight reads GitHub with the operator's own token,
+since the CLI does not mint a GitHub App token (future work). Export it before
+running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
+`read:org`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every Terraform
+child of an organization, so Terraform still authenticates only as the App.
+
 ### Plan classification (`adopt-clean`)
 
 `plan` prints the summary line and either `adopt-clean` or the paths that are
@@ -106,32 +112,25 @@ not state-only, from `terraform show -json`:
 - `terraform_data.schema` and `terraform_data.guard` are ignored.
 
 A visibility change of an existing repository is printed as a warning.
-A repo stack whose state is not empty fails as `vanished: …` when the plan
-creates `github_repository.this` or the plan's repository lookup returns 404;
-its plan file is removed.
+A repo stack whose state holds a managed resource fails as `vanished: …`
+when the plan creates `github_repository.this` or the plan's repository
+lookup returns 404; its plan file is removed. A missing state, a state with
+no resources (as `forget` leaves it) and one with only data sources count as
+empty.
 
 ### State moves
 
-`rename` and `forget` copy state with `terraform state pull` / `state push`
-from a throwaway root that holds only the S3 backend, refuse to overwrite a
-key that already holds state, and pull the copy back to check it. `rename`
-leaves the old object in place. `forget` deletes the original object with
-one signed S3 `DELETE` (AWS SigV4, using `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`), since Terraform
-has no command for that.
+`rename` and `forget` move state only through Terraform: `terraform state
+pull` / `state push` from a throwaway root that holds only the S3 backend.
+They refuse to push onto a key that holds managed resources and pull each
+write back to check it.
 
-## Releases
+- `rename` copies the state to the new key and leaves the old object as it
+  is.
+- `forget` copies the state to `<prefix>/forgotten/<repo>-<date>.tfstate`,
+  then **empties** the original object: it pushes a state with no resources,
+  the same lineage and serial + 1. The tombstone `forgotten/<repo>.yaml`
+  records `state_key` (the copy) and `original_key` (the emptied object).
 
-See [docs/upgrading.md](docs/upgrading.md) for what each release type may
-change and how to update.
-
-## No owner-specific data here
-
-This repository is public. It holds no owner names, endpoints, logins or
-secrets. Test fixtures use synthetic values only (`acme-org`, `jdoe`,
-`https://s3.example.test`, `op://Vault/item/field`).
-`scripts/check-no-owner-data.sh` enforces this in CI.
-
-## License
-
-MIT
+Original state objects are emptied, never deleted. Deleting an emptied
+object from the bucket is a manual step for the operator.

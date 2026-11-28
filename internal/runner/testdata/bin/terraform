@@ -40,7 +40,14 @@ version)
   printf '{"terraform_version":"%s","platform":"fake"}\n' "${FAKE_TF_VERSION:-1.17.2}"
   ;;
 init)
-  : ;;
+  # Remember the backend key per data dir, like a real init does.
+  for a in "$@"; do
+    case "$a" in -backend-config=key=*)
+      mkdir -p "$TF_DATA_DIR"
+      printf '%s\n' "${a#-backend-config=key=}" >"$TF_DATA_DIR/fake-key" ;;
+    esac
+  done
+  ;;
 plan)
   if [ -n "$FAKE_TF_PLAN_FAIL" ]; then
     printf '%s\n' "$FAKE_TF_PLAN_FAIL" >&2
@@ -75,11 +82,13 @@ show)
   fi
   ;;
 state)
+  # A tiny backend: one file per key under $FAKE_TF_BACKEND.
   sub=$1
+  obj="$FAKE_TF_BACKEND/$(tr / _ <"$TF_DATA_DIR/fake-key")"
   case "$sub" in
-  list) [ -n "$FAKE_TF_STATE" ] && printf '%s\n' "$FAKE_TF_STATE" ;;
-  pull) echo '{"version":4,"serial":3,"lineage":"lin-1","resources":[{"type":"github_repository","name":"this"}]}' ;;
-  push) : ;;
+  pull) [ -f "$obj" ] && cat "$obj" ;;
+  push) mkdir -p "$FAKE_TF_BACKEND"; cp "$2" "$obj" ;;
+  list) echo "fake terraform: state list is not used by the engine" >&2; exit 9 ;;
   esac
   ;;
 apply)
