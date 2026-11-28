@@ -524,7 +524,8 @@ func section(readme, h string) (string, bool) {
 		return "", false
 	}
 	rest := readme[i+len("\n### "+h+"\n"):]
-	if j := strings.Index(rest, "\n#"); j >= 0 {
+	// The next ## or ### heading ends it; "# owner go" in a code block does not.
+	if j := strings.Index(rest, "\n##"); j >= 0 {
 		rest = rest[:j]
 	}
 	return rest, true
@@ -570,6 +571,12 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 			if !strings.Contains(s75, w) {
 				t.Errorf("%s README After exit 75 lacks %q:\n%s", kind, w, s75)
 			}
+		}
+		// The adopt-clean plan after the refresh imports the live object under
+		// its new ID; verify fails until that import is applied.
+		rec, _ := section(readme, "An object was recreated in the UI")
+		if want := "task plan -- --repo web --require adopt-clean\n# owner go\ntask -x apply -- --repo web\ntask verify\n```"; !strings.Contains(rec, want) {
+			t.Errorf("%s README An object was recreated in the UI does not end with %q:\n%s", kind, want, rec)
 		}
 	}
 }

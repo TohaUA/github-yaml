@@ -325,9 +325,13 @@ task refresh -- --repo web           # a refresh-only plan
 # owner go
 task -x apply -- --repo web
 task plan -- --repo web --require adopt-clean
+# owner go
+task -x apply -- --repo web
+task verify
 ```
 
-Never remove the object from state by hand.
+The adopt-clean plan imports the live object under its new ID, so `task
+verify` fails until that apply runs. Never remove the object from state by hand.
 {{- if not $org}}
 
 ### PAT rotation
