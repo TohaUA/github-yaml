@@ -215,4 +215,53 @@ variable "config" {
     condition     = var.config.pages == null ? true : (var.config.pages.build_type != "legacy" || var.config.pages.source_branch != null)
     error_message = "pages.source_branch is required when pages.build_type is legacy."
   }
+
+  # --- Task 3 (child resources) ---
+
+  validation {
+    condition = alltrue([
+      for r in values(var.config.rulesets) : r.target == null ? true : contains(["branch", "tag"], r.target)
+    ])
+    error_message = "rulesets.*.target must be branch or tag."
+  }
+
+  validation {
+    condition = alltrue([
+      for r in values(var.config.rulesets) :
+      r.rules == null ? true : (r.rules.required_checks == null ? true : length(coalesce(r.rules.required_checks.checks, [])) > 0)
+    ])
+    error_message = "rulesets.*.rules.required_checks needs at least one entry in checks."
+  }
+
+  # Cross-variable reference: needs Terraform >= 1.9 (versions.tf).
+  validation {
+    condition = var.owner_kind == "org" || var.config.access == null ? true : (
+      length(coalesce(var.config.access.teams, {})) == 0
+    )
+    error_message = "access.teams is only allowed for org owners."
+  }
+
+  validation {
+    condition = alltrue([
+      for e in values(var.config.environments) :
+      e.branch_policy == null ? true : contains(["protected", "custom", "none"], e.branch_policy)
+    ])
+    error_message = "environments.*.branch_policy must be protected, custom or none."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, e in var.config.environments :
+      e.branch_policy != "custom" ? true : length(lookup(var.config.environment_branch_patterns, name, [])) > 0
+    ])
+    error_message = "an environment with branch_policy custom needs at least one pattern in environment_branch_patterns."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, patterns in var.config.environment_branch_patterns :
+      contains(keys(var.config.environments), name) ? var.config.environments[name].branch_policy == "custom" : false
+    ])
+    error_message = "environment_branch_patterns is only allowed for environments with branch_policy custom."
+  }
 }

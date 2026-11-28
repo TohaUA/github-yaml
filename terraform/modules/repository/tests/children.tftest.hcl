@@ -1,0 +1,411 @@
+mock_provider "github" {}
+
+variables {
+  name       = "demo"
+  owner_kind = "user"
+}
+
+run "ruleset_maps_rules" {
+  command = plan
+
+  variables {
+    config = {
+      rulesets = {
+        main = {
+          bypass = [{ actor_type = "RepositoryRole", actor_id = 5, mode = "always" }]
+          rules = {
+            deletion     = true
+            pull_request = { required_approvals = 1 }
+            required_checks = {
+              strict = true
+              checks = [{ context = "ci" }]
+            }
+          }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_repository_ruleset.this["main"].name == "main"
+    error_message = "ruleset name must be the map key"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].enforcement == "active"
+    error_message = "enforcement must default to active"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].target == "branch"
+    error_message = "target must default to branch"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].conditions[0].ref_name[0].include == tolist(["~DEFAULT_BRANCH"])
+    error_message = "include must default to ~DEFAULT_BRANCH and map to conditions.ref_name"
+  }
+  assert {
+    condition     = length(github_repository_ruleset.this["main"].conditions[0].ref_name[0].exclude) == 0
+    error_message = "exclude must default to empty"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].rules[0].pull_request[0].required_approving_review_count == 1
+    error_message = "required_approvals must map to required_approving_review_count"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].rules[0].deletion == true
+    error_message = "deletion must pass through"
+  }
+  assert {
+    condition     = [for c in github_repository_ruleset.this["main"].rules[0].required_status_checks[0].required_check : c.context] == ["ci"]
+    error_message = "status check ci must be planned"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].rules[0].required_status_checks[0].strict_required_status_checks_policy == true
+    error_message = "required_checks.strict must map to strict_required_status_checks_policy"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["main"].bypass_actors[0].actor_type == "RepositoryRole" && github_repository_ruleset.this["main"].bypass_actors[0].actor_id == 5 && github_repository_ruleset.this["main"].bypass_actors[0].bypass_mode == "always"
+    error_message = "bypass actors must pass through verbatim"
+  }
+}
+
+run "ruleset_without_optional_rules" {
+  command = plan
+
+  variables {
+    config = {
+      rulesets = {
+        tags = { target = "tag", enforcement = "evaluate", include = ["~ALL"], exclude = ["refs/tags/tmp-*"] }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_repository_ruleset.this["tags"].target == "tag" && github_repository_ruleset.this["tags"].enforcement == "evaluate"
+    error_message = "target and enforcement must pass through"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["tags"].conditions[0].ref_name[0].exclude == tolist(["refs/tags/tmp-*"])
+    error_message = "exclude must map to conditions.ref_name.exclude"
+  }
+  assert {
+    condition     = length(github_repository_ruleset.this["tags"].rules[0].pull_request) == 0 && length(github_repository_ruleset.this["tags"].rules[0].required_status_checks) == 0
+    error_message = "unset rule blocks must stay absent"
+  }
+  assert {
+    condition     = length(github_repository_ruleset.this["tags"].bypass_actors) == 0
+    error_message = "no bypass actors by default"
+  }
+}
+
+run "classic_protection_from_pattern" {
+  command = plan
+
+  variables {
+    config = {
+      branch_protections = {
+        main = {
+          enforce_admins                = true
+          required_status_checks        = { strict = true, contexts = ["ci"] }
+          required_pull_request_reviews = { required_approving_review_count = 1 }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_branch_protection.this["main"].pattern == "main"
+    error_message = "pattern must be the map key"
+  }
+  assert {
+    condition     = github_branch_protection.this["main"].enforce_admins == true
+    error_message = "enforce_admins must pass through"
+  }
+  assert {
+    condition     = github_branch_protection.this["main"].required_status_checks[0].contexts == toset(["ci"])
+    error_message = "status check contexts must pass through"
+  }
+  assert {
+    condition     = github_branch_protection.this["main"].required_pull_request_reviews[0].required_approving_review_count == 1
+    error_message = "review count must pass through"
+  }
+}
+
+run "no_children_by_default" {
+  command = plan
+
+  variables {
+    config = {}
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.this) == 0 && length(github_branch_protection.this) == 0
+    error_message = "no rulesets or classic protections by default"
+  }
+  assert {
+    condition     = length(github_repository_collaborators.this) == 0
+    error_message = "access must be unmanaged by default"
+  }
+  assert {
+    condition     = length(github_repository_deploy_key.this) == 0 && length(github_actions_variable.this) == 0
+    error_message = "no deploy keys or variables by default"
+  }
+  assert {
+    condition     = length(github_repository_environment.this) == 0 && length(github_repository_environment_deployment_policy.this) == 0
+    error_message = "no environments by default"
+  }
+  # README defaults table
+  assert {
+    condition     = github_repository_dependabot_security_updates.this[0].enabled == false
+    error_message = "security.dependabot_security_updates must default to false"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].enabled == true
+    error_message = "actions.enabled must default to true"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions == "all"
+    error_message = "actions.allowed must default to all"
+  }
+  assert {
+    condition     = github_workflow_repository_permissions.this[0].default_workflow_permissions == "read"
+    error_message = "actions.default_token must default to read"
+  }
+  assert {
+    condition     = github_workflow_repository_permissions.this[0].can_approve_pull_request_reviews == false
+    error_message = "actions.can_approve_prs must default to false"
+  }
+}
+
+run "actions_disabled_omits_allowed" {
+  command = plan
+
+  variables {
+    config = { actions = { enabled = false, allowed = "local_only" } }
+  }
+
+  assert {
+    condition     = github_actions_repository_permissions.this[0].enabled == false
+    error_message = "actions.enabled must pass through"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions == null
+    error_message = "allowed_actions must be null when Actions is disabled (the provider reads back none)"
+  }
+}
+
+run "user_owner_rejects_teams" {
+  command = plan
+
+  variables {
+    config = { access = { teams = { x = "push" } } }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "null_access_is_unmanaged" {
+  command = plan
+
+  variables {
+    config = { access = null }
+  }
+
+  assert {
+    condition     = length(github_repository_collaborators.this) == 0
+    error_message = "access = null must not manage collaborators"
+  }
+}
+
+run "empty_access_is_authoritative" {
+  command = plan
+
+  variables {
+    config = { access = { collaborators = {}, teams = {} } }
+  }
+
+  assert {
+    condition     = length(github_repository_collaborators.this) == 1
+    error_message = "access with empty maps must manage an empty collaborator set"
+  }
+  assert {
+    condition     = length(github_repository_collaborators.this[0].user) == 0 && length(github_repository_collaborators.this[0].team) == 0
+    error_message = "empty access must plan no users and no teams"
+  }
+}
+
+run "org_access_has_teams" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config = {
+      access = {
+        collaborators = { jdoe = "maintain" }
+        teams         = { maintainers = "push" }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_repository_collaborators.this[0].user == toset([{ username = "jdoe", permission = "maintain" }])
+    error_message = "collaborators must map to user blocks"
+  }
+  assert {
+    condition     = github_repository_collaborators.this[0].team == toset([{ team_id = "maintainers", permission = "push" }])
+    error_message = "teams must map to team blocks for org owners"
+  }
+}
+
+run "deploy_keys_and_variables" {
+  command = plan
+
+  variables {
+    config = {
+      deploy_keys = { "ci-bot" = { key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly", read_only = false } }
+      variables   = { SOME_NAME = "value" }
+    }
+  }
+
+  assert {
+    condition     = github_repository_deploy_key.this["ci-bot"].title == "ci-bot" && github_repository_deploy_key.this["ci-bot"].read_only == false
+    error_message = "deploy key title and read_only must pass through"
+  }
+  assert {
+    condition     = github_actions_variable.this["SOME_NAME"].variable_name == "SOME_NAME" && github_actions_variable.this["SOME_NAME"].value == "value"
+    error_message = "variables must map name and value"
+  }
+}
+
+run "environments_map_branch_policy" {
+  command = plan
+
+  variables {
+    config = {
+      environments = {
+        production = { wait_timer = 30, branch_policy = "custom" }
+        staging    = { branch_policy = "protected" }
+        preview    = { branch_policy = "none" }
+        dev        = {}
+      }
+      environment_branch_patterns = { production = ["main", "release/*"] }
+    }
+  }
+
+  assert {
+    condition     = github_repository_environment.this["production"].wait_timer == 30
+    error_message = "wait_timer must pass through"
+  }
+  assert {
+    condition     = github_repository_environment.this["production"].deployment_branch_policy[0].custom_branch_policies == true && github_repository_environment.this["production"].deployment_branch_policy[0].protected_branches == false
+    error_message = "custom must map to custom_branch_policies"
+  }
+  assert {
+    condition     = github_repository_environment.this["staging"].deployment_branch_policy[0].protected_branches == true && github_repository_environment.this["staging"].deployment_branch_policy[0].custom_branch_policies == false
+    error_message = "protected must map to protected_branches"
+  }
+  assert {
+    condition     = length(github_repository_environment.this["preview"].deployment_branch_policy) == 0 && length(github_repository_environment.this["dev"].deployment_branch_policy) == 0
+    error_message = "none or unset must plan no deployment_branch_policy block"
+  }
+  assert {
+    condition     = keys(github_repository_environment_deployment_policy.this) == ["production/main", "production/release/*"]
+    error_message = "deployment policy keys must be <env>/<pattern>"
+  }
+  assert {
+    condition     = github_repository_environment_deployment_policy.this["production/release/*"].branch_pattern == "release/*" && github_repository_environment_deployment_policy.this["production/release/*"].environment == "production"
+    error_message = "deployment policy must carry environment and branch_pattern"
+  }
+}
+
+run "custom_branch_policy_requires_patterns" {
+  command = plan
+
+  variables {
+    config = { environments = { production = { branch_policy = "custom" } } }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "branch_patterns_only_with_custom_policy" {
+  command = plan
+
+  variables {
+    config = {
+      environments                = { production = { branch_policy = "protected" } }
+      environment_branch_patterns = { production = ["main"] }
+    }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "bad_branch_policy_rejected" {
+  command = plan
+
+  variables {
+    config = { environments = { production = { branch_policy = "all" } } }
+  }
+
+  expect_failures = [var.config]
+}
+
+# The next two runs share the module state: the first applies (with mocks),
+# the second archives the repo and must keep every child.
+run "archiving_keeps_children_setup" {
+  command = apply
+
+  variables {
+    config = {
+      archived    = false
+      rulesets    = { main = { rules = { deletion = true } } }
+      deploy_keys = { "ci-bot" = { key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly" } }
+      variables   = { SOME_NAME = "value" }
+      access      = { collaborators = { jdoe = "push" } }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository_ruleset.this) == 1 && length(github_repository_collaborators.this) == 1
+    error_message = "setup must create the children"
+  }
+}
+
+run "archiving_keeps_children" {
+  command = plan
+
+  variables {
+    config = {
+      archived    = true
+      rulesets    = { main = { rules = { deletion = true } } }
+      deploy_keys = { "ci-bot" = { key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly" } }
+      variables   = { SOME_NAME = "value" }
+      access      = { collaborators = { jdoe = "push" } }
+    }
+  }
+
+  assert {
+    condition     = github_repository.this.archived == true
+    error_message = "the repo must plan archived"
+  }
+  assert {
+    condition     = length(github_repository_ruleset.this) == 1
+    error_message = "archiving must keep the ruleset"
+  }
+  assert {
+    condition     = length(github_repository_deploy_key.this) == 1
+    error_message = "archiving must keep the deploy key"
+  }
+  assert {
+    condition     = length(github_actions_variable.this) == 1
+    error_message = "archiving must keep the variable"
+  }
+  assert {
+    condition     = length(github_repository_collaborators.this) == 1
+    error_message = "archiving must keep access"
+  }
+  assert {
+    condition     = length(github_repository_dependabot_security_updates.this) == 1 && length(github_actions_repository_permissions.this) == 1 && length(github_workflow_repository_permissions.this) == 1
+    error_message = "archiving must keep security and Actions settings"
+  }
+}

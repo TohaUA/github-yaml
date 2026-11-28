@@ -17,10 +17,21 @@ module "repository" {
 |---|---|
 | `github_repository.this` | the repository; `archive_on_destroy = true`, never deleted |
 | `github_branch_default.this[0]` | the default branch (`config.default_branch`, default `main`) |
+| `github_repository_ruleset.this["<name>"]` | `rulesets` |
+| `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
+| `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
+| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates` |
+| `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed` |
+| `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
+| `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |
+| `github_actions_variable.this["<name>"]` | `variables` |
+| `github_repository_environment.this["<name>"]` | `environments` |
+| `github_repository_environment_deployment_policy.this["<env>/<pattern>"]` | `environment_branch_patterns` |
 
 Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
 
-Provider `integrations/github ~> 6.11`; Terraform `>= 1.7`. The module has no
+Provider `integrations/github ~> 6.11`; Terraform `>= 1.9` (a `var.config`
+validation reads `var.owner_kind`). The module has no
 lock file: the roots pin the provider.
 
 ## Defaults
@@ -58,13 +69,13 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 | `merge.merge_message` | `merge_commit_message` | `PR_TITLE` | provider `Default`; REST lists the enum without a default |
 | `merge.web_commit_signoff_required` | `web_commit_signoff_required` | `false` | REST (`PATCH`) `default: false`; provider `Default: false` (6.11.1) |
 | `security.vulnerability_alerts` | `vulnerability_alerts` | `false` | GitHub docs: Dependabot alerts are on for new repos only when the owner opts in ("Automatically enable for new repositories") |
-| `security.dependabot_security_updates` | (Task 3) | `false` | same opt-in as above |
+| `security.dependabot_security_updates` | `github_repository_dependabot_security_updates.enabled` | `false` | same opt-in as above |
 | `security.secret_scanning` | `security_and_analysis.secret_scanning` | null (not managed) | depends on visibility and licence |
 | `security.secret_scanning_push_protection` | `security_and_analysis.secret_scanning_push_protection` | null (not managed) | same |
-| `actions.enabled` | (Task 3) | `true` | GitHub docs: "GitHub Actions is enabled on all repositories and organizations" by default |
-| `actions.allowed` | (Task 3) | `all` | GitHub docs: enabled Actions may run actions from any public repository |
-| `actions.default_token` | (Task 3) | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
-| `actions.can_approve_prs` | (Task 3) | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
+| `actions.enabled` | `github_actions_repository_permissions.enabled` | `true` | GitHub docs: "GitHub Actions is enabled on all repositories and organizations" by default |
+| `actions.allowed` | `github_actions_repository_permissions.allowed_actions` | `all` | GitHub docs: enabled Actions may run actions from any public repository |
+| `actions.default_token` | `github_workflow_repository_permissions.default_workflow_permissions` | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
+| `actions.can_approve_prs` | `github_workflow_repository_permissions.can_approve_pull_request_reviews` | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
 | `pages` | `pages` | null (no Pages) | GitHub: Pages is off until enabled |
 | `pages.build_type` | `pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
 | `template.include_all_branches` | `template.include_all_branches` | `false` | provider `Default: false` |
@@ -72,6 +83,56 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 `auto_init` is set to `true` when no `template` is given, so a new repository
 has a branch for `github_branch_default` to point at. It is create-only and in
 `ignore_changes` with `template`.
+
+## Child resources
+
+Mapping from YAML to the provider (v6.13.0 schema):
+
+- **Rulesets.** The map key is the ruleset name. A ruleset has no GitHub
+  default, so the module defaults follow the YAML example: `target: branch`,
+  `enforcement: active`, `include: ["~DEFAULT_BRANCH"]`, `exclude: []`.
+  `include`/`exclude` become `conditions.ref_name`. `bypass` entries pass
+  through verbatim (`mode` becomes `bypass_mode`, which the provider
+  requires). `rules.pull_request` becomes the `pull_request` rule
+  (`required_approvals` → `required_approving_review_count`, `dismiss_stale` →
+  `dismiss_stale_reviews_on_push`, `code_owner_review` →
+  `require_code_owner_review`, `last_push_approval` →
+  `require_last_push_approval`, `resolve_threads` →
+  `required_review_thread_resolution`); `rules.required_checks` becomes
+  `required_status_checks` (`strict` → `strict_required_status_checks_policy`,
+  each `checks` entry → `required_check`) and needs at least one check. Unset
+  rules are not sent.
+- **Classic protection.** The map key is the pattern. `repository_id` is the
+  repository's node ID: the importer stores the node ID and the attribute is
+  ForceNew, so a name would plan a replacement after import.
+- **Access.** `access: null` (the default) leaves collaborators unmanaged.
+  `access: {}` or empty maps manage an empty set: everyone else is removed.
+  `teams` is rejected for user owners; team blocks are emitted only for orgs.
+  Permissions pass through; the provider says they must be `push` for
+  personal repositories.
+- **Dependabot security updates and Actions** are always managed (one instance
+  each). `allowed_actions` is passed only when Actions is enabled: the provider
+  sends it only then. `actions.allowed: selected` sets no allow-list here.
+- **Deploy keys.** The map key is the title. `read_only` unset falls to the
+  provider `Default: true`.
+- **Environments.** `branch_policy: protected` → `deployment_branch_policy
+  { protected_branches = true, custom_branch_policies = false }`; `custom` →
+  the reverse; `none` or unset → no block. Each pattern in
+  `environment_branch_patterns.<env>` is one
+  `github_repository_environment_deployment_policy`, keyed `<env>/<pattern>`.
+  Patterns are allowed only for a `custom` environment, and a `custom`
+  environment needs at least one.
+- **Dependabot alerts** stay on `github_repository.vulnerability_alerts`. It is
+  deprecated in v6.13.0 in favour of `github_repository_vulnerability_alerts`;
+  not switched yet.
+- `runner_group` is not used by this module.
+
+Import IDs (provider docs, v6.13.0): ruleset `<repo>:<ruleset_id>`; classic
+protection `<repo>:<pattern>`; collaborators, Dependabot security updates,
+Actions permissions and workflow permissions `<repo>`; deploy key
+`<repo>:<key_id>`; variable `<repo>:<name>`; environment `<repo>:<env>`;
+deployment policy `<repo>:<env>:<policy_id>` (a `:` in an environment name is
+escaped as `??`).
 
 ## Archived repositories
 
@@ -128,7 +189,10 @@ passes, not what the provider plans. The mock provider applies no SDK defaults.
 
 ## Tests
 
-`tests/core.tftest.hcl` uses `mock_provider "github" {}` and `command = plan`.
+`tests/core.tftest.hcl` and `tests/children.tftest.hcl` use
+`mock_provider "github" {}` and `command = plan`, except the
+`archiving_keeps_children*` pair, which applies with mocks and then plans the
+archive on the same state.
 Run with a data dir outside the tree so nothing lands in the embedded
 `terraform/`:
 
