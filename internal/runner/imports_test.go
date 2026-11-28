@@ -252,21 +252,42 @@ func TestPlan_RenamedRepoFailsStack(t *testing.T) {
 	}
 }
 
-func TestPlan_CaseVariantEnvironmentFailsStack(t *testing.T) {
-	e := setup(t)
-	liveRepo(e, "jdoe", "a")
-	e.gh.routes["/repos/jdoe/a/environments"] = `{"total_count":1,"environments":[{"name":"Prod"}]}`
-	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo environments:\n  prod: {}\n"})
-	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
-	want := "repos/a: imports: environments 'prod' differs only in case from live 'Prod'; use the live spelling"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("err = %v, want %q", err, want)
-	}
-	if n := strings.Count(err.Error(), "repos/a: "); n != 1 {
-		t.Errorf("stack prefix occurs %d times: %v", n, err)
-	}
-	if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
-		t.Errorf("terraform init ran: %q", seq)
+// Every exact-match section (rulesets, deploy_keys, environments) refuses a
+// YAML key that differs from a live one only in case, before Terraform runs.
+func TestPlan_CaseVariantFailsStack(t *testing.T) {
+	for _, tc := range []struct {
+		section, yaml, want string
+		routes             map[string]string
+	}{
+		{"environments", "environments:\n  prod: {}\n", "environments 'prod' differs only in case from live 'Prod'",
+			map[string]string{"/repos/jdoe/a/environments": `{"total_count":1,"environments":[{"name":"Prod"}]}`}},
+		{"rulesets", "rulesets:\n  main: {}\n", "rulesets 'main' differs only in case from live 'Main'",
+			map[string]string{
+				"/repos/jdoe/a/rulesets":     `[{"id":303,"name":"Main","source_type":"Repository"}]`,
+				"/repos/jdoe/a/rulesets/303": `{"id":303,"name":"Main","target":"branch","source_type":"Repository"}`,
+			}},
+		{"deploy_keys", "deploy_keys:\n  bot: {key: \"ssh-ed25519 AAAA\"}\n", "deploy_keys 'bot' differs only in case from live 'Bot'",
+			map[string]string{"/repos/jdoe/a/keys": `[{"id":404,"title":"Bot","key":"ssh-ed25519 AAAA","read_only":true}]`}},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			e := setup(t)
+			liveRepo(e, "jdoe", "a")
+			for p, b := range tc.routes {
+				e.gh.routes[p] = b
+			}
+			cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo " + tc.yaml})
+			_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+			want := "repos/a: imports: " + tc.want + "; use the live spelling"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if n := strings.Count(err.Error(), "repos/a: "); n != 1 {
+				t.Errorf("stack prefix occurs %d times: %v", n, err)
+			}
+			if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+				t.Errorf("terraform init ran: %q", seq)
+			}
+		})
 	}
 }
 
