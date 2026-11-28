@@ -193,6 +193,80 @@ run "actions_disabled_omits_allowed" {
   }
 }
 
+run "actions_selected_maps_allow_list" {
+  command = plan
+
+  variables {
+    config = {
+      actions = {
+        allowed = "selected"
+        selected = {
+          github_owned_allowed = true
+          verified_allowed     = true
+          patterns_allowed     = ["acme-org/*"]
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions == "selected"
+    error_message = "allowed_actions must be selected"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions_config[0].github_owned_allowed == true
+    error_message = "selected.github_owned_allowed must map to allowed_actions_config"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions_config[0].verified_allowed == true
+    error_message = "selected.verified_allowed must map to allowed_actions_config"
+  }
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions_config[0].patterns_allowed == toset(["acme-org/*"])
+    error_message = "selected.patterns_allowed must map to allowed_actions_config"
+  }
+}
+
+run "actions_selected_defaults" {
+  command = plan
+
+  variables {
+    config = { actions = { allowed = "selected", selected = { github_owned_allowed = false } } }
+  }
+
+  assert {
+    condition     = github_actions_repository_permissions.this[0].allowed_actions_config[0].verified_allowed == false
+    error_message = "selected.verified_allowed must default to false"
+  }
+  assert {
+    condition     = length(github_actions_repository_permissions.this[0].allowed_actions_config[0].patterns_allowed) == 0
+    error_message = "selected.patterns_allowed must default to empty"
+  }
+}
+
+run "actions_selected_without_list_sends_none" {
+  command = plan
+
+  variables {
+    config = { actions = { allowed = "selected" } }
+  }
+
+  assert {
+    condition     = length(github_actions_repository_permissions.this[0].allowed_actions_config) == 0
+    error_message = "no allow-list block without actions.selected"
+  }
+}
+
+run "actions_selected_requires_allowed_selected" {
+  command = plan
+
+  variables {
+    config = { actions = { allowed = "all", selected = { github_owned_allowed = true } } }
+  }
+
+  expect_failures = [var.config]
+}
+
 run "user_owner_rejects_teams" {
   command = plan
 

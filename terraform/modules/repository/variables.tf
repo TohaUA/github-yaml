@@ -79,6 +79,12 @@ variable "config" {
       allowed         = optional(string, "all")
       default_token   = optional(string, "read")
       can_approve_prs = optional(bool, false)
+      # Allow-list for allowed = "selected"; null = no allow-list sent.
+      selected = optional(object({
+        github_owned_allowed = bool
+        verified_allowed     = optional(bool, false)
+        patterns_allowed     = optional(list(string), [])
+      }))
     }), {})
 
     pages = optional(object({
@@ -199,6 +205,11 @@ variable "config" {
   validation {
     condition     = contains(["all", "local_only", "selected"], var.config.actions.allowed)
     error_message = "actions.allowed must be all, local_only or selected."
+  }
+
+  validation {
+    condition     = var.config.actions.selected == null || var.config.actions.allowed == "selected"
+    error_message = "actions.selected is only allowed with actions.allowed: selected."
   }
 
   validation {

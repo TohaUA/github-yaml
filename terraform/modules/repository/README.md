@@ -21,7 +21,7 @@ module "repository" {
 | `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
 | `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
 | `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates` |
-| `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed` |
+| `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed`, `actions.selected` |
 | `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
 | `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |
 | `github_actions_variable.this["<name>"]` | `variables` |
@@ -74,6 +74,7 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 | `security.secret_scanning_push_protection` | `security_and_analysis.secret_scanning_push_protection` | null (not managed) | same |
 | `actions.enabled` | `github_actions_repository_permissions.enabled` | `true` | GitHub docs: "GitHub Actions is enabled on all repositories and organizations" by default |
 | `actions.allowed` | `github_actions_repository_permissions.allowed_actions` | `all` | GitHub docs: enabled Actions may run actions from any public repository |
+| `actions.selected` | `github_actions_repository_permissions.allowed_actions_config` | null (no allow-list sent) | only with `allowed: selected`; GitHub has no allow-list until one is set |
 | `actions.default_token` | `github_workflow_repository_permissions.default_workflow_permissions` | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
 | `actions.can_approve_prs` | `github_workflow_repository_permissions.can_approve_pull_request_reviews` | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
 | `pages` | `pages` | null (no Pages) | GitHub: Pages is off until enabled |
@@ -107,12 +108,19 @@ Mapping from YAML to the provider (v6.13.0 schema):
   ForceNew, so a name would plan a replacement after import.
 - **Access.** `access: null` (the default) leaves collaborators unmanaged.
   `access: {}` or empty maps manage an empty set: everyone else is removed.
-  `teams` is rejected for user owners; team blocks are emitted only for orgs.
-  Permissions pass through; the provider says they must be `push` for
+  Non-empty `teams` is rejected for user owners; team blocks are emitted only
+  for orgs. Permissions pass through; the provider says they must be `push` for
   personal repositories.
 - **Dependabot security updates and Actions** are always managed (one instance
   each). `allowed_actions` is passed only when Actions is enabled: the provider
-  sends it only then. `actions.allowed: selected` sets no allow-list here.
+  sends it only then. `actions.selected` (`{github_owned_allowed,
+  verified_allowed, patterns_allowed}`, the last two defaulting to `false` and
+  `[]`) becomes the `allowed_actions_config` block, sent only when Actions is
+  enabled; it is rejected unless `actions.allowed` is `selected`. On import the
+  provider's Read loads the allow-list when the repo uses `selected` (v6.13.0
+  `resource_github_actions_repository_permissions.go`, Read), so adopting such
+  a repo needs `actions.selected`, or the plan removes the allow-list. With
+  `selected` and no `actions.selected`, no allow-list is sent.
 - **Deploy keys.** The map key is the title. `read_only` unset falls to the
   provider `Default: true`.
 - **Environments.** `branch_policy: protected` → `deployment_branch_policy
