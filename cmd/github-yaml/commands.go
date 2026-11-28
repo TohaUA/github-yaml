@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/changes"
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/unmanaged"
+	"github.com/TohaUA/github-yaml/internal/validate"
+)
+
+// validateVersion is the engine version `validate` compares headers with.
+var validateVersion = version
+
+// Exit codes: 0 clean, 1 findings (problems, stacks unmanaged), 2 usage or
+// runtime error.
+const (
+	exitFindings = 1
+	exitError    = 2
+)
+
+func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
+	fl := flag.NewFlagSet(name, flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	dir := fl.String("dir", ".", "config repository root")
+	return fl, dir
+}
+
+func cmdValidate(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("validate", stderr)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	probs, err := validate.TreeOptions(*dir, githubyaml.FS, validate.Options{RunningVersion: validateVersion()})
+	if err != nil {
+		fmt.Fprintln(stderr, "validate:", err)
+		return exitError
+	}
+	code := 0
+	for _, p := range probs {
+		if p.Warning {
+			fmt.Fprintf(stdout, "%s:%s: warning: %s\n", p.File, p.Path, p.Message)
+			continue
+		}
+		fmt.Fprintln(stdout, p.String())
+		code = exitFindings
+	}
+	return code
+}
+
+func cmdChanged(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("changed", stderr)
+	base := fl.String("base", "", "git ref to diff against (required)")
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if *base == "" {
+		fmt.Fprintln(stderr, "changed: --base REF is required")
+		return exitError
+	}
+	cfg, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "changed:", err)
+		return exitError
+	}
+	repos, err := repoNames(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "changed:", err)
+		return exitError
+	}
+	cmd := exec.Command("git", "diff", "--name-status", *base+"...HEAD")
+	cmd.Dir = *dir
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	if err != nil {
+		fmt.Fprintf(stderr, "changed: git diff: %v\n%s", err, errb.String())
+		return exitError
+	}
+	stacks, err := changes.Affected(strings.Split(strings.TrimSpace(string(out)), "\n"), repos, cfg.Kind)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitFindings
+	}
+	enc := json.NewEncoder(stdout)
+	if err := enc.Encode(stacks); err != nil {
+		fmt.Fprintln(stderr, "changed:", err)
+		return exitError
+	}
+	return 0
+}
+
+// repoInfo is the part of a GitHub repository listing that unmanaged reads.
+type repoInfo struct {
+	Name  string `json:"name"`
+	Owner struct {
+		Login string `json:"login"`
+	} `json:"owner"`
+}
+
+// listRepos returns the names of every repository the owner has, private
+// included. An org is listed with /orgs/{o}/repos?type=all. For a user,
+// /users/{u}/repos would show public repositories only, so it lists
+// /user/repos?affiliation=owner (the authenticated user's own repositories,
+// private ones too) and keeps those whose owner is cfg.Owner; the token must
+// therefore belong to that user.
+func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]string, error) {
+	path := "/orgs/" + cfg.Owner + "/repos?type=all&per_page=100"
+	if cfg.Kind == "user" {
+		path = "/user/repos?affiliation=owner&per_page=100"
+	}
+	repos, err := ghapi.GetAll[repoInfo](ctx, c, path)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, r := range repos {
+		if cfg.Kind == "user" && !strings.EqualFold(r.Owner.Login, cfg.Owner) {
+			continue
+		}
+		names = append(names, r.Name)
+	}
+	return names, nil
+}
+
+func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("unmanaged", stderr)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	cfg, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "unmanaged:", err)
+		return exitError
+	}
+	inConfig, err := repoNames(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "unmanaged:", err)
+		return exitError
+	}
+	client, err := ghapi.NewFromEnv()
+	if err != nil {
+		fmt.Fprintln(stderr, "unmanaged:", err)
+		return exitError
+	}
+	onGitHub, err := listRepos(context.Background(), client, cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, "unmanaged:", err)
+		return exitError
+	}
+	missing, mismatch := unmanaged.Diff(onGitHub, inConfig)
+	for _, m := range missing {
+		fmt.Fprintf(stdout, "missing: %s has no repos/%s.yaml\n", m, m)
+	}
+	for _, m := range mismatch {
+		fmt.Fprintf(stdout, "case mismatch: GitHub has %s but the file is repos/%s.yaml\n", m[0], m[1])
+	}
+	if len(missing)+len(mismatch) > 0 {
+		return exitFindings
+	}
+	return 0
+}
+
+// repoNames lists the repository names the config repo describes, from
+// repos/*.yaml, sorted.
+func repoNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if n, ok := strings.CutSuffix(e.Name(), ".yaml"); ok && !e.IsDir() {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}

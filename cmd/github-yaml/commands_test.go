@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const hdr = "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/%s.schema.json\n"
+
+const cfgBody = `owner: acme-org
+kind: org
+backend: {bucket: b, endpoint: "https://s3.example.test", region: main, key_prefix: github/acme-org}
+`
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	files["github-yaml.yaml"] = fmt.Sprintf(hdr, "config") + cfgBody
+	for p, c := range files {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func do(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := run(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestValidateCommand(t *testing.T) {
+	dir := writeTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "features: {wikii: false}\n"})
+	code, out, _ := do("validate", "--dir", dir)
+	if code != 1 || !strings.HasPrefix(out, "repos/demo.yaml:/features: ") || !strings.Contains(out, "wikii") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+
+	dir = writeTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n"})
+	if code, out, errs := do("validate", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+func TestValidateWarningDoesNotFail(t *testing.T) {
+	old := strings.Replace(fmt.Sprintf(hdr, "repo"), "/main/", "/v0.0.1/", 1)
+	dir := writeTree(t, map[string]string{"repos/demo.yaml": old + "description: ok\n"})
+	prev := validateVersion
+	validateVersion = func() string { return "v0.0.2" }
+	t.Cleanup(func() { validateVersion = prev })
+	code, out, errs := do("validate", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("a warning must not fail: code %d out %q err %q", code, out, errs)
+	}
+	if !strings.Contains(out+errs, "warning") {
+		t.Fatalf("warning not printed: %q %q", out, errs)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, b)
+	}
+}
+
+func TestChangedCommand(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := writeTree(t, map[string]string{
+		"repos/a.yaml": fmt.Sprintf(hdr, "repo") + "description: a\n",
+		"repos/b.yaml": fmt.Sprintf(hdr, "repo") + "description: b\n",
+		"README.md":    "x\n",
+	})
+	git(t, dir, "init", "-q", "-b", "main")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "base")
+	git(t, dir, "checkout", "-q", "-b", "topic")
+	os.WriteFile(filepath.Join(dir, "repos/b.yaml"), []byte(fmt.Sprintf(hdr, "repo")+"description: changed\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "README.md"), []byte("y\n"), 0o644)
+	git(t, dir, "commit", "-q", "-am", "change")
+
+	code, out, errs := do("changed", "--base", "main", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	var got []map[string]string
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("not JSON: %q", out)
+	}
+	if len(got) != 2 || got[0]["kind"] != "repo" || got[0]["repo"] != "b" || got[1]["kind"] != "org" {
+		t.Fatalf("got %v", got)
+	}
+
+	if code, _, errs := do("changed", "--dir", dir); code != 2 || !strings.Contains(errs, "--base") {
+		t.Fatalf("missing --base: code %d err %q", code, errs)
+	}
+}
+
+func TestUnmanagedCommand(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path+"?"+r.URL.RawQuery)
+		fmt.Fprint(w, `[{"name":"demo"},{"name":"extra"},{"name":"MixedCase"}]`)
+	}))
+	defer srv.Close()
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+
+	dir := writeTree(t, map[string]string{
+		"repos/demo.yaml":      fmt.Sprintf(hdr, "repo"),
+		"repos/mixedcase.yaml": fmt.Sprintf(hdr, "repo"),
+	})
+	code, out, _ := do("unmanaged", "--dir", dir)
+	if code != 1 || !strings.Contains(out, "extra") || !strings.Contains(out, "MixedCase") || !strings.Contains(out, "mixedcase") {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	if len(seen) == 0 || !strings.HasPrefix(seen[0], "/orgs/acme-org/repos?") {
+		t.Fatalf("requests %v", seen)
+	}
+
+	os.Remove(filepath.Join(dir, "repos/mixedcase.yaml"))
+	os.WriteFile(filepath.Join(dir, "repos/extra.yaml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "repos/MixedCase.yaml"), nil, 0o644)
+	if code, out, _ := do("unmanaged", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("clean: code %d out %q", code, out)
+	}
+}
+
+func TestUnmanagedUserKind(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path + "?" + r.URL.RawQuery
+		fmt.Fprint(w, `[{"name":"demo","owner":{"login":"JDoe"}},{"name":"forked","owner":{"login":"someone-else"}}]`)
+	}))
+	defer srv.Close()
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	dir := writeTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo")})
+	os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(strings.NewReplacer("kind: org", "kind: user", "acme-org", "jdoe").Replace(cfgBody)), 0o644)
+	code, out, _ := do("unmanaged", "--dir", dir)
+	if code != 0 || out != "" {
+		t.Fatalf("code %d out %q (a repo owned by someone else must be ignored)", code, out)
+	}
+	if !strings.HasPrefix(path, "/user/repos?") || !strings.Contains(path, "affiliation=owner") {
+		t.Fatalf("path %q", path)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	if code, _, errs := do("nope"); code != 2 || !strings.Contains(errs, "usage") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+}

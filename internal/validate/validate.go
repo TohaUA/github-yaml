@@ -1,0 +1,396 @@
+// Package validate checks a config repository against the embedded JSON
+// Schemas and the YAML restrictions the Terraform side depends on.
+//
+// Go's yaml.v3 and Terraform's yamldecode may disagree on anchors, aliases,
+// merge keys, explicit tags and duplicate keys, so those are refused outright.
+// Booleans are the schema's job: YAML 1.1 words such as yes/no decode as
+// strings and fail the schema's boolean type.
+package validate
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+	"gopkg.in/yaml.v3"
+)
+
+// Problem is one finding. Warning problems do not fail validation: a `$schema`
+// header written for another engine version is reported this way so a
+// Dependabot bump of the engine does not turn CI red.
+type Problem struct {
+	File    string // path relative to the config repo, slash separated
+	Path    string // JSON pointer into the document; empty for the whole file
+	Message string
+	Warning bool
+}
+
+// String renders the problem as `file:path: message`.
+func (p Problem) String() string {
+	return p.File + ":" + p.Path + ": " + p.Message
+}
+
+// RunningVersion is the engine version Tree compares `$schema` headers with.
+// The CLI sets it from build info; empty or "(devel)" / "(unknown)" skips the
+// comparison.
+var RunningVersion string
+
+// Options configures TreeOptions.
+type Options struct {
+	RunningVersion string
+}
+
+// Tree validates dir with RunningVersion as the engine version.
+func Tree(dir string, schemas fs.FS) ([]Problem, error) {
+	return TreeOptions(dir, schemas, Options{RunningVersion: RunningVersion})
+}
+
+var headerRe = regexp.MustCompile(`^#\s*yaml-language-server:\s*\$schema=(\S+)\s*$`)
+
+// schemaURLBase is where the published schemas live; <version> follows it.
+const schemaURLBase = "https://raw.githubusercontent.com/TohaUA/github-yaml/"
+
+var urlRe = regexp.MustCompile("^" + regexp.QuoteMeta(schemaURLBase) + `([^/]+)/schema/([a-z-]+)\.schema\.json$`)
+
+type target struct{ file, schema string }
+
+// TreeOptions validates every YAML file of the config repo at dir, mapped to
+// its schema by location. The schemas FS holds schema/<name>.schema.json (the
+// engine's githubyaml.FS). It returns an error only when the problem is not
+// the config's: unreadable directory, unusable schemas.
+func TreeOptions(dir string, schemas fs.FS, opts Options) ([]Problem, error) {
+	sch, err := loadSchemas(schemas)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := locate(dir)
+	if err != nil {
+		return nil, err
+	}
+	var probs []Problem
+	for _, t := range targets {
+		if t.schema == "" {
+			probs = append(probs, Problem{File: t.file, Message: "required file is missing"})
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(t.file)))
+		if err != nil {
+			return nil, err
+		}
+		probs = append(probs, checkFile(t, b, sch[t.schema], opts)...)
+	}
+	return probs, nil
+}
+
+// locate maps files to schemas: github-yaml.yaml -> config, defaults.yaml and
+// repos/*.yaml -> repo, org/<x>.yaml -> its own schema. A missing
+// github-yaml.yaml is returned as a target with an empty schema.
+func locate(dir string) ([]target, error) {
+	var ts []target
+	exists := func(rel string) bool {
+		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel)))
+		return err == nil
+	}
+	if exists("github-yaml.yaml") {
+		ts = append(ts, target{"github-yaml.yaml", "config"})
+	} else {
+		ts = append(ts, target{"github-yaml.yaml", ""})
+	}
+	if exists("defaults.yaml") {
+		ts = append(ts, target{"defaults.yaml", "repo"})
+	}
+	for _, n := range []string{"org", "members", "teams", "runner-groups"} {
+		if rel := "org/" + n + ".yaml"; exists(rel) {
+			ts = append(ts, target{rel, n})
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	for _, e := range entries { // ReadDir is sorted
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".yaml") {
+			ts = append(ts, target{"repos/" + e.Name(), "repo"})
+		}
+	}
+	return ts, nil
+}
+
+func loadSchemas(fsys fs.FS) (map[string]*jsonschema.Schema, error) {
+	files, err := fs.Glob(fsys, "schema/*.schema.json")
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, errors.New("validate: no schema/*.schema.json in the schema filesystem")
+	}
+	c := jsonschema.NewCompiler()
+	ids := map[string]string{}
+	for _, f := range files {
+		b, err := fs.ReadFile(fsys, f)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
+		if err != nil {
+			return nil, fmt.Errorf("validate: %s: %w", f, err)
+		}
+		m, _ := doc.(map[string]any)
+		id, _ := m["$id"].(string)
+		if id == "" {
+			return nil, fmt.Errorf("validate: %s has no $id", f)
+		}
+		if err := c.AddResource(id, doc); err != nil {
+			return nil, fmt.Errorf("validate: %s: %w", f, err)
+		}
+		name := strings.TrimSuffix(filepath.Base(f), ".schema.json")
+		ids[name] = id
+	}
+	out := map[string]*jsonschema.Schema{}
+	for name, id := range ids {
+		s, err := c.Compile(id)
+		if err != nil {
+			return nil, fmt.Errorf("validate: compile %s: %w", name, err)
+		}
+		out[name] = s
+	}
+	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups"} {
+		if out[need] == nil {
+			return nil, fmt.Errorf("validate: schema %q is missing", need)
+		}
+	}
+	return out, nil
+}
+
+func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Problem {
+	prob := func(path, msg string) Problem { return Problem{File: t.file, Path: path, Message: msg} }
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil // zero-byte file: {}
+	}
+	probs := checkHeader(t, b, opts)
+
+	var root yaml.Node
+	if err := yaml.Unmarshal(b, &root); err != nil {
+		return append(probs, prob("", "invalid YAML: "+firstLine(err.Error())))
+	}
+	var doc any = map[string]any{} // comment-only file
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		restrictions := restrict(root.Content[0], "")
+		for _, r := range restrictions {
+			probs = append(probs, prob(r.path, r.msg))
+		}
+		if len(restrictions) > 0 {
+			return probs // the tree is not trustworthy enough to validate
+		}
+		v, vp := toValue(root.Content[0], "")
+		if len(vp) > 0 {
+			for _, r := range vp {
+				probs = append(probs, prob(r.path, r.msg))
+			}
+			return probs
+		}
+		doc = v
+	}
+	if err := schema.Validate(doc); err != nil {
+		var ve *jsonschema.ValidationError
+		if errors.As(err, &ve) {
+			for _, l := range leaves(ve) {
+				probs = append(probs, prob(l.path, l.msg))
+			}
+		} else {
+			probs = append(probs, prob("", err.Error()))
+		}
+	}
+	return probs
+}
+
+func checkHeader(t target, b []byte, opts Options) []Problem {
+	var url string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			break // header lives in the leading comment block
+		}
+		if m := headerRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			url = m[1]
+			break
+		}
+	}
+	p := func(msg string, warn bool) []Problem {
+		return []Problem{{File: t.file, Message: msg, Warning: warn}}
+	}
+	want := fmt.Sprintf("# yaml-language-server: $schema=%s<version>/schema/%s.schema.json", schemaURLBase, t.schema)
+	if url == "" {
+		return p("missing `# yaml-language-server: $schema=...` header; expected `"+want+"`", false)
+	}
+	m := urlRe.FindStringSubmatch(url)
+	if m == nil {
+		return p("unrecognised $schema URL "+strconv.Quote(url)+"; expected `"+want+"`", false)
+	}
+	ver, name := m[1], m[2]
+	if name != t.schema {
+		return p(fmt.Sprintf("$schema header names schema %q but this file is validated as %q", name, t.schema), false)
+	}
+	run := opts.RunningVersion
+	if run == "" || run == "(devel)" || run == "(unknown)" || ver == run {
+		return nil
+	}
+	return p(fmt.Sprintf("$schema header is for engine %s but the running engine is %s; run `github-yaml upgrade`", ver, run), true)
+}
+
+type finding struct{ path, msg string }
+
+func ptr(base string, key string) string {
+	key = strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+	return base + "/" + key
+}
+
+// restrict reports anchors, aliases, merge keys, explicit tags and duplicate
+// keys anywhere under n.
+func restrict(n *yaml.Node, path string) []finding {
+	var out []finding
+	if n.Kind == yaml.AliasNode {
+		out = append(out, finding{path, "aliases (*" + n.Value + ") are not allowed"})
+		return out // do not descend into the anchor target
+	}
+	if n.Anchor != "" {
+		out = append(out, finding{path, "anchors (&" + n.Anchor + ") are not allowed"})
+	}
+	if n.Style&yaml.TaggedStyle != 0 {
+		out = append(out, finding{path, "explicit tags (" + n.Tag + ") are not allowed"})
+	}
+	switch n.Kind {
+	case yaml.MappingNode:
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Kind == yaml.ScalarNode && (k.Tag == "!!merge" || (k.Value == "<<" && k.Style == 0)) {
+				out = append(out, finding{path, "merge keys (<<) are not allowed"})
+				out = append(out, restrict(v, path)...)
+				continue
+			}
+			if k.Kind != yaml.ScalarNode {
+				out = append(out, finding{path, "mapping keys must be plain strings"})
+				continue
+			}
+			out = append(out, restrict(k, ptr(path, k.Value))...)
+			if seen[k.Value] {
+				out = append(out, finding{path, "duplicate key " + strconv.Quote(k.Value)})
+			}
+			seen[k.Value] = true
+			out = append(out, restrict(v, ptr(path, k.Value))...)
+		}
+	case yaml.SequenceNode:
+		for i, c := range n.Content {
+			out = append(out, restrict(c, path+"/"+strconv.Itoa(i))...)
+		}
+	}
+	return out
+}
+
+// toValue converts a restriction-free node into JSON-schema-validatable data.
+// Scalars follow yaml.v3's resolution, so `yes` stays the string "yes" and
+// fails a boolean schema; timestamps and binary stay strings.
+func toValue(n *yaml.Node, path string) (any, []finding) {
+	switch n.Kind {
+	case yaml.MappingNode:
+		m := make(map[string]any, len(n.Content)/2)
+		var fs []finding
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i].Value
+			v, f := toValue(n.Content[i+1], ptr(path, k))
+			m[k] = v
+			fs = append(fs, f...)
+		}
+		return m, fs
+	case yaml.SequenceNode:
+		a := make([]any, 0, len(n.Content))
+		var fs []finding
+		for i, c := range n.Content {
+			v, f := toValue(c, path+"/"+strconv.Itoa(i))
+			a = append(a, v)
+			fs = append(fs, f...)
+		}
+		return a, fs
+	case yaml.ScalarNode:
+		switch n.ShortTag() {
+		case "!!null":
+			return nil, nil
+		case "!!bool":
+			var b bool
+			if err := n.Decode(&b); err == nil {
+				return b, nil
+			}
+		case "!!int":
+			var i int64
+			if err := n.Decode(&i); err == nil {
+				return i, nil
+			}
+			var f float64
+			if err := n.Decode(&f); err == nil {
+				return f, nil
+			}
+		case "!!float":
+			var f float64
+			if err := n.Decode(&f); err == nil {
+				return f, nil
+			}
+		}
+		return n.Value, nil
+	}
+	return nil, []finding{{path, "unsupported YAML node"}}
+}
+
+var printer = message.NewPrinter(language.English)
+
+// leaves flattens a validation error tree to its leaf causes, deduplicated and
+// ordered by instance path then message.
+func leaves(ve *jsonschema.ValidationError) []finding {
+	seen := map[finding]bool{}
+	var out []finding
+	var walk func(e *jsonschema.ValidationError)
+	walk = func(e *jsonschema.ValidationError) {
+		if len(e.Causes) == 0 {
+			p := ""
+			if len(e.InstanceLocation) > 0 {
+				var sb strings.Builder
+				for _, tok := range e.InstanceLocation {
+					sb.WriteString(ptr("", tok))
+				}
+				p = sb.String()
+			}
+			f := finding{p, e.ErrorKind.LocalizedString(printer)}
+			if !seen[f] {
+				seen[f] = true
+				out = append(out, f)
+			}
+			return
+		}
+		for _, c := range e.Causes {
+			walk(c)
+		}
+	}
+	walk(ve)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}

@@ -19,7 +19,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version())
 		return 0
 	}
-	fmt.Fprintln(stderr, "usage: github-yaml version")
+	if len(args) > 0 {
+		switch args[0] {
+		case "validate":
+			return cmdValidate(args[1:], stdout, stderr)
+		case "changed":
+			return cmdChanged(args[1:], stdout, stderr)
+		case "unmanaged":
+			return cmdUnmanaged(args[1:], stdout, stderr)
+		}
+	}
+	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged  (each takes --dir, default .)")
 	return 2
 }
 
