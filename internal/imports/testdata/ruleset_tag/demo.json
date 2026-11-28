@@ -1,0 +1,11 @@
+{
+  "actions_permissions": "demo",
+  "branch_default": "demo",
+  "collaborators": "demo",
+  "dependabot_security_updates": "demo",
+  "repository": "demo",
+  "rulesets": {
+    "release-tags": "demo:201"
+  },
+  "workflow_permissions": "demo"
+}

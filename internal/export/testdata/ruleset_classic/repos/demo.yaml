@@ -51,6 +51,8 @@ rulesets:
       - actor_type: OrganizationAdmin
         mode: pull_request
     rules:
+      creation: false
+      update: false
       deletion: true
       non_fast_forward: true
       required_linear_history: false

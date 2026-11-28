@@ -102,8 +102,12 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `require_last_push_approval`, `resolve_threads` →
   `required_review_thread_resolution`); `rules.required_checks` becomes
   `required_status_checks` (`strict` → `strict_required_status_checks_policy`,
-  each `checks` entry → `required_check`) and needs at least one check. Unset
-  rules are not sent.
+  each `checks` entry → `required_check`) and needs at least one check. The
+  boolean rules `creation`, `update`, `deletion`, `non_fast_forward`,
+  `required_linear_history` and `required_signatures` map to the provider
+  attributes of the same name; `update_allows_fetch_and_merge` is the
+  provider's option of the `update` rule and only matters with `update: true`.
+  Unset rules are not sent.
 - **Classic protection.** The map key is the pattern. `repository_id` is the
   repository's node ID: the importer stores the node ID and the attribute is
   ForceNew, so a name would plan a replacement after import.

@@ -1,0 +1,46 @@
+{
+  "/repos/acme-org/demo/rulesets?includes_parents=false": [
+    {
+      "id": 201,
+      "name": "release-tags",
+      "target": "tag",
+      "source_type": "Repository",
+      "source": "acme-org/demo",
+      "enforcement": "active"
+    }
+  ],
+  "/repos/acme-org/demo/rulesets/201": {
+    "id": 201,
+    "name": "release-tags",
+    "target": "tag",
+    "source_type": "Repository",
+    "source": "acme-org/demo",
+    "enforcement": "active",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "refs/tags/v*"
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "creation"
+      },
+      {
+        "type": "update"
+      },
+      {
+        "type": "deletion"
+      }
+    ]
+  }
+}

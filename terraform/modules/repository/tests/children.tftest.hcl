@@ -68,6 +68,42 @@ run "ruleset_maps_rules" {
   }
 }
 
+run "ruleset_creation_and_update_rules" {
+  command = plan
+
+  variables {
+    config = {
+      rulesets = {
+        release = {
+          target  = "tag"
+          include = ["refs/tags/v*"]
+          rules   = { creation = true, update = true, update_allows_fetch_and_merge = true, deletion = true }
+        }
+        plain = {
+          rules = { deletion = true }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = github_repository_ruleset.this["release"].rules[0].creation == true && github_repository_ruleset.this["release"].rules[0].update == true
+    error_message = "creation and update must be set from the variable"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["release"].rules[0].update_allows_fetch_and_merge == true
+    error_message = "update_allows_fetch_and_merge must be set from the variable"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["release"].rules[0].deletion == true
+    error_message = "deletion must stay set next to creation and update"
+  }
+  assert {
+    condition     = github_repository_ruleset.this["plain"].rules[0].creation != true && github_repository_ruleset.this["plain"].rules[0].update != true
+    error_message = "creation and update must stay unset when absent"
+  }
+}
+
 run "ruleset_without_optional_rules" {
   command = plan
 

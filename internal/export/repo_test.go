@@ -1,7 +1,10 @@
 package export
 
 import (
+	"encoding/json"
+
 	"context"
+	"github.com/TohaUA/github-yaml/internal/imports"
 	"time"
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
@@ -159,6 +162,53 @@ func TestExportRepo_RulesetAndClassic(t *testing.T) {
 	}
 }
 
+func TestExportRepo_TagRulesetCreationUpdate(t *testing.T) {
+	doc, uns, _ := exportRepo(t, "ruleset_tag", orgRepo)
+	for _, u := range uns {
+		if strings.Contains(u, "ruleset") {
+			t.Errorf("unexpected unsupported line %q", u)
+		}
+	}
+	rules, _ := sub(t, doc, "rulesets", "release-tags").(map[string]any)["rules"].(map[string]any)
+	for _, k := range []string{"creation", "update", "deletion"} {
+		if rules[k] != true {
+			t.Errorf("rules.%s = %v, want true", k, rules[k])
+		}
+	}
+	if rules["non_fast_forward"] != false {
+		t.Errorf("rules.non_fast_forward = %v, want false", rules["non_fast_forward"])
+	}
+	if _, ok := rules["update_allows_fetch_and_merge"]; ok {
+		t.Errorf("update_allows_fetch_and_merge exported although the rule does not set it")
+	}
+}
+
+func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
+	e := &repoExport{}
+	rs := imports.Ruleset{Name: "r", Target: "branch", Enforcement: "active"}
+	rs.Rules = append(rs.Rules, struct {
+		Type       string                     `json:"type"`
+		Parameters map[string]json.RawMessage `json:"parameters"`
+	}{"update", map[string]json.RawMessage{"update_allows_fetch_and_merge": json.RawMessage("true")}})
+	rules := e.ruleset(rs)
+	var got any
+	for _, f := range rules {
+		if f.key == "rules" {
+			for _, r := range f.val.(obj) {
+				if r.key == "update_allows_fetch_and_merge" {
+					got = r.val
+				}
+			}
+		}
+	}
+	if got != true {
+		t.Errorf("update_allows_fetch_and_merge = %v, want true", got)
+	}
+	if len(e.uns) != 0 {
+		t.Errorf("unsupported = %q, want none", e.uns)
+	}
+}
+
 func TestExportRepo_WebhookReported(t *testing.T) {
 	_, uns, _ := exportRepo(t, "webhook", orgRepo)
 	if !contains(uns, "webhooks: 1") {
@@ -230,7 +280,7 @@ func TestExportRepo_Full(t *testing.T) {
 	if sub(t, doc, "runner_group") != "ci" {
 		t.Errorf("runner_group = %v", doc["runner_group"])
 	}
-	for _, w := range []string{"pages: not managed (adopt via github_repository_pages later)", "actions secrets: 2", "ruleset main: rule creation", "branch protection release/1.x: required_conversation_resolution", "environment production: required_reviewers"} {
+	for _, w := range []string{"pages: not managed (adopt via github_repository_pages later)", "actions secrets: 2", "ruleset main: rule required_deployments", "branch protection release/1.x: required_conversation_resolution", "environment production: required_reviewers"} {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
 		}
@@ -353,7 +403,7 @@ func TestExportRepo_SizeZeroWithCommitsIsNotEmpty(t *testing.T) {
 
 func TestExportRepo_CommitsProbeErrorIsSurfaced(t *testing.T) {
 	_, c := ghapitest.New(t, loadRoutes(t, "repo_base", "empty_error"),
-		ghapi.WithClock(time.Now, func(context.Context, time.Duration) error { return nil }))
+		ghapi.WithClock(time.Now, func(context.Context, time.Duration) error { return nil }), ghapi.WithLogger(t.Logf))
 	_, _, err := Repo(c, "acme-org", "org", "demo")
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v, want the HTTP 500 from the commits probe", err)

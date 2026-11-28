@@ -412,6 +412,15 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "creation": {
+          "type": "boolean"
+        },
+        "update": {
+          "type": "boolean"
+        },
+        "update_allows_fetch_and_merge": {
+          "type": "boolean"
+        },
         "deletion": {
           "type": "boolean"
         },

@@ -421,11 +421,19 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	o.set("bypass", bypass)
 
 	flags := map[string]bool{}
+	fetchAndMerge := false
 	var pr, checks obj
 	for _, rule := range rs.Rules {
 		switch rule.Type {
-		case "deletion", "non_fast_forward", "required_linear_history", "required_signatures":
+		case "creation", "deletion", "non_fast_forward", "required_linear_history", "required_signatures":
 			flags[rule.Type] = true
+		case "update":
+			flags[rule.Type] = true
+			var p struct {
+				FetchAndMerge bool `json:"update_allows_fetch_and_merge"`
+			}
+			_ = remarshal(rule.Parameters, &p)
+			fetchAndMerge = p.FetchAndMerge
 		case "pull_request":
 			var p struct {
 				Approvals      int  `json:"required_approving_review_count"`
@@ -476,8 +484,11 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 		}
 	}
 	rules := obj{}
-	for _, k := range []string{"deletion", "non_fast_forward", "required_linear_history", "required_signatures"} {
+	for _, k := range []string{"creation", "update", "deletion", "non_fast_forward", "required_linear_history", "required_signatures"} {
 		rules.set(k, flags[k])
+	}
+	if fetchAndMerge {
+		rules.set("update_allows_fetch_and_merge", true)
 	}
 	if pr != nil {
 		rules.set("pull_request", pr)

@@ -49,6 +49,8 @@ rulesets:
     exclude: [refs/heads/tmp/*]
     bypass: []
     rules:
+      creation: false
+      update: false
       deletion: false
       non_fast_forward: false
       required_linear_history: true

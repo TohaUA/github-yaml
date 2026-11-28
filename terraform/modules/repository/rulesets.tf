@@ -6,12 +6,15 @@ locals {
   # rules = null behaves like rules = {} (every rule unset).
   ruleset_rules = {
     for k, r in local.c.rulesets : k => r.rules != null ? r.rules : {
-      deletion                = null
-      non_fast_forward        = null
-      required_linear_history = null
-      required_signatures     = null
-      pull_request            = null
-      required_checks         = null
+      creation                      = null
+      update                        = null
+      update_allows_fetch_and_merge = null
+      deletion                      = null
+      non_fast_forward              = null
+      required_linear_history       = null
+      required_signatures           = null
+      pull_request                  = null
+      required_checks               = null
     }
   }
 }
@@ -41,10 +44,13 @@ resource "github_repository_ruleset" "this" {
   }
 
   rules {
-    deletion                = local.ruleset_rules[each.key].deletion
-    non_fast_forward        = local.ruleset_rules[each.key].non_fast_forward
-    required_linear_history = local.ruleset_rules[each.key].required_linear_history
-    required_signatures     = local.ruleset_rules[each.key].required_signatures
+    creation                      = local.ruleset_rules[each.key].creation
+    update                        = local.ruleset_rules[each.key].update
+    update_allows_fetch_and_merge = local.ruleset_rules[each.key].update_allows_fetch_and_merge
+    deletion                      = local.ruleset_rules[each.key].deletion
+    non_fast_forward              = local.ruleset_rules[each.key].non_fast_forward
+    required_linear_history       = local.ruleset_rules[each.key].required_linear_history
+    required_signatures           = local.ruleset_rules[each.key].required_signatures
 
     dynamic "pull_request" {
       for_each = local.ruleset_rules[each.key].pull_request == null ? [] : [local.ruleset_rules[each.key].pull_request]

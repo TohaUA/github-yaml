@@ -142,7 +142,10 @@
     },
     "rules": [
       {
-        "type": "creation"
+        "type": "required_deployments",
+        "parameters": {
+          "required_deployment_environments": ["staging"]
+        }
       },
       {
         "type": "required_linear_history"
