@@ -126,6 +126,8 @@ func countClients(t *testing.T) *int {
 func TestPlanAll_ResolvesImportsPerStack(t *testing.T) {
 	e := setup(t)
 	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/teams"] = `[{"id":7001,"slug":"Core","name":"Core"}]`
+	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":2,"runner_groups":[{"id":1,"name":"Default","default":true},{"id":11,"name":"CI"}]}`
 	files := orgFiles(nil)
 	for _, r := range []string{"a", "b", "c"} {
 		liveRepo(e, "acme-org", r)
@@ -154,6 +156,23 @@ func TestPlanAll_ResolvesImportsPerStack(t *testing.T) {
 	}
 	if len(got) != 4 {
 		t.Errorf("imports files %v, want 4 distinct", got)
+	}
+	// Each file holds the live objects, not just {}: every repo exists, and
+	// the org has members, a team and a runner group (orgRoutes).
+	for _, r := range []string{"a", "b", "c"} {
+		if f, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(RepoStack(r)))), writtenMap(t, singletons(r)); string(f) != string(w) {
+			t.Errorf("repos/%s imports file\n%s\nwant\n%s", r, f, w)
+		}
+	}
+	wantOrg := imports.Map{
+		"settings":            "1000001",
+		"actions_permissions": "acme-org",
+		"memberships":         map[string]any{"Admin1": "acme-org:Admin1", "jdoe": "acme-org:jdoe"},
+		"teams":               map[string]any{"Core": "7001"},
+		"runner_groups":       map[string]any{"CI": "11"},
+	}
+	if f, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(OrgStack()))), writtenMap(t, wantOrg); string(f) != string(w) {
+		t.Errorf("org imports file\n%s\nwant\n%s", f, w)
 	}
 
 	for name, run := range map[string]func() error{
