@@ -114,7 +114,9 @@ With `GITHUB_YAML_SOUND=1` it plays `afplay /System/Library/Sounds/Glass.aiff`
 first, when `afplay` exists.
 
 The embedded Terraform is extracted to `$XDG_CACHE_HOME/github-yaml/<version>/`
-(`~/.cache` when unset); a `(devel)` build re-extracts on every run. The CLI
+(`~/.cache` when unset); a `(devel)` build re-extracts on every run. Each
+extraction is written to a temporary directory beside the target and renamed
+into place, so concurrent runs never see or remove a half-written tree. The CLI
 fails early when `terraform version` does not satisfy the roots'
 `required_version`.
 

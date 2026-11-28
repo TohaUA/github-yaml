@@ -2,12 +2,15 @@ package runner
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -1050,5 +1053,80 @@ func TestApplyAllRefusesMissingPlanFile(t *testing.T) {
 	}
 	if got := applied(t, e); len(got) != 0 {
 		t.Fatalf("applied %q", got)
+	}
+}
+
+// Concurrent extractions of one version (two CLI processes) never remove or
+// half-replace a complete tree another one already returned.
+func TestExtractConcurrent(t *testing.T) {
+	for _, version := range []string{"v9.9.9", "(devel)"} {
+		t.Run(version, func(t *testing.T) {
+			setup(t)
+			const n = 16
+			var (
+				wg      sync.WaitGroup
+				mu      sync.Mutex
+				dirs    = map[string]bool{}
+				errs    []error
+				missing atomic.Int64
+				done    = make(chan struct{})
+				ready   = make(chan string, n)
+			)
+			// Once any call has returned, its tree must stay complete.
+			go func() {
+				dir := <-ready
+				for {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					for _, f := range []string{extractedMarker, "terraform/root/repo/main.tf", "schema/repo.schema.json"} {
+						if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+							missing.Add(1)
+						}
+					}
+				}
+			}()
+			start := make(chan struct{})
+			for range n {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					dir, err := Extract(version)
+					mu.Lock()
+					defer mu.Unlock()
+					if err != nil {
+						errs = append(errs, err)
+						return
+					}
+					dirs[dir] = true
+					select {
+					case ready <- dir:
+					default:
+					}
+				}()
+			}
+			close(start)
+			wg.Wait()
+			close(done)
+			if len(errs) > 0 {
+				t.Fatalf("extract errors: %v", errs)
+			}
+			if len(dirs) != 1 {
+				t.Fatalf("dirs %v", dirs)
+			}
+			if m := missing.Load(); m > 0 {
+				t.Fatalf("a returned tree lost files %d times while others extracted", m)
+			}
+			// No temporary or displaced trees are left behind.
+			entries, _ := os.ReadDir(filepath.Dir(slices.Collect(maps.Keys(dirs))[0]))
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".") {
+					t.Errorf("left behind %s", e.Name())
+				}
+			}
+		})
 	}
 }

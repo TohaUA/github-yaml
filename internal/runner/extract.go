@@ -5,6 +5,8 @@
 package runner
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -41,9 +43,18 @@ const extractedMarker = ".extracted"
 // Extract writes the embedded terraform/ and schema/ trees to
 // $XDG_CACHE_HOME/github-yaml/<version>/ and returns that directory. A
 // released version is extracted once; a development build ("(devel)") is
-// re-extracted on every call, since its tree may have changed. The tree is
-// written to a temporary sibling and renamed into place, so a reader never
-// sees a half-written directory.
+// re-extracted on every call, since its tree may have changed.
+//
+// Either way the tree is written to a temporary directory beside the target
+// and renamed into place, so a reader never sees a half-written directory,
+// and a complete tree is never removed while another process may use it:
+//
+//   - released: a target that already holds the marker is used as is, also
+//     when another process renamed it into place first;
+//   - (devel): a target identical to the fresh extraction is kept; one that
+//     differs is first renamed aside, then replaced, then deleted.
+//
+// A target without the marker (an interrupted older engine) is replaced.
 func Extract(version string) (string, error) {
 	cache, err := cacheDir()
 	if err != nil {
@@ -56,10 +67,9 @@ func Extract(version string) (string, error) {
 		return "", fmt.Errorf("runner: unusable engine version %q", version)
 	}
 	dir := filepath.Join(cache, version)
-	if !devVersion(version) {
-		if _, err := os.Stat(filepath.Join(dir, extractedMarker)); err == nil {
-			return dir, nil
-		}
+	dev := devVersion(version)
+	if !dev && complete(dir) {
+		return dir, nil
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return "", fmt.Errorf("runner: %w", err)
@@ -68,24 +78,82 @@ func Extract(version string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("runner: %w", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp) // a no-op once tmp is renamed into place
 	if err := writeTree(tmp); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, extractedMarker), []byte(version+"\n"), 0o644); err != nil {
 		return "", fmt.Errorf("runner: %w", err)
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return "", fmt.Errorf("runner: %w", err)
-	}
-	if err := os.Rename(tmp, dir); err != nil {
-		// Another process may have won the race for a released version.
-		if _, serr := os.Stat(filepath.Join(dir, extractedMarker)); serr == nil {
+	for range 5 {
+		rerr := os.Rename(tmp, dir) // fails while dir exists and is not empty
+		if rerr == nil {
 			return dir, nil
 		}
-		return "", fmt.Errorf("runner: %w", err)
+		if complete(dir) && (!dev || sameTree(tmp, dir)) {
+			return dir, nil // another process put the same tree in place
+		}
+		if _, err := os.Stat(dir); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // removed in between: try again
+			}
+			return "", fmt.Errorf("runner: %w", err)
+		}
+		// An incomplete tree, or a (devel) tree with other content: move it
+		// aside in one rename, so dir is either the old or the new tree.
+		old, err := os.MkdirTemp(cache, ".old-")
+		if err != nil {
+			return "", fmt.Errorf("runner: %w", err)
+		}
+		if err := os.Rename(dir, filepath.Join(old, "tree")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			os.RemoveAll(old)
+			return "", fmt.Errorf("runner: %w (after %v)", err, rerr)
+		}
+		defer os.RemoveAll(old)
 	}
-	return dir, nil
+	return "", fmt.Errorf("runner: could not put the engine tree in place at %s", dir)
+}
+
+// complete reports whether dir holds a finished extraction.
+func complete(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, extractedMarker))
+	return err == nil
+}
+
+// sameTree reports whether the regular files under a and b, and their
+// contents, are the same.
+func sameTree(a, b string) bool {
+	files := func(root string) (map[string][]byte, error) {
+		out := map[string][]byte{}
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return err
+			}
+			if out[rel], err = os.ReadFile(p); err != nil {
+				return err
+			}
+			return nil
+		})
+		return out, err
+	}
+	fa, err := files(a)
+	if err != nil {
+		return false
+	}
+	fb, err := files(b)
+	if err != nil || len(fa) != len(fb) {
+		return false
+	}
+	for k, v := range fa {
+		if w, ok := fb[k]; !ok || !bytes.Equal(v, w) {
+			return false
+		}
+	}
+	return true
 }
 
 // writeTree copies terraform/ and schema/ from githubyaml.FS into dst. A
