@@ -1,0 +1,49 @@
+# Examples
+
+Two complete config repositories with made-up owners. Both pass
+`github-yaml validate`, and `internal/examples_test.go` keeps them that way.
+
+| Directory | Owner kind | Shows |
+|---|---|---|
+| [`user/`](user/) | user account (`example-user`) | defaults, a minimal repo, a public repo with a ruleset, a collaborator, a deploy key and a variable, an archived repo |
+| [`org/`](org/) | organization (`example-org`) | org settings and Actions policy, members, nested teams, a runner group joined via `defaults.yaml`, team access, environments with branch patterns, a public repo opting out of the runner group |
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `github-yaml.yaml` | owner, kind and the S3 state backend |
+| `op.env` | `op://` references only, never values; each line is commented until filled in |
+| `defaults.yaml` | keys every `repos/<repo>.yaml` inherits (archived repos ignore it) |
+| `repos/<repo>.yaml` | one file per repository; the file name is the repository name |
+| `org/org.yaml` | org settings, Actions policy and `protected_admins` (orgs only) |
+| `org/members.yaml` | `login: admin \| member`; authoritative |
+| `org/teams.yaml` | teams and their direct members; authoritative |
+| `org/runner-groups.yaml` | self-hosted runner groups |
+
+A real config repository also has `go.mod`, `go.sum`, `Taskfile.yml`,
+`.gitignore`, `.github/dependabot.yml` and a runbook `README.md`. `init`
+writes all of them:
+
+```sh
+go run github.com/TohaUA/github-yaml/cmd/github-yaml@<version> init \
+  --owner <owner> --kind user|org --bucket <bucket> \
+  --endpoint <https://s3...> --region <region> --key-prefix github/<owner>
+```
+
+## Starting from existing GitHub state
+
+You rarely write these files by hand. For an owner whose repositories
+already exist, `task adopt` exports every repository that has no file yet,
+and for an org `task export -- --org --protected-admins <login>` writes
+`org/`. Every plan then imports what exists; import IDs are looked up on
+GitHub at plan time, so no import file is ever written. The runbook's
+"First adoption" section has the exact sequence.
+
+Hand-written files are safe too: a `repos/<repo>.yaml` for a repository that
+exists on GitHub is imported, not created, and the plan shows only the real
+differences. `org/org.yaml` here lists every organization setting because a
+setting left out shows as a planned change on adoption.
+
+The deploy key in `user/repos/website.yaml` is a placeholder, not a usable
+key.

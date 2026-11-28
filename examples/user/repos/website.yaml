@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+# A public site with a protected default branch.
+description: Personal website
+homepage: https://www.example.test
+visibility: public          # public is never a default; it must be explicit
+topics: [website]
+default_branch: main
+features:
+  issues: true
+rulesets:
+  main:
+    target: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    exclude: []
+    bypass:
+      - actor_type: RepositoryRole
+        actor_id: 5           # repository admin role
+        mode: always
+    rules:
+      deletion: true
+      non_fast_forward: true
+      pull_request:
+        required_approvals: 0
+      required_checks:
+        strict: true
+        checks:
+          - context: build
+access:
+  collaborators:
+    friend-user: push       # user-owned repos only support push
+deploy_keys:
+  deploy:
+    key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample deploy
+    read_only: true
+variables:
+  SITE_URL: https://www.example.test

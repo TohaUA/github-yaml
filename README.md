@@ -59,6 +59,9 @@ sections by name.
 
 ## Configuration
 
+Complete, validated config repos for a user and an organization are in
+[`examples/`](examples/).
+
 `github-yaml.yaml` at the config repo root (`schema/config.schema.json`):
 
 | Key | Required | Meaning |

@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+# A service: team access, a ruleset, CI variables and deployment environments.
+description: Public API service
+topics: [service, api]
+default_branch: main
+rulesets:
+  main:
+    target: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    exclude: []
+    bypass:
+      - actor_type: OrganizationAdmin
+        mode: pull_request
+    rules:
+      deletion: true
+      non_fast_forward: true
+      pull_request:
+        required_approvals: 1
+        dismiss_stale: true
+      required_checks:
+        strict: true
+        checks:
+          - context: ci
+access:
+  collaborators: {}         # {} = authoritative: no outside collaborators
+  teams:
+    core: maintain
+    core-bots: push
+variables:
+  REGION: eu-1
+environments:
+  production:
+    wait_timer: 10
+    branch_policy: custom
+  staging:
+    wait_timer: 0
+    branch_policy: protected
+environment_branch_patterns:
+  production: [main, release/*]
