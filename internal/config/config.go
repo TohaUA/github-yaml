@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +17,20 @@ import (
 
 // FileName is the config file inside a config repository.
 const FileName = "github-yaml.yaml"
+
+var repoNameRe = regexp.MustCompile(`^[-A-Za-z0-9_.]{1,100}$`)
+
+// ValidRepoName fails unless n is a name GitHub accepts for a repository:
+// 1-100 ASCII letters, digits, '-', '_' or '.', and not "." or "..". Every
+// repository name from a flag or from GitHub goes through it before it is
+// used in a file or state path, so a name can never leave repos/ or
+// imports/ (it holds no '/' and is never a dot directory).
+func ValidRepoName(n string) error {
+	if !repoNameRe.MatchString(n) || n == "." || n == ".." {
+		return fmt.Errorf("invalid repository name %q (1-100 of A-Z a-z 0-9 - _ ., not . or ..)", n)
+	}
+	return nil
+}
 
 // Backend is the S3 state backend. Path style and the skip_* flags are set by
 // the Terraform runner, not here.

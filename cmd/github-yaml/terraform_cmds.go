@@ -41,6 +41,9 @@ func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
 		case *repo != "" && *org:
 			return runner.Stack{}, errors.New("pass --repo R or --org, not both")
 		case *repo != "":
+			if err := config.ValidRepoName(*repo); err != nil {
+				return runner.Stack{}, err
+			}
 			return runner.RepoStack(*repo), nil
 		case *org:
 			return runner.OrgStack(), nil
@@ -172,6 +175,12 @@ func cmdRename(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "rename: --from A and --to B are required")
 		return exitError
 	}
+	for _, n := range []string{*from, *to} {
+		if err := config.ValidRepoName(n); err != nil {
+			fmt.Fprintln(stderr, "rename:", err)
+			return exitError
+		}
+	}
 	cfg, done, code := inOp("rename", *dir, stderr)
 	if done {
 		return code
@@ -194,6 +203,10 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 	}
 	if *repo == "" || (*reason != "transferred" && *reason != "other") {
 		fmt.Fprintln(stderr, "forget: --repo R and --reason "+strings.Join([]string{"transferred", "other"}, "|")+" are required")
+		return exitError
+	}
+	if err := config.ValidRepoName(*repo); err != nil {
+		fmt.Fprintln(stderr, "forget:", err)
 		return exitError
 	}
 	cfg, done, code := inOp("forget", *dir, stderr)

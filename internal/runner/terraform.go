@@ -243,8 +243,8 @@ func checkStack(cfg config.Config, s Stack) error {
 			return fmt.Errorf("runner: %s is a %s; only an organization has an org stack", cfg.Owner, cfg.Kind)
 		}
 	case "repo":
-		if !repoNameRe.MatchString(s.Repo) {
-			return fmt.Errorf("runner: invalid repository name %q", s.Repo)
+		if err := config.ValidRepoName(s.Repo); err != nil {
+			return fmt.Errorf("runner: %w", err)
 		}
 		if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", s.Repo+".yaml")); err != nil {
 			return fmt.Errorf("runner: repos/%s.yaml: %w", s.Repo, err)
@@ -254,8 +254,6 @@ func checkStack(cfg config.Config, s Stack) error {
 	}
 	return nil
 }
-
-var repoNameRe = regexp.MustCompile(`^[-a-zA-Z0-9_.]{1,100}$`)
 
 // validateTree fails on any validate problem that is not a warning.
 func validateTree(cfg config.Config) error {

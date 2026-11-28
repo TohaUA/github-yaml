@@ -65,3 +65,16 @@ func TestLoadErrors(t *testing.T) {
 		t.Fatal("want error for missing file")
 	}
 }
+
+func TestValidRepoName(t *testing.T) {
+	for _, n := range []string{"demo", "a", "My.Repo_1-x", ".github", "a..b", strings.Repeat("x", 100)} {
+		if err := ValidRepoName(n); err != nil {
+			t.Errorf("%q rejected: %v", n, err)
+		}
+	}
+	for _, n := range []string{"", ".", "..", "a/b", "../x", "x/..", `a\b`, "a b", "ä", "a\x00", strings.Repeat("x", 101)} {
+		if err := ValidRepoName(n); err == nil {
+			t.Errorf("%q accepted", n)
+		}
+	}
+}

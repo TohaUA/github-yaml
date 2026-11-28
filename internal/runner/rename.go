@@ -80,8 +80,8 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 // GitHub in place.
 func Rename(cfg config.Config, from, to string) error {
 	for _, n := range []string{from, to} {
-		if !repoNameRe.MatchString(n) {
-			return fmt.Errorf("rename: invalid repository name %q", n)
+		if err := config.ValidRepoName(n); err != nil {
+			return fmt.Errorf("rename: %w", err)
 		}
 	}
 	if from == to {

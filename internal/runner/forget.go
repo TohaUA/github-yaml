@@ -32,8 +32,8 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // repos/<repo>.yaml and imports/<repo>.json. reason is transferred or other;
 // newLocation is owner/repo or empty.
 func Forget(cfg config.Config, repo, reason, newLocation string) error {
-	if !repoNameRe.MatchString(repo) {
-		return fmt.Errorf("forget: invalid repository name %q", repo)
+	if err := config.ValidRepoName(repo); err != nil {
+		return fmt.Errorf("forget: %w", err)
 	}
 	if reason != "transferred" && reason != "other" {
 		return fmt.Errorf("forget: --reason must be transferred or other, got %q", reason)

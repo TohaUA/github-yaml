@@ -51,6 +51,12 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "export: pass --repo R or --org, not both")
 		return exitError
 	}
+	if *repo != "" {
+		if err := config.ValidRepoName(*repo); err != nil {
+			fmt.Fprintln(stderr, "export:", err)
+			return exitError
+		}
+	}
 	var protected []string
 	for _, a := range strings.Split(*admins, ",") {
 		if a = strings.TrimSpace(a); a != "" {
@@ -106,6 +112,12 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	}
 	code := 0
 	for _, r := range repos {
+		// A listed name is checked like a flag before it names a file.
+		if err := config.ValidRepoName(r); err != nil {
+			fmt.Fprintf(stderr, "export: %v\n", err)
+			code = exitError
+			continue
+		}
 		y, imp, uns, err := export.Repo(client, cfg.Owner, cfg.Kind, r)
 		if err == nil {
 			err = writeFiles(*dir, map[string][]byte{"repos/" + r + ".yaml": y, "imports/" + r + ".json": imp}, stdout)
