@@ -228,8 +228,9 @@ run "teams_and_team_members" {
         parent      = "core"
       }
       lonely = {
-        name    = "Lonely"
-        privacy = "closed"
+        name                 = "Lonely"
+        privacy              = "closed"
+        notification_setting = "notifications_disabled"
       }
     }
   }
@@ -249,6 +250,14 @@ run "teams_and_team_members" {
   assert {
     condition     = github_team.this["core"].parent_team_id == null
     error_message = "a top-level team has no parent"
+  }
+  assert {
+    condition     = github_team.this["core"].notification_setting == "notifications_enabled"
+    error_message = "notification_setting must default to the provider default notifications_enabled"
+  }
+  assert {
+    condition     = github_team.this["lonely"].notification_setting == "notifications_disabled"
+    error_message = "notification_setting must map"
   }
   assert {
     condition     = keys(github_team_members.this) == ["core"]
@@ -300,6 +309,81 @@ run "default_runner_group_rejected" {
 
   variables {
     runner_groups = { Default = { visibility = "all" } }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "bad_notification_setting_rejected" {
+  command = plan
+
+  variables {
+    teams = { core = { name = "Core", notification_setting = "off" } }
+  }
+
+  expect_failures = [var.teams]
+}
+
+# Read fills allowed_actions_config when the org uses selected, so selected
+# without the allow-list would plan it away.
+run "actions_allowed_selected_requires_list" {
+  command = plan
+
+  variables {
+    actions = { allowed_actions = "selected" }
+  }
+
+  expect_failures = [var.actions]
+}
+
+# GitHub logins are case-insensitive: two keys that differ only in case would
+# be two memberships of one user.
+run "member_case_duplicate_fails" {
+  command = plan
+
+  variables {
+    members = {
+      admin1 = "admin"
+      Admin1 = "member"
+      user2  = "member"
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "team_member_case_duplicate_fails" {
+  command = plan
+
+  variables {
+    teams = { core = { name = "Core", members = { jdoe = "member", JDoe = "maintainer" } } }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "protected_admin_matches_case_insensitively" {
+  command = plan
+
+  variables {
+    protected_admins = ["Admin1"]
+  }
+
+  assert {
+    condition     = github_membership.this["admin1"].role == "admin"
+    error_message = "protected Admin1 must match members.yaml admin1"
+  }
+}
+
+run "protected_admin_case_variant_demoted_fails" {
+  command = plan
+
+  variables {
+    protected_admins = ["Admin1"]
+    members = {
+      admin1 = "member"
+      user2  = "member"
+    }
   }
 
   expect_failures = [terraform_data.guard]

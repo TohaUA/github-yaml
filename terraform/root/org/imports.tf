@@ -26,11 +26,26 @@ locals {
     runner_groups = keys(local.runner_groups)
   }
 
+  # Logins and slugs are case-insensitive on GitHub: an entry for these keys
+  # matches its configured key whatever the case, and is re-keyed to it
+  # (lower(key) -> configured keys; [0] because the module guard rejects
+  # case-variant duplicates anyway).
+  import_case_insensitive = ["memberships", "team_members"]
+  import_wanted_lc = {
+    for k, wanted in local.import_instance_keys : k => { for w in wanted : lower(w) => w... }
+  }
+
   import_keys = merge(
     { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
     {
       for k, wanted in local.import_instance_keys : k => {
         for name, id in local.imports_raw[k] : name => id if contains(wanted, name)
+      } if contains(keys(local.imports_raw), k) && !contains(local.import_case_insensitive, k)
+    },
+    {
+      for k in local.import_case_insensitive : k => {
+        for name, id in local.imports_raw[k] : local.import_wanted_lc[k][lower(name)][0] => id
+        if contains(keys(local.import_wanted_lc[k]), lower(name))
       } if contains(keys(local.imports_raw), k)
     },
   )

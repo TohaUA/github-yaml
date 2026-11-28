@@ -72,6 +72,12 @@ variable "actions" {
     condition     = var.actions.selected == null || var.actions.allowed_actions == "selected"
     error_message = "actions.selected is only allowed with actions.allowed_actions = selected."
   }
+  # Read fills allowed_actions_config from the live org, so selected without
+  # the allow-list would plan it away.
+  validation {
+    condition     = var.actions.allowed_actions != "selected" || var.actions.selected != null
+    error_message = "actions.allowed_actions = selected needs actions.selected (github_owned_allowed, verified_allowed, patterns_allowed)."
+  }
 }
 
 variable "members" {
@@ -93,7 +99,9 @@ variable "teams" {
     description = optional(string)
     privacy     = optional(string)
     parent      = optional(string)
-    members     = optional(map(string), {})
+    # The provider's Default; Read sets the live value, so it is modelled.
+    notification_setting = optional(string, "notifications_enabled")
+    members              = optional(map(string), {})
   }))
   default  = {}
   nullable = false
@@ -105,6 +113,10 @@ variable "teams" {
   validation {
     condition     = alltrue(flatten([for t in values(var.teams) : [for r in values(t.members) : contains(["member", "maintainer"], r)]]))
     error_message = "team member roles must be member or maintainer."
+  }
+  validation {
+    condition     = alltrue([for t in values(var.teams) : contains(["notifications_enabled", "notifications_disabled"], t.notification_setting)])
+    error_message = "teams notification_setting must be notifications_enabled or notifications_disabled."
   }
 }
 

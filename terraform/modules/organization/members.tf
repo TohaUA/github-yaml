@@ -1,6 +1,17 @@
+# GitHub logins are case-insensitive, so every comparison is on lower().
 locals {
-  protected_missing = [for a in var.protected_admins : a if !contains(keys(var.members), a)]
-  protected_demoted = [for a in var.protected_admins : a if lookup(var.members, a, "admin") != "admin"]
+  # lower(login) -> roles; the grouping (...) keeps case-variant duplicates.
+  members_lc = { for k, v in var.members : lower(k) => v... }
+
+  member_case_duplicates = [for lk, roles in local.members_lc : lk if length(roles) > 1]
+  team_case_duplicates = flatten([
+    for slug, t in var.teams : [
+      for lk, roles in { for k, v in t.members : lower(k) => v... } : "${slug}: ${lk}" if length(roles) > 1
+    ]
+  ])
+
+  protected_missing = [for a in var.protected_admins : a if !contains(keys(local.members_lc), lower(a))]
+  protected_demoted = [for a in var.protected_admins : a if anytrue([for r in lookup(local.members_lc, lower(a), []) : r != "admin"])]
   # GitHub runner group names are case-insensitive.
   default_runner_group = [for n in keys(var.runner_groups) : n if lower(n) == "default"]
 }
@@ -8,6 +19,14 @@ locals {
 # Plan-time guard; nothing else is planned when it fails.
 resource "terraform_data" "guard" {
   lifecycle {
+    precondition {
+      condition     = length(local.member_case_duplicates) == 0
+      error_message = "members.yaml lists logins that differ only in case (GitHub logins are case-insensitive): ${join(", ", local.member_case_duplicates)}."
+    }
+    precondition {
+      condition     = length(local.team_case_duplicates) == 0
+      error_message = "teams.yaml team members differ only in case: ${join(", ", local.team_case_duplicates)}."
+    }
     precondition {
       condition     = length(local.protected_missing) == 0
       error_message = "Protected admins missing from members.yaml: ${join(", ", local.protected_missing)}."

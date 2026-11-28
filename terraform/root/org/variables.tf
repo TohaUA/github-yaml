@@ -30,6 +30,15 @@ variable "config_dir" {
     ])
     error_message = "A file in org/ is not valid YAML; run github-yaml validate for the position."
   }
+
+  validation {
+    condition = can(yamldecode(
+      trimspace(join("\n", [
+        for l in split("\n", fileexists("${var.config_dir}/defaults.yaml") ? file("${var.config_dir}/defaults.yaml") : "") : l if length(regexall("^\\s*#", l)) == 0
+      ])) == "" ? "{}" : file("${var.config_dir}/defaults.yaml")
+    ))
+    error_message = "defaults.yaml is not valid YAML; run github-yaml validate for the position."
+  }
 }
 
 # Not a secret, but kept out of the config repo: TF_VAR_billing_email.

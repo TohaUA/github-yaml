@@ -24,6 +24,10 @@ run "comment_only_and_empty_files_mean_empty" {
     error_message = "comment-only, empty and absent org files must all mean {}"
   }
   assert {
+    condition     = local.defaults_doc == {}
+    error_message = "a comment-only defaults.yaml must mean {}"
+  }
+  assert {
     condition     = output.import_keys == {}
     error_message = "no imports file must mean no imports"
   }
@@ -117,6 +121,31 @@ run "runner_group_selected_from_repo_files" {
   }
 }
 
+# defaults.yaml sets runner_group: ci. a inherits it, b opts out with
+# runner_group: null, c is archived (defaults ignored), d names other,
+# e is comment-only (inherits ci).
+run "runner_group_layered_from_defaults" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/runner_group_defaults"
+  }
+
+  override_data {
+    target = data.github_repository.runner_group
+    values = { repo_id = 7 }
+  }
+
+  assert {
+    condition     = keys(local.runner_group_repos) == ["ci", "other"] && local.runner_group_repos.ci == tolist(["a", "e"]) && local.runner_group_repos.other == tolist(["d"])
+    error_message = "defaults runner_group must apply to non-archived repos without their own key; null opts out"
+  }
+  assert {
+    condition     = keys(data.github_repository.runner_group) == ["a", "d", "e"]
+    error_message = "only a, d and e may be looked up"
+  }
+}
+
 run "runner_group_unknown_reference_warns" {
   command = plan
 
@@ -169,7 +198,7 @@ run "full_contract_imports_every_target" {
       runner_groups       = { ci = "7" }
       actions_permissions = "acme-org"
     }
-    error_message = "stale entries must be dropped and team_members kept only for teams with members"
+    error_message = "stale entries must be dropped, team_members kept only for teams with members, and case-variant entries (User2, Core) matched to the configured keys"
   }
   assert {
     condition     = length(local.org_doc.settings) == 25

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/teams.schema.json",
   "title": "github-yaml org/teams.yaml",
-  "description": "team slug -> team. The slug must be the one GitHub derives from name.",
+  "description": "team slug -> team. The slug must be the one GitHub derives from name. Logins are case-insensitive: two member keys that differ only in case are rejected.",
   "type": "object",
   "additionalProperties": {
     "$ref": "#/$defs/team"
@@ -36,6 +36,13 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "notification_setting": {
+          "description": "Default: notifications_enabled (the provider default).",
+          "enum": [
+            "notifications_enabled",
+            "notifications_disabled"
           ]
         },
         "members": {

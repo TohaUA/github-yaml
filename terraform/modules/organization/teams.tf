@@ -10,6 +10,8 @@ resource "github_team" "this" {
   privacy        = coalesce(each.value.privacy, each.value.parent == null ? "secret" : "closed")
   parent_team_id = each.value.parent
 
+  notification_setting = each.value.notification_setting
+
   depends_on = [terraform_data.guard]
 }
 

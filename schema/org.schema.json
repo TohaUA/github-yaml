@@ -109,7 +109,7 @@
       }
     },
     "actions": {
-      "description": "github_actions_organization_permissions. enabled_repositories: selected is not supported (the file has no repository list).",
+      "description": "github_actions_organization_permissions. enabled_repositories: selected is not supported (the file has no repository list). allowed_actions: selected requires selected.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -128,6 +128,26 @@
         },
         "selected": {
           "$ref": "#/$defs/actions_selected"
+        }
+      },
+      "if": {
+        "required": [
+          "allowed_actions"
+        ],
+        "properties": {
+          "allowed_actions": {
+            "const": "selected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "selected"
+        ],
+        "properties": {
+          "selected": {
+            "type": "object"
+          }
         }
       }
     },

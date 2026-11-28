@@ -1,0 +1,4 @@
+ci:
+  visibility: selected
+other:
+  visibility: selected

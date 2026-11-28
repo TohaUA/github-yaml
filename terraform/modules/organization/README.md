@@ -37,12 +37,22 @@ lock file: `terraform/root/org` pins the provider.
 
 `terraform_data.guard` fails the plan, and nothing else is planned, when:
 
+- two `members` logins differ only in case;
+- two members of one team differ only in case;
 - a login in `protected_admins` is missing from `members`;
 - a login in `protected_admins` has role `member`;
 - `runner_groups` names the built-in `Default` group (any case).
 
 Removing a login that is not protected is allowed and removes the user from
 the organization (see Members).
+
+GitHub logins are case-insensitive, so every login comparison uses `lower()`.
+A protected `Admin1` matches `admin1` in `members.yaml`. Without the duplicate
+check, `Admin1: admin` and `admin1: member` would be two memberships of one
+user, and deleting one of them would call `RemoveOrgMembership` for that user.
+`terraform/root/org` also matches `imports/org.json` entries for
+`memberships` and `team_members` case-insensitively, and re-keys each entry to
+the configured key.
 
 ## Settings
 
@@ -99,6 +109,10 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
   yet. Apply again.
 - `privacy` defaults to `secret`, or to `closed` when `parent` is set. GitHub
   allows only closed nested teams.
+- `notification_setting` is `notifications_enabled` (the default, the same as
+  the provider's `Default`) or `notifications_disabled`. The provider's Read
+  sets the live value (`resource_github_team.go:50-56,272`), so an imported
+  team with notifications off must say so, or the plan turns them back on.
 - `github_team_members` is authoritative for its team. Its `members` is a
   Required set block, so a team without members has no instance. Removing a
   team's last member destroys the instance, and its delete removes every member
@@ -108,6 +122,10 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 
 - `selected_repository_ids` is sent only for `visibility: selected`, because the
   provider rejects it otherwise. The IDs come from `runner_group_repository_ids`.
+  The root builds it from each non-archived repo's effective `runner_group`.
+  That is the repo file's own key, or `defaults.yaml`'s when the repo file has
+  none. An explicit `runner_group: null` opts out, and archived repos ignore
+  defaults.
 - **The built-in `Default` group is not managed.** The provider has no handling
   for it in v6.13.0 (`resource_github_actions_runner_group.go`):
   - Create posts a new group with that name, which collides with the existing
@@ -126,7 +144,9 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 - `allowed_actions` is `all` (the default), `local_only` or `selected`.
 - `selected` (`github_owned_allowed`, `verified_allowed`, `patterns_allowed`)
   maps to `allowed_actions_config`. It is allowed only with
-  `allowed_actions: selected`.
+  `allowed_actions: selected`, and `allowed_actions: selected` requires it.
+  Read fills `allowed_actions_config` from the live org, so leaving it out
+  would plan it away.
 - `sha_pinning_required` is Optional+Computed and is not managed.
 
 No `github_app_installation_repositories`: it needs a user token, and org

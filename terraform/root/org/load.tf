@@ -18,6 +18,10 @@ locals {
   teams_text         = fileexists(local.teams_path) ? file(local.teams_path) : ""
   runner_groups_text = fileexists(local.runner_groups_path) ? file(local.runner_groups_path) : ""
 
+  # defaults.yaml: only runner_group is read (layered below). Absent means {}.
+  defaults_path = "${var.config_dir}/defaults.yaml"
+  defaults_text = fileexists(local.defaults_path) ? file(local.defaults_path) : ""
+
   org_doc = yamldecode(trimspace(join("\n", [
     for l in split("\n", local.org_text) : l if length(regexall("^\\s*#", l)) == 0
   ])) == "" ? "{}" : local.org_text)
@@ -30,20 +34,30 @@ locals {
   runner_groups = yamldecode(trimspace(join("\n", [
     for l in split("\n", local.runner_groups_text) : l if length(regexall("^\\s*#", l)) == 0
   ])) == "" ? "{}" : local.runner_groups_text)
+  defaults_doc = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.defaults_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.defaults_text)
+
+  defaults_runner_group = lookup(local.defaults_doc, "runner_group", null)
 
   # merge(null) is {}: an absent or null section takes the module defaults.
   settings = merge(lookup(local.org_doc, "settings", null))
   actions  = merge(lookup(local.org_doc, "actions", null))
 
   # repo name -> {runner_group, archived}. Only these two keys are read; the
-  # repo stacks check the rest of each file.
+  # repo stacks check the rest of each file. runner_group is layered as in
+  # terraform/root/repo: a repo file without the key takes defaults.yaml's;
+  # an explicit runner_group: null opts out; archived repos ignore defaults.
   repo_meta = {
     for f in fileset(var.config_dir, "repos/*.yaml") : trimsuffix(basename(f), ".yaml") => [
       for d in [yamldecode(trimspace(join("\n", [
         for l in split("\n", file("${var.config_dir}/${f}")) : l if length(regexall("^\\s*#", l)) == 0
         ])) == "" ? "{}" : file("${var.config_dir}/${f}"))] : {
-        runner_group = lookup(d, "runner_group", null)
-        archived     = lookup(d, "archived", false) == true
+        runner_group = (
+          contains(keys(d), "runner_group") || lookup(d, "archived", false) == true
+          ? lookup(d, "runner_group", null) : local.defaults_runner_group
+        )
+        archived = lookup(d, "archived", false) == true
       }
     ][0]
   }
