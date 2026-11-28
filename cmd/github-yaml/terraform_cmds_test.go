@@ -70,6 +70,11 @@ func TestExitCodeFor(t *testing.T) {
 		{fmt.Errorf("wrapped: %w", &runner.LockedError{}), 75},
 		{errors.New("x"), 2},
 		{nil, 0},
+		// plan-all joins every stack's error: 75 only when all are temporary.
+		{errors.Join(fmt.Errorf("%w\nlog", &runner.LockedError{}), fmt.Errorf("repos/b: %w\nlog", errors.New("provider error"))), 2},
+		{errors.Join(&runner.LockedError{}, &runner.ApplyInterruptedError{}), 75},
+		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, &runner.LockedError{})), 75},
+		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, errors.New("x"))), 2},
 	} {
 		if got := exitCodeFor(tc.err); got != tc.want {
 			t.Errorf("exitCodeFor(%v) = %d, want %d", tc.err, got, tc.want)
@@ -119,6 +124,30 @@ func TestCmdApply_InterruptedExits75(t *testing.T) {
 	want := "github-yaml: " + (&runner.ApplyInterruptedError{Stack: runner.RepoStack("x"), Marker: "REST 5xx", Batch: true}).Error() + "\n"
 	if code != 75 || !strings.Contains(errs, "stopped mid-way") || errs != want {
 		t.Errorf("apply-all: code %d stderr %q, want %q", code, errs, want)
+	}
+}
+
+// plan-all with one locked stack and one stack that failed for another
+// reason is a permanent failure: exit 2, the whole error on stderr.
+func TestCmdPlanAll_LockedPlusHardErrorExits2(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	old := runPlanAll
+	t.Cleanup(func() { runPlanAll = old })
+	locked := &runner.LockedError{Stack: runner.RepoStack("a"), LockID: "id1"}
+	hard := errors.New("repos/b: Error: Invalid provider configuration")
+	runPlanAll = func(config.Config, int, runner.Options) (map[runner.Stack]runner.Result, error) {
+		return nil, errors.Join(locked, hard)
+	}
+	code, _, errs := do("plan-all", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "Invalid provider configuration") || !strings.Contains(errs, "state locked by another run") {
+		t.Errorf("plan-all: code %d stderr %q", code, errs)
+	}
+	runPlanAll = func(config.Config, int, runner.Options) (map[runner.Stack]runner.Result, error) {
+		return nil, errors.Join(locked, &runner.LockedError{Stack: runner.RepoStack("b"), LockID: "id2"})
+	}
+	if code, _, errs := do("plan-all", "--dir", dir); code != 75 {
+		t.Errorf("plan-all all locked: code %d stderr %q", code, errs)
 	}
 }
 

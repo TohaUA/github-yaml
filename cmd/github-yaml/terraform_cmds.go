@@ -38,6 +38,7 @@ var (
 	runApply    = runner.Apply
 	runApplyAll = runner.ApplyAll
 	runRefresh  = runner.Refresh
+	runPlanAll  = runner.PlanAll
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -244,7 +245,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	results, err := runner.PlanAll(cfg, *jobs, opt)
+	results, err := runPlanAll(cfg, *jobs, opt)
 	if stacks, serr := runner.Stacks(cfg); serr == nil {
 		for _, s := range stacks {
 			if res, ok := results[s]; ok {

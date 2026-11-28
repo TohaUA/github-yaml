@@ -36,21 +36,43 @@ const (
 
 // exitCodeFor maps a runner error to the exit code: 75 for
 // *runner.ApplyInterruptedError and *runner.LockedError, 1 for a failed
-// --require gate (*runner.GateError), 2 for any other error, 0 for nil.
+// --require gate (*runner.GateError), 2 for any other error, 0 for nil. A
+// joined error (plan-all joins every stack's) is 75 only when every part is
+// temporary; one permanent failure among them makes it 2.
 func exitCodeFor(err error) int {
 	if err == nil {
 		return 0
 	}
-	var ai *runner.ApplyInterruptedError
-	var le *runner.LockedError
 	var ge *runner.GateError
 	switch {
-	case errors.As(err, &ai) || errors.As(err, &le):
+	case onlyTemp(err):
 		return exitTempFail
 	case errors.As(err, &ge):
 		return exitFindings
 	}
 	return exitError
+}
+
+// onlyTemp reports whether err is, or wraps, a temporary-failure error on
+// every branch of its tree.
+func onlyTemp(err error) bool {
+	switch e := err.(type) {
+	case nil:
+		return false
+	case *runner.ApplyInterruptedError, *runner.LockedError:
+		return true
+	case interface{ Unwrap() []error }:
+		parts := e.Unwrap()
+		for _, p := range parts {
+			if !onlyTemp(p) {
+				return false
+			}
+		}
+		return len(parts) > 0
+	case interface{ Unwrap() error }:
+		return onlyTemp(e.Unwrap())
+	}
+	return false
 }
 
 func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
