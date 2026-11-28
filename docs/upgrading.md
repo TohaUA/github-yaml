@@ -36,9 +36,11 @@ key is accepted with a warning for one release, then removed) and rewrites
 
 ## Proof before release
 
-The engine keeps synthetic config-repo fixtures from every previous minor. CI
-asserts they still validate, migrate cleanly and produce the same resource
-values (mock provider).
+Starting with v0.1.0 (plan Task 9), the engine keeps synthetic config-repo
+fixtures from every previous minor, and CI asserts they still validate,
+migrate cleanly and produce the same resource values (mock provider). That
+compatibility suite does not exist yet; until v0.1.0 there is no earlier
+release to prove against.
 
 ## Version checks
 

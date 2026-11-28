@@ -184,6 +184,15 @@ so nothing is sent. The engine's `adopt-clean` classifier (Task 7) treats these
 nine attributes on `github_repository.this` as state-only when `archived` is
 true both before and after.
 
+**Archiving an active repository plans those defaults too.** Setting
+`archived: true` on a repository that is not archived yet nulls the same
+attributes in the same update, so that one plan also shows the nine SDK
+defaults above for every one whose live value differs (for example
+`allow_merge_commit: true` on a repo that had it off). The classifier does
+not treat them as state-only there (`archived` is false before), so `plan`
+lists them: expect those attributes in the plan that archives a repository.
+Whether that update also sends them to GitHub has not been verified.
+
 The other attributes behave differently:
 
 - `has_downloads` and `allow_update_branch` have no Default, so a null plans as
