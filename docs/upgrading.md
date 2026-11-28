@@ -4,7 +4,11 @@
 
 The config repo's `go.mod` `tool` line is the only version pin. The CLI,
 Terraform modules, provider lock and schemas travel together in that version.
-`go.sum` and Go's checksum database make a re-pointed tag fail.
+The committed `go.sum` makes a re-pointed tag fail. Go's checksum database
+adds a second check only for modules outside `GONOSUMDB`. While the engine is
+private it is in `GONOSUMDB` (set directly, or through `GOPRIVATE` while
+`GONOSUMDB` is unset; see [Install while the engine is
+private](../README.md#install-while-the-engine-is-private)), so `go.sum` is the only check.
 
 ## Release promises
 
@@ -17,14 +21,34 @@ Terraform modules, provider lock and schemas travel together in that version.
 ## Update flow
 
 - Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
-  `go get -tool` records the engine as `// indirect`. The `go.mod` change plans
-  every stack; all `No changes.` means the update is safe.
-- Manually:
+  `go get -tool` records the engine as `// indirect`. While the engine is
+  private, Dependabot also needs a `git` registry. Add a token that can read
+  the engine as a Dependabot secret, define the registry at the top level and
+  list it in the `gomod` update ([GitHub: private registries for
+  Dependabot](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/configuring-access-to-private-registries-for-dependabot)):
+
+  ```yaml
+  registries:
+    github-engine:
+      type: git
+      url: https://github.com
+      username: x-access-token
+      password: ${{secrets.<SECRET_NAME>}}
+  updates:
+    - package-ecosystem: gomod
+      directory: /
+      registries:
+        - github-engine
+      # schedule, allow: as scaffolded
+  ```
+
+  `changed` maps a `go.mod` or `go.sum` change to every stack. Run
+  `task verify`; all `No changes.` means the update is safe.
+- Manually, with the scaffolded Taskfile:
 
   ```sh
-  go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@vX.Y.Z
-  go tool github-yaml upgrade
-  # then plan every stack and check each prints "No changes."
+  task upgrade -- vX.Y.Z   # go get -tool …@vX.Y.Z, go mod tidy, upgrade, validate
+  task verify              # unmanaged, plan-all --require no-changes, export --check-unsupported
   ```
 
 ## Breaking changes cost config repos little
@@ -48,8 +72,8 @@ planned resource values in `compat/<v>/expected.json`. `TestCompat`
    provider and an empty import map, and compare each planned resource's
    values with `expected.json`.
 
-A difference names the resource address. The committed fixture is never
-written by the test. Each minor release adds its own `compat/<v>/`, generated
+A difference names the resource address. The test never writes the committed
+fixture, except `expected.json` under `-update`. Each minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
 the commit diff; patch releases add none. The test skips when `terraform` is
 not on `PATH`; CI has it.

@@ -7,15 +7,87 @@ Terraform code, the provider lock and the schemas are versioned together.
 Your configuration lives in a separate repository of YAML files (your config
 repo). That repo contains no Terraform; this engine owns all of it.
 
+## Prerequisites
+
+- Go 1.27 or later (the engine's `go.mod` says `go 1.27`; `go tool` needs at
+  least 1.24).
+- Terraform `>= 1.9` on `PATH` (the roots' `required_version`; CI uses the
+  version in `.terraform-version`).
+- The 1Password CLI `op`, the GitHub CLI `gh` (the scaffolded Taskfile runs
+  `gh auth token`), [go-task](https://taskfile.dev) and git.
+- Optional: `afplay` (macOS), for `GITHUB_YAML_SOUND=1`.
+
+## Install while the engine is private
+
+The module is private for now, so Go must fetch it straight from GitHub,
+without the module proxy or the checksum database, and git must authenticate.
+`init` runs `go get` itself, so set this up before `init` too.
+
+Check the existing patterns first, then append the engine to each of them:
+
+```sh
+go env GOPRIVATE GONOPROXY GONOSUMDB
+go env -w GOPRIVATE=<existing>,github.com/TohaUA/github-yaml \
+  GONOSUMDB=<existing>,github.com/TohaUA/github-yaml
+gh auth setup-git
+```
+
+Drop `<existing>,` when a variable is empty, and keep every pattern it
+already holds. `GONOPROXY` and `GONOSUMDB` follow `GOPRIVATE` only while they
+are unset. When `GONOSUMDB` is set explicitly and lacks the engine,
+sum.golang.org answers 404 and `go get` fails. Add the engine to `GONOPROXY`
+the same way when that variable is set explicitly.
+
 ## Use
 
 Pin the engine as a Go tool in your config repo, then run it from the repo
 root:
 
 ```sh
+go mod init github.com/<owner>/github-config   # only for a repo not made by init
 go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>
 go tool github-yaml <command>
 ```
+
+Until the first release tag, pin a commit: `@<commit-sha>` (see
+[Status](#status)).
+
+The operator runbook (adding, renaming and retiring repositories, drift,
+"After exit 75", "PAT rotation", "Upgrade the engine") lives in the `README.md`
+that `init` writes into the config repo. The CLI's messages refer to its
+sections by name.
+
+## Configuration
+
+`github-yaml.yaml` at the config repo root (`schema/config.schema.json`):
+
+| Key | Required | Meaning |
+|---|---|---|
+| `owner` | yes | GitHub user or organization login |
+| `kind` | yes | `user` or `org` |
+| `backend.bucket` | yes | S3 state bucket |
+| `backend.endpoint` | yes | S3 endpoint URL |
+| `backend.region` | yes | S3 region |
+| `backend.key_prefix` | yes | state key prefix, no leading or trailing `/` |
+| `backend.lock` | no | S3 state locking (`use_lockfile`); default `false`, see [State locking](#plan-all-and-apply-all) |
+| `env_file` | no | env file for `op run --env-file`, relative to the config repo; default `op.env` |
+
+State keys are `<key_prefix>/repos/<repo>.tfstate` and
+`<key_prefix>/org.tfstate`. Stacks are named `repos/<repo>` and `org` in
+`.plans/summary.txt`, `unsupported.txt` and every log line.
+
+Every config file starts with a `$schema` header that names the engine
+version:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/<version>/schema/repo.schema.json
+```
+
+The schema name is one of `config`, `repo`, `org`, `members`, `teams` or
+`runner-groups`. `validate` warns when a header's version differs from the
+running engine's version. While the repository is private, these URLs return
+404 without authentication, so editors cannot fetch the schemas. `validate`
+uses the schemas embedded in the engine.
 
 ## Commands
 
@@ -25,13 +97,13 @@ go tool github-yaml <command>
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
-| `plan-all` / `apply-all` | every repo then the org; `plan-all --require adopt-clean\|no-changes` gates every stack |
+| `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack |
 | `new --repo R` | write `repos/R.yaml` for a repository GitHub does not have yet; refuses an existing one |
-| `changed --base REF` | JSON list of stacks a git diff touches |
+| `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
 | `unmanaged` | repos on GitHub without a YAML file |
 | `export` | live GitHub to YAML |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
-| `forget --repo R` | retire a repo that left this owner |
+| `forget --repo R --reason transferred\|other [--new-location O/R]` | retire a repo that left this owner |
 | `init` | scaffold a new config repo |
 | `upgrade` | run YAML migrations to the running engine version |
 | `version` | engine version from Go build info |
@@ -49,7 +121,8 @@ reads a secret value.
 - `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`.
   Each protected admin must be an org admin; without the flag they are read
   from the committed `org/org.yaml`.
-- Every export writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
+- Every writing export (all but `--check`, and `--check-unsupported` without
+  `--update`) writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
   full export replaces its `repos/` lines; `--repo`, `--org` and `--missing`
   replace only their stacks' lines. `rename` and `forget` move or drop a
   repository's lines.
@@ -110,16 +183,24 @@ reads a secret value.
 | `web_commit_signoff_required` | `web_commit_signoff_required` | reported, not written |
 
 `init --owner O --kind user|org --bucket B --endpoint URL --region R
---key-prefix P` creates a config repository: `github-yaml.yaml`, `op.env`
+--key-prefix P [--module M] [--engine-version vX.Y.Z] [--dir D]` creates a
+config repository: `github-yaml.yaml`, `op.env`
 (commented `op://<vault>/<item>/<field>` placeholders only), `defaults.yaml`,
 `repos/`, `org/` (orgs), `.gitignore`, `Taskfile.yml`,
 `README.md` and `.github/dependabot.yml`. `go.mod` and `go.sum` come from
-`go mod init` and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
-A build without a release version (`(devel)`) needs `--engine-version vX.Y.Z`.
+`go mod init <module>` (`--module`, default `github.com/<owner>/github-config`)
+and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
+`init` pins the version the binary reports. A `go build` from a checkout
+reports a pseudo-version (`v0.0.0-<date>-<sha>`), and a build without VCS data
+reports `(devel)`, which `init` refuses. Pass `--engine-version vX.Y.Z` to pin
+a release.
 
 `upgrade` reads the config's engine version from its `$schema` headers (they
 must agree; `--from` overrides), runs the registered YAML migrations up to the
 running version, then rewrites every header. v0.1.0 registers no migrations.
+It runs only from a release build (`go tool github-yaml upgrade` from the
+config repo). It refuses `(devel)` and pseudo-version builds, and headers that
+name `main` (pass `--from vX.Y.Z`).
 
 ## Running Terraform
 
@@ -161,7 +242,8 @@ child is also cleaned:
 
 ### plan-all and apply-all
 
-`plan-all` plans every repo stack (`--jobs` at a time), then the org stack,
+`plan-all` plans every repo stack (`--jobs N` at a time, default 4, minimum
+1), then the org stack,
 and writes `.plans/summary.txt`: one `<stack>: <summary line>` or
 `<stack>: error: …` line per stack it attempted. A single `plan --repo R` /
 `plan --org` rewrites that stack's line (appending it when plan-all did not
@@ -176,12 +258,13 @@ stack's environment and applies, one at a time, those that are not
 
 **State locking** is off unless `backend.lock: true` is set in
 `github-yaml.yaml`; then `init` passes `-backend-config=use_lockfile=true`.
-Turn it on only once the lock probe has passed on the state store; until
-then, run one operator at a time. See [Limits](#limits).
+Turn it on only once locking is proven on the state store (it is not yet, see
+[Status](#status)); until then, run one operator at a time. See
+[Limits](#limits).
 
 ### Preflight
 
-`plan` and `plan-all` validate the tree, then make read-only GitHub calls with
+`plan`, `plan-all` and `refresh` validate the tree, then make read-only GitHub calls with
 `GH_TOKEN` or `GITHUB_TOKEN` (and `GITHUB_API_URL`) from the environment, before
 any Terraform call:
 
@@ -194,22 +277,23 @@ any Terraform call:
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
   `defaults.yaml` (ignored for archived repos), else `private` / none.
-- prints `info: token expires: <YYYY-MM-DD>` (or `info: token expiry: not
-  reported`) and warns when the token expires within 30 days.
+- prints `github-yaml: info: token expires: <YYYY-MM-DD>` (or
+  `github-yaml: info: token expiry: not reported`) and warns when the token expires within 30 days.
 
 For an organization, preflight reads GitHub with the operator's own token,
 since the CLI does not mint a GitHub App token (future work). Export it before
 running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
-`read:org`. The scaffolded Taskfile does this for an organization's `plan`,
-`plan-all`, `forget`, `export` and `unmanaged`; a user's `plan`, `plan-all`
+`read:org`. The scaffolded Taskfile always passes the operator's gh token to
+`export`, `unmanaged` and `new`, and for an organization also to `plan`,
+`plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
 token Terraform uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every Terraform
 child of an organization, so Terraform still authenticates only as the App.
 
 ### Import resolution
 
-Import IDs are generated by code at plan time, the same way on every run;
-nobody writes an import file. Before `terraform init`, every `plan`,
+Import IDs are generated by code at plan time, the same way on every run; no
+operator writes or commits an import file. Before `terraform init`, every `plan`,
 `plan-all` job and `refresh` resolves the stack's import map from live
 GitHub (`internal/imports`, the endpoint walk `export` also uses, with the
 same skip rules) on the invocation's one client, so every job shares its
@@ -326,8 +410,10 @@ is pushed over it.
   must each be 404 or resolve to another owner; a state without a repository
   ID is refused. It then copies the state to
   `<prefix>/forgotten/<repo>-<date>.tfstate` and empties the original. The
-  tombstone `forgotten/<repo>.yaml` records `state_key` (the copy) and
-  `original_key` (the emptied object).
+  tombstone `forgotten/<repo>.yaml` records `forgotten_on`, `reason`,
+  `new_location`, `state_key` (the copy) and `original_key` (the emptied
+  object). `repos/<repo>.yaml`, its plan and its `unsupported.txt` lines are
+  removed.
 
 Original state objects are emptied, never deleted. Deleting an emptied
 object from the bucket is a manual step for the operator.
@@ -398,7 +484,7 @@ apply carries `-lock-timeout=<--lock-timeout>`.
 
 ### Flags
 
-`plan`, `plan-all`, `apply` and `apply-all` take:
+`plan`, `refresh`, `plan-all`, `apply` and `apply-all` take:
 
 - `--retry-budget` (default `2h`): the wall-clock time one invocation may
   spend blocked on limits, shared by every stack and by the CLI's requests;
@@ -413,8 +499,12 @@ prints `retries: <n>, waited: <d>`.
 
 ### Exit 75
 
-The CLI exits 0 on success, 2 on an error and 75 on a temporary failure,
-told apart by its stderr line (prefixed `github-yaml: `):
+The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
+repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
+differences, a failed `--require` gate, `new` on an existing repo); 2 on a
+usage or runtime error; 75 on a temporary failure. A `plan-all` error is 75
+only when every failed stack is temporary. The two temporary failures are told
+apart by their stderr line (prefixed `github-yaml: `):
 
 - `stopped mid-way`: a retryable error after the apply had begun writing
   (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub
@@ -438,7 +528,10 @@ and the command fails once.
 
 ## Status
 
-Probe results are recorded here by the canary and adoption tasks.
+Not released yet: no tag exists, so pin a commit (see [Use](#use)). S3 state
+locking and the empty-state push behind `rename` and `forget` are proven on the
+local backend only, not on the S3 store. Keep `backend.lock` off and run one
+operator at a time.
 
 ## Releases
 
@@ -447,8 +540,8 @@ change and how to update.
 
 ## No owner-specific data here
 
-This repository is public. It holds no owner names, endpoints, logins or
-secrets. Test fixtures use synthetic values only (`acme-org`, `jdoe`,
+This repository holds no owner names, endpoints, logins or secrets (it is
+private for now and written to be publishable). Test fixtures use synthetic values only (`acme-org`, `jdoe`,
 `https://s3.example.test`, `op://Vault/item/field`).
 `scripts/check-no-owner-data.sh` enforces this in CI.
 
