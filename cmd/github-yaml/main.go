@@ -58,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] | apply --repo R|--org |\n"+
 		"  refresh --repo R|--org | plan-all [--jobs N] [--require adopt-clean|no-changes] | apply-all |\n"+
-		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
+		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
 		"  state push | rekey |\n"+
 		"  new --repo R |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+

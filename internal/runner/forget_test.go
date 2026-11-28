@@ -207,7 +207,7 @@ func TestForgetArgs(t *testing.T) {
 	_, dir, _ := forgetTree(t, e)
 	cfg := loadCfg(t, dir)
 	for _, c := range [][3]string{
-		{"demo", "moved", ""},
+		{"demo", "archived", ""},
 		{"demo", "transferred", "not-a-full-name"},
 		{"missing", "other", ""},
 	} {

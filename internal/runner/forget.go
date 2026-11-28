@@ -9,12 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/validate"
 )
+
+// ForgetReasons are the values of forget --reason.
+var ForgetReasons = []string{"transferred", "other", "moved"}
 
 var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z0-9_.]{1,100}$`)
 
@@ -32,15 +37,29 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // in one commit, in a defer that runs on success and on failure. Finally it
 // writes forgotten/<repo>.yaml (state_key = the copy, original_key = the
 // emptied state, both as the engine's keys) and removes repos/<repo>.yaml
-// and the repo's unsupported.txt lines. reason is transferred or other;
-// newLocation is owner/repo or empty.
+// and the repo's unsupported.txt lines. reason is transferred, other or
+// moved; newLocation is owner/repo or empty.
+//
+// reason moved is for a repository whose visibility was flipped out of this
+// config repo's scope (design section 9). Its guard (checkMoved) replaces
+// both gone checks: the repository must still resolve under this owner,
+// its live visibility must be outside cfg.Scope() (never scope all), and
+// the ID in state must be the live ID. In scope public a moved forget
+// writes no tombstone and no forgotten/ state copy: it only empties the
+// state, commits it, and removes the repo file.
 func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	if err := config.ValidRepoName(repo); err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
-	if reason != "transferred" && reason != "other" {
-		return fmt.Errorf("forget: --reason must be transferred or other, got %q", reason)
+	if !slices.Contains(ForgetReasons, reason) {
+		return fmt.Errorf("forget: --reason must be %s, got %q", strings.Join(ForgetReasons, ", "), reason)
 	}
+	moved := reason == "moved"
+	if moved && cfg.Scope() == config.ScopeAll {
+		return errors.New("forget: --reason moved needs repos.visibility public or private; a config repo of scope all manages every visibility, so nothing moved out of it")
+	}
+	// A public config repo keeps no record of a repository that left it.
+	record := !moved || cfg.Scope() != config.ScopePublic
 	if newLocation != "" && !fullNameRe.MatchString(newLocation) {
 		return fmt.Errorf("forget: --new-location must be owner/repo, got %q", newLocation)
 	}
@@ -52,7 +71,12 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	if err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
-	if err := checkGone(c, cfg.Owner, repo); err != nil {
+	var liveID int64
+	if moved {
+		if liveID, err = checkMoved(c, cfg, repo); err != nil {
+			return err
+		}
+	} else if err := checkGone(c, cfg.Owner, repo); err != nil {
 		return err
 	}
 
@@ -62,7 +86,11 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	}
 	date := now().UTC().Format("2006-01-02")
 	from, to := e.key(RepoStack(repo)), e.forgottenKey(repo, date)
-	defer e.commitKeys(&err, []string{from, to})
+	keys := []string{from, to}
+	if !record {
+		keys = keys[:1]
+	}
+	defer e.commitKeys(&err, keys)
 	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
 		return err
@@ -80,29 +108,40 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 		if id == 0 {
 			return fmt.Errorf("forget: %s has no repository ID in state; refusing to empty it", from)
 		}
-		if err := checkGoneID(c, cfg.Owner, repo, id); err != nil {
+		if moved {
+			if id != liveID {
+				return fmt.Errorf("forget: repository ID %d in state is not the live %s/%s (%d); refusing to forget it", id, cfg.Owner, repo, liveID)
+			}
+		} else if err := checkGoneID(c, cfg.Owner, repo, id); err != nil {
 			return err
 		}
-		if err := e.copyTo(root, src, from, to); err != nil {
-			return fmt.Errorf("forget: %w", err)
+		if record {
+			if err := e.copyTo(root, src, from, to); err != nil {
+				return fmt.Errorf("forget: %w", err)
+			}
+			stateKey = to
 		}
 		if err := e.emptyState(root, srcData, from, src); err != nil {
+			if !record {
+				return fmt.Errorf("forget: %w", err)
+			}
 			return fmt.Errorf("forget: state copied to %s but the original was not emptied: %w", to, err)
 		}
-		stateKey = to
 	}
 
-	loc := "null"
-	if newLocation != "" {
-		loc = newLocation
-	}
-	tomb := fmt.Sprintf("forgotten_on: %s\nreason: %s\nnew_location: %s\nstate_key: %s\noriginal_key: %s\n",
-		strconv.Quote(date), reason, loc, stateKey, from)
-	if err := os.MkdirAll(filepath.Join(e.dir, "forgotten"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(e.dir, "forgotten", repo+".yaml"), []byte(tomb), 0o644); err != nil {
-		return err
+	if record {
+		loc := "null"
+		if newLocation != "" {
+			loc = newLocation
+		}
+		tomb := fmt.Sprintf("forgotten_on: %s\nreason: %s\nnew_location: %s\nstate_key: %s\noriginal_key: %s\n",
+			strconv.Quote(date), reason, loc, stateKey, from)
+		if err := os.MkdirAll(filepath.Join(e.dir, "forgotten"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(e.dir, "forgotten", repo+".yaml"), []byte(tomb), 0o644); err != nil {
+			return err
+		}
 	}
 	for _, p := range []string{repoFile, e.planFile(RepoStack(repo))} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -170,6 +209,45 @@ func (e *engine) emptyState(root, dd, key string, src *tfState) error {
 		return fmt.Errorf("runner: %s did not read back as an empty state", key)
 	}
 	return nil
+}
+
+// checkMoved is the guard of a moved forget: GET /repos/<owner>/<repo>
+// must resolve under owner (not 404, not redirected to another owner) and
+// report a live visibility outside cfg.Scope(). It returns the live
+// repository ID, which the caller compares with the one in state.
+func checkMoved(c *ghapi.Client, cfg config.Config, repo string) (int64, error) {
+	var r struct {
+		ID         int64  `json:"id"`
+		FullName   string `json:"full_name"`
+		Visibility string `json:"visibility"`
+		Private    *bool  `json:"private"`
+		Owner      struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	}
+	full := cfg.Owner + "/" + repo
+	err := c.Get(context.Background(), "/repos/"+full, &r)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return 0, fmt.Errorf("forget: %s not found on GitHub; --reason moved is for a repository whose visibility changed (use transferred or other for one that left this owner)", full)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("forget: %w", err)
+	}
+	if !strings.EqualFold(r.Owner.Login, cfg.Owner) {
+		return 0, fmt.Errorf("forget: %s resolves to %s; --reason moved is for a repository that stays with %s (use transferred)", full, r.FullName, cfg.Owner)
+	}
+	vis := liveVisibility(r.Visibility, r.Private)
+	if vis == "" {
+		return 0, fmt.Errorf("forget: %s: GitHub did not report its visibility", full)
+	}
+	if validate.InScope(cfg.Scope(), vis) {
+		return 0, fmt.Errorf("forget: %s is %s on GitHub; this config repo manages %s repositories, so it has not moved out", full, vis, cfg.Scope())
+	}
+	if r.ID == 0 {
+		return 0, fmt.Errorf("forget: %s: GitHub did not report its repository ID", full)
+	}
+	return r.ID, nil
 }
 
 // checkGoneID fails unless GET /repositories/<id> is 404 or resolves to

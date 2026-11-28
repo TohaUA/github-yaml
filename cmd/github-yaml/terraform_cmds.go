@@ -396,14 +396,14 @@ func cmdRename(args []string, stdout, stderr io.Writer) int {
 func cmdForget(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("forget", stderr)
 	secrets := secretsFlag(fl)
-	repo := fl.String("repo", "", "repository that left this owner")
-	reason := fl.String("reason", "", "transferred | other")
+	repo := fl.String("repo", "", "repository that left this owner or this config repo's visibility scope")
+	reason := fl.String("reason", "", "transferred | other | moved (visibility flipped out of repos.visibility)")
 	loc := fl.String("new-location", "", "owner/repo it moved to")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
-	if *repo == "" || (*reason != "transferred" && *reason != "other") {
-		fmt.Fprintln(stderr, "forget: --repo R and --reason "+strings.Join([]string{"transferred", "other"}, "|")+" are required")
+	if *repo == "" || !slices.Contains(runner.ForgetReasons, *reason) {
+		fmt.Fprintln(stderr, "forget: --repo R and --reason "+strings.Join(runner.ForgetReasons, "|")+" are required")
 		return exitError
 	}
 	if err := config.ValidRepoName(*repo); err != nil {
