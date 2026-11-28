@@ -1,6 +1,7 @@
 package changes
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +18,85 @@ func r(names ...string) []Stack {
 }
 
 func org(s []Stack) []Stack { return append(s, Stack{Kind: "org"}) }
+
+// noMarkers is a reader for diffs that add no rename marker.
+func noMarkers(p string) ([]byte, error) { return nil, fmt.Errorf("unexpected read of %s", p) }
+
+// markers reads rename markers from a map of path -> body.
+func markers(files map[string]string) func(string) ([]byte, error) {
+	return func(p string) ([]byte, error) {
+		b, ok := files[p]
+		if !ok {
+			return nil, fmt.Errorf("%s: not in the diff's tree", p)
+		}
+		return []byte(b), nil
+	}
+}
+
+const markerAB = "to: b\nrenamed_on: \"2026-11-28\"\n"
+
+// `github-yaml rename --from a --to b` stages repos/a.yaml -> repos/b.yaml,
+// imports/a.json -> imports/b.json and the marker renamed/a.yaml {to: b}.
+func TestAffectedRename(t *testing.T) {
+	ab := markers(map[string]string{"renamed/a.yaml": markerAB})
+	tests := []struct {
+		name string
+		diff []string
+		kind string
+		want []Stack
+	}{
+		{"R100 with marker, user", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, "user", r("b")},
+		{"R100 with marker, org", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, "org", org(r("b"))},
+		{"R087 edited too", []string{"A\trenamed/a.yaml", "R087\trepos/a.yaml\trepos/b.yaml"}, "user", r("b")},
+		{"R with imports", []string{"R100\trepos/a.yaml\trepos/b.yaml", "R100\timports/a.json\timports/b.json", "A\trenamed/a.yaml"}, "org", org(r("b"))},
+		{"D + A", []string{"D\trepos/a.yaml", "A\trepos/b.yaml", "A\trenamed/a.yaml"}, "user", r("b")},
+		{"D + A with imports", []string{"D\trepos/a.yaml", "D\timports/a.json", "A\timports/b.json", "A\trepos/b.yaml", "A\trenamed/a.yaml"}, "org", org(r("b"))},
+		{"marker updated by a second rename", []string{"R100\trepos/a.yaml\trepos/b.yaml", "M\trenamed/a.yaml"}, "user", r("b")},
+		{"plus another change", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml", "M\trepos/c.yaml"}, "user", r("b", "c")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Affected(tc.diff, repos, tc.kind, ab)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAffectedRenameErrors(t *testing.T) {
+	tests := []struct {
+		name  string
+		diff  []string
+		files map[string]string
+		msg   string
+	}{
+		{"R without marker", []string{"R100\trepos/a.yaml\trepos/b.yaml"}, nil, "github-yaml rename"},
+		{"D + A without marker", []string{"D\trepos/a.yaml", "A\trepos/b.yaml"}, nil, "archived: true"},
+		{"marker names another repo", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, map[string]string{"renamed/a.yaml": "to: c\nrenamed_on: \"2026-11-28\"\n"}, "github-yaml rename"},
+		{"marker for another source", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/x.yaml"}, map[string]string{"renamed/x.yaml": markerAB}, "github-yaml rename"},
+		{"D + marker, no A", []string{"D\trepos/a.yaml", "A\trenamed/a.yaml"}, map[string]string{"renamed/a.yaml": markerAB}, "archived: true"},
+		{"marker unreadable", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, map[string]string{}, "renamed/a.yaml"},
+		{"marker without to", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, map[string]string{"renamed/a.yaml": "renamed_on: x\n"}, "renamed/a.yaml"},
+		{"marker to a bad name", []string{"R100\trepos/a.yaml\trepos/b.yaml", "A\trenamed/a.yaml"}, map[string]string{"renamed/a.yaml": "to: ../b\n"}, "renamed/a.yaml"},
+		{"R out of repos with marker", []string{"R100\trepos/a.yaml\tdocs/b.yaml", "A\trenamed/a.yaml"}, map[string]string{"renamed/a.yaml": markerAB}, "github-yaml rename"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			read := noMarkers
+			if tc.files != nil {
+				read = markers(tc.files)
+			}
+			_, err := Affected(tc.diff, repos, "org", read)
+			if err == nil || !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("got err %v, want containing %q", err, tc.msg)
+			}
+		})
+	}
+}
 
 func TestAffected(t *testing.T) {
 	tests := []struct {
@@ -56,7 +136,7 @@ func TestAffected(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := Affected(tc.diff, repos, tc.kind)
+			got, err := Affected(tc.diff, repos, tc.kind, noMarkers)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +163,7 @@ func TestAffectedErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Affected(tc.diff, repos, tc.kind)
+			_, err := Affected(tc.diff, repos, tc.kind, noMarkers)
 			if err == nil || !strings.Contains(err.Error(), tc.msg) {
 				t.Fatalf("got err %v, want containing %q", err, tc.msg)
 			}

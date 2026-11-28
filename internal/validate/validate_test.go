@@ -223,3 +223,29 @@ func TestProblemString(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// rename markers and forget tombstones are plain YAML without a $schema
+// header; validate (and upgrade, through Locate) leaves them alone.
+func TestMarkersAndTombstonesIgnored(t *testing.T) {
+	files := repo("description: demo\n")
+	files["renamed/old.yaml"] = "to: demo\nrenamed_on: \"2026-11-28\"\n"
+	files["forgotten/gone.yaml"] = "forgotten_on: \"2026-11-28\"\nreason: other\nnew_location: null\nstate_key: null\noriginal_key: github/acme-org/repos/gone.tfstate\n"
+	if probs := tree(t, files); len(probs) != 0 {
+		t.Fatalf("problems: %+v", probs)
+	}
+	dir := t.TempDir()
+	for p, c := range files {
+		full := filepath.Join(dir, p)
+		os.MkdirAll(filepath.Dir(full), 0o755)
+		os.WriteFile(full, []byte(c), 0o644)
+	}
+	got, _, err := Locate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range got {
+		if strings.HasPrefix(f, "renamed/") || strings.HasPrefix(f, "forgotten/") {
+			t.Errorf("Locate lists %s", f)
+		}
+	}
+}

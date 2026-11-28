@@ -89,7 +89,19 @@ func cmdChanged(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "changed: git diff: %v\n%s", err, errb.String())
 		return exitError
 	}
-	stacks, err := changes.Affected(strings.Split(strings.TrimSpace(string(out)), "\n"), repos, cfg.Kind)
+	// Rename markers are read as committed at HEAD, the diff's new side.
+	atHead := func(p string) ([]byte, error) {
+		show := exec.Command("git", "show", "HEAD:"+p)
+		show.Dir = *dir
+		var serr strings.Builder
+		show.Stderr = &serr
+		b, err := show.Output()
+		if err != nil {
+			return nil, fmt.Errorf("git show HEAD:%s: %v %s", p, err, strings.TrimSpace(serr.String()))
+		}
+		return b, nil
+	}
+	stacks, err := changes.Affected(strings.Split(strings.TrimSpace(string(out)), "\n"), repos, cfg.Kind, atHead)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitFindings

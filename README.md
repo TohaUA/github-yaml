@@ -220,7 +220,22 @@ write back to check it. After a verified copy, the source object is
 is pushed over it.
 
 - `rename` copies the state to the new key and empties the old one, so a
-  revived `repos/<from>.yaml` cannot give two stacks one repository.
+  revived `repos/<from>.yaml` cannot give two stacks one repository. It then
+  `git mv`s `repos/<from>.yaml` and `imports/<from>.json` and writes and
+  stages the marker `renamed/<from>.yaml` (`to: <name>`, `renamed_on:
+  <YYYY-MM-DD>`; plain YAML without a `$schema` header, like `forgotten/`).
+  `changed` accepts a renamed repo file (`R… repos/a.yaml repos/b.yaml`, or
+  `D repos/a.yaml` with `A repos/b.yaml`, and the moved import file) only
+  when the same diff adds that marker with `to: b`; the result is stack `b`
+  (plus the org for an organization). Without the marker a renamed repo file
+  is an error. `validate` ignores `renamed/` and `forgotten/`.
+- A rename is not entirely in place on GitHub: in provider 6.13.0
+  `github_repository_deploy_key` and
+  `github_repository_dependabot_security_updates` are ForceNew on the
+  repository name, so the first plan after a rename replaces them. The effect
+  is transient: Dependabot security updates are briefly toggled off and on,
+  and deploy keys are re-created with new IDs (same keys). A mitigation is
+  deferred to a later release.
 - `forget` first needs GitHub to show the repository gone: `GET
   /repos/<owner>/<repo>` and `GET /repositories/<id>` (the ID from the state)
   must each be 404 or resolve to another owner; a state without a repository

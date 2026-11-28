@@ -7,6 +7,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"gopkg.in/yaml.v3"
 )
 
 // Stack is one Terraform stack: a repo stack or the org stack.
@@ -25,10 +28,19 @@ type Stack struct {
 // imports/org.json affect the org. For an org config the org stack also reads
 // runner_group and archived from repo files and runner_group from
 // defaults.yaml, so any repo or defaults change adds it. Everything else
-// (README, Taskfile, .github, docs, forgotten tombstones) affects nothing.
-// A deleted repo file is an error unless the same diff adds its tombstone;
-// a rename of a repo file is an error (use `github-yaml rename`).
-func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error) {
+// (README, Taskfile, .github, docs, forgotten tombstones, rename markers)
+// affects nothing.
+// A deleted repo file is an error unless the same diff adds its tombstone.
+//
+// A rename of a repo file (R* repos/a.yaml repos/b.yaml, or D repos/a.yaml
+// with A repos/b.yaml) is accepted only when the same diff adds (or updates)
+// the marker renamed/a.yaml that `github-yaml rename` writes, and the
+// marker's `to` is b: it affects b only (plus the org for an org config).
+// The moved imports/a.json -> imports/b.json is part of it. Without the
+// marker a rename is an error (use `github-yaml rename`, which moves the
+// state). readFile returns a marker's content as of the diff's new side
+// (`git show HEAD:<path>`); it is called only for renamed/*.yaml in the diff.
+func Affected(nameStatus []string, repos []string, kind string, readFile func(path string) ([]byte, error)) ([]Stack, error) {
 	if kind != "user" && kind != "org" {
 		return nil, fmt.Errorf(`changes: kind must be "user" or "org", got %q`, kind)
 	}
@@ -38,6 +50,7 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 	}
 	var cs []change
 	tombstones := map[string]bool{}
+	renamed := map[string]string{} // renamed/<from>.yaml in the diff: from -> to
 	for _, line := range nameStatus {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -59,7 +72,30 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 				tombstones[n] = true
 			}
 		}
+		if c.status == "A" || c.status == "M" {
+			if n, ok := fileName(c.paths[len(c.paths)-1], "renamed/", ".yaml"); ok {
+				to, err := markerTarget(c.paths[len(c.paths)-1], readFile)
+				if err != nil {
+					return nil, err
+				}
+				renamed[n] = to
+			}
+		}
 	}
+	// added lists the repo files the diff adds (the new side of D + A).
+	added := map[string]bool{}
+	for _, c := range cs {
+		if c.status == "A" {
+			if n, ok := fileName(c.paths[0], "repos/", ".yaml"); ok {
+				added[n] = true
+			}
+		}
+	}
+	// moved reports a rename from -> to that the diff's marker records.
+	moved := func(from, to string) bool { t, ok := renamed[from]; return ok && t == to }
+	// renamedAway reports a deleted repos/<from>.yaml whose marker points at
+	// a repo file the same diff adds.
+	renamedAway := func(from string) bool { t, ok := renamed[from]; return ok && added[t] }
 
 	repoSet := map[string]bool{}
 	orgHit, all := false, false
@@ -94,6 +130,9 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 		switch c.status {
 		case "D":
 			if n, ok := fileName(c.paths[0], "repos/", ".yaml"); ok {
+				if renamedAway(n) {
+					continue // the added repos/<to>.yaml is the stack
+				}
 				if !tombstones[n] {
 					return nil, fmt.Errorf("changes: %s was deleted; a repository is never deleted: set `archived: true` in the file instead, or run `github-yaml forget` for a repository that left this owner", c.paths[0])
 				}
@@ -101,15 +140,26 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 				orgHit = orgHit || kind == "org"
 				continue
 			}
-			if n, ok := fileName(c.paths[0], "imports/", ".json"); ok && tombstones[n] {
-				continue // forget removes the import with the repo
+			if n, ok := fileName(c.paths[0], "imports/", ".json"); ok && (tombstones[n] || renamedAway(n)) {
+				continue // forget removes the import with the repo; rename moves it
 			}
 			touch(c.paths[0])
 		case "R":
-			for _, p := range c.paths {
-				if _, ok := fileName(p, "repos/", ".yaml"); ok {
-					return nil, fmt.Errorf("changes: %s -> %s renames a repository file; use `github-yaml rename --from A --to B` so the Terraform state moves with it", c.paths[0], c.paths[len(c.paths)-1])
+			from, to := c.paths[0], c.paths[len(c.paths)-1]
+			fr, fok := fileName(from, "repos/", ".yaml")
+			tr, tok := fileName(to, "repos/", ".yaml")
+			if fok || tok {
+				if !fok || !tok || !moved(fr, tr) {
+					return nil, fmt.Errorf("changes: %s -> %s renames a repository file; use `github-yaml rename --from A --to B` so the Terraform state moves with it (it also writes the renamed/ marker this check needs)", from, to)
 				}
+				touchRepo(tr)
+				continue
+			}
+			fi, fok := fileName(from, "imports/", ".json")
+			ti, tok := fileName(to, "imports/", ".json")
+			if fok && tok && moved(fi, ti) {
+				repoSet[ti] = true
+				continue
 			}
 			for _, p := range c.paths {
 				touch(p)
@@ -137,6 +187,31 @@ func Affected(nameStatus []string, repos []string, kind string) ([]Stack, error)
 		out = append(out, Stack{Kind: "org"})
 	}
 	return out, nil
+}
+
+// markerTarget reads renamed/<from>.yaml and returns its `to`, a valid
+// repository name.
+func markerTarget(p string, readFile func(string) ([]byte, error)) (string, error) {
+	if readFile == nil {
+		return "", fmt.Errorf("changes: %s: no reader for rename markers", p)
+	}
+	b, err := readFile(p)
+	if err != nil {
+		return "", fmt.Errorf("changes: rename marker %s: %w", p, err)
+	}
+	var m struct {
+		To string `yaml:"to"`
+	}
+	if err := yaml.Unmarshal(b, &m); err != nil {
+		return "", fmt.Errorf("changes: rename marker %s: %w", p, err)
+	}
+	if m.To == "" {
+		return "", fmt.Errorf("changes: rename marker %s has no `to`", p)
+	}
+	if err := config.ValidRepoName(m.To); err != nil {
+		return "", fmt.Errorf("changes: rename marker %s: %w", p, err)
+	}
+	return m.To, nil
 }
 
 // fileName returns the base name of p without ext when p is directly inside dir.

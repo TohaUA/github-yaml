@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
@@ -76,8 +77,10 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 
 // Rename moves a repository's stack from name from to name to: it copies
 // the state object to the new key, empties the old object (emptyState; it is
-// not deleted) and `git mv`s repos/<from>.yaml and imports/<from>.json. The next plan of <to> renames the repository on
-// GitHub in place.
+// not deleted), `git mv`s repos/<from>.yaml and imports/<from>.json, and
+// writes and stages the marker renamed/<from>.yaml ({to, renamed_on}) that
+// `changed` needs to accept the move. The next plan of <to> renames the
+// repository on GitHub in place.
 func Rename(cfg config.Config, from, to string) error {
 	for _, n := range []string{from, to} {
 		if err := config.ValidRepoName(n); err != nil {
@@ -135,6 +138,21 @@ func Rename(cfg config.Config, from, to string) error {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), m[0], m[1], err, out)
 		}
+	}
+	// The marker lets `changed` accept the moves above (changes.Affected).
+	// Plain YAML without a $schema header, like forgotten/ tombstones.
+	marker := filepath.Join("renamed", from+".yaml")
+	body := fmt.Sprintf("to: %s\nrenamed_on: %s\n", to, strconv.Quote(now().UTC().Format("2006-01-02")))
+	if err := os.MkdirAll(filepath.Join(e.dir, "renamed"), 0o755); err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, marker), []byte(body), 0o644); err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	add := exec.Command("git", "add", "--", filepath.ToSlash(marker))
+	add.Dir = e.dir
+	if out, err := add.CombinedOutput(); err != nil {
+		return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", marker, err, out)
 	}
 	_ = os.Remove(e.planFile(RepoStack(from)))
 	_ = os.RemoveAll(e.dataDir(RepoStack(from)))

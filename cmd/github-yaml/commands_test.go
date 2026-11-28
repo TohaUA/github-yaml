@@ -113,6 +113,41 @@ func TestChangedCommand(t *testing.T) {
 	}
 }
 
+// What `github-yaml rename --from a --to c` stages (git mv of the repo and
+// import files plus the renamed/a.yaml marker) is accepted by changed.
+func TestChangedAcceptsRenameWithMarker(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := writeTree(t, map[string]string{
+		"repos/a.yaml":   fmt.Sprintf(hdr, "repo") + "description: a\n",
+		"imports/a.json": `{"repository":"a"}`,
+	})
+	git(t, dir, "init", "-q", "-b", "main")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "base")
+	git(t, dir, "checkout", "-q", "-b", "topic")
+	git(t, dir, "mv", "repos/a.yaml", "repos/c.yaml")
+	git(t, dir, "mv", "imports/a.json", "imports/c.json")
+	git(t, dir, "commit", "-q", "-m", "rename without marker")
+	if code, _, errs := do("changed", "--base", "main", "--dir", dir); code != 1 || !strings.Contains(errs, "github-yaml rename") {
+		t.Fatalf("rename without marker: code %d err %q", code, errs)
+	}
+	os.MkdirAll(filepath.Join(dir, "renamed"), 0o755)
+	os.WriteFile(filepath.Join(dir, "renamed", "a.yaml"), []byte("to: c\nrenamed_on: \"2026-11-28\"\n"), 0o644)
+	git(t, dir, "add", "renamed/a.yaml")
+	git(t, dir, "commit", "-q", "-m", "marker")
+	// The working tree must not matter: the marker is read at HEAD.
+	os.WriteFile(filepath.Join(dir, "renamed", "a.yaml"), []byte("to: zzz\n"), 0o644)
+	code, out, errs := do("changed", "--base", "main", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	if strings.TrimSpace(out) != `[{"kind":"repo","repo":"c"},{"kind":"org"}]` {
+		t.Fatalf("got %s", out)
+	}
+}
+
 func TestUnmanagedCommand(t *testing.T) {
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

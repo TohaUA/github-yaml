@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // orgFiles is a valid org config whose YAML matches orgRoutes.
@@ -597,6 +598,8 @@ func TestRenameMovesFiles(t *testing.T) {
 	git(t, cfg.Dir, "init", "-q")
 	git(t, cfg.Dir, "add", "-A")
 	e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+	now = func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
 	if err := Rename(cfg, "old", "new"); err != nil {
 		t.Fatal(err)
 	}
@@ -634,6 +637,24 @@ func TestRenameMovesFiles(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s still there", f)
 		}
+	}
+	// The marker changes.Affected needs, staged with the moves.
+	if got, want := string(mustRead(t, filepath.Join(cfg.Dir, "renamed", "old.yaml"))), "to: new\nrenamed_on: \"2026-11-28\"\n"; got != want {
+		t.Fatalf("renamed/old.yaml\n%s\nwant\n%s", got, want)
+	}
+	cmd := exec.Command("git", "diff", "--cached", "--name-status", "-M", "HEAD")
+	cmd.Dir = cfg.Dir
+	out, err := cmd.Output()
+	if err != nil {
+		// no HEAD yet: list the index instead
+		cmd = exec.Command("git", "ls-files", "--stage")
+		cmd.Dir = cfg.Dir
+		if out, err = cmd.Output(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(string(out), "renamed/old.yaml") {
+		t.Fatalf("marker not staged:\n%s", out)
 	}
 }
 
