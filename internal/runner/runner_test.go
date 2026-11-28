@@ -110,6 +110,7 @@ func TestUserStackEnvHasNoAppVars(t *testing.T) {
 		t.Fatal("no terraform calls")
 	}
 	for _, c := range calls {
+		assertNoTFOverrides(t, c)
 		if c.sub() == "version" {
 			assertNoCredentials(t, c)
 			continue
@@ -141,6 +142,7 @@ func TestOrgStackEnvHasNoUserToken(t *testing.T) {
 	calls := readCalls(t, e.tfLog)
 	sawOrgPlan := false
 	for _, c := range calls {
+		assertNoTFOverrides(t, c)
 		if c.sub() == "version" {
 			assertNoCredentials(t, c)
 			continue
@@ -176,6 +178,16 @@ func TestOrgStackEnvHasNoUserToken(t *testing.T) {
 }
 
 // assertNoCredentials: the version gate runs with no GitHub credentials.
+// assertNoTFOverrides: TF_CLI_ARGS* and TF_WORKSPACE never reach terraform.
+func assertNoTFOverrides(t *testing.T, c call) {
+	t.Helper()
+	for _, k := range []string{"TF_CLI_ARGS", "TF_CLI_ARGS_plan", "TF_WORKSPACE"} {
+		if v, ok := c.env[k]; ok {
+			t.Errorf("terraform %s: %s=%q present", c.sub(), k, v)
+		}
+	}
+}
+
 func assertNoCredentials(t *testing.T, c call) {
 	t.Helper()
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OWNER", "GITHUB_ORGANIZATION", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"} {
@@ -267,6 +279,41 @@ func mustAbs(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// After a successful `terraform plan`, any later failure removes the plan
+// file, so apply has nothing to apply.
+func TestPlanFailureAfterPlanLeavesNoPlanFile(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, envs := range map[string][2]string{
+		"show text fails": {"FAKE_TF_SHOW_FAIL", "text"},
+		"show json fails": {"FAKE_TF_SHOW_FAIL", "json"},
+		"json unparsable": {"FAKE_TF_SHOW_JSON", bad},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+			e.seed(t, "github/jdoe/repos/demo.tfstate", stateWithRepo)
+			t.Setenv(envs[0], envs[1])
+			if _, err := Plan(cfg, RepoStack("demo")); err == nil {
+				t.Fatal("plan succeeded")
+			}
+			if _, err := os.Stat(filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")); !os.IsNotExist(err) {
+				t.Fatalf("plan file left behind: %v", err)
+			}
+			if err := Apply(cfg, RepoStack("demo")); err == nil || !strings.Contains(err.Error(), "run plan first") {
+				t.Fatalf("apply: %v", err)
+			}
+			for _, c := range readCalls(t, e.tfLog) {
+				if c.sub() == "apply" {
+					t.Fatal("terraform apply ran")
+				}
+			}
+		})
+	}
 }
 
 func TestPlanOrgFailsOnUnlistedMembers(t *testing.T) {
@@ -565,6 +612,7 @@ func TestRenameMovesFiles(t *testing.T) {
 	want := []string{
 		"init github/jdoe/repos/old.tfstate", "state pull",
 		"init github/jdoe/repos/new.tfstate", "state pull", "state push", "state pull",
+		"state pull", "state push", "state pull", // empty the old key
 	}
 	if !slices.Equal(seq, want) {
 		t.Fatalf("sequence %q\nwant %q", seq, want)
@@ -572,9 +620,7 @@ func TestRenameMovesFiles(t *testing.T) {
 	if got := string(mustRead(t, e.object("github/jdoe/repos/new.tfstate"))); got != stateWithRepo {
 		t.Fatalf("new key holds %s", got)
 	}
-	if got := string(mustRead(t, e.object("github/jdoe/repos/old.tfstate"))); got != stateWithRepo {
-		t.Fatalf("rename changed the old key: %s", got)
-	}
+	assertEmptied(t, mustRead(t, e.object("github/jdoe/repos/old.tfstate")))
 	for _, f := range []string{"repos/new.yaml", "imports/new.json"} {
 		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); err != nil {
 			t.Errorf("%s: %v", f, err)
@@ -663,12 +709,23 @@ func TestSingleOpRun(t *testing.T) {
 		t.Fatalf("afplay args %q", got)
 	}
 
+	// Only GITHUB_YAML_IN_OP=1 counts as inside op.
+	for _, v := range []string{"yes", "0", "true"} {
+		t.Setenv("GITHUB_YAML_IN_OP", v)
+		if re, err := EnsureInOp(cfg); !re || err != nil {
+			t.Fatalf("GITHUB_YAML_IN_OP=%s: re-exec %v err %v", v, re, err)
+		}
+	}
+	if n := len(readCalls(t, opLog)); n != 4 {
+		t.Fatalf("op ran %d times, want 4", n)
+	}
+
 	// Already inside op: no re-exec.
 	t.Setenv("GITHUB_YAML_IN_OP", "1")
 	if re, err := EnsureInOp(cfg); re || err != nil {
 		t.Fatalf("re-exec inside op: %v %v", re, err)
 	}
-	if len(readCalls(t, opLog)) != 1 {
+	if len(readCalls(t, opLog)) != 4 {
 		t.Fatal("op ran again")
 	}
 }

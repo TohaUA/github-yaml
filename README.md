@@ -39,8 +39,8 @@ go tool github-yaml <command>
 ## Running Terraform
 
 `plan`, `apply`, `plan-all`, `apply-all`, `rename` and `forget` run inside
-exactly one `op run --env-file=<env_file> --`: the CLI re-executes itself
-with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
+exactly one `op run --env-file=<env_file> --`: unless `GITHUB_YAML_IN_OP`
+is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
 the same on every OS), and every Terraform child inherits that environment.
 With `GITHUB_YAML_SOUND=1` it plays `afplay /System/Library/Sounds/Glass.aiff`
 first, when `afplay` exists.
@@ -62,9 +62,11 @@ child is also cleaned:
   GitHub App can authenticate;
 - for a user, `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
   `GITHUB_APP_PEM_FILE` are removed (provider 6.13 reads them even without
-  `app_auth`).
+  `app_auth`);
+- `TF_CLI_ARGS`, every `TF_CLI_ARGS_<command>` and `TF_WORKSPACE` are
+  removed, so nothing adds flags to or retargets the engine's commands.
 
-`terraform version` runs with none of those credentials.
+`terraform version` runs with none of those credentials or overrides.
 
 **State locking** with `use_lockfile` on the S3 backend is unverified; until
 verified, run one operator at a time. The CLI does not pass `use_lockfile`.
@@ -114,7 +116,8 @@ not state-only, from `terraform show -json`:
 A visibility change of an existing repository is printed as a warning.
 A repo stack whose state holds a managed resource fails as `vanished: …`
 when the plan creates `github_repository.this` or the plan's repository
-lookup returns 404; its plan file is removed. A missing state, a state with
+lookup returns 404; its plan file is removed. Any failure after `terraform plan` (show, JSON
+parsing, the guard) removes the plan file too, so `apply` refuses. A missing state, a state with
 no resources (as `forget` leaves it) and one with only data sources count as
 empty.
 
@@ -123,14 +126,35 @@ empty.
 `rename` and `forget` move state only through Terraform: `terraform state
 pull` / `state push` from a throwaway root that holds only the S3 backend.
 They refuse to push onto a key that holds managed resources and pull each
-write back to check it.
+write back to check it. After a verified copy, the source object is
+**emptied**: a state with no resources, the same lineage and a higher serial
+is pushed over it.
 
-- `rename` copies the state to the new key and leaves the old object as it
-  is.
-- `forget` copies the state to `<prefix>/forgotten/<repo>-<date>.tfstate`,
-  then **empties** the original object: it pushes a state with no resources,
-  the same lineage and serial + 1. The tombstone `forgotten/<repo>.yaml`
-  records `state_key` (the copy) and `original_key` (the emptied object).
+- `rename` copies the state to the new key and empties the old one, so a
+  revived `repos/<from>.yaml` cannot give two stacks one repository.
+- `forget` first needs GitHub to show the repository gone: `GET
+  /repos/<owner>/<repo>` and `GET /repositories/<id>` (the ID from the state)
+  must each be 404 or resolve to another owner; a state without a repository
+  ID is refused. It then copies the state to
+  `<prefix>/forgotten/<repo>-<date>.tfstate` and empties the original. The
+  tombstone `forgotten/<repo>.yaml` records `state_key` (the copy) and
+  `original_key` (the emptied object).
 
 Original state objects are emptied, never deleted. Deleting an emptied
 object from the bucket is a manual step for the operator.
+
+## Releases
+
+See [docs/upgrading.md](docs/upgrading.md) for what each release type may
+change and how to update.
+
+## No owner-specific data here
+
+This repository is public. It holds no owner names, endpoints, logins or
+secrets. Test fixtures use synthetic values only (`acme-org`, `jdoe`,
+`https://s3.example.test`, `op://Vault/item/field`).
+`scripts/check-no-owner-data.sh` enforces this in CI.
+
+## License
+
+MIT

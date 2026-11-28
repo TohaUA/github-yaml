@@ -21,7 +21,9 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // Forget retires a repository that left this owner (transferred, or gone
 // for another reason). It first checks that GET /repos/<owner>/<repo> no
 // longer resolves under this owner (404, or a redirect to another owner);
-// otherwise it fails and touches nothing. Then, all through Terraform from a
+// otherwise it fails and touches nothing. The repository ID recorded in the
+// state must also be gone (GET /repositories/<id> 404 or another owner);
+// a state without an ID is refused. Then, all through Terraform from a
 // backend-only root, it copies the state object to
 // <prefix>/forgotten/<repo>-<date>.tfstate (verified by reading it back) and
 // replaces the original object with an empty state (emptyState); the
@@ -63,13 +65,25 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 		return err
 	}
 	defer os.RemoveAll(root)
-	src, err := e.copyState(root, from, to)
+	src, srcData, err := e.readState(root, from, "src")
 	if err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
 	stateKey := "null"
 	if src != nil {
-		if err := e.emptyState(root, from, src); err != nil {
+		// A 404 by name is not proof: a token that cannot see a private
+		// repository gets 404 too. The ID from state must be gone as well.
+		id := src.repoID()
+		if id == 0 {
+			return fmt.Errorf("forget: %s has no repository ID in state; refusing to empty it", from)
+		}
+		if err := checkGoneID(c, cfg.Owner, repo, id); err != nil {
+			return err
+		}
+		if err := e.copyTo(root, src, from, to); err != nil {
+			return fmt.Errorf("forget: %w", err)
+		}
+		if err := e.emptyState(root, srcData, from, src); err != nil {
 			return fmt.Errorf("forget: state copied to %s but the original was not emptied: %w", to, err)
 		}
 		stateKey = to
@@ -95,17 +109,14 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	return os.RemoveAll(e.dataDir(RepoStack(repo)))
 }
 
-// emptyState replaces the state at key, which must still be src, with a
+// emptyState replaces the state at key (dd is a data dir initialised on
+// it), which must still be src, with a
 // state holding no resources: same lineage, serial src.Serial+1, pushed
 // with `terraform state push` (accepted because the lineage matches and the
 // serial is higher; checked with terraform 1.17.2 on the local backend, not
 // yet on the S3 store). The object stays; deleting it is left to the operator.
 // The result is pulled back and checked.
-func (e *engine) emptyState(root, key string, src *tfState) error {
-	dd := filepath.Join(root, "data-orig")
-	if err := e.tf(root, dd, Stdout, Stderr, e.initArgs(key)...); err != nil {
-		return err
-	}
+func (e *engine) emptyState(root, dd, key string, src *tfState) error {
 	cur, err := e.pullState(root, dd, Stderr)
 	if err != nil {
 		return err
@@ -136,6 +147,29 @@ func (e *engine) emptyState(root, key string, src *tfState) error {
 	// local backend reads back serial+2), so only "newer" is checked.
 	if back == nil || back.Lineage != src.Lineage || back.Serial <= src.Serial || len(back.Resources) != 0 {
 		return fmt.Errorf("runner: %s did not read back as an empty state", key)
+	}
+	return nil
+}
+
+// checkGoneID fails unless GET /repositories/<id> is 404 or resolves to
+// another owner.
+func checkGoneID(c *ghapi.Client, owner, repo string, id int64) error {
+	var r struct {
+		FullName string `json:"full_name"`
+		Owner    struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	}
+	err := c.Get(context.Background(), fmt.Sprintf("/repositories/%d", id), &r)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("forget: %w", err)
+	}
+	if strings.EqualFold(r.Owner.Login, owner) {
+		return fmt.Errorf("forget: repository ID %d of %s/%s still resolves under %s (as %s); refusing to forget it", id, owner, repo, owner, r.FullName)
 	}
 	return nil
 }

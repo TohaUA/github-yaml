@@ -105,6 +105,8 @@ func prepare(cfg config.Config) (*engine, error) {
 //   - user owners: GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID and
 //     GITHUB_APP_PEM_FILE removed (provider 6.13.0 reads them even without
 //     an app_auth block, so a user stack would silently use App auth);
+//   - TF_CLI_ARGS, TF_CLI_ARGS_<cmd> and TF_WORKSPACE removed: they would
+//     add flags to or retarget the engine's exact argv;
 //   - TF_PLUGIN_CACHE_DIR shared by all stacks, TF_DATA_DIR per stack.
 func (e *engine) childEnv(dataDir string) []string {
 	drop := map[string]bool{
@@ -119,7 +121,7 @@ func (e *engine) childEnv(dataDir string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if !drop[k] {
+		if !drop[k] && !tfOverride(k) {
 			out = append(out, kv)
 		}
 	}
@@ -130,6 +132,12 @@ func (e *engine) childEnv(dataDir string) []string {
 	return out
 }
 
+// tfOverride reports Terraform-wide environment overrides of argv or
+// workspace, dropped for every Terraform child.
+func tfOverride(k string) bool {
+	return k == "TF_CLI_ARGS" || strings.HasPrefix(k, "TF_CLI_ARGS_") || k == "TF_WORKSPACE"
+}
+
 // credentialFreeEnv is the environment without any GitHub credential or
 // owner override, for the one Terraform call that is not tied to a stack
 // (`terraform version`).
@@ -137,6 +145,9 @@ func credentialFreeEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
+		if tfOverride(k) {
+			continue
+		}
 		switch k {
 		case "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OWNER", "GITHUB_ORGANIZATION",
 			"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE":
@@ -302,13 +313,19 @@ var vanishedPlanErr = regexp.MustCompile(`(?s)(404|Not Found).*data\.github_repo
 
 // planStack is init, plan, show and classification of one stack. Terraform
 // output is collected in log.
-func (e *engine) planStack(s Stack, log *bytes.Buffer) (Result, error) {
-	var res Result
+func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		return res, err
 	}
 	_ = os.Remove(pf) // never leave an older plan behind a failed one
+	// Fail closed: once plan may have written pf, any error removes it, so
+	// apply never finds a plan that was not fully checked.
+	defer func() {
+		if err != nil {
+			_ = os.Remove(pf)
+		}
+	}()
 	if err := e.tf(chdir, dd, log, log, e.initArgs(e.key(s))...); err != nil {
 		return res, err
 	}
@@ -332,18 +349,19 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	pc, err := parsePlan(js)
+	if err != nil {
+		return res, fmt.Errorf("terraform show -json: %w", err)
+	}
 	res.AdoptClean, res.Offending = Classify(js, StateOnly)
 	if s.Kind == "repo" {
-		pc, _ := parsePlan(js)
 		res.Warnings = append(res.Warnings, visibilityWarnings(pc, e.cfg.Owner, s.Repo)...)
 		if pc.createsRepository() {
 			has, err := e.stateHasResources(chdir, dd, log)
 			if err != nil {
-				_ = os.Remove(pf)
 				return res, err
 			}
 			if has {
-				_ = os.Remove(pf)
 				return res, e.vanished(s)
 			}
 		}
@@ -396,9 +414,31 @@ type tfState struct {
 	Serial           int    `json:"serial"`
 	Lineage          string `json:"lineage"`
 	Resources        []struct {
-		Mode string `json:"mode"`
+		Mode      string `json:"mode"`
+		Type      string `json:"type"`
+		Name      string `json:"name"`
+		Module    string `json:"module"`
+		Instances []struct {
+			Attributes map[string]any `json:"attributes"`
+		} `json:"instances"`
 	} `json:"resources"`
 	raw []byte
+}
+
+// repoID is the GitHub repository ID of module.repository's
+// github_repository.this in the state, 0 when absent.
+func (st *tfState) repoID() int64 {
+	for _, r := range st.Resources {
+		if r.Mode != "managed" || r.Type != "github_repository" || r.Name != "this" || r.Module != "module.repository" {
+			continue
+		}
+		for _, in := range r.Instances {
+			if f, ok := in.Attributes["repo_id"].(float64); ok && f > 0 {
+				return int64(f)
+			}
+		}
+	}
+	return 0
 }
 
 // pullState returns the state at the initialised backend, nil when none.

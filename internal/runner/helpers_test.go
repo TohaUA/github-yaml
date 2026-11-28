@@ -57,7 +57,8 @@ type env struct {
 
 // Sample states for the fake backend.
 const (
-	stateWithRepo = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[]}]}`
+	stateWithRepo = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"demo","repo_id":4242}}]}]}`
+	stateNoRepoID = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"demo"}}]}]}`
 	stateEmptied  = `{"version":4,"terraform_version":"1.17.2","serial":4,"lineage":"lin-1","outputs":{},"resources":[]}`
 	stateDataOnly = `{"version":4,"terraform_version":"1.17.2","serial":2,"lineage":"lin-2","outputs":{},"resources":[{"mode":"data","type":"github_repository","name":"live","instances":[]}]}`
 )
@@ -104,6 +105,12 @@ func (g *ghFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, body)
 }
 
+func (g *ghFake) hitsCopy() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.hits...)
+}
+
 func setup(t *testing.T) *env {
 	t.Helper()
 	bin, err := filepath.Abs("testdata/bin")
@@ -116,7 +123,7 @@ func setup(t *testing.T) *env {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 	t.Setenv("FAKE_TF_LOG", e.tfLog)
 	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_CONC_DIR", "FAKE_TF_DIR",
-		"FAKE_TF_SHOW_JSON", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
+		"FAKE_TF_SHOW_JSON", "FAKE_TF_SHOW_FAIL", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
 		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
@@ -129,6 +136,10 @@ func setup(t *testing.T) *env {
 	t.Setenv("GITHUB_APP_ID", "1")
 	t.Setenv("GITHUB_APP_INSTALLATION_ID", "2")
 	t.Setenv("GITHUB_APP_PEM_FILE", "/dev/null")
+	// Terraform-wide overrides the child env must drop.
+	t.Setenv("TF_CLI_ARGS", "-no-such-flag")
+	t.Setenv("TF_CLI_ARGS_plan", "-no-such-flag")
+	t.Setenv("TF_WORKSPACE", "elsewhere")
 	e.backend = filepath.Join(tmp, "backend")
 	t.Setenv("FAKE_TF_BACKEND", e.backend)
 

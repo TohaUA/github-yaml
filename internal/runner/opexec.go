@@ -19,8 +19,8 @@ var (
 	reexecArgs = func() []string { return os.Args[1:] }
 )
 
-// EnsureInOp makes the CLI run inside exactly one `op run`. Outside one
-// (GITHUB_YAML_IN_OP unset) it runs
+// EnsureInOp makes the CLI run inside exactly one `op run`. Unless
+// GITHUB_YAML_IN_OP is exactly "1", it runs
 //
 //	op run --env-file=<cfg.Dir>/<cfg.EnvFile> -- <self> <same args>
 //
@@ -37,7 +37,7 @@ var (
 // first so an unattended 1Password prompt is noticed; it is skipped when
 // afplay is not on PATH, and its errors are ignored.
 func EnsureInOp(cfg config.Config) (reexeced bool, err error) {
-	if os.Getenv(InOpEnv) != "" {
+	if os.Getenv(InOpEnv) == "1" { // exactly 1; any other value re-executes
 		return false, nil
 	}
 	envFile := cfg.EnvFile

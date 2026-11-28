@@ -7,7 +7,7 @@ rec="CALL
 "
 for a in "$@"; do rec="$rec$a
 "; done
-for v in TF_DATA_DIR TF_PLUGIN_CACHE_DIR GITHUB_TOKEN GH_TOKEN GH_PATH GITHUB_OWNER GITHUB_ORGANIZATION GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PEM_FILE GITHUB_YAML_IN_OP; do
+for v in TF_DATA_DIR TF_PLUGIN_CACHE_DIR GITHUB_TOKEN GH_TOKEN GH_PATH GITHUB_OWNER GITHUB_ORGANIZATION GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PEM_FILE GITHUB_YAML_IN_OP TF_CLI_ARGS TF_CLI_ARGS_plan TF_WORKSPACE; do
   eval "set_=\${$v+x}"
   if [ -n "$set_" ]; then eval "val=\$$v"; rec="${rec}ENV $v=$val
 "; fi
@@ -72,6 +72,8 @@ show)
     case "$a" in -json) json=1 ;; -*) ;; *) file=$a ;; esac
   done
   name=$(basename "$file" .tfplan)
+  if [ -n "$json" ] && [ "$FAKE_TF_SHOW_FAIL" = json ]; then echo "show -json failed" >&2; exit 1; fi
+  if [ -z "$json" ] && [ "$FAKE_TF_SHOW_FAIL" = text ]; then echo "show failed" >&2; exit 1; fi
   if [ -n "$json" ]; then
     if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.json" ]; then cat "$FAKE_TF_DIR/$name.json"
     elif [ -n "$FAKE_TF_SHOW_JSON" ]; then cat "$FAKE_TF_SHOW_JSON"

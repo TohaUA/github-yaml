@@ -72,6 +72,7 @@ func TestForgetWritesTombstone(t *testing.T) {
 		"404": func(e *env) {},
 		"redirect": func(e *env) {
 			e.gh.routes["/repos/acme-org/demo"] = `{"name":"demo","full_name":"other-org/demo","owner":{"login":"other-org"}}`
+			e.gh.routes["/repositories/4242"] = `{"id":4242,"full_name":"other-org/demo","owner":{"login":"other-org"}}`
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -88,10 +89,13 @@ func TestForgetWritesTombstone(t *testing.T) {
 			want := []string{
 				"init " + orig, "state pull",
 				"init " + forgotten, "state pull", "state push", "state pull",
-				"init " + orig, "state pull", "state push", "state pull",
+				"state pull", "state push", "state pull", // empty the original
 			}
 			if seq := keys(); !slices.Equal(seq, want) {
 				t.Fatalf("sequence %q\nwant %q", seq, want)
+			}
+			if !slices.Contains(e.gh.hitsCopy(), "/repositories/4242") {
+				t.Fatalf("repository ID not checked: %q", e.gh.hitsCopy())
 			}
 			if len(s3.reqs) != 0 {
 				t.Fatalf("S3 HTTP calls %q", s3.reqs)
@@ -99,19 +103,7 @@ func TestForgetWritesTombstone(t *testing.T) {
 			if got := string(mustRead(t, e.object(forgotten))); got != stateWithRepo {
 				t.Fatalf("forgotten copy %s", got)
 			}
-			var emptied struct {
-				Version          int    `json:"version"`
-				TerraformVersion string `json:"terraform_version"`
-				Serial           int    `json:"serial"`
-				Lineage          string `json:"lineage"`
-				Resources        []any  `json:"resources"`
-			}
-			if err := json.Unmarshal(mustRead(t, e.object(orig)), &emptied); err != nil {
-				t.Fatal(err)
-			}
-			if emptied.Version != 4 || emptied.TerraformVersion != "1.17.2" || emptied.Serial != 4 || emptied.Lineage != "lin-1" || emptied.Resources == nil || len(emptied.Resources) != 0 {
-				t.Fatalf("original key not emptied: %+v", emptied)
-			}
+			assertEmptied(t, mustRead(t, e.object(orig)))
 			tomb := string(mustRead(t, filepath.Join(dir, "forgotten", "demo.yaml")))
 			for _, w := range []string{"forgotten_on: \"2026-11-28\"", "reason: transferred", "new_location: other-org/demo",
 				"state_key: " + forgotten, "original_key: " + orig} {
@@ -123,6 +115,66 @@ func TestForgetWritesTombstone(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(dir, f)); !os.IsNotExist(err) {
 					t.Errorf("%s still there", f)
 				}
+			}
+		})
+	}
+}
+
+// assertEmptied: the object is the empty state pushed over stateWithRepo.
+func assertEmptied(t *testing.T, b []byte) {
+	t.Helper()
+	var st struct {
+		Version          int    `json:"version"`
+		TerraformVersion string `json:"terraform_version"`
+		Serial           int    `json:"serial"`
+		Lineage          string `json:"lineage"`
+		Resources        []any  `json:"resources"`
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Version != 4 || st.TerraformVersion != "1.17.2" || st.Serial != 4 || st.Lineage != "lin-1" || st.Resources == nil || len(st.Resources) != 0 {
+		t.Fatalf("not emptied: %s", b)
+	}
+}
+
+// The name 404s (a token that cannot see a private repo gets 404 too), so
+// the repository ID from state decides; nothing is written unless it is
+// gone or owned elsewhere.
+func TestForgetChecksRepositoryID(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, route, want string
+	}{
+		"id still ours": {stateWithRepo, `{"id":4242,"full_name":"acme-org/renamed","owner":{"login":"acme-org"}}`, "still resolves"},
+		"no id":         {stateNoRepoID, "", "no repository ID"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			if c.route != "" {
+				e.gh.routes["/repositories/4242"] = c.route
+			}
+			s3, dir, keys := forgetTree(t, e)
+			orig := "github/acme-org/repos/demo.tfstate"
+			e.seed(t, orig, c.state)
+			err := Forget(loadCfg(t, dir), "demo", "transferred", "")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v", err)
+			}
+			for _, k := range keys() {
+				if k == "state push" {
+					t.Fatal("state pushed")
+				}
+			}
+			if got := string(mustRead(t, e.object(orig))); got != c.state || len(s3.reqs) != 0 {
+				t.Fatal("original state touched")
+			}
+			for _, f := range []string{"repos/demo.yaml", "imports/demo.json"} {
+				if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+					t.Errorf("%s removed", f)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "forgotten")); !os.IsNotExist(err) {
+				t.Error("tombstone written")
 			}
 		})
 	}

@@ -26,38 +26,43 @@ func stateRoot() (string, error) {
 	return dir, nil
 }
 
-// copyState copies the state object at from to the key to, which must hold
-// no managed resources, using `terraform state pull` and `state push`, and
-// checks the copy by pulling it back. It returns the source state, nil when
-// from holds none (nothing is copied).
-func (e *engine) copyState(root, from, to string) (*tfState, error) {
-	srcData, dstData := filepath.Join(root, "data-src"), filepath.Join(root, "data-dst")
-	if err := e.tf(root, srcData, Stdout, Stderr, e.initArgs(from)...); err != nil {
-		return nil, err
+// readState inits root on key in its own data dir and pulls the state. It
+// returns the state (nil when key holds none) and that data dir, which
+// stays initialised on key for emptyState.
+func (e *engine) readState(root, key, name string) (*tfState, string, error) {
+	dd := filepath.Join(root, "data-"+name)
+	if err := e.tf(root, dd, Stdout, Stderr, e.initArgs(key)...); err != nil {
+		return nil, dd, err
 	}
-	src, err := e.pullState(root, srcData, Stderr)
-	if err != nil || src == nil {
-		return nil, err
-	}
-	if err := e.tf(root, dstData, Stdout, Stderr, e.initArgs(to)...); err != nil {
-		return nil, err
-	}
-	if has, err := e.stateHasResources(root, dstData, Stderr); err != nil {
-		return nil, err
-	} else if has {
-		return nil, fmt.Errorf("runner: %s already holds state; refusing to overwrite it", to)
-	}
-	if err := e.pushState(root, dstData, "copy.tfstate", src.raw); err != nil {
-		return nil, err
-	}
-	back, err := e.pullState(root, dstData, Stderr)
+	st, err := e.pullState(root, dd, Stderr)
+	return st, dd, err
+}
+
+// copyTo pushes src (the state at from) to the key to, which must hold no
+// managed resources, and checks the copy by pulling it back.
+func (e *engine) copyTo(root string, src *tfState, from, to string) error {
+	dst, dd, err := e.readState(root, to, "dst")
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if dst != nil {
+		for _, r := range dst.Resources {
+			if r.Mode == "managed" {
+				return fmt.Errorf("runner: %s already holds state; refusing to overwrite it", to)
+			}
+		}
+	}
+	if err := e.pushState(root, dd, "copy.tfstate", src.raw); err != nil {
+		return err
+	}
+	back, err := e.pullState(root, dd, Stderr)
+	if err != nil {
+		return err
 	}
 	if back == nil || back.Lineage != src.Lineage || back.Serial < src.Serial || len(back.Resources) != len(src.Resources) {
-		return nil, fmt.Errorf("runner: copy at %s does not match %s (lineage/serial/resources); the source is untouched", to, from)
+		return fmt.Errorf("runner: copy at %s does not match %s (lineage/serial/resources); the source is untouched", to, from)
 	}
-	return src, nil
+	return nil
 }
 
 // pushState writes state to a file in root and runs `terraform state push`.
@@ -70,9 +75,8 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 }
 
 // Rename moves a repository's stack from name from to name to: it copies
-// the state object to the new key (the old object is left in place; delete
-// it once the renamed stack plans cleanly) and `git mv`s repos/<from>.yaml
-// and imports/<from>.json. The next plan of <to> renames the repository on
+// the state object to the new key, empties the old object (emptyState; it is
+// not deleted) and `git mv`s repos/<from>.yaml and imports/<from>.json. The next plan of <to> renames the repository on
 // GitHub in place.
 func Rename(cfg config.Config, from, to string) error {
 	for _, n := range []string{from, to} {
@@ -106,8 +110,20 @@ func Rename(cfg config.Config, from, to string) error {
 		return err
 	}
 	defer os.RemoveAll(root)
-	if _, err := e.copyState(root, e.key(RepoStack(from)), e.key(RepoStack(to))); err != nil {
+	oldKey, newKey := e.key(RepoStack(from)), e.key(RepoStack(to))
+	src, srcData, err := e.readState(root, oldKey, "src")
+	if err != nil {
 		return fmt.Errorf("rename: %w", err)
+	}
+	if src != nil {
+		if err := e.copyTo(root, src, oldKey, newKey); err != nil {
+			return fmt.Errorf("rename: %w", err)
+		}
+		// Empty the old key so a revived repos/<from>.yaml cannot make two
+		// stacks manage one repository.
+		if err := e.emptyState(root, srcData, oldKey, src); err != nil {
+			return fmt.Errorf("rename: state copied to %s but %s was not emptied: %w", newKey, oldKey, err)
+		}
 	}
 	moves := [][2]string{{"repos/" + from + ".yaml", "repos/" + to + ".yaml"}}
 	if exists("imports/" + from + ".json") {
