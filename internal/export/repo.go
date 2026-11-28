@@ -25,7 +25,7 @@ import (
 //	GET .../actions/permissions/workflow       actions.default_token, actions.can_approve_prs
 //	GET .../pages                              pages (only when has_pages)
 //	GET .../rulesets?includes_parents=false    rulesets (+ GET .../rulesets/{id} each)
-//	GET .../branches?protected=true            branch_protections (+ GET .../branches/{b}/protection each)
+//	GraphQL repository.branchProtectionRules   branch_protections, keyed by rule pattern
 //	GET .../collaborators?affiliation=direct   access.collaborators (role_name; read->pull, write->push)
 //	GET .../invitations                        access.collaborators (pending; the provider reads them too)
 //	GET .../teams                              access.teams (orgs only; permission)
@@ -54,7 +54,7 @@ func (e *repoExport) report(format string, args ...any) {
 
 // Repo exports one repository of owner (kind user|org) as repos/<repo>.yaml
 // content, its imports/<repo>.json and the list of live settings the
-// contract cannot express. It only GETs.
+// contract cannot express. It only reads (REST GET, read-only GraphQL).
 func Repo(c *ghapi.Client, owner, kind, repo string) (yamlDoc, importsJSON []byte, unsupported []string, err error) {
 	if kind != "user" && kind != "org" {
 		return nil, nil, nil, fmt.Errorf("export: kind must be user or org, got %q", kind)
@@ -505,135 +505,161 @@ func remarshal(m map[string]json.RawMessage, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-type enabledFlag struct {
-	Enabled bool `json:"enabled"`
+// branchProtectionQuery lists classic protection rules by pattern, with
+// every field the provider's Read (resource_github_branch_protection.go,
+// util_v4_branch_protection.go, v6.13.0) sets. Allowance lists are only
+// counted: the contract does not model them.
+const branchProtectionQuery = `query BranchProtectionRules($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    branchProtectionRules(first: 100, after: $cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id pattern
+        allowsDeletions allowsForcePushes blocksCreations dismissesStaleReviews isAdminEnforced lockBranch
+        requiredApprovingReviewCount requiredStatusCheckContexts requireLastPushApproval
+        requiresApprovingReviews requiresCodeOwnerReviews requiresCommitSignatures requiresConversationResolution
+        requiresLinearHistory requiresStatusChecks requiresStrictStatusChecks restrictsPushes restrictsReviewDismissals
+        pushAllowances(first: 1) { totalCount }
+        reviewDismissalAllowances(first: 1) { totalCount }
+        bypassPullRequestAllowances(first: 1) { totalCount }
+        bypassForcePushAllowances(first: 1) { totalCount }
+      }
+    }
+  }
+}`
+
+type pageInfo struct {
+	HasNextPage bool   `json:"hasNextPage"`
+	EndCursor   string `json:"endCursor"`
 }
 
+type counted struct {
+	TotalCount int `json:"totalCount"`
+}
+
+type ghProtectionRule struct {
+	Pattern                        string   `json:"pattern"`
+	AllowsDeletions                bool     `json:"allowsDeletions"`
+	AllowsForcePushes              bool     `json:"allowsForcePushes"`
+	BlocksCreations                bool     `json:"blocksCreations"`
+	DismissesStaleReviews          bool     `json:"dismissesStaleReviews"`
+	IsAdminEnforced                bool     `json:"isAdminEnforced"`
+	LockBranch                     bool     `json:"lockBranch"`
+	RequiredApprovingReviewCount   *int     `json:"requiredApprovingReviewCount"`
+	RequiredStatusCheckContexts    []string `json:"requiredStatusCheckContexts"`
+	RequireLastPushApproval        bool     `json:"requireLastPushApproval"`
+	RequiresApprovingReviews       bool     `json:"requiresApprovingReviews"`
+	RequiresCodeOwnerReviews       bool     `json:"requiresCodeOwnerReviews"`
+	RequiresCommitSignatures       bool     `json:"requiresCommitSignatures"`
+	RequiresConversationResolution bool     `json:"requiresConversationResolution"`
+	RequiresLinearHistory          bool     `json:"requiresLinearHistory"`
+	RequiresStatusChecks           bool     `json:"requiresStatusChecks"`
+	RequiresStrictStatusChecks     bool     `json:"requiresStrictStatusChecks"`
+	RestrictsPushes                bool     `json:"restrictsPushes"`
+	RestrictsReviewDismissals      bool     `json:"restrictsReviewDismissals"`
+	PushAllowances                 counted  `json:"pushAllowances"`
+	ReviewDismissalAllowances      counted  `json:"reviewDismissalAllowances"`
+	BypassPullRequestAllowances    counted  `json:"bypassPullRequestAllowances"`
+	BypassForcePushAllowances      counted  `json:"bypassForcePushAllowances"`
+}
+
+// branchProtections exports classic protection keyed by rule pattern (so a
+// wildcard rule such as release/* is one entry), mapped as the provider's
+// Read sets each attribute:
+//
+//	enforce_admins          <- isAdminEnforced
+//	require_signed_commits  <- requiresCommitSignatures
+//	required_linear_history <- requiresLinearHistory
+//	allows_deletions        <- allowsDeletions
+//	allows_force_pushes     <- allowsForcePushes
+//	required_status_checks  <- only when requiresStatusChecks: {strict <- requiresStrictStatusChecks, contexts <- requiredStatusCheckContexts}
+//	required_pull_request_reviews <- only when requiresApprovingReviews: {required_approving_review_count,
+//	                           dismiss_stale_reviews <- dismissesStaleReviews, require_code_owner_reviews, require_last_push_approval}
+//
+// The provider also reads require_conversation_resolution, lock_branch,
+// restrict_pushes (with blocks_creations), review dismissal restrictions,
+// pull request bypassers and force push bypassers; the contract has no keys
+// for them, so a non-default value is reported.
 func (e *repoExport) branchProtections() (obj, error) {
-	type branch struct {
-		Name string `json:"name"`
-	}
-	branches, err := list[branch](e.f, e.base+"/branches?protected=true")
-	if err != nil {
-		return nil, err
-	}
-	sort.Slice(branches, func(i, j int) bool { return branches[i].Name < branches[j].Name })
-	out := obj{}
-	ids := map[string]any{}
-	for _, b := range branches {
-		var p struct {
-			RequiredStatusChecks *struct {
-				Strict   bool     `json:"strict"`
-				Contexts []string `json:"contexts"`
-				Checks   []struct {
-					AppID *int64 `json:"app_id"`
-				} `json:"checks"`
-			} `json:"required_status_checks"`
-			RequiredPullRequestReviews *struct {
-				DismissStale    bool            `json:"dismiss_stale_reviews"`
-				CodeOwners      bool            `json:"require_code_owner_reviews"`
-				LastPush        bool            `json:"require_last_push_approval"`
-				Count           int             `json:"required_approving_review_count"`
-				Dismissal       json.RawMessage `json:"dismissal_restrictions"`
-				BypassAllowance json.RawMessage `json:"bypass_pull_request_allowances"`
-			} `json:"required_pull_request_reviews"`
-			RequiredSignatures     enabledFlag     `json:"required_signatures"`
-			EnforceAdmins          enabledFlag     `json:"enforce_admins"`
-			LinearHistory          enabledFlag     `json:"required_linear_history"`
-			ForcePushes            enabledFlag     `json:"allow_force_pushes"`
-			Deletions              enabledFlag     `json:"allow_deletions"`
-			BlockCreations         enabledFlag     `json:"block_creations"`
-			ConversationResolution enabledFlag     `json:"required_conversation_resolution"`
-			LockBranch             enabledFlag     `json:"lock_branch"`
-			ForkSyncing            enabledFlag     `json:"allow_fork_syncing"`
-			Restrictions           json.RawMessage `json:"restrictions"`
+	var rules []ghProtectionRule
+	vars := map[string]any{"owner": e.owner, "name": e.repo, "cursor": nil}
+	for {
+		var data struct {
+			Repository *struct {
+				BranchProtectionRules struct {
+					PageInfo pageInfo           `json:"pageInfo"`
+					Nodes    []ghProtectionRule `json:"nodes"`
+				} `json:"branchProtectionRules"`
+			} `json:"repository"`
 		}
-		if err := e.f.get(e.base+"/branches/"+branchSeg(b.Name)+"/protection", &p); err != nil {
-			if status(err, http.StatusNotFound) {
-				continue // unprotected since the listing
-			}
+		if err := e.f.c.GraphQL(e.f.ctx, branchProtectionQuery, vars, &data); err != nil {
 			return nil, err
 		}
-		bp := obj{
-			{"enforce_admins", p.EnforceAdmins.Enabled},
-			{"require_signed_commits", p.RequiredSignatures.Enabled},
-			{"required_linear_history", p.LinearHistory.Enabled},
-			{"allows_deletions", p.Deletions.Enabled},
-			{"allows_force_pushes", p.ForcePushes.Enabled},
+		if data.Repository == nil {
+			return nil, fmt.Errorf("export: GraphQL found no repository %s/%s", e.owner, e.repo)
 		}
-		if c := p.RequiredStatusChecks; c != nil {
-			ctx := c.Contexts
+		bpr := data.Repository.BranchProtectionRules
+		rules = append(rules, bpr.Nodes...)
+		if !bpr.PageInfo.HasNextPage {
+			break
+		}
+		vars["cursor"] = bpr.PageInfo.EndCursor
+	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].Pattern < rules[j].Pattern })
+	out := obj{}
+	ids := map[string]any{}
+	for _, r := range rules {
+		bp := obj{
+			{"enforce_admins", r.IsAdminEnforced},
+			{"require_signed_commits", r.RequiresCommitSignatures},
+			{"required_linear_history", r.RequiresLinearHistory},
+			{"allows_deletions", r.AllowsDeletions},
+			{"allows_force_pushes", r.AllowsForcePushes},
+		}
+		if r.RequiresStatusChecks {
+			ctx := r.RequiredStatusCheckContexts
 			if ctx == nil {
 				ctx = []string{}
 			}
-			bp.set("required_status_checks", obj{{"strict", c.Strict}, {"contexts", ctx}})
-			for _, ch := range c.Checks {
-				if ch.AppID != nil {
-					e.report("branch protection %s: status checks pinned to an app are not modeled", b.Name)
-					break
-				}
-			}
+			bp.set("required_status_checks", obj{{"strict", r.RequiresStrictStatusChecks}, {"contexts", ctx}})
 		}
-		if r := p.RequiredPullRequestReviews; r != nil {
+		if r.RequiresApprovingReviews {
+			n := 0
+			if r.RequiredApprovingReviewCount != nil {
+				n = *r.RequiredApprovingReviewCount
+			}
 			bp.set("required_pull_request_reviews", obj{
-				{"required_approving_review_count", r.Count},
-				{"dismiss_stale_reviews", r.DismissStale},
-				{"require_code_owner_reviews", r.CodeOwners},
-				{"require_last_push_approval", r.LastPush},
+				{"required_approving_review_count", n},
+				{"dismiss_stale_reviews", r.DismissesStaleReviews},
+				{"require_code_owner_reviews", r.RequiresCodeOwnerReviews},
+				{"require_last_push_approval", r.RequireLastPushApproval},
 			})
-			if nonEmpty(r.Dismissal) {
-				e.report("branch protection %s: dismissal_restrictions are not modeled", b.Name)
+			if r.RestrictsReviewDismissals || r.ReviewDismissalAllowances.TotalCount > 0 {
+				e.report("branch protection %s: review dismissal restrictions are not modeled", r.Pattern)
 			}
-			if nonEmpty(r.BypassAllowance) {
-				e.report("branch protection %s: bypass_pull_request_allowances are not modeled", b.Name)
-			}
-		}
-		for _, x := range []struct {
-			name string
-			on   bool
-		}{
-			{"required_conversation_resolution", p.ConversationResolution.Enabled},
-			{"lock_branch", p.LockBranch.Enabled},
-			{"allow_fork_syncing", p.ForkSyncing.Enabled},
-			{"block_creations", p.BlockCreations.Enabled},
-		} {
-			if x.on {
-				e.report("branch protection %s: %s is not modeled", b.Name, x.name)
+			if r.BypassPullRequestAllowances.TotalCount > 0 {
+				e.report("branch protection %s: pull request bypassers are not modeled", r.Pattern)
 			}
 		}
-		if nonEmpty(p.Restrictions) {
-			e.report("branch protection %s: push restrictions are not modeled", b.Name)
+		if r.RequiresConversationResolution {
+			e.report("branch protection %s: required_conversation_resolution is not modeled", r.Pattern)
 		}
-		out.set(b.Name, bp)
-		ids[b.Name] = e.id(b.Name)
+		if r.LockBranch {
+			e.report("branch protection %s: lock_branch is not modeled", r.Pattern)
+		}
+		if r.RestrictsPushes {
+			e.report("branch protection %s: push restrictions are not modeled", r.Pattern)
+		}
+		if !r.AllowsForcePushes && r.BypassForcePushAllowances.TotalCount > 0 {
+			e.report("branch protection %s: force push bypassers are not modeled", r.Pattern)
+		}
+		out.set(r.Pattern, bp)
+		ids[r.Pattern] = e.id(r.Pattern)
 	}
 	if len(ids) > 0 {
 		e.imports["branch_protections"] = ids
 	}
 	return out, nil
-}
-
-// nonEmpty is true for a JSON value other than null, {}, [] or an object
-// whose arrays are all empty (GitHub sends {"users":[],"teams":[]}).
-func nonEmpty(raw json.RawMessage) bool {
-	if len(raw) == 0 || string(raw) == "null" {
-		return false
-	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) == nil {
-		for _, v := range m {
-			var a []json.RawMessage
-			if json.Unmarshal(v, &a) == nil && len(a) > 0 {
-				return true
-			}
-		}
-		return false
-	}
-	var a []json.RawMessage
-	if json.Unmarshal(raw, &a) == nil {
-		return len(a) > 0
-	}
-	return true
 }
 
 func (e *repoExport) access() (obj, error) {

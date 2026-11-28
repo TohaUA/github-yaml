@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -23,8 +24,10 @@ var update = flag.Bool("update", false, "rewrite golden files")
 
 // fakeGitHub serves GET responses from a route table: "path?sorted-query"
 // (per_page and page dropped) -> JSON body, or {"$status": N} for a bodiless
-// status. Any other request fails the test: every endpoint the exporter
-// reads must be in the fixture.
+// status. GraphQL queries (POST /graphql) are keyed
+// "graphql <OperationName> <variables as sorted JSON>" -> the "data" object.
+// Any other request fails the test: every endpoint the exporter reads must
+// be in the fixture.
 type fakeGitHub struct {
 	t      *testing.T
 	routes map[string]json.RawMessage
@@ -53,11 +56,15 @@ func routeKey(u *url.URL) string {
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := routeKey(r.URL)
+	if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+		f.graphql(w, r)
+		return
+	}
 	f.mu.Lock()
 	f.seen = append(f.seen, r.Method+" "+key)
 	f.mu.Unlock()
 	if r.Method != http.MethodGet {
-		f.t.Errorf("exporter sent %s %s: export must only GET", r.Method, key)
+		f.t.Errorf("exporter sent %s %s: export must only GET (or query GraphQL)", r.Method, key)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -80,6 +87,37 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+var opName = regexp.MustCompile(`^\s*query\s+([A-Za-z0-9_]+)`)
+
+func (f *fakeGitHub) graphql(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		f.t.Errorf("graphql body: %v", err)
+		return
+	}
+	m := opName.FindStringSubmatch(req.Query)
+	if m == nil {
+		f.t.Errorf("graphql: not a named query: %q", req.Query)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	vars, _ := json.Marshal(req.Variables)
+	key := "graphql " + m[1] + " " + string(vars)
+	f.mu.Lock()
+	f.seen = append(f.seen, key)
+	f.mu.Unlock()
+	data, ok := f.routes[key]
+	if !ok {
+		f.t.Errorf("unexpected GraphQL request %s (not in fixture)", key)
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"message":"not in fixture"}]}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"data":` + string(data) + `}`))
 }
 
 func (f *fakeGitHub) requested(prefix string) []string {

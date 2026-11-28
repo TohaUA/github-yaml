@@ -56,7 +56,6 @@
     "can_approve_pull_request_reviews": false
   },
   "/repos/jdoe/demo/rulesets?includes_parents=false": [],
-  "/repos/jdoe/demo/branches?protected=true": [],
   "/repos/jdoe/demo/collaborators?affiliation=direct": [
     {
       "login": "jdoe",
@@ -100,5 +99,16 @@
     "total_count": 0,
     "environments": []
   },
-  "/repos/jdoe/demo/hooks": []
+  "/repos/jdoe/demo/hooks": [],
+  "graphql BranchProtectionRules {\"cursor\":null,\"name\":\"demo\",\"owner\":\"jdoe\"}": {
+    "repository": {
+      "branchProtectionRules": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": ""
+        },
+        "nodes": []
+      }
+    }
+  }
 }

@@ -37,8 +37,8 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 }
 
 // cmdExport writes live GitHub state as YAML and import maps. It only
-// reads GitHub (GET), with the token from GH_TOKEN (the Taskfile passes the
-// operator's `gh auth token`) or GITHUB_TOKEN.
+// reads GitHub (REST GET, read-only GraphQL), with the token from GH_TOKEN
+// (the Taskfile passes the operator's `gh auth token`) or GITHUB_TOKEN.
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("export", stderr)
 	repo := fl.String("repo", "", "export one repository: repos/R.yaml and imports/R.json")

@@ -1,0 +1,2 @@
+branch protection main: push restrictions are not modeled
+branch protection release/*: force push bypassers are not modeled

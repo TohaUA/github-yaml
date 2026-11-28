@@ -1,5 +1,6 @@
-// Package ghapi is a small read-only GitHub REST client: GET with
-// pagination and bounded rate-limit waits. It never writes.
+// Package ghapi is a small read-only GitHub client: REST GET with
+// pagination and bounded rate-limit waits, and GraphQL queries (POST
+// /graphql, mutations refused). It never writes.
 package ghapi
 
 import (
@@ -263,4 +264,118 @@ func message(body []byte) string {
 		s = s[:200]
 	}
 	return s
+}
+
+// GraphQLError is a GraphQL request that failed: a non-2xx response or a
+// response with "errors". It never carries the token or request headers.
+type GraphQLError struct {
+	Status   int
+	Messages []string
+}
+
+func (e *GraphQLError) Error() string {
+	if len(e.Messages) == 0 {
+		return fmt.Sprintf("github: POST /graphql: %d", e.Status)
+	}
+	return fmt.Sprintf("github: POST /graphql: %d %s", e.Status, strings.Join(e.Messages, "; "))
+}
+
+// isMutation reports whether the first token of query, after whitespace
+// and # comments, is the keyword "mutation" (or "subscription").
+func isMutation(query string) bool {
+	s := query
+	for {
+		s = strings.TrimLeft(s, " \t\r\n,\uFEFF")
+		if !strings.HasPrefix(s, "#") {
+			break
+		}
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		} else {
+			s = ""
+		}
+	}
+	end := strings.IndexFunc(s, func(r rune) bool {
+		return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
+	if end < 0 {
+		end = len(s)
+	}
+	switch s[:end] {
+	case "mutation", "subscription":
+		return true
+	}
+	return false
+}
+
+// GraphQL runs one read-only GraphQL query (POST {base}/graphql with
+// {query, variables}) and decodes its "data" into out. A query whose first
+// token is mutation or subscription is refused without a request.
+func (c *Client) GraphQL(ctx context.Context, query string, variables map[string]any, out any) error {
+	if isMutation(query) {
+		return errors.New("ghapi: refusing a GraphQL mutation; this client is read-only")
+	}
+	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/graphql", strings.NewReader(string(body)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("github: POST /graphql: %w", redact(err, c.token))
+	}
+	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	resp.Body.Close()
+	if rerr != nil {
+		return rerr
+	}
+	c.recordExpiry(resp.Header)
+	var r struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_ = json.Unmarshal(raw, &r)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || len(r.Errors) > 0 {
+		ge := &GraphQLError{Status: resp.StatusCode}
+		for _, e := range r.Errors {
+			ge.Messages = append(ge.Messages, c.scrub(e.Message))
+		}
+		if len(r.Errors) == 0 {
+			ge.Messages = []string{c.scrub(message(raw))}
+		}
+		return ge
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(r.Data, out); err != nil {
+		return fmt.Errorf("github: POST /graphql: decode: %w", err)
+	}
+	return nil
+}
+
+// scrub removes the token from text that goes into an error.
+func (c *Client) scrub(s string) string {
+	if c.token == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, c.token, "[token]")
+}
+
+// redact removes the token from a transport error's text.
+func redact(err error, token string) error {
+	if token == "" || !strings.Contains(err.Error(), token) {
+		return err
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), token, "[token]"))
 }

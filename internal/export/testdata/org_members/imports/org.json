@@ -2,6 +2,7 @@
   "actions_permissions": "acme-org",
   "memberships": {
     "Admin1": "acme-org:Admin1",
+    "jdoe": "acme-org:jdoe",
     "user2": "acme-org:user2"
   },
   "runner_groups": {

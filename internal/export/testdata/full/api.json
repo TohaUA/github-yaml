@@ -162,41 +162,6 @@
       }
     ]
   },
-  "/repos/acme-org/demo/branches?protected=true": [
-    {
-      "name": "release/1.x",
-      "protected": true
-    }
-  ],
-  "/repos/acme-org/demo/branches/release/1.x/protection": {
-    "required_signatures": {
-      "enabled": true
-    },
-    "enforce_admins": {
-      "enabled": false
-    },
-    "required_linear_history": {
-      "enabled": false
-    },
-    "allow_force_pushes": {
-      "enabled": false
-    },
-    "allow_deletions": {
-      "enabled": true
-    },
-    "required_conversation_resolution": {
-      "enabled": true
-    },
-    "lock_branch": {
-      "enabled": false
-    },
-    "block_creations": {
-      "enabled": false
-    },
-    "allow_fork_syncing": {
-      "enabled": false
-    }
-  },
   "/repos/acme-org/demo/environments": {
     "total_count": 1,
     "environments": [
@@ -269,5 +234,51 @@
         "name": "old-thing"
       }
     ]
+  },
+  "graphql BranchProtectionRules {\"cursor\":null,\"name\":\"demo\",\"owner\":\"acme-org\"}": {
+    "repository": {
+      "branchProtectionRules": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": ""
+        },
+        "nodes": [
+          {
+            "id": "BPR_release/1.x",
+            "pattern": "release/1.x",
+            "allowsDeletions": true,
+            "allowsForcePushes": false,
+            "blocksCreations": false,
+            "dismissesStaleReviews": false,
+            "isAdminEnforced": false,
+            "lockBranch": false,
+            "requiredApprovingReviewCount": null,
+            "requiredStatusCheckContexts": [],
+            "requireLastPushApproval": false,
+            "requiresApprovingReviews": false,
+            "requiresCodeOwnerReviews": false,
+            "requiresCommitSignatures": true,
+            "requiresConversationResolution": true,
+            "requiresLinearHistory": false,
+            "requiresStatusChecks": false,
+            "requiresStrictStatusChecks": false,
+            "restrictsPushes": false,
+            "restrictsReviewDismissals": false,
+            "pushAllowances": {
+              "totalCount": 0
+            },
+            "reviewDismissalAllowances": {
+              "totalCount": 0
+            },
+            "bypassPullRequestAllowances": {
+              "totalCount": 0
+            },
+            "bypassForcePushAllowances": {
+              "totalCount": 0
+            }
+          }
+        ]
+      }
+    }
   }
 }

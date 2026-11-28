@@ -265,3 +265,31 @@ func TestExportRepo_Full(t *testing.T) {
 		}
 	}
 }
+
+// TestExportRepo_WildcardProtection: classic protection is exported by rule
+// pattern (GraphQL), so a wildcard rule is one entry imported as
+// <repo>:<pattern>; rules span two GraphQL pages.
+func TestExportRepo_WildcardProtection(t *testing.T) {
+	doc, imp, uns, _ := exportRepo(t, "wildcard_protection", orgRepo)
+	if !has(doc, "branch_protections", "release/*") || !has(doc, "branch_protections", "main") {
+		t.Fatalf("branch_protections = %v", doc["branch_protections"])
+	}
+	if sub(t, doc, "branch_protections", "release/*", "required_linear_history") != true {
+		t.Errorf("release/* = %v", sub(t, doc, "branch_protections", "release/*"))
+	}
+	if sub(t, doc, "branch_protections", "main", "required_pull_request_reviews", "required_approving_review_count") != 2 {
+		t.Errorf("main = %v", sub(t, doc, "branch_protections", "main"))
+	}
+	if has(doc, "branch_protections", "main", "required_status_checks") {
+		t.Error("required_status_checks written for a rule without status checks (the provider reads none)")
+	}
+	bp, _ := imp["branch_protections"].(map[string]any)
+	if len(bp) != 2 || bp["release/*"] != "demo:release/*" || bp["main"] != "demo:main" {
+		t.Errorf("branch_protections import = %v", imp["branch_protections"])
+	}
+	for _, w := range []string{"branch protection main: push restrictions", "branch protection release/*: force push bypassers"} {
+		if !contains(uns, w) {
+			t.Errorf("unsupported %q lacks %q", uns, w)
+		}
+	}
+}

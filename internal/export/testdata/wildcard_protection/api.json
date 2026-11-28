@@ -1,0 +1,94 @@
+{
+  "graphql BranchProtectionRules {\"cursor\":null,\"name\":\"demo\",\"owner\":\"acme-org\"}": {
+    "repository": {
+      "branchProtectionRules": {
+        "pageInfo": {
+          "hasNextPage": true,
+          "endCursor": "Y3Vyc29yOjE="
+        },
+        "nodes": [
+          {
+            "id": "BPR_main",
+            "pattern": "main",
+            "allowsDeletions": false,
+            "allowsForcePushes": false,
+            "blocksCreations": false,
+            "dismissesStaleReviews": false,
+            "isAdminEnforced": false,
+            "lockBranch": false,
+            "requiredApprovingReviewCount": 2,
+            "requiredStatusCheckContexts": [],
+            "requireLastPushApproval": false,
+            "requiresApprovingReviews": true,
+            "requiresCodeOwnerReviews": true,
+            "requiresCommitSignatures": false,
+            "requiresConversationResolution": false,
+            "requiresLinearHistory": false,
+            "requiresStatusChecks": false,
+            "requiresStrictStatusChecks": false,
+            "restrictsPushes": true,
+            "restrictsReviewDismissals": false,
+            "pushAllowances": {
+              "totalCount": 1
+            },
+            "reviewDismissalAllowances": {
+              "totalCount": 0
+            },
+            "bypassPullRequestAllowances": {
+              "totalCount": 0
+            },
+            "bypassForcePushAllowances": {
+              "totalCount": 0
+            }
+          }
+        ]
+      }
+    }
+  },
+  "graphql BranchProtectionRules {\"cursor\":\"Y3Vyc29yOjE=\",\"name\":\"demo\",\"owner\":\"acme-org\"}": {
+    "repository": {
+      "branchProtectionRules": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": ""
+        },
+        "nodes": [
+          {
+            "id": "BPR_release/*",
+            "pattern": "release/*",
+            "allowsDeletions": false,
+            "allowsForcePushes": false,
+            "blocksCreations": false,
+            "dismissesStaleReviews": false,
+            "isAdminEnforced": false,
+            "lockBranch": false,
+            "requiredApprovingReviewCount": null,
+            "requiredStatusCheckContexts": [],
+            "requireLastPushApproval": false,
+            "requiresApprovingReviews": false,
+            "requiresCodeOwnerReviews": false,
+            "requiresCommitSignatures": false,
+            "requiresConversationResolution": false,
+            "requiresLinearHistory": true,
+            "requiresStatusChecks": false,
+            "requiresStrictStatusChecks": false,
+            "restrictsPushes": false,
+            "restrictsReviewDismissals": false,
+            "pushAllowances": {
+              "totalCount": 0
+            },
+            "reviewDismissalAllowances": {
+              "totalCount": 0
+            },
+            "bypassPullRequestAllowances": {
+              "totalCount": 0
+            },
+            "bypassForcePushAllowances": {
+              "totalCount": 2
+            }
+          }
+        ]
+      }
+    }
+  }
+}

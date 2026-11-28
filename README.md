@@ -36,7 +36,7 @@ go tool github-yaml <command>
 
 ## Export, init and upgrade
 
-`export` reads GitHub with `GET` requests only (token from `GH_TOKEN`, else
+`export` only reads GitHub: REST `GET` requests, plus read-only GraphQL queries for classic branch protection rules (keyed by pattern, so `release/*` is one entry) and direct team members (token from `GH_TOKEN`, else
 `GITHUB_TOKEN`; the scaffolded Taskfile passes `gh auth token`). It never
 reads a secret value.
 

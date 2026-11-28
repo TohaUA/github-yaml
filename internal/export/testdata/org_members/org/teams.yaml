@@ -7,7 +7,7 @@ core:
   notification_setting: notifications_enabled
   members:
     Admin1: maintainer
-    user2: member
+    jdoe: member
 core-bots:
   name: Core Bots
   description: null

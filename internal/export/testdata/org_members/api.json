@@ -31,24 +31,6 @@
       "parent": null
     }
   ],
-  "/orgs/acme-org/teams/core/members?role=maintainer": [
-    {
-      "login": "Admin1"
-    }
-  ],
-  "/orgs/acme-org/teams/core/members?role=member": [
-    {
-      "login": "user2"
-    }
-  ],
-  "/orgs/acme-org/teams/core-bots/members?role=maintainer": [],
-  "/orgs/acme-org/teams/core-bots/members?role=member": [
-    {
-      "login": "user2"
-    }
-  ],
-  "/orgs/acme-org/teams/empty-team/members?role=maintainer": [],
-  "/orgs/acme-org/teams/empty-team/members?role=member": [],
   "/orgs/acme-org/actions/runner-groups": {
     "total_count": 2,
     "runner_groups": [
@@ -84,5 +66,88 @@
     "patterns_allowed": [
       "acme-org/*"
     ]
-  }
+  },
+  "graphql TeamMembers {\"cursor\":null,\"org\":\"acme-org\",\"slug\":\"core\"}": {
+    "organization": {
+      "team": {
+        "members": {
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "Yz1h"
+          },
+          "edges": [
+            {
+              "role": "MAINTAINER",
+              "node": {
+                "login": "Admin1"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "graphql TeamMembers {\"cursor\":\"Yz1h\",\"org\":\"acme-org\",\"slug\":\"core\"}": {
+    "organization": {
+      "team": {
+        "members": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": ""
+          },
+          "edges": [
+            {
+              "role": "MEMBER",
+              "node": {
+                "login": "jdoe"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "graphql TeamMembers {\"cursor\":null,\"org\":\"acme-org\",\"slug\":\"core-bots\"}": {
+    "organization": {
+      "team": {
+        "members": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": ""
+          },
+          "edges": [
+            {
+              "role": "MEMBER",
+              "node": {
+                "login": "user2"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "graphql TeamMembers {\"cursor\":null,\"org\":\"acme-org\",\"slug\":\"empty-team\"}": {
+    "organization": {
+      "team": {
+        "members": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": ""
+          },
+          "edges": []
+        }
+      }
+    }
+  },
+  "/orgs/acme-org/members?role=member": [
+    {
+      "login": "user2",
+      "id": 3002
+    },
+    {
+      "login": "jdoe",
+      "id": 3001
+    }
+  ]
 }

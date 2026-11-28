@@ -14,17 +14,13 @@ import (
 )
 
 // fetcher wraps the read-only client with the helpers export needs. Every
-// call is a GET.
+// call is a GET, or a read-only GraphQL query (ghapi refuses mutations).
 type fetcher struct {
 	c   *ghapi.Client
 	ctx context.Context
 }
 
 func seg(s string) string { return url.PathEscape(s) }
-
-// branchSeg escapes a branch name but keeps its slashes, which GitHub
-// accepts verbatim in /branches/{branch}.
-func branchSeg(s string) string { return strings.ReplaceAll(url.PathEscape(s), "%2F", "/") }
 
 func withPerPage(path string) string {
 	if strings.Contains(path, "?") {

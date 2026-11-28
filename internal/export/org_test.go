@@ -45,14 +45,14 @@ func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[s
 }
 
 func TestExportOrg_Members(t *testing.T) {
-	files, imp, _ := exportOrg(t, "org_members", []string{"Admin1"})
+	files, imp, uns := exportOrg(t, "org_members", []string{"Admin1"})
 	for _, n := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml"} {
 		if _, ok := files[n]; !ok {
 			t.Errorf("%s not written", n)
 		}
 	}
 	m := files["org/members.yaml"]
-	if len(m) != 2 || m["Admin1"] != "admin" || m["user2"] != "member" {
+	if len(m) != 3 || m["Admin1"] != "admin" || m["user2"] != "member" || m["jdoe"] != "member" {
 		t.Errorf("members.yaml = %v", m)
 	}
 	pa, _ := files["org/org.yaml"]["protected_admins"].([]any)
@@ -74,6 +74,19 @@ func TestExportOrg_Members(t *testing.T) {
 	}
 	if ms, _ := imp["memberships"].(map[string]any); ms["Admin1"] != "acme-org:Admin1" || ms["user2"] != "acme-org:user2" {
 		t.Errorf("memberships import = %v", imp["memberships"])
+	}
+	core, _ := files["org/teams.yaml"]["core"].(map[string]any)
+	cm, _ := core["members"].(map[string]any)
+	if len(cm) != 2 || cm["Admin1"] != "maintainer" || cm["jdoe"] != "member" {
+		t.Errorf("core members = %v, want only its direct members Admin1 and jdoe (second page)", cm)
+	}
+	if _, ok := cm["user2"]; ok {
+		t.Error("child-team member user2 listed in the parent team core")
+	}
+	for _, u := range uns {
+		if strings.Contains(u, "child teams") {
+			t.Errorf("stale nested-team entry: %q", u)
+		}
 	}
 	if tm, _ := imp["team_members"].(map[string]any); len(tm) != 2 || tm["core"] != "core" {
 		t.Errorf("team_members import = %v (teams without members have none)", imp["team_members"])

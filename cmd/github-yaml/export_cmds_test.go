@@ -27,6 +27,22 @@ func fixtureServer(t *testing.T, base string, extra map[string]string) *httptest
 		routes[k] = json.RawMessage(v)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			var req struct {
+				Query     string         `json:"query"`
+				Variables map[string]any `json:"variables"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			name := strings.Fields(strings.NewReplacer("(", " ", "{", " ").Replace(req.Query))[1]
+			vars, _ := json.Marshal(req.Variables)
+			data, ok := routes["graphql "+name+" "+string(vars)]
+			if !ok {
+				t.Errorf("unexpected GraphQL %s %s", name, vars)
+				data = json.RawMessage("null")
+			}
+			fmt.Fprintf(w, `{"data":%s}`, data)
+			return
+		}
 		if r.Method != http.MethodGet {
 			t.Errorf("%s %s: export must only GET", r.Method, r.URL)
 		}
