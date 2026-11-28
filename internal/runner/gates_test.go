@@ -411,3 +411,51 @@ func TestRename_RewritesUnsupportedLines(t *testing.T) {
 		t.Fatal("rename created unsupported.txt")
 	}
 }
+
+// A stack that fails after `terraform plan -out` already wrote its plan must
+// not leave that plan for `apply --org` / `apply --repo`, which only check the
+// file exists.
+func TestPlanAll_StackErrorRemovesPlanFile(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	vanished := mustRead(t, filepath.Join(mustAbs(t, "testdata/plans"), "vanished.json"))
+	shows(t, e, map[string]string{
+		"org.json":      `{"format_version":"1.2","resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":["memberships[x]"]}}}}`,
+		"vanished.json": string(vanished),
+	})
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"repos/vanished.yaml": "@repo description: v\n",
+		"repos/good.yaml":     "@repo description: g\n",
+	}))
+	e.seed(t, "github/acme-org/repos/vanished.tfstate", stateWithRepo)
+
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err == nil {
+		t.Fatal("plan-all: want an error")
+	}
+	plans := filepath.Join(cfg.Dir, ".plans")
+	for _, p := range []string{"org.tfplan", "repos/vanished.tfplan"} {
+		if exists(filepath.Join(plans, p)) {
+			t.Errorf("%s kept for a failed stack", p)
+		}
+	}
+	if !exists(filepath.Join(plans, "repos", "good.tfplan")) {
+		t.Error("the healthy stack's plan was removed")
+	}
+	lines := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))
+	for _, p := range []string{"org: error:", "repos/vanished: error:"} {
+		if !strings.Contains("\n"+lines, "\n"+p) {
+			t.Errorf("summary lacks a %q line:\n%s", p, lines)
+		}
+	}
+
+	before := countSub(t, e, "apply")
+	for _, s := range []Stack{OrgStack(), RepoStack("vanished")} {
+		err := Apply(cfg, s, DefaultOptions())
+		if err == nil || !strings.Contains(err.Error(), "no saved plan") {
+			t.Errorf("apply %s: err %v", StackName(s), err)
+		}
+	}
+	if n := countSub(t, e, "apply"); n != before {
+		t.Errorf("terraform apply ran %d times", n-before)
+	}
+}
