@@ -48,9 +48,15 @@ locals {
     { for k, v in local.r : k => v if !contains(local.structured, k) },
   )
 
+  # null when the repo sets the section to null, or when neither file holds a
+  # non-null object: merge(null, null) is {}, which the module would expand
+  # into defaults (for pages: a planned Pages site).
   sections = {
     for k in local.object_sections :
-    k => contains(local.repo_nulls, k) ? null : merge(lookup(local.d, k, null), lookup(local.r, k, null))
+    k => (
+      contains(local.repo_nulls, k) || (lookup(local.d, k, null) == null && lookup(local.r, k, null) == null)
+      ? null : merge(lookup(local.d, k, null), lookup(local.r, k, null))
+    )
     if contains(keys(local.d), k) || contains(keys(local.r), k)
   }
 

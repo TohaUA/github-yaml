@@ -388,3 +388,22 @@ run "full_contract_org_imports_every_target" {
     error_message = "actions.selected must reach the effective config"
   }
 }
+
+# defaults.yaml pages: null, repo file silent: no Pages (merge(null, null)
+# would be {} and the module would plan a workflow Pages block).
+run "null_object_section_in_defaults_stays_null" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/null_sections_defaults"
+  }
+
+  assert {
+    condition     = contains(keys(local.effective), "pages") && local.effective.pages == null
+    error_message = "defaults pages: null with no repo pages must give effective pages = null"
+  }
+  assert {
+    condition     = contains(keys(local.effective), "access") && local.effective.access == null
+    error_message = "defaults access: null with no repo access must give effective access = null"
+  }
+}

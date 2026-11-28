@@ -15,6 +15,13 @@
 #   `content {}` fails validation whenever those env vars are unset, even when
 #   for_each yields no block. A user stack could then not plan at all. Explicit
 #   empty strings avoid that.
+#
+# Owner: `owner` is the LAST source the provider consults (v6.13.0
+# github/provider.go:374-395). `organization` (DefaultFunc GITHUB_ORGANIZATION,
+# line 54) wins first, then the GITHUB_OWNER env var (line 383), and only then
+# the `owner` attribute (line 389). So GITHUB_ORGANIZATION or GITHUB_OWNER in
+# the environment silently retargets this stack; the CLI (Task 7) unsets both.
+# The deprecated `organization` argument is deliberately not set.
 provider "github" {
   owner = var.owner
 
