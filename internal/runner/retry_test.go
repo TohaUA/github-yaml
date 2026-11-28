@@ -846,3 +846,25 @@ func TestExitErrorTypes(t *testing.T) {
 		t.Error("stackFlag")
 	}
 }
+
+// A user-kind config with only private repos sends no GitHub request in the
+// per-stack checks; Preflight must still learn the expiry with one probe.
+func TestPreflight_TokenExpiryUserPrivateOnly(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/rate_limit"] = `{"resources":{}}`
+	cfg := userTree(t, "a") // repos default to private
+	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-08 10:00:00 UTC"
+	warnings, err := Preflight(ghapi.New(e.gh.srv.URL, "ghp_test123"), cfg, []Stack{RepoStack("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderrText(), "github-yaml: info: token expires: 2026-12-08\n") {
+		t.Errorf("stderr:\n%s", stderrText())
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "expires on 2026-12-08 (within 30 days)") {
+		t.Errorf("warnings %q", warnings)
+	}
+	if hits := e.gh.hitsCopy(); !slices.Equal(hits, []string{"/rate_limit"}) {
+		t.Errorf("hits %q, want one /rate_limit probe", hits)
+	}
+}

@@ -32,7 +32,8 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // (repofile.Effective) or GitHub reports total_count > 0 for its runners.
 //
 // Any stack: one info line gives the token's expiry date (or that GitHub
-// did not report one); a token expiring within 30 days warns.
+// did not report one); a token expiring within 30 days warns. When the checks
+// above sent no request that reported it, one GET /rate_limit asks.
 func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []string, err error) {
 	ctx := context.Background()
 	var errs []error
@@ -48,6 +49,13 @@ func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []s
 		if e != nil {
 			errs = append(errs, e)
 		}
+	}
+	if _, ok := c.TokenExpiry(); !ok {
+		// The per-stack checks may send nothing (a user config with only
+		// private repos), and the expiry arrives only as a response header.
+		// GET /rate_limit is authenticated and does not count against the
+		// quota; its error is left to the plan's own requests to report.
+		_ = c.Get(ctx, "/rate_limit", nil)
 	}
 	if exp, ok := c.TokenExpiry(); ok {
 		logf("info: token expires: %s", exp.UTC().Format("2006-01-02"))
