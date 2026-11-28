@@ -24,15 +24,16 @@ resource "terraform_data" "guard" {
 }
 
 # One instance per login, role as an attribute: a role change is an in-place
-# update, not a remove + re-invite. downgrade_on_destroy: the provider's
-# delete never removes a user. It downgrades an admin to member and leaves a
-# member as is (v6.13.0 resource_github_membership.go:139-190). See the README.
+# update, not a remove + re-invite. Members are authoritative:
+# downgrade_on_destroy = false, so removing a login revokes the membership
+# (v6.13.0 resource_github_membership.go:191-196). Protected admins cannot be
+# removed: terraform_data.guard fails the plan first.
 resource "github_membership" "this" {
   for_each = var.members
 
   username             = each.key
   role                 = each.value
-  downgrade_on_destroy = true
+  downgrade_on_destroy = false
 
   depends_on = [terraform_data.guard]
 }

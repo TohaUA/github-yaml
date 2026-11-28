@@ -48,8 +48,8 @@ run "members_map_to_memberships" {
     error_message = "username must be the login"
   }
   assert {
-    condition     = alltrue([for m in github_membership.this : m.downgrade_on_destroy == true])
-    error_message = "downgrade_on_destroy must always be true"
+    condition     = alltrue([for m in github_membership.this : m.downgrade_on_destroy == false])
+    error_message = "downgrade_on_destroy must always be false (members are authoritative)"
   }
 }
 
@@ -83,8 +83,33 @@ run "role_change_is_in_place" {
     error_message = "the user2 membership must be updated in place, not replaced"
   }
   assert {
-    condition     = github_membership.this["user2"].downgrade_on_destroy == true
-    error_message = "downgrade_on_destroy must stay true"
+    condition     = github_membership.this["user2"].downgrade_on_destroy == false
+    error_message = "downgrade_on_destroy must stay false"
+  }
+}
+
+# State from seed_member holds admin1 and user2 (role_change_is_in_place only
+# planned). Dropping the non-protected user2 from members removes its
+# instance from the plan, and with downgrade_on_destroy = false the provider's
+# delete calls RemoveOrgMembership (resource_github_membership.go:191-196).
+run "removed_member_leaves_plan" {
+  command = plan
+
+  variables {
+    members = { admin1 = "admin" }
+  }
+
+  assert {
+    condition     = keys(github_membership.this) == ["admin1"]
+    error_message = "a login removed from members must not stay in the plan"
+  }
+  assert {
+    condition     = github_membership.this["admin1"].id == run.seed_member.membership_ids["admin1"]
+    error_message = "the remaining membership must be kept in place"
+  }
+  assert {
+    condition     = github_membership.this["admin1"].downgrade_on_destroy == false
+    error_message = "removal must revoke the membership, not downgrade it"
   }
 }
 

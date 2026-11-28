@@ -21,7 +21,7 @@ module "organization" {
 | Address | What | Import ID (provider v6.13.0) |
 |---|---|---|
 | `github_organization_settings.this` | `settings` + `billing_email`; `prevent_destroy = true` | organization ID (numeric) |
-| `github_membership.this["<login>"]` | `members`; `role`, `downgrade_on_destroy = true` | `<org>:<login>` |
+| `github_membership.this["<login>"]` | `members`; `role`, `downgrade_on_destroy = false` | `<org>:<login>` |
 | `github_team.this["<slug>"]` | `teams` | team ID or team name |
 | `github_team_members.this["<slug>"]` | `teams.<slug>.members`, only for teams that list members | team slug or team ID |
 | `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
@@ -40,6 +40,9 @@ lock file: `terraform/root/org` pins the provider.
 - a login in `protected_admins` is missing from `members`;
 - a login in `protected_admins` has role `member`;
 - `runner_groups` names the built-in `Default` group (any case).
+
+Removing a login that is not protected is allowed and removes the user from
+the organization (see Members).
 
 ## Settings
 
@@ -73,17 +76,19 @@ an in-place update. Split admin and member maps would turn it into a removal
 followed by a re-invite. `role` is not ForceNew; `username` is
 (`resource_github_membership.go:29,33-39`).
 
-`downgrade_on_destroy = true`. The provider's delete then never removes a user
-(`resource_github_membership.go:139-190`):
+Members are authoritative, so `downgrade_on_destroy = false`. Removing a login
+from `members.yaml` destroys its instance, and the provider's delete calls
+`RemoveOrgMembership` (`resource_github_membership.go:191-196`). With `true`,
+the delete would never remove anyone (`:153-190`): it downgrades an admin to
+member and leaves a member as is. The flag would have helped only if a role
+change meant remove plus re-invite, and one instance per login already makes
+that an in-place update. Protected admins cannot be removed or demoted:
+`terraform_data.guard` fails the plan first.
 
-- An admin is downgraded to member.
-- A member is left as is.
-- A user who is already gone is skipped.
-
-So removing a login from `members.yaml` only stops managing it. The user stays
-in the organization, and the plan shows a destroy that removes nothing.
-Removing a person from the org is a manual step, or needs
-`downgrade_on_destroy = false`.
+The engine's state-only allowlist entry `downgrade_on_destroy` (adopt-clean)
+now covers only the import-time default. An import does not read the flag
+back (the provider's Read never sets it), so the first plan after an import
+can show it being set to `false`. Nothing is sent to GitHub for it.
 
 ## Teams
 
