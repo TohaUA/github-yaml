@@ -233,7 +233,7 @@ type LockedError struct {
 }
 
 func (e *LockedError) Error() string {
-	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs terraform force-unlock %s for this stack (README "Limits")`,
+	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs terraform force-unlock %s for this stack (config repo README "After exit 75")`,
 		StackName(e.Stack), e.LockID, e.LockID)
 }
 

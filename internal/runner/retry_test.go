@@ -883,7 +883,7 @@ func TestPreflight_PrintsTokenExpiryInfo(t *testing.T) {
 }
 
 func TestExitErrorTypes(t *testing.T) {
-	if got := (&LockedError{Stack: OrgStack(), LockID: "x"}).Error(); got != `org: state locked by another run (lock ID x); if no other run is active, the owner runs terraform force-unlock x for this stack (README "Limits")` {
+	if got := (&LockedError{Stack: OrgStack(), LockID: "x"}).Error(); got != `org: state locked by another run (lock ID x); if no other run is active, the owner runs terraform force-unlock x for this stack (config repo README "After exit 75")` {
 		t.Errorf("LockedError: %s", got)
 	}
 	if got := (&ApplyInterruptedError{Stack: OrgStack(), Marker: "network"}).Error(); got != "apply of org stopped mid-way on network; GitHub may be partly changed. Run: task plan -- --org, then (owner go) task apply -- --org" {
