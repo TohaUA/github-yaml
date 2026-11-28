@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/statestore"
 )
 
 func testClient(e *env) *ghapi.Client { return ghapi.New(e.gh.srv.URL, "t") }
@@ -258,5 +259,94 @@ func TestForget_RemovesUnsupportedLines(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !os.IsNotExist(err) {
 		t.Fatalf("unsupported.txt: %v", err)
+	}
+}
+
+// In git mode the forgotten copy (under the state path's forgotten/) and the
+// emptied original land in one state commit; the tombstone names both keys
+// relative to the state path.
+func TestForget_GitMode_CommitsCopyAndEmptied(t *testing.T) {
+	e := setup(t)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	cfg := userTree(t, "demo")
+	r := gitMode(t, e, &cfg)
+	t.Setenv(statestore.EnvStatePath, "states/cfg")
+	r.push(t, map[string]string{"states/cfg/repos/demo.tfstate": stateWithRepo})
+	if err := Forget(cfg, "demo", "transferred", "other-org/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.show(t, "states/cfg/forgotten/demo-2026-11-28.tfstate"); got != stateWithRepo {
+		t.Fatalf("remote forgotten copy = %q", got)
+	}
+	assertEmptied(t, []byte(r.show(t, "states/cfg/repos/demo.tfstate")))
+	if got := gitQ(t, r.bare, "show", "--name-only", "--format=", r.branch); got != "states/cfg/forgotten/demo-2026-11-28.tfstate\nstates/cfg/repos/demo.tfstate" {
+		t.Errorf("head commit files %q, want the copy and the original", got)
+	}
+	if got := gitQ(t, r.bare, "rev-list", "--count", r.branch); got != "2" {
+		t.Errorf("%s commits on the state branch, want 2 (the seed and one state commit)", got)
+	}
+	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: repos/demo, forgotten/demo-2026-11-28 (jdoe/cfg@0123abc)" {
+		t.Errorf("commit message %q", got)
+	}
+	tomb := string(mustRead(t, filepath.Join(cfg.Dir, "forgotten", "demo.yaml")))
+	for _, w := range []string{"state_key: forgotten/demo-2026-11-28.tfstate", "original_key: repos/demo.tfstate"} {
+		if !strings.Contains(tomb, w) {
+			t.Errorf("tombstone lacks %q:\n%s", w, tomb)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", "demo.yaml")); !os.IsNotExist(err) {
+		t.Errorf("repos/demo.yaml still there: %v", err)
+	}
+}
+
+// Every temp root of a state move is a 0700 dir (it holds plaintext state
+// for `state push`), removed before Rename or Forget returns.
+func TestStateTempDirsAre0700AndRemoved(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T, e *env){
+		"rename": func(t *testing.T, e *env) {
+			cfg := userTree(t, "old")
+			r := gitMode(t, e, &cfg)
+			git(t, cfg.Dir, "init", "-q")
+			git(t, cfg.Dir, "add", "-A")
+			r.push(t, map[string]string{"repos/old.tfstate": stateWithRepo})
+			if err := Rename(cfg, "old", "new"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"forget": func(t *testing.T, e *env) {
+			cfg := userTree(t, "demo")
+			r := gitMode(t, e, &cfg)
+			r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
+			if err := Forget(cfg, "demo", "other", ""); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			modes := map[string]os.FileMode{}
+			old := tempDirHook
+			tempDirHook = func(dir string) {
+				fi, err := os.Stat(dir)
+				if err != nil {
+					t.Errorf("stat %s: %v", dir, err)
+					return
+				}
+				modes[dir] = fi.Mode().Perm()
+			}
+			t.Cleanup(func() { tempDirHook = old })
+			run(t, e)
+			if len(modes) == 0 {
+				t.Fatal("no temp dir recorded")
+			}
+			for dir, m := range modes {
+				if m != 0o700 {
+					t.Errorf("%s mode %o, want 700", dir, m)
+				}
+				if _, err := os.Stat(dir); !os.IsNotExist(err) {
+					t.Errorf("%s left behind: %v", dir, err)
+				}
+			}
+		})
 	}
 }

@@ -107,14 +107,24 @@ func stateCommitMsg(dir string, names []string) string {
 // and joins any failure into *err. Callers defer it, so it runs on success
 // and on failure.
 func (e *engine) commitState(err *error, stacks []Stack) {
+	keys := make([]string, 0, len(stacks))
+	for _, s := range stacks {
+		keys = append(keys, e.key(s))
+	}
+	e.commitKeys(err, keys)
+}
+
+// commitKeys commits and pushes the state files keys (git mode only) in one
+// commit named after them (stateCommitMsg, each key without .tfstate), and
+// joins any failure into *err. Callers defer it, so it runs on success and
+// on failure; keys whose files were never written are skipped.
+func (e *engine) commitKeys(err *error, keys []string) {
 	if e.store == nil {
 		return
 	}
-	keys := make([]string, 0, len(stacks))
-	names := make([]string, 0, len(stacks))
-	for _, s := range stacks {
-		keys = append(keys, e.key(s))
-		names = append(names, StackName(s))
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, strings.TrimSuffix(k, ".tfstate"))
 	}
 	if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, names), keys); cerr != nil {
 		*err = errors.Join(*err, cerr)

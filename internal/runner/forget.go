@@ -23,15 +23,18 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // longer resolves under this owner (404, or a redirect to another owner);
 // otherwise it fails and touches nothing. The repository ID recorded in the
 // state must also be gone (GET /repositories/<id> 404 or another owner);
-// a state without an ID is refused. Then, all through Terraform from a
-// backend-only root, it copies the state object to
-// <prefix>/forgotten/<repo>-<date>.tfstate (verified by reading it back) and
-// replaces the original object with an empty state (emptyState); the
-// original object is not deleted. Finally it writes forgotten/<repo>.yaml
-// (state_key = the copy, original_key = the emptied object) and removes
-// repos/<repo>.yaml and the repo's unsupported.txt lines. reason is transferred or other;
+// a state without an ID is refused. Then, all through OpenTofu from a
+// backend-only root, it copies the state to the forgotten key
+// (forgottenKey: forgotten/<repo>-<date>.tfstate, under backend.key_prefix
+// in s3 mode and under the state path in git mode), verified by reading it
+// back, and replaces the original with an empty state (emptyState); the
+// original is not deleted. In git mode both files are committed and pushed
+// in one commit, in a defer that runs on success and on failure. Finally it
+// writes forgotten/<repo>.yaml (state_key = the copy, original_key = the
+// emptied state, both as the engine's keys) and removes repos/<repo>.yaml
+// and the repo's unsupported.txt lines. reason is transferred or other;
 // newLocation is owner/repo or empty.
-func Forget(cfg config.Config, repo, reason, newLocation string) error {
+func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	if err := config.ValidRepoName(repo); err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
@@ -58,8 +61,8 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 		return err
 	}
 	date := now().UTC().Format("2006-01-02")
-	from := e.key(RepoStack(repo))
-	to := strings.TrimRight(cfg.Backend.KeyPrefix, "/") + "/forgotten/" + repo + "-" + date + ".tfstate"
+	from, to := e.key(RepoStack(repo)), e.forgottenKey(repo, date)
+	defer e.commitKeys(&err, []string{from, to})
 	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
 		return err
@@ -114,12 +117,24 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	return os.RemoveAll(e.dataDir(RepoStack(repo)))
 }
 
+// forgottenKey is the key Forget copies repo's state to on date:
+// forgotten/<repo>-<date>.tfstate, relative to the state path in git mode
+// (like every git-mode key) and under backend.key_prefix in s3 mode.
+func (e *engine) forgottenKey(repo, date string) string {
+	k := "forgotten/" + repo + "-" + date + ".tfstate"
+	if e.cfg.StateMode() == config.StateGit {
+		return k
+	}
+	return strings.TrimRight(e.cfg.Backend.KeyPrefix, "/") + "/" + k
+}
+
 // emptyState replaces the state at key (dd is a data dir initialised on
 // it), which must still be src, with a
 // state holding no resources: same lineage, serial src.Serial+1, pushed
-// with `terraform state push` (accepted because the lineage matches and the
-// serial is higher; checked with terraform 1.17.2 on the local backend, not
-// yet on the S3 store). The object stays; deleting it is left to the operator.
+// with `tofu state push` (spike S4, OpenTofu 1.13.9 on the local backend
+// with enforced encryption: a plaintext push of a higher serial and the same
+// lineage is accepted and the stored file stays encrypted; not yet checked
+// on the S3 store). The object stays; deleting it is left to the operator.
 // The result is pulled back and checked.
 func (e *engine) emptyState(root, dd, key string, src *tfState) error {
 	cur, err := e.pullState(root, dd, Stderr)
@@ -148,8 +163,9 @@ func (e *engine) emptyState(root, dd, key string, src *tfState) error {
 	if err != nil {
 		return err
 	}
-	// Terraform may bump the serial again when it persists the push (the
-	// local backend reads back serial+2), so only "newer" is checked.
+	// Terraform 1.17.2 read back serial+2 on the local backend; OpenTofu
+	// 1.13.9 stores the pushed serial over an existing state (S4). Only
+	// "newer" is checked.
 	if back == nil || back.Lineage != src.Lineage || back.Serial <= src.Serial || len(back.Resources) != 0 {
 		return fmt.Errorf("runner: %s did not read back as an empty state", key)
 	}

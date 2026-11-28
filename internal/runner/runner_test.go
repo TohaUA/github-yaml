@@ -680,6 +680,48 @@ func TestRenameMovesFiles(t *testing.T) {
 	}
 }
 
+// In git mode the copy and the emptied old key land in one state commit,
+// pushed before Rename returns.
+func TestRename_GitMode_CommitsBothKeys(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "old")
+	r := gitMode(t, e, &cfg)
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	r.push(t, map[string]string{"repos/old.tfstate": stateWithRepo})
+	if err := Rename(cfg, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.show(t, "repos/new.tfstate"); got != stateWithRepo {
+		t.Fatalf("remote repos/new.tfstate = %q", got)
+	}
+	assertEmptied(t, []byte(r.show(t, "repos/old.tfstate")))
+	if got := gitQ(t, r.bare, "show", "--name-only", "--format=", r.branch); got != "repos/new.tfstate\nrepos/old.tfstate" {
+		t.Errorf("head commit files %q, want both keys", got)
+	}
+	if got := gitQ(t, r.bare, "rev-list", "--count", r.branch); got != "2" {
+		t.Errorf("%s commits on the state branch, want 2 (the seed and one state commit)", got)
+	}
+	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: repos/old, repos/new (jdoe/cfg@0123abc)" {
+		t.Errorf("commit message %q", got)
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() != "init" {
+			continue
+		}
+		ok := false
+		for _, k := range []string{"old", "new"} {
+			ok = ok || slices.Contains(c.args, "-backend-config=path="+filepath.Join(mustAbs(t, cfg.Dir), ".state", "repos", k+".tfstate"))
+		}
+		if !ok {
+			t.Errorf("init argv %q", c.args)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", "new.yaml")); err != nil {
+		t.Errorf("repos/new.yaml: %v", err)
+	}
+}
+
 func TestRenameRefuses(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{

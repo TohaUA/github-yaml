@@ -12,21 +12,45 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 )
 
-// stateRoot writes a throwaway root holding only the backend block of state
-// mode mode (`backend "s3" {}` or `backend "local" {}`). State moves run
-// there rather than in terraform/root/repo: `init` and `state pull/push`
-// then need no provider, no variables and no repo file.
+// tempDirHook, when set (tests), sees every dir tempDir0700 creates.
+var tempDirHook func(dir string)
+
+// tempDir0700 creates a temp dir with mode 0700 (set explicitly, whatever
+// the umask) and returns it with the func that removes it. Every temp root
+// of a state move is one: it holds plaintext state on its way to
+// `tofu state push`.
+func tempDir0700(prefix string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		return "", nil, fmt.Errorf("runner: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	if err := os.Chmod(dir, 0o700); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("runner: %w", err)
+	}
+	if tempDirHook != nil {
+		tempDirHook(dir)
+	}
+	return dir, cleanup, nil
+}
+
+// stateRoot writes a throwaway root, a tempDir0700, holding only the
+// backend block of state mode mode (`backend "s3" {}` or `backend "local"
+// {}`). Callers remove it in a defer. State moves run there rather than in
+// terraform/root/repo: `init` and `state pull/push` then need no provider,
+// no variables and no repo file.
 func stateRoot(mode string) (string, error) {
 	typ, ok := backendTypes[mode]
 	if !ok {
 		return "", fmt.Errorf("runner: unknown state mode %q", mode)
 	}
-	dir, err := os.MkdirTemp("", "github-yaml-state-")
+	dir, cleanup, err := tempDir0700("github-yaml-state-")
 	if err != nil {
-		return "", fmt.Errorf("runner: %w", err)
+		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "backend.tf"), backendTF(typ), 0o644); err != nil {
-		os.RemoveAll(dir)
+	if err := os.WriteFile(filepath.Join(dir, "backend.tf"), backendTF(typ), 0o600); err != nil {
+		cleanup()
 		return "", fmt.Errorf("runner: %w", err)
 	}
 	return dir, nil
@@ -71,8 +95,11 @@ func (e *engine) copyTo(root string, src *tfState, from, to string) error {
 	return nil
 }
 
-// pushState writes state to a file in root and runs `terraform state push`
-// with the default -lock-timeout, so with locking on it waits for a held lock.
+// pushState writes state (plaintext) to a 0600 file in root, a
+// tempDir0700, and runs `tofu state push` with the default -lock-timeout, so
+// with locking on it waits for a held lock. OpenTofu stores it encrypted
+// under TF_ENCRYPTION (spike S4: plaintext input is accepted and the stored
+// file stays encrypted).
 func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 	file := filepath.Join(root, name)
 	if err := os.WriteFile(file, state, 0o600); err != nil {
@@ -87,7 +114,11 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 // `changed` needs to accept the move. The repo's unsupported.txt lines are
 // renamed with it. The next plan of <to> renames the
 // repository on GitHub in place.
-func Rename(cfg config.Config, from, to string) error {
+//
+// In state mode git both keys live in the state clone: the copy and the
+// emptied old key are committed and pushed in one commit, in a defer that
+// runs on success and on failure (a failed push joins `state not pushed`).
+func Rename(cfg config.Config, from, to string) (err error) {
 	for _, n := range []string{from, to} {
 		if err := config.ValidRepoName(n); err != nil {
 			return fmt.Errorf("rename: %w", err)
@@ -112,12 +143,13 @@ func Rename(cfg config.Config, from, to string) error {
 	if err != nil {
 		return err
 	}
+	oldKey, newKey := e.key(RepoStack(from)), e.key(RepoStack(to))
+	defer e.commitKeys(&err, []string{oldKey, newKey})
 	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(root)
-	oldKey, newKey := e.key(RepoStack(from)), e.key(RepoStack(to))
 	src, srcData, err := e.readState(root, oldKey, "src")
 	if err != nil {
 		return fmt.Errorf("rename: %w", err)
