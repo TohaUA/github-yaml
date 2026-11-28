@@ -52,7 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
 		"  export [--repo R | --org --protected-admins a,b] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org --bucket B --endpoint URL --region R --key-prefix P [--engine-version vX.Y.Z]\n"+
-		"  (each takes --dir, default .)")
+		"  (each takes --dir, default .; plan, apply, plan-all and apply-all also take\n"+
+		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m))")
 	return 2
 }
 

@@ -10,6 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/hashicorp/hcl/v2/hclparse"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 const providerAddr = "registry.terraform.io/integrations/github"
@@ -122,5 +126,42 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 	}
 	if len(want) == 0 {
 		t.Fatal("provider schema listed no arguments")
+	}
+}
+
+// Both roots pin the provider's legacy client (the v6.13.0 default, and the
+// client every proof ran on) and its retry count as literals, so neither the
+// shell (GITHUB_LEGACY_CLIENT) nor a provider default change can switch it.
+// terraform test cannot assert provider arguments, hence hclparse.
+func TestRootsPinProviderClient(t *testing.T) {
+	for _, f := range []string{"../terraform/root/repo/providers.tf", "../terraform/root/org/providers.tf"} {
+		file, diags := hclparse.NewParser().ParseHCLFile(f)
+		if diags.HasErrors() {
+			t.Fatalf("%s: %s", f, diags)
+		}
+		var provider *hclsyntax.Block
+		for _, b := range file.Body.(*hclsyntax.Body).Blocks {
+			if b.Type == "provider" && len(b.Labels) == 1 && b.Labels[0] == "github" {
+				provider = b
+			}
+		}
+		if provider == nil {
+			t.Fatalf("%s: no provider \"github\" block", f)
+		}
+		for name, want := range map[string]cty.Value{"legacy_client": cty.True, "max_retries": cty.NumberIntVal(3)} {
+			attr, ok := provider.Body.Attributes[name]
+			if !ok {
+				t.Errorf("%s: provider \"github\" does not set %s", f, name)
+				continue
+			}
+			got, diags := attr.Expr.Value(nil)
+			if diags.HasErrors() {
+				t.Errorf("%s: %s is not a literal: %s", f, name, diags)
+				continue
+			}
+			if !got.Type().Equals(want.Type()) || !got.Equals(want).True() {
+				t.Errorf("%s: %s = %#v, want %#v", f, name, got, want)
+			}
+		}
 	}
 }

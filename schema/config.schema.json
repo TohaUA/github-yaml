@@ -51,6 +51,11 @@
           "type": "string",
           "minLength": 1,
           "pattern": "^[^/].*[^/]$|^[^/]$"
+        },
+        "lock": {
+          "description": "S3 state locking (use_lockfile). Off by default; turn it on only after the lock probe has passed on the state store.",
+          "type": "boolean",
+          "default": false
         }
       }
     },

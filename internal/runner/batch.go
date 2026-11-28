@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
 // SummaryFile is plan-all's summary, relative to the config dir.
@@ -44,7 +46,12 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 // before any Terraform call. Per-stack errors are joined; the other stacks
 // are still planned. It first removes the plans and the summary of any
 // earlier run, so a plan-all that fails leaves nothing for apply-all.
-func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
+//
+// The first repo stack is planned alone, so the provider is installed into
+// the plugin cache once; then the pool plans the rest. One budget, client and
+// gate pair serve every job. The summary ends with `# retries: <n>, waited:
+// <d>`, also printed to Stdout as `retries: <n>, waited: <d>`.
+func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error) {
 	if err := removeStalePlans(cfg.Dir); err != nil {
 		return nil, err
 	}
@@ -58,11 +65,15 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 	if err := validateTree(cfg); err != nil {
 		return nil, err
 	}
-	warns, err := preflightEnv(cfg, stacks)
+	gh, budget, err := invocationClient(opt)
 	if err != nil {
 		return nil, err
 	}
-	e, err := prepare(cfg)
+	warns, err := Preflight(gh, cfg, stacks)
+	if err != nil {
+		return nil, err
+	}
+	e, err := prepare(cfg, opt, gh, budget)
 	if err != nil {
 		return nil, err
 	}
@@ -85,12 +96,19 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 		results[s] = res
 	}
 
+	var repos []Stack
+	for _, s := range stacks {
+		if s.Kind == "repo" {
+			repos = append(repos, s)
+		}
+	}
+	if len(repos) > 0 {
+		run(repos[0])
+		repos = repos[1:]
+	}
 	sem := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
-	for _, s := range stacks {
-		if s.Kind != "repo" {
-			continue
-		}
+	for _, s := range repos {
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
@@ -115,12 +133,16 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 			all = append(all, err)
 		}
 	}
+	retries, waited := budget.Stats()
+	stats := fmt.Sprintf("retries: %d, waited: %s", retries, waited.Round(time.Second))
+	sum.WriteString("# " + stats + "\n")
 	if err := os.MkdirAll(filepath.Join(e.dir, ".plans"), 0o755); err != nil {
 		return results, err
 	}
 	if err := os.WriteFile(filepath.Join(e.dir, SummaryFile), []byte(sum.String()), 0o644); err != nil {
 		return results, err
 	}
+	fmt.Fprintln(stdWriter{}, stats)
 	return results, errors.Join(all...)
 }
 
@@ -156,8 +178,9 @@ func summaryEntry(s Stack, res Result, err error) string {
 }
 
 // updateSummary replaces s's line in the config dir's summary.txt with
-// entry, or appends it when plan-all did not list s. Without a summary (no
-// plan-all yet) it does nothing.
+// entry, or adds it after the stack lines when plan-all did not list s. The
+// `#` comment lines stay at the end. Without a summary (no plan-all yet) it
+// does nothing.
 func updateSummary(dir string, s Stack, entry string) error {
 	path := filepath.Join(dir, SummaryFile)
 	b, err := os.ReadFile(path)
@@ -168,18 +191,25 @@ func updateSummary(dir string, s Stack, entry string) error {
 		return err
 	}
 	prefix := StackName(s) + ": "
-	var out strings.Builder
+	var lines, comments []string
 	found := false
 	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
-		if strings.HasPrefix(l, prefix) {
-			l, found = entry, true
-		}
-		if l != "" {
-			out.WriteString(l + "\n")
+		switch {
+		case l == "":
+		case strings.HasPrefix(l, "#"):
+			comments = append(comments, l)
+		case strings.HasPrefix(l, prefix):
+			lines, found = append(lines, entry), true
+		default:
+			lines = append(lines, l)
 		}
 	}
 	if !found {
-		out.WriteString(entry + "\n")
+		lines = append(lines, entry)
+	}
+	var out strings.Builder
+	for _, l := range append(lines, comments...) {
+		out.WriteString(l + "\n")
 	}
 	return os.WriteFile(path, []byte(out.String()), 0o644)
 }
@@ -190,8 +220,10 @@ func updateSummary(dir string, s Stack, entry string) error {
 // has changes is read from its plan file (`terraform show` under the stack's
 // own environment), so a later single-stack plan is never missed. It refuses
 // when the summary is missing or records an error, or when an attempted
-// stack has no saved plan.
-func ApplyAll(cfg config.Config) error {
+// stack has no saved plan. Lines that start with `#` or whitespace are not
+// stacks. An apply interrupted after writes began returns
+// *ApplyInterruptedError with Batch set.
+func ApplyAll(cfg config.Config, opt Options) error {
 	b, err := os.ReadFile(filepath.Join(cfg.Dir, SummaryFile))
 	if err != nil {
 		return fmt.Errorf("apply-all: %w; run plan-all first", err)
@@ -199,6 +231,9 @@ func ApplyAll(cfg config.Config) error {
 	var repos, org []Stack
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
+		if t := sc.Text(); t == "" || strings.HasPrefix(t, "#") || strings.TrimLeft(t, " \t") != t {
+			continue
+		}
 		name, line, ok := strings.Cut(sc.Text(), ": ")
 		if !ok {
 			continue
@@ -226,7 +261,7 @@ func ApplyAll(cfg config.Config) error {
 			return fmt.Errorf("apply-all: %s: no saved plan at %s; run plan-all again", StackName(s), PlanFile(s))
 		}
 	}
-	e, err := prepare(cfg)
+	e, err := prepare(cfg, opt, nil, ghapi.NewBudget(opt.RetryBudget))
 	if err != nil {
 		return err
 	}
@@ -242,8 +277,12 @@ func ApplyAll(cfg config.Config) error {
 		}
 	}
 	for _, s := range todo {
-		fmt.Fprintf(Stdout, "== apply %s\n", StackName(s))
+		fmt.Fprintf(stdWriter{}, "== apply %s\n", StackName(s))
 		if err := e.apply(s); err != nil {
+			var ai *ApplyInterruptedError
+			if errors.As(err, &ai) {
+				ai.Batch = true
+			}
 			return err
 		}
 	}
@@ -255,7 +294,9 @@ func ApplyAll(cfg config.Config) error {
 func (e *engine) planHasChanges(s Stack) (bool, error) {
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	var log bytes.Buffer
-	if err := e.tf(chdir, dd, &log, &log, e.initArgs(e.key(s))...); err != nil {
+	if err := e.retryStack(s, "init", func() (string, error) {
+		return e.tfCall(StackName(s), chdir, dd, &log, &log, e.initArgs(e.key(s))...)
+	}); err != nil {
 		return false, wrapStackErr(s, err, &log)
 	}
 	text, err := e.tfOut(chdir, dd, &log, "show", "-no-color", pf)

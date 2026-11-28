@@ -20,7 +20,7 @@ func TestPlanAll_FailureLeavesNoStalePlans(t *testing.T) {
 	plans := filepath.Join(cfg.Dir, ".plans")
 
 	// 1. A clean plan-all leaves both plans and the summary.
-	if _, err := PlanAll(cfg, 2); err != nil {
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"repos/a.tfplan", "repos/b.tfplan", "summary.txt"} {
@@ -45,7 +45,7 @@ func TestPlanAll_FailureLeavesNoStalePlans(t *testing.T) {
 		[]byte(fmt.Sprintf(hdr, "repo")+"nope: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := PlanAll(cfg, 2)
+	_, err := PlanAll(cfg, 2, DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "validate failed") {
 		t.Fatalf("second plan-all: err %v, want validate failed", err)
 	}
@@ -77,7 +77,7 @@ func TestPlanAll_FailureLeavesNoStalePlans(t *testing.T) {
 
 	// 4. apply-all refuses and applies nothing.
 	n := len(readCalls(t, e.tfLog))
-	err = ApplyAll(cfg)
+	err = ApplyAll(cfg, DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "run plan-all first") {
 		t.Fatalf("apply-all: err %v, want run plan-all first", err)
 	}

@@ -73,6 +73,11 @@ func (b *Budget) addRetry() bool {
 	return true
 }
 
+// CountRetry counts one retry that blocks no gate and is not charged to
+// waited (the runner's stack-level backoff for transient errors). It returns
+// false, counting nothing, when the limit is 0 (fail fast).
+func (b *Budget) CountRetry() bool { return b.addRetry() }
+
 // GiveUpError is a wait the budget refused. It wraps the error that asked
 // for the wait.
 type GiveUpError struct {

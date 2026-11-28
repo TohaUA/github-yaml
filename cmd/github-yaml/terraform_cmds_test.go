@@ -1,9 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/runner"
 )
 
 func TestTerraformCommandFlags(t *testing.T) {
@@ -45,6 +51,82 @@ func TestRepoNameFlagsRejected(t *testing.T) {
 			if code != 2 || !strings.Contains(errs, "invalid repository name") {
 				t.Errorf("%q: code %d err %q", args, code, errs)
 			}
+		}
+	}
+}
+
+func TestExitCodeFor(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{&runner.ApplyInterruptedError{}, 75},
+		{&runner.LockedError{}, 75},
+		{fmt.Errorf("wrapped: %w", &runner.LockedError{}), 75},
+		{errors.New("x"), 2},
+		{nil, 0},
+	} {
+		if got := exitCodeFor(tc.err); got != tc.want {
+			t.Errorf("exitCodeFor(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+}
+
+// userTree is a valid user-kind config repo with repos/x.yaml.
+func userTree(t *testing.T) string {
+	t.Helper()
+	dir := writeTree(t, map[string]string{"repos/x.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n"})
+	cfg := fmt.Sprintf(hdr, "config") + "owner: jdoe\nkind: user\nbackend: {bucket: b, endpoint: \"https://s3.example.test\", region: main, key_prefix: github/jdoe}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestCmdApply_InterruptedExits75(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	oldApply, oldAll := runApply, runApplyAll
+	t.Cleanup(func() { runApply, runApplyAll = oldApply, oldAll })
+	runApplyAll = func(config.Config, runner.Options) error {
+		return &runner.ApplyInterruptedError{Stack: runner.RepoStack("x"), Marker: "REST 5xx", Batch: true}
+	}
+	for _, tc := range []struct {
+		err      error
+		want     int
+		inStderr string
+	}{
+		{&runner.ApplyInterruptedError{Stack: runner.RepoStack("x"), Marker: "REST 5xx"}, 75, "stopped mid-way"},
+		{&runner.LockedError{Stack: runner.RepoStack("x"), LockID: "id1"}, 75, "state locked by another run"},
+		{errors.New("x"), 2, "x"},
+	} {
+		runApply = func(config.Config, runner.Stack, runner.Options) error { return tc.err }
+		code, _, errs := do("apply", "--dir", dir, "--repo", "x")
+		if code != tc.want || !strings.Contains(errs, tc.inStderr) {
+			t.Errorf("apply with %v: code %d stderr %q", tc.err, code, errs)
+		}
+	}
+	code, _, errs := do("apply-all", "--dir", dir)
+	if code != 75 || !strings.Contains(errs, "stopped mid-way") {
+		t.Errorf("apply-all: code %d stderr %q", code, errs)
+	}
+}
+
+func TestRetryFlags(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1") // never reach op
+	dir := userTree(t)
+	for _, tc := range []struct {
+		args []string
+		flag string
+	}{
+		{[]string{"plan", "--dir", dir, "--repo", "x", "--retry-budget", "-1s"}, "--retry-budget"},
+		{[]string{"plan-all", "--dir", dir, "--max-attempts", "-1"}, "--max-attempts"},
+		{[]string{"apply", "--dir", dir, "--repo", "x", "--lock-timeout", "-1s"}, "--lock-timeout"},
+		{[]string{"apply-all", "--dir", dir, "--retry-budget", "-1s"}, "--retry-budget"},
+	} {
+		code, _, errs := do(tc.args...)
+		if code != 2 || !strings.Contains(errs, tc.flag+" must not be negative") {
+			t.Errorf("%q: code %d stderr %q", tc.args, code, errs)
 		}
 	}
 }

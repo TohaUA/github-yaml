@@ -20,8 +20,19 @@
 # the `owner` attribute (line 389). So GITHUB_ORGANIZATION or GITHUB_OWNER in
 # the environment silently retargets this stack; the CLI (Task 7) unsets both.
 # The deprecated `organization` argument is deliberately not set.
+#
+# Client: legacy_client = true is v6.13.0's default (provider.go:149-153,
+# EnvDefaultFunc("GITHUB_LEGACY_CLIENT", true)) and the client every proof ran
+# on. It waits out primary and secondary rate limits itself
+# (github/transport.go:98,109); the non-legacy client fails at once on a
+# primary limit. Pinned as a literal so the shell cannot switch it (the CLI
+# also drops GITHUB_LEGACY_CLIENT); max_retries = 3 is its retry-transport
+# default, pinned with it.
 provider "github" {
   owner = var.org
+
+  legacy_client = true
+  max_retries   = 3
 
   app_auth {
     id              = ""

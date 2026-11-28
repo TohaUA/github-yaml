@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,7 +41,7 @@ func fakeCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "fakeCLI: nested EnsureInOp:", re, err)
 		return 3
 	}
-	if _, err := PlanAll(cfg, 2); err != nil {
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -54,6 +55,47 @@ type env struct {
 	tfLog   string
 	backend string // the fake terraform's state store, one file per key
 	gh      *ghFake
+	clock   *fakeClock
+}
+
+// fakeClock is the runner clock setup() installs through now and sleep:
+// Sleep records d, advances the fake time by d and returns at once (or
+// ctx.Err() when ctx is done). onSleep, when set, runs before recording.
+type fakeClock struct {
+	mu      sync.Mutex
+	t       time.Time
+	slept   []time.Duration
+	onSleep func(d time.Duration)
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	hook := c.onSleep
+	c.mu.Unlock()
+	if hook != nil {
+		hook(d)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slept = append(c.slept, d)
+	c.t = c.t.Add(d)
+	return nil
+}
+
+// sleeps is the list of recorded sleeps.
+func (c *fakeClock) sleeps() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]time.Duration(nil), c.slept...)
 }
 
 // Sample states for the fake backend.
@@ -192,6 +234,9 @@ func setup(t *testing.T) *env {
 	t.Setenv("TF_CLI_ARGS", "-no-such-flag")
 	t.Setenv("TF_CLI_ARGS_plan", "-no-such-flag")
 	t.Setenv("TF_WORKSPACE", "elsewhere")
+	// Provider-client and log overrides the child env must drop or replace.
+	t.Setenv("GITHUB_LEGACY_CLIENT", "false")
+	t.Setenv("TF_LOG_PROVIDER", "TRACE")
 	e.backend = filepath.Join(tmp, "backend")
 	t.Setenv("FAKE_TF_BACKEND", e.backend)
 
@@ -200,6 +245,11 @@ func setup(t *testing.T) *env {
 	e.gh.srv = httptest.NewServer(e.gh)
 	t.Cleanup(e.gh.srv.Close)
 	t.Setenv("GITHUB_API_URL", e.gh.srv.URL)
+
+	e.clock = &fakeClock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	oldNow, oldSleep := now, sleep
+	now, sleep = e.clock.Now, e.clock.Sleep
+	t.Cleanup(func() { now, sleep = oldNow, oldSleep })
 
 	oldStdout, oldStderr := Stdout, Stderr
 	Stdout, Stderr = &strings.Builder{}, &strings.Builder{}

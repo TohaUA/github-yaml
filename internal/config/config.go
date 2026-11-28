@@ -39,6 +39,9 @@ type Backend struct {
 	Endpoint  string `yaml:"endpoint"`
 	Region    string `yaml:"region"`
 	KeyPrefix string `yaml:"key_prefix"`
+	// Lock turns on S3 state locking (use_lockfile). Off by default: it is
+	// set only once the lock probe has passed on the state store.
+	Lock bool `yaml:"lock"`
 }
 
 // Config is a loaded github-yaml.yaml.

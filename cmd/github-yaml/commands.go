@@ -17,6 +17,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/changes"
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
@@ -25,11 +26,28 @@ import (
 var validateVersion = version
 
 // Exit codes: 0 clean, 1 findings (problems, stacks unmanaged), 2 usage or
-// runtime error.
+// runtime error, 75 a temporary failure (an apply interrupted after writes
+// began, or a held state lock; see README "Limits").
 const (
 	exitFindings = 1
 	exitError    = 2
+	exitTempFail = 75
 )
+
+// exitCodeFor maps a runner error to the exit code: 75 for
+// *runner.ApplyInterruptedError and *runner.LockedError, 2 for any other
+// error, 0 for nil.
+func exitCodeFor(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ai *runner.ApplyInterruptedError
+	var le *runner.LockedError
+	if errors.As(err, &ai) || errors.As(err, &le) {
+		return exitTempFail
+	}
+	return exitError
+}
 
 func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
 	fl := flag.NewFlagSet(name, flag.ContinueOnError)

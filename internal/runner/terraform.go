@@ -62,16 +62,28 @@ var now = time.Now
 // it to Classify.
 var StateOnly = []string{"archive_on_destroy", "ignore_vulnerability_alerts_during_read", "downgrade_on_destroy"}
 
-// engine is one prepared run: absolute config dir, extracted tree, caches.
+// engine is one prepared run: absolute config dir, extracted tree, caches,
+// and the invocation's options, client, budget and gates.
 type engine struct {
 	cfg     config.Config
 	dir     string // absolute cfg.Dir
 	root    string // extracted engine tree
 	plugins string // TF_PLUGIN_CACHE_DIR
+
+	opt    Options
+	gh     *ghapi.Client // nil for Apply, ApplyAll, Rename, Forget
+	budget *ghapi.Budget
+	ghGate *ghapi.Gate // gh's gate; nil without gh
+	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
 }
 
-// prepare checks the Terraform version and extracts the engine tree.
-func prepare(cfg config.Config) (*engine, error) {
+// prepare checks the Terraform version and extracts the engine tree. gh is
+// the invocation's client (nil when the command reads nothing from GitHub)
+// and budget the one budget its gates charge. With gh, ghGate is gh's gate;
+// tfGate is that same gate for a user (the provider and the CLI share one
+// PAT) and a separate gate on budget for an org (the App installation and the
+// owner's token have separate quotas). Without gh, tfGate is a new gate.
+func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Budget) (*engine, error) {
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
@@ -91,7 +103,19 @@ func prepare(cfg config.Config) (*engine, error) {
 	if err := os.MkdirAll(plugins, 0o755); err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
 	}
-	return &engine{cfg: cfg, dir: dir, root: root, plugins: plugins}, nil
+	if budget == nil {
+		budget = ghapi.NewBudget(opt.RetryBudget)
+	}
+	e := &engine{cfg: cfg, dir: dir, root: root, plugins: plugins, opt: opt, gh: gh, budget: budget}
+	if gh != nil {
+		e.ghGate = gh.Gate()
+	}
+	if gh != nil && cfg.Kind == "user" {
+		e.tfGate = e.ghGate
+	} else {
+		e.tfGate = ghapi.NewGate(budget, clockNow, clockSleep, logf)
+	}
+	return e, nil
 }
 
 // childEnv is the environment of every Terraform child for an owner of kind
@@ -107,11 +131,17 @@ func prepare(cfg config.Config) (*engine, error) {
 //     an app_auth block, so a user stack would silently use App auth);
 //   - TF_CLI_ARGS, TF_CLI_ARGS_<cmd> and TF_WORKSPACE removed: they would
 //     add flags to or retarget the engine's exact argv;
+//   - GITHUB_LEGACY_CLIENT removed (the roots pin legacy_client = true);
+//   - TF_LOG, TF_LOG_CORE, TF_LOG_PATH and TF_LOG_PROVIDER replaced by
+//     TF_LOG_PROVIDER=WARN, so the legacy client's own rate-limit waits reach
+//     stderr (providerWarnWriter forwards them); show -json stdout stays clean;
 //   - TF_PLUGIN_CACHE_DIR shared by all stacks, TF_DATA_DIR per stack.
 func (e *engine) childEnv(dataDir string) []string {
 	drop := map[string]bool{
 		"GITHUB_OWNER": true, "GITHUB_ORGANIZATION": true,
 		"TF_DATA_DIR": true, "TF_PLUGIN_CACHE_DIR": true, "GH_PATH": true,
+		"GITHUB_LEGACY_CLIENT": true,
+		"TF_LOG":               true, "TF_LOG_CORE": true, "TF_LOG_PATH": true, "TF_LOG_PROVIDER": true,
 	}
 	if e.cfg.Kind == "org" {
 		drop["GITHUB_TOKEN"], drop["GH_TOKEN"] = true, true
@@ -125,7 +155,7 @@ func (e *engine) childEnv(dataDir string) []string {
 			out = append(out, kv)
 		}
 	}
-	out = append(out, "TF_PLUGIN_CACHE_DIR="+e.plugins, "TF_DATA_DIR="+dataDir)
+	out = append(out, "TF_PLUGIN_CACHE_DIR="+e.plugins, "TF_DATA_DIR="+dataDir, "TF_LOG_PROVIDER=WARN")
 	if e.cfg.Kind == "org" {
 		out = append(out, "GH_PATH=/nonexistent")
 	}
@@ -161,13 +191,38 @@ func credentialFreeEnv() []string {
 // tf runs terraform -chdir=<chdir> args… with the stack environment.
 // stdout goes to out; stderr to errw (both may be the same buffer).
 func (e *engine) tf(chdir, dataDir string, out, errw io.Writer, args ...string) error {
+	_, err := e.tfCall("", chdir, dataDir, out, errw, args...)
+	return err
+}
+
+// tfCall runs one terraform child for the stack named stack ("" for a state
+// move). stdout goes to out and stderr, through a providerWarnWriter, to errw;
+// both are also captured and returned, so retryStack sees this call's own
+// output. While the child runs, a heartbeat is logged every heartbeatEvery.
+func (e *engine) tfCall(stack, chdir, dataDir string, out, errw io.Writer, args ...string) (string, error) {
+	if out == nil {
+		out = io.Discard
+	}
+	if errw == nil {
+		errw = io.Discard
+	}
+	c := &callOut{}
+	pw := &providerWarnWriter{w: sink{c, errw}, stack: stack}
 	cmd := exec.Command("terraform", append([]string{"-chdir=" + chdir}, args...)...)
 	cmd.Env = e.childEnv(dataDir)
-	cmd.Stdout, cmd.Stderr = out, errw
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("terraform %s: %w", args[0], err)
+	cmd.Stdout, cmd.Stderr = sink{c, out}, pw
+	if stack != "" {
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() { defer close(done); heartbeat(stack, args[0], stop) }()
+		defer func() { close(stop); <-done }()
 	}
-	return nil
+	err := cmd.Run()
+	_ = pw.Close()
+	if err != nil {
+		return c.String(), fmt.Errorf("terraform %s: %w", args[0], err)
+	}
+	return c.String(), nil
 }
 
 // tfOut runs terraform and returns stdout; stderr is appended to log.
@@ -209,11 +264,12 @@ func PlanFile(s Stack) string {
 
 func (e *engine) planFile(s Stack) string { return filepath.Join(e.dir, PlanFile(s)) }
 
-// initArgs is `init` against the S3 backend at key. Locking (use_lockfile)
-// is deliberately not set: it is unverified on the state store (README).
+// initArgs is `init` against the S3 backend at key, with the SDK's own retries
+// raised to 10. State locking (use_lockfile) is off unless backend.lock: true
+// is set, once the lock probe has passed on the state store (README "Limits").
 func (e *engine) initArgs(key string) []string {
 	b := e.cfg.Backend
-	return []string{"init", "-input=false", "-reconfigure",
+	args := []string{"init", "-input=false", "-reconfigure",
 		"-backend-config=bucket=" + b.Bucket,
 		"-backend-config=key=" + key,
 		"-backend-config=region=" + b.Region,
@@ -223,11 +279,18 @@ func (e *engine) initArgs(key string) []string {
 		"-backend-config=skip_credentials_validation=true",
 		"-backend-config=skip_requesting_account_id=true",
 		"-backend-config=skip_metadata_api_check=true",
+		"-backend-config=max_retries=10",
 	}
+	if b.Lock {
+		args = append(args, "-backend-config=use_lockfile=true")
+	}
+	return args
 }
 
+func (e *engine) lockTimeoutArg() string { return "-lock-timeout=" + e.opt.LockTimeout.String() }
+
 func (e *engine) planArgs(s Stack) []string {
-	args := []string{"plan", "-input=false", "-out=" + e.planFile(s)}
+	args := []string{"plan", "-input=false", e.lockTimeoutArg(), "-out=" + e.planFile(s)}
 	if s.Kind == "org" {
 		return append(args, "-var", "org="+e.cfg.Owner, "-var", "config_dir="+e.dir)
 	}
@@ -273,16 +336,6 @@ func validateTree(cfg config.Config) error {
 	return nil
 }
 
-// preflightEnv runs Preflight with a client from the environment
-// (GH_TOKEN or GITHUB_TOKEN, GITHUB_API_URL).
-func preflightEnv(cfg config.Config, stacks []Stack) ([]string, error) {
-	c, err := ghapi.NewFromEnv()
-	if err != nil {
-		return nil, fmt.Errorf("preflight: %w (a read token is needed for the GitHub checks)", err)
-	}
-	return Preflight(c, cfg, stacks)
-}
-
 // Plan validates the tree, runs the preflight checks, then init + plan for
 // one stack into .plans/…tfplan, and classifies the plan. Nothing reaches
 // Terraform when validation or preflight fails.
@@ -290,11 +343,14 @@ func preflightEnv(cfg config.Config, stacks []Stack) ([]string, error) {
 // The stack's line in .plans/summary.txt (when plan-all wrote one) is
 // rewritten with the outcome, an error included. Any failure leaves no plan
 // file for the stack, also when it stops before Terraform.
-func Plan(cfg config.Config, s Stack) (Result, error) {
+//
+// One budget, one GitHub client on its gate and the terraform gate serve the
+// whole invocation (opt.RetryBudget; see prepare).
+func Plan(cfg config.Config, s Stack, opt Options) (Result, error) {
 	if err := checkStack(cfg, s); err != nil {
 		return Result{}, err
 	}
-	res, err := plan(cfg, s)
+	res, err := plan(cfg, s, opt)
 	if err != nil {
 		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
 	}
@@ -304,15 +360,19 @@ func Plan(cfg config.Config, s Stack) (Result, error) {
 	return res, err
 }
 
-func plan(cfg config.Config, s Stack) (Result, error) {
+func plan(cfg config.Config, s Stack, opt Options) (Result, error) {
 	if err := validateTree(cfg); err != nil {
 		return Result{}, err
 	}
-	warns, err := preflightEnv(cfg, []Stack{s})
+	gh, budget, err := invocationClient(opt)
 	if err != nil {
 		return Result{}, err
 	}
-	e, err := prepare(cfg)
+	warns, err := Preflight(gh, cfg, []Stack{s})
+	if err != nil {
+		return Result{}, err
+	}
+	e, err := prepare(cfg, opt, gh, budget)
 	if err != nil {
 		return Result{}, err
 	}
@@ -323,8 +383,16 @@ func plan(cfg config.Config, s Stack) (Result, error) {
 }
 
 // planStack is init, plan, show and classification of one stack. Terraform
-// output is collected in log.
+// output is collected in log; init and plan are retried on limits and
+// transient errors (retryStack). `stack <name>: started` and `… done (<summary
+// line>) in <d>` are logged around it.
 func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
+	name, start := StackName(s), now()
+	logf("stack %s: started", name)
+	defer func() {
+		_, line, _ := strings.Cut(summaryEntry(s, res, err), ": ")
+		logf("stack %s: done (%s) in %s", name, line, now().Sub(start).Round(time.Second))
+	}()
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		return res, err
@@ -337,10 +405,14 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			_ = os.Remove(pf)
 		}
 	}()
-	if err := e.tf(chdir, dd, log, log, e.initArgs(e.key(s))...); err != nil {
+	if err := e.retryStack(s, "init", func() (string, error) {
+		return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
+	}); err != nil {
 		return res, err
 	}
-	if err := e.tf(chdir, dd, log, log, e.planArgs(s)...); err != nil {
+	if err := e.retryStack(s, "plan", func() (string, error) {
+		return e.tfCall(name, chdir, dd, log, log, e.planArgs(s)...)
+	}); err != nil {
 		return res, err
 	}
 	text, err := e.tfOut(chdir, dd, log, "show", "-no-color", pf)
@@ -388,12 +460,21 @@ func (e *engine) vanished(s Stack) error { return &VanishedError{Owner: e.cfg.Ow
 
 // wrapStackErr adds the stack name and Terraform's full output to err.
 // Every stack error goes through it, a VanishedError too (errors.As still
-// finds it), so no failure loses the Terraform log.
+// finds it), so no failure loses the Terraform log. An error whose text
+// already starts with the stack name (the retry errors) is not prefixed twice.
 func wrapStackErr(s Stack, err error, log *bytes.Buffer) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%s: %w\n%s", StackName(s), err, strings.TrimSpace(log.String()))
+	return fmt.Errorf("%w\n%s", stackErr(s, err), strings.TrimSpace(log.String()))
+}
+
+// stackErr prefixes err with `<stack>: ` unless its text already has it.
+func stackErr(s Stack, err error) error {
+	if strings.HasPrefix(err.Error(), StackName(s)+": ") {
+		return err
+	}
+	return fmt.Errorf("%s: %w", StackName(s), err)
 }
 
 // stateHasResources pulls the stack's state (`terraform state pull`, same
@@ -479,8 +560,10 @@ func summaryLine(text string) string {
 }
 
 // Apply applies the stack's saved plan and deletes it. It refuses when no
-// saved plan exists; it never plans.
-func Apply(cfg config.Config, s Stack) error {
+// saved plan exists; it never plans. A retryable error before any write is
+// retried with the same plan file; after a write began, the plan is deleted
+// and *ApplyInterruptedError returned. A held lock is *LockedError.
+func Apply(cfg config.Config, s Stack, opt Options) error {
 	if err := checkStack(cfg, s); err != nil {
 		return err
 	}
@@ -491,25 +574,43 @@ func Apply(cfg config.Config, s Stack) error {
 		}
 		return err
 	}
-	e, err := prepare(cfg)
+	e, err := prepare(cfg, opt, nil, ghapi.NewBudget(opt.RetryBudget))
 	if err != nil {
 		return err
 	}
 	return e.apply(s)
 }
 
+// apply streams init and apply to Stdout/Stderr (also captured per call for
+// retryStack). Interrupted and lock errors are returned as they are; any
+// other error is prefixed with the stack name.
 func (e *engine) apply(s Stack) error {
+	name := StackName(s)
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	if _, err := os.Stat(pf); err != nil {
-		return fmt.Errorf("%s: no saved plan at %s; run plan first", StackName(s), PlanFile(s))
+		return fmt.Errorf("%s: no saved plan at %s; run plan first", name, PlanFile(s))
 	}
-	if err := e.tf(chdir, dd, Stdout, Stderr, e.initArgs(e.key(s))...); err != nil {
-		return fmt.Errorf("%s: %w", StackName(s), err)
+	out, errw := stdWriter{}, stdWriter{err: true}
+	if err := e.retryStack(s, "init", func() (string, error) {
+		return e.tfCall(name, chdir, dd, out, errw, e.initArgs(e.key(s))...)
+	}); err != nil {
+		return applyErr(s, err)
 	}
-	if err := e.tf(chdir, dd, Stdout, Stderr, "apply", "-input=false", pf); err != nil {
-		return fmt.Errorf("%s: %w", StackName(s), err)
+	if err := e.retryStackApply(s, "apply", func() (string, error) {
+		return e.tfCall(name, chdir, dd, out, errw, "apply", "-input=false", e.lockTimeoutArg(), pf)
+	}, true); err != nil {
+		return applyErr(s, err)
 	}
 	return os.Remove(pf)
+}
+
+func applyErr(s Stack, err error) error {
+	var ai *ApplyInterruptedError
+	var le *LockedError
+	if errors.As(err, &ai) || errors.As(err, &le) {
+		return err
+	}
+	return stackErr(s, err)
 }
 
 // requiredVersion is the `required_version` both embedded roots declare.

@@ -32,6 +32,33 @@ func inOp(name, dir string, stderr io.Writer) (cfg config.Config, done bool, cod
 	return cfg, false, 0
 }
 
+// Seams: the CLI tests replace them to drive the real command functions.
+var (
+	runApply    = runner.Apply
+	runApplyAll = runner.ApplyAll
+)
+
+// retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
+// returns a parser that refuses negative values.
+func retryFlags(fl *flag.FlagSet) func() (runner.Options, error) {
+	d := runner.DefaultOptions()
+	budget := fl.Duration("retry-budget", d.RetryBudget, "wall-clock time one run may spend waiting out limits (0 = fail fast)")
+	attempts := fl.Int("max-attempts", d.MaxAttempts, "attempts per terraform call on transient errors")
+	lockTimeout := fl.Duration("lock-timeout", d.LockTimeout, "terraform -lock-timeout (effective with backend.lock: true)")
+	return func() (runner.Options, error) {
+		switch {
+		case *budget < 0:
+			return d, errors.New("--retry-budget must not be negative")
+		case *attempts < 0:
+			return d, errors.New("--max-attempts must not be negative")
+		case *lockTimeout < 0:
+			return d, errors.New("--lock-timeout must not be negative")
+		}
+		d.RetryBudget, d.MaxAttempts, d.LockTimeout = *budget, *attempts, *lockTimeout
+		return d, nil
+	}
+}
+
 // stackFlags adds --repo R / --org and returns a parser for them.
 func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
 	repo := fl.String("repo", "", "repository stack")
@@ -55,6 +82,7 @@ func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
 func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan", stderr)
 	stack := stackFlags(fl)
+	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -63,17 +91,23 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan:", err)
 		return exitError
 	}
+	opt, err := retry()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan:", err)
+		return exitError
+	}
 	cfg, done, code := inOp("plan", *dir, stderr)
 	if done {
 		return code
 	}
-	res, err := runner.Plan(cfg, s)
+	runner.Stderr = stderr
+	res, err := runner.Plan(cfg, s, opt)
 	for _, w := range res.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return exitError
+		return exitCodeFor(err)
 	}
 	fmt.Fprint(stdout, res.Text)
 	printResult(stdout, runner.StackName(s), res)
@@ -94,10 +128,16 @@ func printResult(w io.Writer, name string, res runner.Result) {
 func cmdApply(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("apply", stderr)
 	stack := stackFlags(fl)
+	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "apply:", err)
+		return exitError
+	}
+	opt, err := retry()
 	if err != nil {
 		fmt.Fprintln(stderr, "apply:", err)
 		return exitError
@@ -107,9 +147,9 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	if err := runner.Apply(cfg, s); err != nil {
+	if err := runApply(cfg, s, opt); err != nil {
 		fmt.Fprintln(stderr, "apply:", err)
-		return exitError
+		return exitCodeFor(err)
 	}
 	return 0
 }
@@ -117,6 +157,7 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan-all", stderr)
 	jobs := fl.Int("jobs", 4, "repo stacks planned at once")
+	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -124,12 +165,17 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan-all: --jobs must be at least 1")
 		return exitError
 	}
+	opt, err := retry()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan-all:", err)
+		return exitError
+	}
 	cfg, done, code := inOp("plan-all", *dir, stderr)
 	if done {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	results, err := runner.PlanAll(cfg, *jobs)
+	results, err := runner.PlanAll(cfg, *jobs, opt)
 	if stacks, serr := runner.Stacks(cfg); serr == nil {
 		for _, s := range stacks {
 			if res, ok := results[s]; ok {
@@ -142,14 +188,20 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return exitError
+		return exitCodeFor(err)
 	}
 	return 0
 }
 
 func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("apply-all", stderr)
+	retry := retryFlags(fl)
 	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	opt, err := retry()
+	if err != nil {
+		fmt.Fprintln(stderr, "apply-all:", err)
 		return exitError
 	}
 	cfg, done, code := inOp("apply-all", *dir, stderr)
@@ -157,9 +209,9 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	if err := runner.ApplyAll(cfg); err != nil {
+	if err := runApplyAll(cfg, opt); err != nil {
 		fmt.Fprintln(stderr, err)
-		return exitError
+		return exitCodeFor(err)
 	}
 	return 0
 }

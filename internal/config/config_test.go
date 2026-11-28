@@ -78,3 +78,15 @@ func TestValidRepoName(t *testing.T) {
 		}
 	}
 }
+
+// backend.lock is opt-in: absent means false.
+func TestLoadBackendLock(t *testing.T) {
+	c, err := Load(write(t, ok))
+	if err != nil || c.Backend.Lock {
+		t.Fatalf("default: lock %v err %v", c.Backend.Lock, err)
+	}
+	c, err = Load(write(t, ok+"  lock: true\n"))
+	if err != nil || !c.Backend.Lock {
+		t.Fatalf("lock: true: lock %v err %v", c.Backend.Lock, err)
+	}
+}

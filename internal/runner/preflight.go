@@ -33,7 +33,8 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // use self-hosted runners: it fails when the effective runner_group is set
 // (repofile.Effective) or GitHub reports total_count > 0 for its runners.
 //
-// Any stack: a token expiring within 30 days warns.
+// Any stack: one info line gives the token's expiry date (or that GitHub
+// did not report one); a token expiring within 30 days warns.
 func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []string, err error) {
 	ctx := context.Background()
 	var errs []error
@@ -50,8 +51,13 @@ func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []s
 			errs = append(errs, e)
 		}
 	}
-	if exp, ok := c.TokenExpiry(); ok && exp.Sub(now()) < tokenWarnWithin {
-		warnings = append(warnings, fmt.Sprintf("the GitHub token expires on %s (within 30 days)", exp.UTC().Format("2006-01-02")))
+	if exp, ok := c.TokenExpiry(); ok {
+		logf("info: token expires: %s", exp.UTC().Format("2006-01-02"))
+		if exp.Sub(now()) < tokenWarnWithin {
+			warnings = append(warnings, fmt.Sprintf("the GitHub token expires on %s (within 30 days)", exp.UTC().Format("2006-01-02")))
+		}
+	} else {
+		logf("info: token expiry: not reported")
 	}
 	return warnings, errors.Join(errs...)
 }

@@ -6,7 +6,9 @@
 # call by $FAKE_TF_SCRIPT_DIR: call N of <cmd> (init, plan, apply, show, state)
 # first sleeps for <cmd>.<N>.sleep seconds if that file exists; then, if
 # <cmd>.<N>.rc exists, it prints <cmd>.<N>.out / .err (each optional) and exits
-# with that code instead of behaving as below. <cmd>.n holds the counter.
+# with that code instead of behaving as below; without <cmd>.<N>.rc, any
+# .out / .err is printed first and the call then behaves as below.
+# <cmd>.n holds the counter.
 log=${FAKE_TF_LOG:-/dev/null}
 
 # The subcommand comes first, so the record can depend on it.
@@ -56,11 +58,9 @@ rmdir "$log.lock"
 if [ -n "$n" ]; then
   s="$FAKE_TF_SCRIPT_DIR/$cmd.$n"
   if [ -f "$s.sleep" ]; then sleep "$(cat "$s.sleep")"; fi
-  if [ -f "$s.rc" ]; then
-    if [ -f "$s.out" ]; then cat "$s.out"; fi
-    if [ -f "$s.err" ]; then cat "$s.err" >&2; fi
-    exit "$(cat "$s.rc")"
-  fi
+  if [ -f "$s.out" ]; then cat "$s.out"; fi
+  if [ -f "$s.err" ]; then cat "$s.err" >&2; fi
+  if [ -f "$s.rc" ]; then exit "$(cat "$s.rc")"; fi
 fi
 
 chdir=""
@@ -141,7 +141,10 @@ state)
   obj="$FAKE_TF_BACKEND/$(tr / _ <"$TF_DATA_DIR/fake-key")"
   case "$sub" in
   pull) [ -f "$obj" ] && cat "$obj" ;;
-  push) mkdir -p "$FAKE_TF_BACKEND"; cp "$2" "$obj" ;;
+  push)
+    # The state file is the last argument (flags such as -lock-timeout come first).
+    for src in "$@"; do :; done
+    mkdir -p "$FAKE_TF_BACKEND"; cp "$src" "$obj" ;;
   list) echo "fake terraform: state list is not used by the engine" >&2; exit 9 ;;
   esac
   ;;

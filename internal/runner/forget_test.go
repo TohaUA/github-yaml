@@ -15,7 +15,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
-func newClient(e *env) *ghapi.Client { return ghapi.New(e.gh.srv.URL, "t") }
+func testClient(e *env) *ghapi.Client { return ghapi.New(e.gh.srv.URL, "t") }
 
 func fixNow(t *testing.T, s string) {
 	t.Helper()

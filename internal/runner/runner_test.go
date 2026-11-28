@@ -39,7 +39,7 @@ func orgRoutes(e *env) {
 func TestPlanRepoArgs(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	res, err := Plan(cfg, RepoStack("demo"))
+	res, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +60,9 @@ func TestPlanRepoArgs(t *testing.T) {
 		"-backend-config=skip_credentials_validation=true",
 		"-backend-config=skip_requesting_account_id=true",
 		"-backend-config=skip_metadata_api_check=true",
+		"-backend-config=max_retries=10",
 	}
-	wantPlan := []string{chdir, "plan", "-input=false", "-out=" + planFile,
+	wantPlan := []string{chdir, "plan", "-input=false", "-lock-timeout=5m0s", "-out=" + planFile,
 		"-var", "owner=jdoe", "-var", "owner_kind=user", "-var", "repo=demo", "-var", "config_dir=" + cfg.Dir}
 	var gotInit, gotPlan *call
 	for i := range calls {
@@ -107,7 +108,7 @@ func TestPlanRepoArgs(t *testing.T) {
 func TestUserStackEnvHasNoAppVars(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	calls := readCalls(t, e.tfLog)
@@ -138,10 +139,10 @@ func TestOrgStackEnvHasNoUserToken(t *testing.T) {
 	e := setup(t)
 	orgRoutes(e)
 	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
-	if _, err := Plan(cfg, OrgStack()); err != nil {
+	if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	calls := readCalls(t, e.tfLog)
@@ -265,7 +266,7 @@ func TestPlanReportsClassification(t *testing.T) {
 	e.gh.routes["/repos/jdoe/demo/actions/runners"] = `{"total_count":0,"runners":[]}`
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo visibility: public\n"})
 	t.Setenv("FAKE_TF_SHOW_JSON", filepath.Join(mustAbs(t, "testdata/plans"), "visibility.json"))
-	res, err := Plan(cfg, RepoStack("demo"))
+	res, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,13 +304,13 @@ func TestPlanFailureAfterPlanLeavesNoPlanFile(t *testing.T) {
 			cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
 			e.seed(t, "github/jdoe/repos/demo.tfstate", stateWithRepo)
 			t.Setenv(envs[0], envs[1])
-			if _, err := Plan(cfg, RepoStack("demo")); err == nil {
+			if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err == nil {
 				t.Fatal("plan succeeded")
 			}
 			if _, err := os.Stat(filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")); !os.IsNotExist(err) {
 				t.Fatalf("plan file left behind: %v", err)
 			}
-			if err := Apply(cfg, RepoStack("demo")); err == nil || !strings.Contains(err.Error(), "run plan first") {
+			if err := Apply(cfg, RepoStack("demo"), DefaultOptions()); err == nil || !strings.Contains(err.Error(), "run plan first") {
 				t.Fatalf("apply: %v", err)
 			}
 			for _, c := range readCalls(t, e.tfLog) {
@@ -326,7 +327,7 @@ func TestPlanOrgFailsOnUnlistedMembers(t *testing.T) {
 	orgRoutes(e)
 	e.gh.routes["/orgs/acme-org/members"] = `[{"login":"admin1"},{"login":"jdoe"},{"login":"x"}]`
 	cfg := tree(t, "org", "", orgFiles(nil))
-	_, err := Plan(cfg, OrgStack())
+	_, err := Plan(cfg, OrgStack(), DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "x") || !strings.Contains(err.Error(), "members") {
 		t.Fatalf("err %v", err)
 	}
@@ -353,7 +354,7 @@ func TestPlanFailsEarlyOnOldTerraform(t *testing.T) {
 	e := setup(t)
 	t.Setenv("FAKE_TF_VERSION", "1.5.7")
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	if _, err := Plan(cfg, RepoStack("demo")); err == nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err == nil {
 		t.Fatal("plan ran with terraform 1.5.7")
 	}
 	for _, c := range readCalls(t, e.tfLog) {
@@ -366,7 +367,7 @@ func TestPlanFailsEarlyOnOldTerraform(t *testing.T) {
 func TestApplyRefusesWithoutPlan(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	err := Apply(cfg, RepoStack("demo"))
+	err := Apply(cfg, RepoStack("demo"), DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "plan") {
 		t.Fatalf("err %v", err)
 	}
@@ -380,11 +381,11 @@ func TestApplyRefusesWithoutPlan(t *testing.T) {
 func TestApplyUsesSavedPlanAndDeletesIt(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
-	if err := Apply(cfg, RepoStack("demo")); err != nil {
+	if err := Apply(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	var apply *call
@@ -408,11 +409,11 @@ func TestApplyUsesSavedPlanAndDeletesIt(t *testing.T) {
 func TestApplyKeepsPlanOnFailure(t *testing.T) {
 	setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_TF_APPLY_FAIL", "1")
-	if err := Apply(cfg, RepoStack("demo")); err == nil {
+	if err := Apply(cfg, RepoStack("demo"), DefaultOptions()); err == nil {
 		t.Fatal("apply error swallowed")
 	}
 }
@@ -427,7 +428,7 @@ func TestPlanAllRunsReposThenOrg(t *testing.T) {
 		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
 	}
 	cfg := tree(t, "org", "", files)
-	res, err := PlanAll(cfg, 2)
+	res, err := PlanAll(cfg, 2, DefaultOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +458,7 @@ func TestPlanAllRunsReposThenOrg(t *testing.T) {
 		t.Fatalf("org ran at call %d, last repo call %d", firstOrg, lastRepo)
 	}
 	sum := string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt")))
-	want := "repos/a: No changes.\nrepos/b: No changes.\nrepos/c: No changes.\nrepos/d: No changes.\nrepos/e: No changes.\norg: No changes.\n"
+	want := "repos/a: No changes.\nrepos/b: No changes.\nrepos/c: No changes.\nrepos/d: No changes.\nrepos/e: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n"
 	if sum != want {
 		t.Fatalf("summary.txt\n%s\nwant\n%s", sum, want)
 	}
@@ -478,10 +479,10 @@ func TestApplyAllAppliesOnlyChangedStacks(t *testing.T) {
 		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
 	}
 	cfg := tree(t, "org", "", files)
-	if _, err := PlanAll(cfg, 4); err != nil {
+	if _, err := PlanAll(cfg, 4, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyAll(cfg); err != nil {
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	var applied []string
@@ -499,13 +500,13 @@ func TestApplyAllRefusesAfterFailedPlanAll(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo description: a\n"})
 	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: boom")
-	if _, err := PlanAll(cfg, 1); err == nil {
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err == nil {
 		t.Fatal("plan-all error swallowed")
 	}
 	if !strings.Contains(string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt"))), "repos/a: error:") {
 		t.Fatal("summary lacks the error line")
 	}
-	if err := ApplyAll(cfg); err == nil {
+	if err := ApplyAll(cfg, DefaultOptions()); err == nil {
 		t.Fatal("apply-all ran after a failed plan-all")
 	}
 	for _, c := range readCalls(t, e.tfLog) {
@@ -518,14 +519,14 @@ func TestApplyAllRefusesAfterFailedPlanAll(t *testing.T) {
 func TestPlanValidatesFirst(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo features: {wikii: false}\n"})
-	_, err := Plan(cfg, RepoStack("demo"))
+	_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "wikii") {
 		t.Fatalf("err %v", err)
 	}
 	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
 		t.Fatalf("terraform ran %d times on an invalid tree", len(calls))
 	}
-	if _, err := PlanAll(cfg, 1); err == nil {
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err == nil {
 		t.Fatal("plan-all ran on an invalid tree")
 	}
 	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
@@ -536,10 +537,10 @@ func TestPlanValidatesFirst(t *testing.T) {
 func TestPlanUnknownRepo(t *testing.T) {
 	setup(t)
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
-	if _, err := Plan(cfg, RepoStack("nope")); err == nil {
+	if _, err := Plan(cfg, RepoStack("nope"), DefaultOptions()); err == nil {
 		t.Fatal("planned a repo without a file")
 	}
-	if _, err := Plan(cfg, OrgStack()); err == nil {
+	if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err == nil {
 		t.Fatal("planned an org stack for a user config")
 	}
 }
@@ -783,13 +784,13 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
 
 	// A new repository: state is empty, the create is fine.
-	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 
 	key := "github/jdoe/repos/demo.tfstate"
 	e.seed(t, key, stateWithRepo)
-	_, err := Plan(cfg, RepoStack("demo"))
+	_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 	want := "vanished: jdoe/demo exists in state but not on GitHub — investigate; use forget if it was transferred"
 	var ve *VanishedError
 	if !errors.As(err, &ve) || !strings.Contains(err.Error(), want) {
@@ -819,7 +820,7 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	// sources counts as empty: the create is a new repository again.
 	for _, st := range []string{stateEmptied, stateDataOnly} {
 		e.seed(t, key, st)
-		if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
 			t.Fatalf("state %s: %v", st, err)
 		}
 	}
@@ -836,7 +837,7 @@ func TestVanishedRepoBlocked(t *testing.T) {
 		} else {
 			e.seed(t, key, st)
 		}
-		_, err := Plan(cfg, RepoStack("demo"))
+		_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 		if err == nil || errors.As(err, &ve) || strings.Contains(err.Error(), "vanished:") {
 			t.Fatalf("state %q: %v", st, err)
 		}
@@ -850,7 +851,7 @@ func TestPublicRepoWithRunnersBlocked(t *testing.T) {
 	e := setup(t)
 	e.gh.routes["/repos/jdoe/demo/actions/runners"] = `{"total_count":1,"runners":[{"id":1}]}`
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo visibility: public\n"})
-	_, err := Plan(cfg, RepoStack("demo"))
+	_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "self-hosted runner") {
 		t.Fatalf("err %v", err)
 	}
@@ -873,7 +874,7 @@ func TestPublicRepoRunnerGroup(t *testing.T) {
 		"repos/d.yaml":  "@repo archived: true\nvisibility: public\n",
 	}))
 	stacks := []Stack{RepoStack("a"), RepoStack("b"), RepoStack("c"), RepoStack("d")}
-	_, err := Preflight(newClient(e), cfg, stacks)
+	_, err := Preflight(testClient(e), cfg, stacks)
 	if err == nil {
 		t.Fatal("public repo a with runner_group passed")
 	}
@@ -894,7 +895,7 @@ func TestPreflightUnlistedTeams(t *testing.T) {
 	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"core"},{"slug":"ghost-team"}]`
 	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":3,"runner_groups":[{"name":"Default","default":true},{"name":"ci"},{"name":"stray-group"}]}`
 	cfg := tree(t, "org", "", orgFiles(nil))
-	_, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	_, err := Preflight(testClient(e), cfg, []Stack{OrgStack()})
 	if err == nil || !strings.Contains(err.Error(), "ghost-team") || !strings.Contains(err.Error(), "stray-group") {
 		t.Fatalf("err %v", err)
 	}
@@ -910,7 +911,7 @@ func TestPreflightSeatWarning(t *testing.T) {
 	cfg := tree(t, "org", "", orgFiles(map[string]string{
 		"org/members.yaml": "@members admin1: admin\njdoe: member\nnewbie: member\n",
 	}))
-	warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	warns, err := Preflight(testClient(e), cfg, []Stack{OrgStack()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,7 +920,7 @@ func TestPreflightSeatWarning(t *testing.T) {
 	}
 	// Within the seats: no warning.
 	e.gh.routes["/orgs/acme-org"] = `{"plan":{"name":"team","seats":3,"filled_seats":2}}`
-	if warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
+	if warns, err := Preflight(testClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
 		t.Fatalf("warnings %q err %v", warns, err)
 	}
 }
@@ -930,12 +931,12 @@ func TestPreflightTokenExpiry(t *testing.T) {
 	fixNow(t, "2026-11-28T10:00:00Z")
 	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-10 10:00:00 UTC"
 	cfg := tree(t, "org", "", orgFiles(nil))
-	warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	warns, err := Preflight(testClient(e), cfg, []Stack{OrgStack()})
 	if err != nil || len(warns) != 1 || !strings.Contains(warns[0], "2026-12-10") {
 		t.Fatalf("warnings %q err %v", warns, err)
 	}
 	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2027-03-10 10:00:00 UTC"
-	if warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
+	if warns, err := Preflight(testClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
 		t.Fatalf("warnings %q err %v", warns, err)
 	}
 }
@@ -968,26 +969,26 @@ func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
 		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
 	}
 	cfg := tree(t, "org", "", files)
-	if _, err := PlanAll(cfg, 2); err != nil {
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	sumPath := filepath.Join(cfg.Dir, ".plans", "summary.txt")
-	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n" {
+	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n" {
 		t.Fatalf("summary after plan-all:\n%s", got)
 	}
 
 	// a changes after plan-all; only a is planned again.
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("Plan: 0 to add, 1 to change, 0 to destroy.\n"), 0o644)
-	if _, err := Plan(cfg, RepoStack("a")); err != nil {
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(mustRead(t, sumPath)), "repos/a: Plan: 0 to add, 1 to change, 0 to destroy.\nrepos/b: No changes.\norg: No changes.\n"; got != want {
+	if got, want := string(mustRead(t, sumPath)), "repos/a: Plan: 0 to add, 1 to change, 0 to destroy.\nrepos/b: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n"; got != want {
 		t.Fatalf("summary after plan --repo a:\n%s\nwant\n%s", got, want)
 	}
 	// Even a summary that still says "No changes." for a cannot hide a's
 	// saved plan: apply-all reads the plan files.
 	os.WriteFile(sumPath, []byte("repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n"), 0o644)
-	if err := ApplyAll(cfg); err != nil {
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	if got := applied(t, e); !slices.Equal(got, []string{"a.tfplan"}) {
@@ -1021,34 +1022,34 @@ func TestPlanRewritesSummaryLine(t *testing.T) {
 	})
 	sumPath := filepath.Join(cfg.Dir, ".plans", "summary.txt")
 	// No summary yet: a single plan does not invent one.
-	if _, err := Plan(cfg, RepoStack("a")); err != nil {
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(sumPath); !os.IsNotExist(err) {
 		t.Fatalf("plan --repo wrote a summary without plan-all: %v", err)
 	}
-	if _, err := PlanAll(cfg, 1); err != nil {
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: boom")
-	if _, err := Plan(cfg, RepoStack("b")); err == nil {
+	if _, err := Plan(cfg, RepoStack("b"), DefaultOptions()); err == nil {
 		t.Fatal("plan error swallowed")
 	}
-	if got := string(mustRead(t, sumPath)); !strings.HasPrefix(got, "repos/a: No changes.\nrepos/b: error: ") || strings.Count(got, "\n") != 2 {
+	if got := string(mustRead(t, sumPath)); !strings.HasPrefix(got, "repos/a: No changes.\nrepos/b: error: ") || !strings.HasSuffix(got, "\n# retries: 0, waited: 0s\n") || strings.Count(got, "\n") != 3 {
 		t.Fatalf("summary after failed plan --repo b:\n%s", got)
 	}
-	if err := ApplyAll(cfg); err == nil {
+	if err := ApplyAll(cfg, DefaultOptions()); err == nil {
 		t.Fatal("apply-all ran over a failed plan")
 	}
 	t.Setenv("FAKE_TF_PLAN_FAIL", "")
 	os.Unsetenv("FAKE_TF_PLAN_FAIL")
-	if _, err := Plan(cfg, RepoStack("b")); err != nil {
+	if _, err := Plan(cfg, RepoStack("b"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\n" {
+	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\n# retries: 0, waited: 0s\n" {
 		t.Fatalf("summary after plan --repo b:\n%s", got)
 	}
-	if err := ApplyAll(cfg); err != nil {
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	if got := applied(t, e); len(got) != 0 {
@@ -1063,13 +1064,13 @@ func TestApplyAllRefusesMissingPlanFile(t *testing.T) {
 		"repos/a.yaml": "@repo description: a\n",
 		"repos/b.yaml": "@repo description: b\n",
 	})
-	if _, err := PlanAll(cfg, 1); err != nil {
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(cfg.Dir, PlanFile(RepoStack("b")))); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyAll(cfg); err == nil || !strings.Contains(err.Error(), "repos/b") {
+	if err := ApplyAll(cfg, DefaultOptions()); err == nil || !strings.Contains(err.Error(), "repos/b") {
 		t.Fatalf("apply-all: %v", err)
 	}
 	if got := applied(t, e); len(got) != 0 {

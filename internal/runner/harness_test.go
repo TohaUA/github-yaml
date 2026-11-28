@@ -85,6 +85,28 @@ func TestFakeTFScriptSleep(t *testing.T) {
 	}
 }
 
+// Without <cmd>.<N>.rc, the scripted .err is printed and the call then
+// behaves as usual (Task 4: a provider WARN line on a plan that succeeds).
+func TestFakeTFScriptPrintsWithoutRC(t *testing.T) {
+	e := setup(t)
+	dir := filepath.Join(e.tmp, "tfscript")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_SCRIPT_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "plan.1.err"), []byte("warned\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "p")
+	_, stderr, rc := runFake(t, nil, "plan", "-out="+p)
+	if rc != 0 || stderr != "warned\n" {
+		t.Fatalf("rc=%d stderr=%q, want 0 and %q", rc, stderr, "warned\n")
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("plan file not written: %v", err)
+	}
+}
+
 func TestFakeTFRecordsImportsFile(t *testing.T) {
 	e := setup(t)
 	existing := filepath.Join(e.tmp, "imports.json")

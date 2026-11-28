@@ -66,13 +66,14 @@ func (e *engine) copyTo(root string, src *tfState, from, to string) error {
 	return nil
 }
 
-// pushState writes state to a file in root and runs `terraform state push`.
+// pushState writes state to a file in root and runs `terraform state push`
+// with the default -lock-timeout, so with locking on it waits for a held lock.
 func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 	file := filepath.Join(root, name)
 	if err := os.WriteFile(file, state, 0o600); err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
-	return e.tf(root, dataDir, Stdout, Stderr, "state", "push", file)
+	return e.tf(root, dataDir, Stdout, Stderr, "state", "push", "-lock-timeout="+DefaultOptions().LockTimeout.String(), file)
 }
 
 // Rename moves a repository's stack from name from to name to: it copies
@@ -104,7 +105,7 @@ func Rename(cfg config.Config, from, to string) error {
 			return fmt.Errorf("rename: %s already exists", rel)
 		}
 	}
-	e, err := prepare(cfg)
+	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
 		return err
 	}

@@ -182,3 +182,20 @@ func TestRetry_BudgetChargedOncePerBlock(t *testing.T) {
 		t.Fatalf("waited %v, want 40m1s", waited)
 	}
 }
+
+func TestBudget_CountRetry(t *testing.T) {
+	b := NewBudget(time.Hour)
+	if !b.CountRetry() || !b.CountRetry() {
+		t.Fatal("CountRetry refused under a non-zero limit")
+	}
+	if r, w := b.Stats(); r != 2 || w != 0 {
+		t.Fatalf("Stats() = %d, %s; want 2, 0s", r, w)
+	}
+	z := NewBudget(0)
+	if z.CountRetry() {
+		t.Fatal("CountRetry allowed with limit 0")
+	}
+	if r, _ := z.Stats(); r != 0 {
+		t.Fatalf("retries %d with limit 0", r)
+	}
+}

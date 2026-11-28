@@ -45,7 +45,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 	if _, err := os.Stat(repoFile); err != nil {
 		return fmt.Errorf("forget: repos/%s.yaml: %w", repo, err)
 	}
-	c, err := ghapi.NewFromEnv()
+	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
 	if err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
@@ -53,7 +53,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string) error {
 		return err
 	}
 
-	e, err := prepare(cfg)
+	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
 		return err
 	}

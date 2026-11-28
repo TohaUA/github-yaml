@@ -1,0 +1,417 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TohaUA/github-yaml/internal/ghapi"
+)
+
+// Options are the per-invocation knobs of Plan, PlanAll, Apply and ApplyAll.
+type Options struct {
+	Ctx         context.Context
+	RetryBudget time.Duration // wall-clock time blocked on limits; 0 = fail fast
+	MaxAttempts int           // attempts per terraform call on transient errors
+	LockTimeout time.Duration // -lock-timeout of every plan and apply
+}
+
+// DefaultOptions are the CLI defaults.
+func DefaultOptions() Options {
+	return Options{Ctx: context.Background(), RetryBudget: ghapi.DefaultRetryBudget, MaxAttempts: 6, LockTimeout: 5 * time.Minute}
+}
+
+func (o Options) ctx() context.Context {
+	if o.Ctx == nil {
+		return context.Background()
+	}
+	return o.Ctx
+}
+
+// sleep is the runner's sleep (tests replace it, with now): every client,
+// gate and stack-level wait the runner builds uses these two.
+var sleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// newClient builds the GitHub client of one invocation (tests count calls).
+var newClient = ghapi.NewFromEnv
+
+// heartbeatEvery is how often a long-running terraform child is reported.
+var heartbeatEvery = 2 * time.Minute
+
+// stackMaxWait is the longest single stack-level rate-limit wait; it mirrors
+// ghapi's defaultMaxWait.
+const stackMaxWait = 65 * time.Minute
+
+// clockNow and clockSleep read the clock seams at call time.
+func clockNow() time.Time                                   { return now() }
+func clockSleep(ctx context.Context, d time.Duration) error { return sleep(ctx, d) }
+
+var logMu sync.Mutex
+
+// logf writes `github-yaml: <line>` to Stderr at once. Waits, retries,
+// progress and the exit-75 line go through it, never into a stack's buffer.
+func logf(format string, args ...any) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	fmt.Fprint(Stderr, "github-yaml: "+fmt.Sprintf(format, args...)+"\n")
+}
+
+// stdWriter writes to Stdout or Stderr (read at write time) under logMu, so
+// a streaming child never interleaves with a logf line.
+type stdWriter struct{ err bool }
+
+func (s stdWriter) Write(p []byte) (int, error) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	if s.err {
+		return Stderr.Write(p)
+	}
+	return Stdout.Write(p)
+}
+
+// invocationClient builds the one budget, GitHub gate and client of a Plan,
+// PlanAll or Refresh invocation.
+func invocationClient(opt Options) (*ghapi.Client, *ghapi.Budget, error) {
+	budget := ghapi.NewBudget(opt.RetryBudget)
+	gate := ghapi.NewGate(budget, clockNow, clockSleep, logf)
+	gh, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithGate(gate), ghapi.WithLogger(logf))
+	if err != nil {
+		return nil, nil, fmt.Errorf("preflight: %w (a read token is needed for the GitHub checks)", err)
+	}
+	return gh, budget, nil
+}
+
+type markerKind int
+
+const (
+	rateLimit markerKind = iota
+	transient
+	lock
+)
+
+// marker is a retryable (or lock) error in terraform output.
+type marker struct {
+	name     string
+	re       *regexp.Regexp
+	kind     markerKind
+	initOnly bool
+}
+
+func anyOf(texts ...string) *regexp.Regexp {
+	q := make([]string, len(texts))
+	for i, t := range texts {
+		q[i] = regexp.QuoteMeta(t)
+	}
+	return regexp.MustCompile(strings.Join(q, "|"))
+}
+
+// retryableMarkers are matched against each output line in the formats their
+// sources print: go-github errors `<METHOD> <URL>: <code> <msg> [...]`, the
+// GraphQL client's `non-200 OK status code`, Go network errors, the AWS SDK's
+// `operation error S3:` and Terraform's own messages.
+var retryableMarkers = []marker{
+	{name: "rate limit", re: anyOf("API rate limit exceeded"), kind: rateLimit},
+	{name: "secondary rate limit", re: regexp.MustCompile(`(?i)secondary rate limit`), kind: rateLimit},
+	{name: "primary rate limit", re: anyOf("primary rate limit reached"), kind: rateLimit},
+	{name: "REST 5xx", re: regexp.MustCompile(`https?://\S+: 50[0234] `), kind: transient},
+	{name: "GraphQL 5xx", re: regexp.MustCompile(`non-200 OK status code: 50[0234] `), kind: transient},
+	{name: "network", re: anyOf("connection reset by peer", "TLS handshake timeout", "i/o timeout", "unexpected EOF", "Client.Timeout exceeded", "connection refused"), kind: transient},
+	{name: "S3 backend", re: regexp.MustCompile(`operation error S3: .*(StatusCode: 50[0234]|api error SlowDown)|` + regexp.QuoteMeta("send request failed")), kind: transient},
+	{name: "provider install", re: anyOf("Failed to query available provider packages", "Failed to install provider"), kind: transient, initOnly: true},
+	{name: "state lock", re: anyOf("Error acquiring the state lock"), kind: lock},
+}
+
+var logLevelTag = regexp.MustCompile(`\[(WARN|INFO|DEBUG|TRACE)\]`)
+
+// matchMarker finds the marker of a failed call's output. Lines carrying a
+// log-level tag are skipped, so a provider WARN line quoting an earlier,
+// already waited-out limit never makes a failure retryable. A state lock
+// wins over any other marker (it is never retried). It returns the marker
+// and the trimmed line it matched.
+func matchMarker(output, op string) (marker, string, bool) {
+	var lines []string
+	for _, l := range strings.Split(output, "\n") {
+		if !logLevelTag.MatchString(l) {
+			lines = append(lines, l)
+		}
+	}
+	for _, kinds := range [][]markerKind{{lock}, {rateLimit, transient}} {
+		for _, l := range lines {
+			for _, m := range retryableMarkers {
+				if m.initOnly && op != "init" {
+					continue
+				}
+				if (m.kind == kinds[0] || (len(kinds) > 1 && m.kind == kinds[1])) && m.re.MatchString(l) {
+					return m, strings.TrimSpace(l), true
+				}
+			}
+		}
+	}
+	return marker{}, "", false
+}
+
+var (
+	rateResetRe = regexp.MustCompile(`\[rate reset in ([0-9hms]+)\]`)
+	waitUntilRe = regexp.MustCompile(`wait until (.+?) before sending`)
+	monoRe      = regexp.MustCompile(` m=[+-][0-9.]+$`)
+	lockIDRe    = regexp.MustCompile(`ID:\s+(\S+)`)
+)
+
+// rateLimitWait is the wait for a rate-limit failure: the go-github reset
+// (`[rate reset in 41m00s]`) or the non-legacy client's `wait until <time>
+// before sending`, plus 5 s. Without either, 60 s doubling per fallback
+// (n = fallbacks so far for this call), capped at 15 min.
+func rateLimitWait(output string, n int) time.Duration {
+	if m := rateResetRe.FindStringSubmatch(output); m != nil {
+		if d, err := time.ParseDuration(m[1]); err == nil {
+			return d + 5*time.Second
+		}
+	}
+	if m := waitUntilRe.FindStringSubmatch(output); m != nil {
+		s := monoRe.ReplaceAllString(m[1], "")
+		if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", s); err == nil {
+			return max(t.Sub(now()), 0) + 5*time.Second
+		}
+	}
+	d := time.Minute
+	for range n {
+		d *= 2
+		if d >= 15*time.Minute {
+			return 15 * time.Minute
+		}
+	}
+	return d
+}
+
+// transientWait is the stack-level backoff after failed attempt k (1-based):
+// 10 s doubling, capped at 2 min.
+func transientWait(k int) time.Duration {
+	d := 10 * time.Second
+	for i := 1; i < k; i++ {
+		d *= 2
+		if d >= 2*time.Minute {
+			return 2 * time.Minute
+		}
+	}
+	return d
+}
+
+// LockedError is a stack whose state lock is held. It is never retried.
+type LockedError struct {
+	Stack  Stack
+	LockID string
+}
+
+func (e *LockedError) Error() string {
+	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs terraform force-unlock %s for this stack (README "Limits")`,
+		StackName(e.Stack), e.LockID, e.LockID)
+}
+
+// ApplyInterruptedError is an apply that failed on a retryable error after
+// it had begun writing; its saved plan is deleted.
+type ApplyInterruptedError struct {
+	Stack  Stack
+	Marker string
+	Batch  bool // from ApplyAll
+}
+
+func (e *ApplyInterruptedError) Error() string {
+	if e.Batch {
+		return fmt.Sprintf("apply-all stopped mid-way in %s on %s; the stacks before it are applied. Run: task plan-all, then (owner go) task apply-all",
+			StackName(e.Stack), e.Marker)
+	}
+	f := stackFlag(e.Stack)
+	return fmt.Sprintf("apply of %s stopped mid-way on %s; GitHub may be partly changed. Run: task plan -- %s, then (owner go) task apply -- %s",
+		StackName(e.Stack), e.Marker, f, f)
+}
+
+// stackFlag is the CLI flag that names s: --repo <name> or --org.
+func stackFlag(s Stack) string {
+	if s.Kind == "org" {
+		return "--org"
+	}
+	return "--repo " + s.Repo
+}
+
+var writeStartedRe = regexp.MustCompile(`: (Creating|Modifying|Destroying|Importing)\.\.\.`)
+
+// retryStack runs one terraform call (op: init, plan, apply or state) of
+// stack s, retrying it on rate-limit and transient markers in its output.
+// run returns that call's own stdout+stderr. Only the failed call is rerun.
+func (e *engine) retryStack(s Stack, op string, run func() (string, error)) error {
+	return e.retryStackApply(s, op, run, false)
+}
+
+// retryStackApply is retryStack; with isApply, a retryable error after any
+// write line deletes the stack's plan and returns *ApplyInterruptedError.
+func (e *engine) retryStackApply(s Stack, op string, run func() (string, error), isApply bool) error {
+	ctx := e.opt.ctx()
+	name := StackName(s)
+	maxAttempts := max(e.opt.MaxAttempts, 1)
+	var rateRetries, fallbacks, failures int
+	for {
+		if op == "plan" || op == "apply" {
+			if err := e.tfGate.Wait(ctx); err != nil {
+				return err
+			}
+		}
+		out, err := run()
+		if err == nil {
+			return nil
+		}
+		m, line, ok := matchMarker(out, op)
+		if !ok {
+			return err
+		}
+		if m.kind == lock {
+			var id string
+			if g := lockIDRe.FindStringSubmatch(out); g != nil {
+				id = g[1]
+			}
+			return &LockedError{Stack: s, LockID: id}
+		}
+		if isApply && writeStartedRe.MatchString(out) {
+			_ = os.Remove(e.planFile(s))
+			return &ApplyInterruptedError{Stack: s, Marker: m.name}
+		}
+		hit := fmt.Sprintf("%s: terraform %s hit %s: %s", name, op, m.name, line)
+		switch m.kind {
+		case rateLimit:
+			if !rateResetRe.MatchString(out) && !waitUntilRe.MatchString(out) {
+				fallbacks++
+			}
+			wait := rateLimitWait(out, max(fallbacks-1, 0))
+			if wait > stackMaxWait {
+				return fmt.Errorf("%s (rate limited; would wait %s, limit %s)", hit, wait.Round(time.Second), stackMaxWait)
+			}
+			if err := e.tfGate.Block(now().Add(wait), "terraform", "stack "+name); err != nil {
+				if errors.Is(err, ghapi.ErrBudgetSpent) {
+					r, w := e.budget.Stats()
+					return &ghapi.GiveUpError{Err: errors.New(hit), Retries: r, Waited: w}
+				}
+				return err
+			}
+			rateRetries++
+			logf("stack %s: terraform %s hit %s; waiting %s then retrying (retry %d)", name, op, m.name, wait.Round(time.Second), rateRetries)
+			if err := e.tfGate.Wait(ctx); err != nil {
+				return err
+			}
+		case transient:
+			failures++
+			if failures >= maxAttempts {
+				return fmt.Errorf("%s: terraform %s failed after %d attempts on %s: %s", name, op, maxAttempts, m.name, line)
+			}
+			if !e.budget.CountRetry() {
+				return fmt.Errorf("%s (not retried: --retry-budget 0)", hit)
+			}
+			d := transientWait(failures)
+			logf("stack %s: terraform %s hit %s; waiting %s then retrying (attempt %d/%d)", name, op, m.name, d.Round(time.Second), failures, maxAttempts)
+			if err := sleep(ctx, d); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// callOut captures one terraform call's stdout and stderr together; its
+// sinks serialize the two copier goroutines exec starts.
+type callOut struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (c *callOut) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
+}
+
+type sink struct {
+	c   *callOut
+	dst io.Writer
+}
+
+func (s sink) Write(p []byte) (int, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	s.c.buf.Write(p)
+	return s.dst.Write(p)
+}
+
+var providerWaitRe = regexp.MustCompile(`Rate limit \d+ reached, sleeping for .*? before retrying|Abuse detection mechanism triggered, sleeping for .*? before retrying`)
+
+// providerWarnWriter passes every byte to w unchanged and, for each complete
+// line holding the legacy client's own wait message, logs `stack <name>:
+// provider waiting on GitHub: <text>`. A trailing partial line is held until
+// its newline or Close. It touches no gate.
+type providerWarnWriter struct {
+	w       io.Writer
+	stack   string
+	partial []byte
+}
+
+func (p *providerWarnWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.partial = append(p.partial, b[:n]...)
+	for {
+		i := bytes.IndexByte(p.partial, '\n')
+		if i < 0 {
+			break
+		}
+		p.forward(p.partial[:i])
+		p.partial = p.partial[i+1:]
+	}
+	return n, err
+}
+
+// Close forwards a held partial line; call it when the child has exited.
+func (p *providerWarnWriter) Close() error {
+	if len(p.partial) > 0 {
+		p.forward(p.partial)
+		p.partial = nil
+	}
+	return nil
+}
+
+func (p *providerWarnWriter) forward(line []byte) {
+	if m := providerWaitRe.Find(line); m != nil {
+		if p.stack == "" {
+			logf("provider waiting on GitHub: %s", m)
+			return
+		}
+		logf("stack %s: provider waiting on GitHub: %s", p.stack, m)
+	}
+}
+
+// heartbeat logs, every heartbeatEvery of real time until stop is closed,
+// that the stack's terraform op is still running.
+func heartbeat(stack, op string, stop <-chan struct{}) {
+	start := time.Now()
+	t := time.NewTicker(heartbeatEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			logf("stack %s: terraform %s still running after %s (the provider may be waiting out a GitHub rate limit)",
+				stack, op, time.Since(start).Round(time.Second))
+		}
+	}
+}
