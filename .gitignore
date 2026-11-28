@@ -5,3 +5,5 @@
 crash.log
 *.tfstate*
 .superpowers/
+# Modules carry no lock file; only the roots commit one.
+terraform/modules/*/.terraform.lock.hcl

@@ -47,11 +47,17 @@ jobs:
       - name: terraform test
         run: |
           set -eu
+          tested=0
           for dir in terraform/modules/*/ terraform/root/*/; do
             [ -d "$dir" ] || continue
+            tested=$((tested + 1))
             export TF_DATA_DIR="$RUNNER_TEMP/tfdata/$(echo "$dir" | tr / _)"
             echo "::group::$dir"
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" test
             echo "::endgroup::"
           done
+          if [ "$tested" -eq 0 ]; then
+            echo "::error::no Terraform module or root directory matched; layout changed?"
+            exit 1
+          fi

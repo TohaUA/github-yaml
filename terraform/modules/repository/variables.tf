@@ -1,0 +1,218 @@
+variable "name" {
+  description = "Repository name."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[-a-zA-Z0-9_.]{1,100}$", var.name))
+    error_message = "name must be 1-100 characters of letters, digits, '-', '_' or '.'."
+  }
+}
+
+variable "owner_kind" {
+  description = "Whether the owner is a user account or an organisation: user | org."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = contains(["user", "org"], var.owner_kind)
+    error_message = "owner_kind must be user or org."
+  }
+}
+
+# The effective repo object (module defaults <- defaults.yaml <- repo file),
+# shaped like repos/<repo>.yaml. Defaults here are GitHub's defaults for a new
+# repository, except visibility; see README.md for the table and its sources.
+#
+# Attributes from rulesets onwards are typed now and used by the child
+# resources added in Task 3.
+variable "config" {
+  description = "Effective repository configuration (see README.md)."
+  nullable    = false
+  type = object({
+    description    = optional(string)
+    homepage       = optional(string)
+    visibility     = optional(string, "private")
+    archived       = optional(bool, false)
+    is_template    = optional(bool, false)
+    allow_forking  = optional(bool)
+    topics         = optional(list(string), [])
+    default_branch = optional(string, "main")
+
+    template = optional(object({
+      owner                = string
+      repo                 = string
+      include_all_branches = optional(bool, false)
+    }))
+
+    features = optional(object({
+      issues      = optional(bool, true)
+      wiki        = optional(bool, true)
+      projects    = optional(bool, true)
+      discussions = optional(bool, false)
+      downloads   = optional(bool, true)
+    }), {})
+
+    merge = optional(object({
+      merge_commit                = optional(bool, true)
+      squash                      = optional(bool, true)
+      rebase                      = optional(bool, true)
+      auto_merge                  = optional(bool, false)
+      delete_branch_on_merge      = optional(bool, false)
+      update_branch               = optional(bool, false)
+      squash_title                = optional(string, "COMMIT_OR_PR_TITLE")
+      squash_message              = optional(string, "COMMIT_MESSAGES")
+      merge_title                 = optional(string, "MERGE_MESSAGE")
+      merge_message               = optional(string, "PR_TITLE")
+      web_commit_signoff_required = optional(bool, false)
+    }), {})
+
+    security = optional(object({
+      vulnerability_alerts            = optional(bool, false)
+      dependabot_security_updates     = optional(bool, false)
+      secret_scanning                 = optional(string)
+      secret_scanning_push_protection = optional(string)
+    }), {})
+
+    actions = optional(object({
+      enabled         = optional(bool, true)
+      allowed         = optional(string, "all")
+      default_token   = optional(string, "read")
+      can_approve_prs = optional(bool, false)
+    }), {})
+
+    pages = optional(object({
+      build_type    = optional(string, "workflow")
+      source_branch = optional(string)
+      source_path   = optional(string)
+      cname         = optional(string)
+    }))
+
+    # --- Task 3 (child resources) ---
+
+    rulesets = optional(map(object({
+      target      = optional(string)
+      enforcement = optional(string)
+      include     = optional(list(string))
+      exclude     = optional(list(string))
+      bypass = optional(list(object({
+        actor_type = string
+        actor_id   = optional(number)
+        mode       = optional(string)
+      })))
+      rules = optional(object({
+        deletion                = optional(bool)
+        non_fast_forward        = optional(bool)
+        required_linear_history = optional(bool)
+        required_signatures     = optional(bool)
+        pull_request = optional(object({
+          required_approvals = optional(number)
+          dismiss_stale      = optional(bool)
+          code_owner_review  = optional(bool)
+          last_push_approval = optional(bool)
+          resolve_threads    = optional(bool)
+        }))
+        required_checks = optional(object({
+          strict = optional(bool)
+          checks = optional(list(object({
+            context        = string
+            integration_id = optional(number)
+          })))
+        }))
+      }))
+    })), {})
+
+    branch_protections = optional(map(object({
+      enforce_admins          = optional(bool)
+      require_signed_commits  = optional(bool)
+      required_linear_history = optional(bool)
+      allows_deletions        = optional(bool)
+      allows_force_pushes     = optional(bool)
+      required_status_checks = optional(object({
+        strict   = optional(bool)
+        contexts = optional(list(string))
+      }))
+      required_pull_request_reviews = optional(object({
+        required_approving_review_count = optional(number)
+        dismiss_stale_reviews           = optional(bool)
+        require_code_owner_reviews      = optional(bool)
+        require_last_push_approval      = optional(bool)
+      }))
+    })), {})
+
+    # null = not managed; {} sub-maps = authoritative empty.
+    access = optional(object({
+      collaborators = optional(map(string))
+      teams         = optional(map(string))
+    }))
+
+    deploy_keys = optional(map(object({
+      key       = string
+      read_only = optional(bool)
+    })), {})
+
+    variables = optional(map(string), {})
+
+    environments = optional(map(object({
+      wait_timer    = optional(number)
+      branch_policy = optional(string)
+    })), {})
+
+    environment_branch_patterns = optional(map(list(string)), {})
+
+    runner_group = optional(string)
+  })
+
+  validation {
+    condition     = contains(["private", "public"], var.config.visibility)
+    error_message = "visibility must be private or public."
+  }
+
+  validation {
+    condition     = contains(["PR_TITLE", "COMMIT_OR_PR_TITLE"], var.config.merge.squash_title)
+    error_message = "merge.squash_title must be PR_TITLE or COMMIT_OR_PR_TITLE."
+  }
+
+  validation {
+    condition     = contains(["PR_BODY", "COMMIT_MESSAGES", "BLANK"], var.config.merge.squash_message)
+    error_message = "merge.squash_message must be PR_BODY, COMMIT_MESSAGES or BLANK."
+  }
+
+  validation {
+    condition     = contains(["PR_TITLE", "MERGE_MESSAGE"], var.config.merge.merge_title)
+    error_message = "merge.merge_title must be PR_TITLE or MERGE_MESSAGE."
+  }
+
+  validation {
+    condition     = contains(["PR_BODY", "PR_TITLE", "BLANK"], var.config.merge.merge_message)
+    error_message = "merge.merge_message must be PR_BODY, PR_TITLE or BLANK."
+  }
+
+  validation {
+    condition = alltrue([
+      for s in [var.config.security.secret_scanning, var.config.security.secret_scanning_push_protection] :
+      s == null ? true : contains(["enabled", "disabled"], s)
+    ])
+    error_message = "security.secret_scanning and security.secret_scanning_push_protection must be enabled, disabled or null."
+  }
+
+  validation {
+    condition     = contains(["all", "local_only", "selected"], var.config.actions.allowed)
+    error_message = "actions.allowed must be all, local_only or selected."
+  }
+
+  validation {
+    condition     = contains(["read", "write"], var.config.actions.default_token)
+    error_message = "actions.default_token must be read or write."
+  }
+
+  validation {
+    condition     = var.config.pages == null ? true : contains(["legacy", "workflow"], var.config.pages.build_type)
+    error_message = "pages.build_type must be legacy or workflow."
+  }
+
+  validation {
+    condition     = var.config.pages == null ? true : (var.config.pages.build_type != "legacy" || var.config.pages.source_branch != null)
+    error_message = "pages.source_branch is required when pages.build_type is legacy."
+  }
+}
