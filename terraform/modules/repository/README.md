@@ -89,17 +89,42 @@ What the provider does, verified in v6.11.1 `github/resource_github_repository.g
   `merge_commit_message`, `merge_commit_title`, `squash_merge_commit_message`,
   `squash_merge_commit_title`.
 
-So for `archived: true` the module sets every one of those to null. All other
-attributes (features other than downloads, topics, description and so on) are
-still read and stay managed. Child resources are not gated on `archived`:
-gating them would plan their destruction when a repo is archived.
+For `archived: true` the module **passes null** for all of those
+(`local.unread` in `main.tf`). All other attributes (features other than
+downloads, topics, description and so on) are still read and stay managed.
+Child resources are not gated on `archived`: gating them would plan their
+destruction when a repo is archived.
 
-Note: nine of those attributes have a provider `Default` (the merge booleans
-except `allow_update_branch`, the four title/message enums, and in v6.11.1
-`web_commit_signoff_required`). Terraform fills a null argument with that
-default when it plans, so a real plan shows the default, not null.
-`allow_forking` (and `web_commit_signoff_required` from v6.13.0) are
-Optional+Computed, so a null keeps the prior state value.
+Passing null does **not** make the plan show null. The provider has an SDK
+`Default` for nine of those attributes, and it plans that default for a null
+argument:
+
+- `allow_merge_commit` (`true`), `allow_squash_merge` (`true`),
+  `allow_rebase_merge` (`true`);
+- `allow_auto_merge` (`false`), `delete_branch_on_merge` (`false`);
+- `squash_merge_commit_title` (`COMMIT_OR_PR_TITLE`),
+  `squash_merge_commit_message` (`COMMIT_MESSAGES`);
+- `merge_commit_title` (`MERGE_MESSAGE`), `merge_commit_message` (`PR_TITLE`).
+
+The schema is at v6.11.1 lines 227-286. A real 6.13.0 plan of
+`{ archived = true }` showed exactly these values. Against the state of an
+archived repo, which the provider never reads these into, they can show as
+in-place changes. That is harmless: Update returns early for an archived repo
+whose `archived` is unchanged (v6.11.1 lines 914-917; v6.13.0 lines 925-928),
+so nothing is sent. The engine's `adopt-clean` classifier (Task 7) treats these
+nine attributes on `github_repository.this` as state-only when `archived` is
+true both before and after.
+
+The other attributes behave differently:
+
+- `has_downloads` and `allow_update_branch` have no Default, so a null plans as
+  null.
+- `allow_forking` is Optional+Computed, so a null keeps the prior state value.
+- `web_commit_signoff_required` is Optional+Computed in v6.13.0 and has
+  `Default: false` in v6.11.1 (line 290).
+
+The tests in `tests/core.tftest.hcl` assert `local.unread`, i.e. what the module
+passes, not what the provider plans. The mock provider applies no SDK defaults.
 
 ## Tests
 

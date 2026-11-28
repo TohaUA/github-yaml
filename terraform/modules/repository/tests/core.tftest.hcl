@@ -93,7 +93,7 @@ run "defaults_produce_private_repo" {
     error_message = "merge.merge_message must default to PR_TITLE"
   }
   assert {
-    condition     = local.web_commit_signoff_required == false
+    condition     = local.unread.web_commit_signoff_required == false
     error_message = "merge.web_commit_signoff_required must default to false"
   }
 
@@ -128,7 +128,7 @@ run "public_must_be_explicit" {
   }
 }
 
-run "archived_nulls_unread_attrs" {
+run "archived_module_passes_null_for_unread_attrs" {
   command = plan
 
   variables {
@@ -156,34 +156,65 @@ run "archived_nulls_unread_attrs" {
     condition     = github_repository.this.archived == true
     error_message = "archived must plan true"
   }
+
+  # What the module passes, not what the provider plans: the real provider
+  # still plans its SDK Default for nine of these (see README.md, Archived
+  # repositories), and the mock provider applies no defaults at all.
   assert {
-    condition = alltrue([
-      github_repository.this.allow_merge_commit == null,
-      github_repository.this.allow_squash_merge == null,
-      github_repository.this.allow_rebase_merge == null,
-      github_repository.this.allow_auto_merge == null,
-      github_repository.this.allow_update_branch == null,
-      github_repository.this.delete_branch_on_merge == null,
-      github_repository.this.squash_merge_commit_title == null,
-      github_repository.this.squash_merge_commit_message == null,
-      github_repository.this.merge_commit_title == null,
-      github_repository.this.merge_commit_message == null,
-    ])
-    error_message = "merge attributes must be null for archived repos"
+    condition     = length(local.unread) == 13
+    error_message = "the module must null exactly the 13 attributes the provider does not read back"
   }
   assert {
-    condition     = github_repository.this.has_downloads == null
-    error_message = "has_downloads must be null for archived repos"
+    condition     = local.unread.has_downloads == null
+    error_message = "module must pass null for has_downloads on archived repos"
   }
   assert {
-    condition     = local.allow_forking == null
-    error_message = "allow_forking must be null for archived repos"
+    condition     = local.unread.allow_merge_commit == null
+    error_message = "module must pass null for allow_merge_commit on archived repos"
   }
-  # Optional+Computed in the provider: a null argument plans as unknown, so
-  # assert the local that feeds the argument.
   assert {
-    condition     = local.web_commit_signoff_required == null
-    error_message = "web_commit_signoff_required must be null for archived repos"
+    condition     = local.unread.allow_squash_merge == null
+    error_message = "module must pass null for allow_squash_merge on archived repos"
+  }
+  assert {
+    condition     = local.unread.allow_rebase_merge == null
+    error_message = "module must pass null for allow_rebase_merge on archived repos"
+  }
+  assert {
+    condition     = local.unread.allow_auto_merge == null
+    error_message = "module must pass null for allow_auto_merge on archived repos"
+  }
+  assert {
+    condition     = local.unread.delete_branch_on_merge == null
+    error_message = "module must pass null for delete_branch_on_merge on archived repos"
+  }
+  assert {
+    condition     = local.unread.allow_update_branch == null
+    error_message = "module must pass null for allow_update_branch on archived repos"
+  }
+  assert {
+    condition     = local.unread.squash_merge_commit_title == null
+    error_message = "module must pass null for squash_merge_commit_title on archived repos"
+  }
+  assert {
+    condition     = local.unread.squash_merge_commit_message == null
+    error_message = "module must pass null for squash_merge_commit_message on archived repos"
+  }
+  assert {
+    condition     = local.unread.merge_commit_title == null
+    error_message = "module must pass null for merge_commit_title on archived repos"
+  }
+  assert {
+    condition     = local.unread.merge_commit_message == null
+    error_message = "module must pass null for merge_commit_message on archived repos"
+  }
+  assert {
+    condition     = local.unread.web_commit_signoff_required == null
+    error_message = "module must pass null for web_commit_signoff_required on archived repos"
+  }
+  assert {
+    condition     = local.unread.allow_forking == null
+    error_message = "module must pass null for allow_forking on archived repos"
   }
   assert {
     condition     = github_repository.this.has_issues == false
@@ -199,7 +230,7 @@ run "allow_forking_passed_through_when_not_archived" {
   }
 
   assert {
-    condition     = local.allow_forking == false
+    condition     = local.unread.allow_forking == false
     error_message = "allow_forking must be passed through for non-archived repos"
   }
 }

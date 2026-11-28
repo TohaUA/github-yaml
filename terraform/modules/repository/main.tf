@@ -2,13 +2,31 @@ locals {
   c        = var.config
   archived = var.config.archived
 
-  # For archived repos the provider skips every update and does not read these
-  # attributes back (resource_github_repository.go in v6.11.1; see README.md),
-  # so they are left null rather than planned against an unread state.
-  # Optional+Computed in the provider (web_commit_signoff_required since
-  # 6.13.0), so a null plans as unknown; tests assert these locals instead.
-  allow_forking               = local.archived ? null : local.c.allow_forking
-  web_commit_signoff_required = local.archived ? null : local.c.merge.web_commit_signoff_required
+  # Attributes the provider never reads back for an archived repo
+  # (resource_github_repository.go v6.11.1 lines 838-852). The module passes
+  # null for all of them when archived. The provider still plans its SDK
+  # Default for nine of them (allow_merge_commit, allow_squash_merge,
+  # allow_rebase_merge, allow_auto_merge, delete_branch_on_merge,
+  # squash_merge_commit_title, squash_merge_commit_message, merge_commit_title,
+  # merge_commit_message), so a real plan shows those defaults, not null. That
+  # is harmless: Update returns early for archived repos (lines 914-917), and
+  # Task 7's Classify allowlist treats those nine as state-only. Tests assert
+  # these locals, i.e. what the module passes, not what the provider plans.
+  unread = {
+    has_downloads               = local.archived ? null : local.c.features.downloads
+    allow_merge_commit          = local.archived ? null : local.c.merge.merge_commit
+    allow_squash_merge          = local.archived ? null : local.c.merge.squash
+    allow_rebase_merge          = local.archived ? null : local.c.merge.rebase
+    allow_auto_merge            = local.archived ? null : local.c.merge.auto_merge
+    delete_branch_on_merge      = local.archived ? null : local.c.merge.delete_branch_on_merge
+    allow_update_branch         = local.archived ? null : local.c.merge.update_branch
+    squash_merge_commit_title   = local.archived ? null : local.c.merge.squash_title
+    squash_merge_commit_message = local.archived ? null : local.c.merge.squash_message
+    merge_commit_title          = local.archived ? null : local.c.merge.merge_title
+    merge_commit_message        = local.archived ? null : local.c.merge.merge_message
+    web_commit_signoff_required = local.archived ? null : local.c.merge.web_commit_signoff_required
+    allow_forking               = local.archived ? null : local.c.allow_forking
+  }
 
   security_and_analysis = (
     local.c.security.secret_scanning == null && local.c.security.secret_scanning_push_protection == null
@@ -28,20 +46,20 @@ resource "github_repository" "this" {
   has_wiki        = local.c.features.wiki
   has_projects    = local.c.features.projects
   has_discussions = local.c.features.discussions
-  has_downloads   = local.archived ? null : local.c.features.downloads
+  has_downloads   = local.unread.has_downloads
 
-  allow_merge_commit          = local.archived ? null : local.c.merge.merge_commit
-  allow_squash_merge          = local.archived ? null : local.c.merge.squash
-  allow_rebase_merge          = local.archived ? null : local.c.merge.rebase
-  allow_auto_merge            = local.archived ? null : local.c.merge.auto_merge
-  delete_branch_on_merge      = local.archived ? null : local.c.merge.delete_branch_on_merge
-  allow_update_branch         = local.archived ? null : local.c.merge.update_branch
-  squash_merge_commit_title   = local.archived ? null : local.c.merge.squash_title
-  squash_merge_commit_message = local.archived ? null : local.c.merge.squash_message
-  merge_commit_title          = local.archived ? null : local.c.merge.merge_title
-  merge_commit_message        = local.archived ? null : local.c.merge.merge_message
-  web_commit_signoff_required = local.web_commit_signoff_required
-  allow_forking               = local.allow_forking
+  allow_merge_commit          = local.unread.allow_merge_commit
+  allow_squash_merge          = local.unread.allow_squash_merge
+  allow_rebase_merge          = local.unread.allow_rebase_merge
+  allow_auto_merge            = local.unread.allow_auto_merge
+  delete_branch_on_merge      = local.unread.delete_branch_on_merge
+  allow_update_branch         = local.unread.allow_update_branch
+  squash_merge_commit_title   = local.unread.squash_merge_commit_title
+  squash_merge_commit_message = local.unread.squash_merge_commit_message
+  merge_commit_title          = local.unread.merge_commit_title
+  merge_commit_message        = local.unread.merge_commit_message
+  web_commit_signoff_required = local.unread.web_commit_signoff_required
+  allow_forking               = local.unread.allow_forking
 
   vulnerability_alerts = local.c.security.vulnerability_alerts
 
