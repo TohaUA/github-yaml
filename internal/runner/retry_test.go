@@ -311,23 +311,70 @@ func TestRetryStack_IgnoresProviderWarnLines(t *testing.T) {
 	}
 }
 
+// In an org tree tfGate is separate from the gate GitHub reads wait on, so a
+// block on tfGate alone holds only the terraform start: the import reads run
+// first without a wait, and plan starts after the one 10m sleep.
 func TestEngine_TfStartWaitsOnGate(t *testing.T) {
 	env := setup(t)
-	cfg := userTree(t, "a", "b")
+	orgRoutes(env)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/b.yaml": "@repo description: b\n"}))
 	e := testEngine(t, cfg, DefaultOptions())
+	if e.tfGate == e.ghGate {
+		t.Fatal("org: tfGate == ghGate")
+	}
 	if err := e.tfGate.Block(now().Add(10*time.Minute), "test", "setup"); err != nil {
 		t.Fatal(err)
 	}
-	plansAtSleep := -1
-	env.clock.onSleep = func(time.Duration) { plansAtSleep = countSub(t, env, "plan") }
+	plansAtSleep, ghAtSleep := -1, -1
+	env.clock.onSleep = func(time.Duration) {
+		plansAtSleep = countSub(t, env, "plan")
+		ghAtSleep = len(env.gh.hitsCopy())
+	}
 	if _, err := e.planStack(RepoStack("b"), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := env.clock.sleeps(); !slices.Equal(got, []time.Duration{10 * time.Minute}) {
-		t.Errorf("sleeps %v", got)
+		t.Errorf("sleeps %v, want one 10m wait before terraform plan", got)
 	}
 	if plansAtSleep != 0 {
 		t.Errorf("%d plan calls before the wait, want 0", plansAtSleep)
+	}
+	if ghAtSleep <= 0 {
+		t.Errorf("%d GitHub reads before the wait; import resolution must not wait on tfGate", ghAtSleep)
+	}
+	if n := countSub(t, env, "plan"); n != 1 {
+		t.Errorf("plan calls %d, want 1", n)
+	}
+}
+
+// Apply's engine has no GitHub client, so only tfGate can hold it: a block on
+// it delays terraform apply.
+func TestEngine_ApplyStartWaitsOnGate(t *testing.T) {
+	env := setup(t)
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	e, err := prepare(cfg, DefaultOptions(), nil, ghapi.NewBudget(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.tfGate.Block(now().Add(10*time.Minute), "test", "setup"); err != nil {
+		t.Fatal(err)
+	}
+	appliesAtSleep := -1
+	env.clock.onSleep = func(time.Duration) { appliesAtSleep = countSub(t, env, "apply") }
+	if err := e.apply(RepoStack("a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.clock.sleeps(); !slices.Equal(got, []time.Duration{10 * time.Minute}) {
+		t.Errorf("sleeps %v, want one 10m wait before terraform apply", got)
+	}
+	if appliesAtSleep != 0 {
+		t.Errorf("%d apply calls before the wait, want 0", appliesAtSleep)
+	}
+	if n := countSub(t, env, "apply"); n != 1 {
+		t.Errorf("apply calls %d, want 1", n)
 	}
 }
 
