@@ -1,0 +1,135 @@
+# Module `organization`
+
+Manages one GitHub organization from `org/{org,members,teams,runner-groups}.yaml`,
+loaded by `terraform/root/org`.
+
+```hcl
+module "organization" {
+  source = "../../modules/organization"
+
+  billing_email               = var.billing_email   # TF_VAR_billing_email
+  protected_admins            = ["admin1"]          # org.yaml protected_admins
+  settings                    = { name = "Acme" }   # org.yaml settings
+  actions                     = { allowed_actions = "all" }
+  members                     = { admin1 = "admin", user2 = "member" }
+  teams                       = { core = { name = "Core", members = { admin1 = "maintainer" } } }
+  runner_groups               = { ci = { visibility = "selected" } }
+  runner_group_repository_ids = { ci = [101] }      # the root derives this from repos/*.yaml
+}
+```
+
+| Address | What | Import ID (provider v6.13.0) |
+|---|---|---|
+| `github_organization_settings.this` | `settings` + `billing_email`; `prevent_destroy = true` | organization ID (numeric) |
+| `github_membership.this["<login>"]` | `members`; `role`, `downgrade_on_destroy = true` | `<org>:<login>` |
+| `github_team.this["<slug>"]` | `teams` | team ID or team name |
+| `github_team_members.this["<slug>"]` | `teams.<slug>.members`, only for teams that list members | team slug or team ID |
+| `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
+| `github_actions_organization_permissions.this` | `actions` | organization name |
+| `terraform_data.guard` | plan-time preconditions (below) | none |
+
+Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key).
+
+Provider `integrations/github ~> 6.11`; Terraform `>= 1.9`. The module has no
+lock file: `terraform/root/org` pins the provider.
+
+## Guard
+
+`terraform_data.guard` fails the plan, and nothing else is planned, when:
+
+- a login in `protected_admins` is missing from `members`;
+- a login in `protected_admins` has role `member`;
+- `runner_groups` names the built-in `Default` group (any case).
+
+## Settings
+
+`settings` holds every argument of `github_organization_settings` except
+`billing_email`, with the provider's names (`schema/org.schema.json`
+`$defs.settings`; `internal/schema_test.go` fails when a provider bump adds or
+removes one). An absent key is sent as null, so the provider default applies.
+That default may differ from the live value and show as drift, so
+`github-yaml export` writes every key.
+
+`prevent_destroy`: the provider's delete removes nothing. It PATCHes the
+organization with `billing_email = "email@example.com"`
+(`resource_github_organization_settings.go:519-554`).
+
+### `billing_email`
+
+The value comes from `TF_VAR_billing_email`, so it never sits in the config
+repo. It is still unknown whether the org's App installation token can read
+`billing_email` back; Task 11 checks this live. If it cannot, every plan would
+show `billing_email` as a change. The fallback then is
+`lifecycle { ignore_changes = [billing_email] }` on
+`github_organization_settings.this`, documented here. With that, the
+configured value is sent only on create. After that, Terraform plans the value
+from state, and the provider sends whatever non-empty value that is
+(`buildOrganizationSettings` always includes a set `billing_email`).
+
+## Members
+
+There is one map keyed by login, with `role` as an attribute. A role change is
+an in-place update. Split admin and member maps would turn it into a removal
+followed by a re-invite. `role` is not ForceNew; `username` is
+(`resource_github_membership.go:29,33-39`).
+
+`downgrade_on_destroy = true`. The provider's delete then never removes a user
+(`resource_github_membership.go:139-190`):
+
+- An admin is downgraded to member.
+- A member is left as is.
+- A user who is already gone is skipped.
+
+So removing a login from `members.yaml` only stops managing it. The user stays
+in the organization, and the plan shows a destroy that removes nothing.
+Removing a person from the org is a manual step, or needs
+`downgrade_on_destroy = false`.
+
+## Teams
+
+- `parent` is the parent's slug. `parent_team_id` accepts an ID or a slug
+  (`util_team.go` `getTeamID`), which avoids a self-reference inside the
+  `for_each`. A new nested team under a new parent can fail on the first apply,
+  because the instances are created in parallel and the parent may not exist
+  yet. Apply again.
+- `privacy` defaults to `secret`, or to `closed` when `parent` is set. GitHub
+  allows only closed nested teams.
+- `github_team_members` is authoritative for its team. Its `members` is a
+  Required set block, so a team without members has no instance. Removing a
+  team's last member destroys the instance, and its delete removes every member
+  (`resource_github_team_members.go:220-239`).
+
+## Runner groups
+
+- `selected_repository_ids` is sent only for `visibility: selected`, because the
+  provider rejects it otherwise. The IDs come from `runner_group_repository_ids`.
+- **The built-in `Default` group is not managed.** The provider has no handling
+  for it in v6.13.0 (`resource_github_actions_runner_group.go`):
+  - Create posts a new group with that name, which collides with the existing
+    group.
+  - Import is a plain ID passthrough, so it would read the group.
+  - Every update also calls `SetRepositoryAccessRunnerGroup`.
+  - Delete always calls `DeleteOrganizationRunnerGroup`, so removing the entry
+    from YAML would try to delete the org's Default group.
+
+  The schema (`propertyNames`) and the guard therefore reject the name.
+
+## Actions
+
+- `enabled_repositories` is `all` (the default) or `none`. `selected` is not
+  supported, because the contract has no repository list for it.
+- `allowed_actions` is `all` (the default), `local_only` or `selected`.
+- `selected` (`github_owned_allowed`, `verified_allowed`, `patterns_allowed`)
+  maps to `allowed_actions_config`. It is allowed only with
+  `allowed_actions: selected`.
+- `sha_pinning_required` is Optional+Computed and is not managed.
+
+No `github_app_installation_repositories`: it needs a user token, and org
+stacks authenticate only as the org's App.
+
+## Tests
+
+`terraform test` (mock provider), with TF_DATA_DIR outside the tree. Mock
+providers do not apply SDK schema defaults, so the tests check that the
+module leaves an absent value as null. They do not check the provider's
+default.

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/members.schema.json",
+  "title": "github-yaml org/members.yaml",
+  "description": "login -> admin | member. Removing a login stops managing it but does not remove the user: downgrade_on_destroy = true downgrades an admin to member and leaves a member in place (see the organization module README).",
+  "type": "object",
+  "additionalProperties": {
+    "enum": [
+      "admin",
+      "member"
+    ]
+  }
+}

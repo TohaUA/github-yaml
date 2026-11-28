@@ -1,0 +1,182 @@
+# Loading of org/*.yaml, the runner-group lookup from repos/*.yaml, the
+# schema-derived key check and import filtering.
+#
+# Mock providers execute import blocks: an import to a target without an
+# override_resource fails with "Cannot import resources from mock providers".
+# A run without overrides therefore proves that no import was attempted.
+
+mock_provider "github" {}
+
+variables {
+  org           = "acme-org"
+  billing_email = "billing@example.test"
+}
+
+run "comment_only_and_empty_files_mean_empty" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/comment_only"
+  }
+
+  assert {
+    condition     = local.org_doc == {} && local.members == {} && local.teams == {} && local.runner_groups == {}
+    error_message = "comment-only, empty and absent org files must all mean {}"
+  }
+  assert {
+    condition     = output.import_keys == {}
+    error_message = "no imports file must mean no imports"
+  }
+}
+
+run "malformed_file_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/malformed"
+  }
+
+  expect_failures = [var.config_dir]
+}
+
+run "missing_members_file_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/missing_members"
+  }
+
+  expect_failures = [var.config_dir]
+}
+
+run "unknown_org_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_org"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_team_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_team"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_actions_selected_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_selected"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_runner_group_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_runner_group"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+# Group ci is selected. Repos: a (ci), b (none), c (ci, archived),
+# d (comment-only), e (open, a group that is visible to all).
+run "runner_group_selected_from_repo_files" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/runner_groups"
+  }
+
+  override_data {
+    target = data.github_repository.runner_group
+    values = { repo_id = 101 }
+  }
+
+  assert {
+    condition     = keys(data.github_repository.runner_group) == ["a"]
+    error_message = "only the non-archived repo a that sets runner_group: ci may be looked up"
+  }
+  assert {
+    condition     = data.github_repository.runner_group["a"].full_name == "acme-org/a"
+    error_message = "the lookup must be by <org>/<repo>"
+  }
+  assert {
+    condition     = local.runner_group_repository_ids == { ci = [101] }
+    error_message = "the selected repository ids of ci must be [101]"
+  }
+}
+
+run "runner_group_unknown_reference_warns" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_group_ref"
+  }
+
+  expect_failures = [check.runner_group_references]
+}
+
+# Every key of the contract and every import key, plus stale import entries
+# (gone, old) that must be dropped: a kept stale entry fails the plan with
+# "Configuration for import target does not exist".
+run "full_contract_imports_every_target" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/full"
+  }
+
+  override_resource {
+    target = module.organization.github_organization_settings.this
+  }
+  override_resource {
+    target = module.organization.github_membership.this
+  }
+  override_resource {
+    target = module.organization.github_team.this
+  }
+  override_resource {
+    target = module.organization.github_team_members.this
+  }
+  override_resource {
+    target = module.organization.github_actions_runner_group.this
+  }
+  override_resource {
+    target = module.organization.github_actions_organization_permissions.this
+  }
+  override_data {
+    target = data.github_repository.runner_group
+    values = { repo_id = 555 }
+  }
+
+  assert {
+    condition = output.import_keys == {
+      settings            = "1000001"
+      memberships         = { admin1 = "acme-org:admin1", user2 = "acme-org:user2" }
+      teams               = { core = "2001", empty-team = "2002" }
+      team_members        = { core = "core" }
+      runner_groups       = { ci = "7" }
+      actions_permissions = "acme-org"
+    }
+    error_message = "stale entries must be dropped and team_members kept only for teams with members"
+  }
+  assert {
+    condition     = length(local.org_doc.settings) == 25
+    error_message = "the full fixture must set all 25 settings"
+  }
+  assert {
+    condition     = local.runner_group_repository_ids == { ci = [555] }
+    error_message = "demo must be selected for ci"
+  }
+}

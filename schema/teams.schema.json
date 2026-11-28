@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/teams.schema.json",
+  "title": "github-yaml org/teams.yaml",
+  "description": "team slug -> team. The slug must be the one GitHub derives from name.",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/team"
+  },
+  "$defs": {
+    "team": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "privacy": {
+          "description": "Default: secret, or closed for a nested team (GitHub requires closed for nested teams).",
+          "enum": [
+            "closed",
+            "secret"
+          ]
+        },
+        "parent": {
+          "description": "Slug of the parent team, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "members": {
+          "description": "login -> member | maintainer. Authoritative for the team.",
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "member",
+              "maintainer"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

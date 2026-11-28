@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/members.schema.json
+admin1: admin
+user2: member
+jdoe: member

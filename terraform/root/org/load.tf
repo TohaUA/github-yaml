@@ -1,0 +1,73 @@
+# Reads org/{org,members,teams,runner-groups}.yaml and, from every
+# repos/*.yaml, only runner_group and archived. A file that is empty or
+# holds only comment lines means {}; anything else is decoded as is, without
+# try(): a malformed file fails the run (var.config_dir names it first).
+# teams.yaml and runner-groups.yaml may be absent ({}).
+#
+# Each file has its own locals: a map over the four files would need one
+# value type, and the decoded documents differ in type.
+
+locals {
+  org_path           = "${var.config_dir}/org/org.yaml"
+  members_path       = "${var.config_dir}/org/members.yaml"
+  teams_path         = "${var.config_dir}/org/teams.yaml"
+  runner_groups_path = "${var.config_dir}/org/runner-groups.yaml"
+
+  org_text           = file(local.org_path)
+  members_text       = file(local.members_path)
+  teams_text         = fileexists(local.teams_path) ? file(local.teams_path) : ""
+  runner_groups_text = fileexists(local.runner_groups_path) ? file(local.runner_groups_path) : ""
+
+  org_doc = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.org_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.org_text)
+  members = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.members_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.members_text)
+  teams = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.teams_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.teams_text)
+  runner_groups = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.runner_groups_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.runner_groups_text)
+
+  # merge(null) is {}: an absent or null section takes the module defaults.
+  settings = merge(lookup(local.org_doc, "settings", null))
+  actions  = merge(lookup(local.org_doc, "actions", null))
+
+  # repo name -> {runner_group, archived}. Only these two keys are read; the
+  # repo stacks check the rest of each file.
+  repo_meta = {
+    for f in fileset(var.config_dir, "repos/*.yaml") : trimsuffix(basename(f), ".yaml") => [
+      for d in [yamldecode(trimspace(join("\n", [
+        for l in split("\n", file("${var.config_dir}/${f}")) : l if length(regexall("^\\s*#", l)) == 0
+        ])) == "" ? "{}" : file("${var.config_dir}/${f}"))] : {
+        runner_group = lookup(d, "runner_group", null)
+        archived     = lookup(d, "archived", false) == true
+      }
+    ][0]
+  }
+
+  # Groups with visibility selected -> the non-archived repos that name them.
+  runner_group_repos = {
+    for name, g in local.runner_groups : name => sort([
+      for r, m in local.repo_meta : r if m.runner_group == name && !m.archived
+    ]) if lookup(g, "visibility", null) == "selected"
+  }
+}
+
+# Repository IDs by name. A repository that does not exist yet (its repo
+# stack has not been applied) has no repo_id; it is left out and the
+# runner_group_references check warns.
+data "github_repository" "runner_group" {
+  for_each  = toset(flatten(values(local.runner_group_repos)))
+  full_name = "${var.org}/${each.key}"
+}
+
+locals {
+  runner_group_repository_ids = {
+    for name, repos in local.runner_group_repos : name => [
+      for r in repos : data.github_repository.runner_group[r].repo_id if data.github_repository.runner_group[r].repo_id != null
+    ]
+  }
+}

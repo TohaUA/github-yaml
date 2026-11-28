@@ -1,0 +1,4 @@
+ci:
+  visibility: selected
+open:
+  visibility: all

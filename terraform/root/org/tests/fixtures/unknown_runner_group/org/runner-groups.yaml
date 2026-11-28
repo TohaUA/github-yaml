@@ -1,0 +1,3 @@
+ci:
+  visibility: all
+  allow_public: true

@@ -1,0 +1,5 @@
+actions:
+  allowed_actions: selected
+  selected:
+    github_owned_allowed: true
+    patterns: ["acme-org/*"]

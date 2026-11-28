@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/org.schema.json",
+  "title": "github-yaml org/org.yaml",
+  "description": "Organization settings, protected admins and Actions policy. billing_email is not in this file: it comes from TF_VAR_billing_email.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "protected_admins": {
+      "description": "Logins that members.yaml must always list as admin. The plan fails if one is missing or set to member.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "settings": {
+      "$ref": "#/$defs/settings"
+    },
+    "actions": {
+      "$ref": "#/$defs/actions"
+    }
+  },
+  "$defs": {
+    "settings": {
+      "description": "Every argument of github_organization_settings (provider integrations/github, locked version) except billing_email, keys verbatim. An absent key takes the provider default, which may differ from the live value: list every key (github-yaml export does).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "advanced_security_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "blog": {
+          "type": "string"
+        },
+        "company": {
+          "type": "string"
+        },
+        "default_repository_permission": {
+          "enum": [
+            "read",
+            "write",
+            "admin",
+            "none"
+          ]
+        },
+        "dependabot_alerts_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "dependabot_security_updates_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "dependency_graph_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "has_organization_projects": {
+          "type": "boolean"
+        },
+        "has_repository_projects": {
+          "type": "boolean"
+        },
+        "location": {
+          "type": "string"
+        },
+        "members_can_create_internal_repositories": {
+          "type": "boolean"
+        },
+        "members_can_create_pages": {
+          "type": "boolean"
+        },
+        "members_can_create_private_pages": {
+          "type": "boolean"
+        },
+        "members_can_create_private_repositories": {
+          "type": "boolean"
+        },
+        "members_can_create_public_pages": {
+          "type": "boolean"
+        },
+        "members_can_create_public_repositories": {
+          "type": "boolean"
+        },
+        "members_can_create_repositories": {
+          "type": "boolean"
+        },
+        "members_can_fork_private_repositories": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "secret_scanning_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "secret_scanning_push_protection_enabled_for_new_repositories": {
+          "type": "boolean"
+        },
+        "twitter_username": {
+          "type": "string"
+        },
+        "web_commit_signoff_required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "actions": {
+      "description": "github_actions_organization_permissions. enabled_repositories: selected is not supported (the file has no repository list).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled_repositories": {
+          "enum": [
+            "all",
+            "none"
+          ]
+        },
+        "allowed_actions": {
+          "enum": [
+            "all",
+            "local_only",
+            "selected"
+          ]
+        },
+        "selected": {
+          "$ref": "#/$defs/actions_selected"
+        }
+      }
+    },
+    "actions_selected": {
+      "description": "Allow-list, used only when allowed_actions is selected.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "github_owned_allowed"
+      ],
+      "properties": {
+        "github_owned_allowed": {
+          "type": "boolean"
+        },
+        "verified_allowed": {
+          "type": "boolean"
+        },
+        "patterns_allowed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

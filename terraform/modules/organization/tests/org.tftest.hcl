@@ -1,0 +1,281 @@
+mock_provider "github" {}
+
+variables {
+  billing_email    = "billing@example.test"
+  protected_admins = ["admin1"]
+  members = {
+    admin1 = "admin"
+    user2  = "member"
+  }
+}
+
+run "protected_admin_removed_fails" {
+  command = plan
+
+  variables {
+    members = { user2 = "member" }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "protected_admin_demoted_fails" {
+  command = plan
+
+  variables {
+    members = {
+      admin1 = "member"
+      user2  = "member"
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "members_map_to_memberships" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(github_membership.this)) == toset(["admin1", "user2"])
+    error_message = "one membership per login"
+  }
+  assert {
+    condition     = github_membership.this["admin1"].role == "admin" && github_membership.this["user2"].role == "member"
+    error_message = "role must come from members"
+  }
+  assert {
+    condition     = github_membership.this["admin1"].username == "admin1"
+    error_message = "username must be the login"
+  }
+  assert {
+    condition     = alltrue([for m in github_membership.this : m.downgrade_on_destroy == true])
+    error_message = "downgrade_on_destroy must always be true"
+  }
+}
+
+# Seeds state with user2 as member.
+run "seed_member" {
+  command = apply
+}
+
+# One map keyed by login: a role change is an in-place update of the same
+# instance. If the role were part of the instance key (or split admin/member
+# maps), user2 would be destroyed and created under a new address, and this
+# address or its carried-over id would not exist. role is not ForceNew in
+# v6.13.0 resource_github_membership.go:33-39 (username is, line 29); mock
+# providers never report RequiresReplace, so that part rests on the source.
+run "role_change_is_in_place" {
+  command = plan
+
+  variables {
+    members = {
+      admin1 = "admin"
+      user2  = "admin"
+    }
+  }
+
+  assert {
+    condition     = github_membership.this["user2"].role == "admin"
+    error_message = "user2 must plan as admin"
+  }
+  assert {
+    condition     = github_membership.this["user2"].id == run.seed_member.membership_ids["user2"]
+    error_message = "the user2 membership must be updated in place, not replaced"
+  }
+  assert {
+    condition     = github_membership.this["user2"].downgrade_on_destroy == true
+    error_message = "downgrade_on_destroy must stay true"
+  }
+}
+
+run "settings_map_with_billing_email" {
+  command = plan
+
+  variables {
+    settings = {
+      name                            = "Acme"
+      default_repository_permission   = "none"
+      members_can_create_repositories = false
+      web_commit_signoff_required     = true
+    }
+  }
+
+  assert {
+    condition     = github_organization_settings.this.billing_email == "billing@example.test"
+    error_message = "billing_email must come from var.billing_email"
+  }
+  assert {
+    condition     = github_organization_settings.this.name == "Acme"
+    error_message = "settings.name must map"
+  }
+  assert {
+    condition     = github_organization_settings.this.default_repository_permission == "none"
+    error_message = "settings.default_repository_permission must map"
+  }
+  assert {
+    condition     = github_organization_settings.this.members_can_create_repositories == false
+    error_message = "settings.members_can_create_repositories must map"
+  }
+  assert {
+    condition     = github_organization_settings.this.web_commit_signoff_required == true
+    error_message = "settings.web_commit_signoff_required must map"
+  }
+}
+
+# Mock providers do not apply the SDK schema Default, so the planned value
+# is the configured one: null means the module sends nothing and the real
+# provider applies its Default.
+run "absent_setting_is_null" {
+  command = plan
+
+  assert {
+    condition     = github_organization_settings.this.default_repository_permission == null
+    error_message = "an absent setting must not be set by the module"
+  }
+}
+
+run "actions_default_all" {
+  command = plan
+
+  assert {
+    condition     = github_actions_organization_permissions.this.enabled_repositories == "all"
+    error_message = "enabled_repositories must default to all"
+  }
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions == "all"
+    error_message = "allowed_actions must default to all"
+  }
+  assert {
+    condition     = length(github_actions_organization_permissions.this.allowed_actions_config) == 0
+    error_message = "no allow-list without selected"
+  }
+}
+
+run "actions_selected_maps_allow_list" {
+  command = plan
+
+  variables {
+    actions = {
+      allowed_actions = "selected"
+      selected        = { github_owned_allowed = true, patterns_allowed = ["acme-org/*"] }
+    }
+  }
+
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions_config[0].github_owned_allowed == true
+    error_message = "github_owned_allowed must map"
+  }
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions_config[0].verified_allowed == false
+    error_message = "verified_allowed must default to false"
+  }
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions_config[0].patterns_allowed == toset(["acme-org/*"])
+    error_message = "patterns_allowed must map"
+  }
+}
+
+run "actions_selected_requires_allowed_selected" {
+  command = plan
+
+  variables {
+    actions = {
+      allowed_actions = "all"
+      selected        = { github_owned_allowed = true }
+    }
+  }
+
+  expect_failures = [var.actions]
+}
+
+run "teams_and_team_members" {
+  command = plan
+
+  variables {
+    teams = {
+      core = {
+        name    = "Core"
+        members = { admin1 = "maintainer", user2 = "member" }
+      }
+      core-ops = {
+        name        = "Core Ops"
+        description = "nested"
+        parent      = "core"
+      }
+      lonely = {
+        name    = "Lonely"
+        privacy = "closed"
+      }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_team.this)) == toset(["core", "core-ops", "lonely"])
+    error_message = "one team per slug"
+  }
+  assert {
+    condition     = github_team.this["core"].name == "Core" && github_team.this["core"].privacy == "secret"
+    error_message = "a top-level team defaults to secret"
+  }
+  assert {
+    condition     = github_team.this["core-ops"].parent_team_id == "core" && github_team.this["core-ops"].privacy == "closed"
+    error_message = "a nested team takes the parent slug and defaults to closed"
+  }
+  assert {
+    condition     = github_team.this["core"].parent_team_id == null
+    error_message = "a top-level team has no parent"
+  }
+  assert {
+    condition     = keys(github_team_members.this) == ["core"]
+    error_message = "team members are managed only for teams that list members"
+  }
+  assert {
+    condition = github_team_members.this["core"].members == toset([
+      { username = "admin1", role = "maintainer" },
+      { username = "user2", role = "member" },
+    ])
+    error_message = "team members must map login -> role"
+  }
+}
+
+run "runner_groups_map" {
+  command = plan
+
+  variables {
+    runner_groups = {
+      ci = {
+        visibility         = "selected"
+        selected_workflows = ["acme-org/demo/.github/workflows/ci.yml@refs/heads/main"]
+      }
+      open = { visibility = "all" }
+    }
+    runner_group_repository_ids = { ci = [101, 102] }
+  }
+
+  assert {
+    condition     = github_actions_runner_group.this["ci"].selected_repository_ids == toset([101, 102])
+    error_message = "selected repository ids must map"
+  }
+  assert {
+    condition     = github_actions_runner_group.this["ci"].name == "ci" && github_actions_runner_group.this["ci"].visibility == "selected"
+    error_message = "name and visibility must map"
+  }
+  assert {
+    condition     = github_actions_runner_group.this["open"].selected_repository_ids == null
+    error_message = "a group that is not selected must send no repository ids"
+  }
+  assert {
+    condition     = github_actions_runner_group.this["open"].allows_public_repositories == false && github_actions_runner_group.this["open"].restricted_to_workflows == false
+    error_message = "allows_public_repositories and restricted_to_workflows default to false"
+  }
+}
+
+run "default_runner_group_rejected" {
+  command = plan
+
+  variables {
+    runner_groups = { Default = { visibility = "all" } }
+  }
+
+  expect_failures = [terraform_data.guard]
+}

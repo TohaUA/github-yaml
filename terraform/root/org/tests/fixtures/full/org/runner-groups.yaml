@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/runner-groups.schema.json
+ci:
+  visibility: selected
+  allows_public_repositories: false
+  restricted_to_workflows: false
+  selected_workflows: []

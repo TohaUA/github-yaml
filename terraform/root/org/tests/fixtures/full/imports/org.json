@@ -1,0 +1,8 @@
+{
+  "settings": "1000001",
+  "memberships": {"admin1": "acme-org:admin1", "user2": "acme-org:user2", "gone": "acme-org:gone"},
+  "teams": {"core": "2001", "empty-team": "2002", "old": "2003"},
+  "team_members": {"core": "core", "empty-team": "empty-team"},
+  "runner_groups": {"ci": "7", "old": "8"},
+  "actions_permissions": "acme-org"
+}

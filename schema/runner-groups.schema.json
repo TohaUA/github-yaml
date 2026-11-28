@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/runner-groups.schema.json",
+  "title": "github-yaml org/runner-groups.yaml",
+  "description": "runner group name -> group. The built-in Default group cannot be listed: provider integrations/github has no handling for it (create would collide with the existing group, destroy would try to delete it), so it stays unmanaged. With visibility selected, the repositories are those whose repos/<repo>.yaml sets runner_group: <name> and is not archived.",
+  "type": "object",
+  "propertyNames": {
+    "not": {
+      "pattern": "^[Dd][Ee][Ff][Aa][Uu][Ll][Tt]$"
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/runner_group"
+  },
+  "$defs": {
+    "runner_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "visibility"
+      ],
+      "properties": {
+        "visibility": {
+          "enum": [
+            "all",
+            "selected",
+            "private"
+          ]
+        },
+        "allows_public_repositories": {
+          "type": "boolean"
+        },
+        "restricted_to_workflows": {
+          "type": "boolean"
+        },
+        "selected_workflows": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

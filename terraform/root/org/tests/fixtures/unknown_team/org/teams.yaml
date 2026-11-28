@@ -1,0 +1,4 @@
+core:
+  name: Core
+  membrs:
+    admin1: maintainer
