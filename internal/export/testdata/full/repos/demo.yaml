@@ -53,6 +53,12 @@ rulesets:
       non_fast_forward: false
       required_linear_history: true
       required_signatures: true
+      pull_request:
+        required_approvals: 1
+        dismiss_stale: false
+        code_owner_review: false
+        last_push_approval: false
+        resolve_threads: false
 branch_protections:
   release/1.x:
     enforce_admins: false

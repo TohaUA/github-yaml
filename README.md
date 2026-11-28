@@ -22,10 +22,11 @@ go tool github-yaml <command>
 | Command | Does |
 |---|---|
 | `validate` | schema-check every YAML file, plus the YAML restrictions |
-| `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack |
+| `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
-| `plan-all` / `apply-all` | every repo then the org |
+| `plan-all` / `apply-all` | every repo then the org; `plan-all --require adopt-clean\|no-changes` gates every stack |
+| `new --repo R` | write `repos/R.yaml` for a repository GitHub does not have yet; refuses an existing one |
 | `changed --base REF` | JSON list of stacks a git diff touches |
 | `unmanaged` | repos on GitHub without a YAML file |
 | `export` | live GitHub to YAML |
@@ -42,9 +43,21 @@ go tool github-yaml <command>
 reads a secret value.
 
 - `export --repo R` writes `repos/R.yaml`; plain `export` does that for
-  every repository the owner has.
-- `export --org --protected-admins a,b` writes `org/{org,members,teams,runner-groups}.yaml`.
-  Each protected admin must be an org admin.
+  every repository the owner has, but refuses to overwrite an existing
+  `repos/*.yaml` unless `--overwrite` is given; `--missing` writes only the
+  repositories that have no file yet.
+- `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`.
+  Each protected admin must be an org admin; without the flag they are read
+  from the committed `org/org.yaml`.
+- Every export writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
+  full export replaces its `repos/` lines; `--repo`, `--org` and `--missing`
+  replace only their stacks' lines. `rename` and `forget` move or drop a
+  repository's lines.
+- `export --check` re-exports every committed file in memory and lists
+  `differs: <path>` / `missing: <path>` (exit 1); it proves an adoption only
+  until the first edit. `export --check-unsupported` compares only the live
+  unsupported list with `unsupported.txt` (`+ <line>` / `- <line>`, exit 1),
+  and `--update` rewrites `unsupported.txt` to accept it.
 - Export writes no import IDs: `plan` resolves them on every run (see
   "Import resolution").
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
@@ -172,10 +185,11 @@ then, run one operator at a time. See [Limits](#limits).
 `GH_TOKEN` or `GITHUB_TOKEN` (and `GITHUB_API_URL`) from the environment, before
 any Terraform call:
 
-- org stack: fails on org members, teams or runner groups (other than the
-  built-in default group) that YAML does not list; names compare
-  case-insensitively. Warns when `members.yaml` adds members beyond the
-  org's `plan.filled_seats` of `plan.seats` (a paid seat).
+- org stack: warns when `members.yaml` adds members beyond the org's
+  `plan.filled_seats` of `plan.seats` (a paid seat). A live member, team or
+  runner group that YAML does not list fails the org plan after Terraform
+  planned it, unless the plan deletes it (it is still in state, so removing
+  it from YAML removes it on GitHub).
 - repo stack: fails when the effective visibility is `public` and either the
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
@@ -259,6 +273,27 @@ the guard) removes the plan file too, so `apply` refuses. A missing state, a
 state with no resources (as `forget` leaves it) and one with only data
 sources count as empty. Every stack error, `vanished` included, carries the
 full Terraform output of that stack.
+
+### Gates (`--require`)
+
+The summary line gains ` CREATES REPOSITORY` when the plan creates the
+repository and ` live-not-in-yaml=<n>` when the root's `unmanaged` output
+lists live objects the YAML does not declare (each is printed as
+`  live, not in YAML: <section>[<key>]`). Gates read `resource_changes` of
+`terraform show -json`, never the summary text, and ignore output changes:
+
+- `adopt-clean` fails on a repository create, on live objects not in YAML,
+  or on a plan that is not adopt-clean;
+- `no-changes` fails on a repository create, on live objects not in YAML, or
+  on any resource change (an outputs-only plan passes); it also fails when
+  the GitHub token expires within 14 days (`token expires <date>; rotate it`);
+- `creates-repo` (single `plan` only) fails unless the plan creates the
+  repository, and on any import, delete or live object not in YAML.
+
+A stack that fails its gate has its plan file removed and its summary line
+becomes `<stack>: error: gate <req> failed: <reason>`, so neither `apply` nor
+`apply-all` applies anything from it; the command exits 1. A token expiring
+within 30 days also adds `# warning: …` to `summary.txt`.
 
 ### State moves
 

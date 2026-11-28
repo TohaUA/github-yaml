@@ -301,3 +301,25 @@ func TestExportRepo_TransferredRedirect(t *testing.T) {
 		t.Errorf("owner compared case-sensitively: %v", err)
 	}
 }
+
+// Environment-level secrets and variables are counted (never read) and a
+// ruleset's pull_request required_reviewers is reported; none is modeled.
+func TestExportRepo_EnvSecretsAndRequiredReviewersReported(t *testing.T) {
+	_, uns, _ := exportRepo(t, "full", orgRepo)
+	for _, w := range []string{
+		"environment production: secrets: 1 (values are never read; not managed)",
+		"environment production: variables: 2 (not managed)",
+		"ruleset main: pull_request required_reviewers: 1 (not modeled)",
+	} {
+		if !contains(uns, w) {
+			t.Errorf("unsupported %q lacks %q", uns, w)
+		}
+	}
+	// Environments with none report nothing.
+	_, uns, _ = exportRepo(t, "deployment_policies", orgRepo)
+	for _, u := range uns {
+		if strings.Contains(u, "secrets:") || strings.Contains(u, "variables:") {
+			t.Errorf("unexpected %q", u)
+		}
+	}
+}

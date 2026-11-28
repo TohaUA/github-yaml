@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
@@ -80,10 +81,22 @@ func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
 	}
 }
 
+// requireFlag adds --require and returns a parser that accepts only allowed.
+func requireFlag(fl *flag.FlagSet, allowed ...string) func() (string, error) {
+	req := fl.String("require", "", "gate the plan: "+strings.Join(allowed, "|"))
+	return func() (string, error) {
+		if *req == "" || slices.Contains(allowed, *req) {
+			return *req, nil
+		}
+		return "", fmt.Errorf("--require must be %s, got %q", strings.Join(allowed, " or "), *req)
+	}
+}
+
 func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan", stderr)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
+	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges, runner.RequireCreatesRepo)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -97,6 +110,10 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan:", err)
 		return exitError
 	}
+	if opt.Require, err = require(); err != nil {
+		fmt.Fprintln(stderr, "plan:", err)
+		return exitError
+	}
 	cfg, done, code := inOp("plan", *dir, stderr)
 	if done {
 		return code
@@ -106,11 +123,16 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	for _, w := range res.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
+	var ge *runner.GateError
+	if err != nil && !errors.As(err, &ge) {
+		return reportRunErr(stderr, "", err)
+	}
+	// A failed gate still shows what was planned (its plan file is gone).
+	fmt.Fprint(stdout, res.Text)
+	printResult(stdout, runner.StackName(s), res)
 	if err != nil {
 		return reportRunErr(stderr, "", err)
 	}
-	fmt.Fprint(stdout, res.Text)
-	printResult(stdout, runner.StackName(s), res)
 	return 0
 }
 
@@ -151,14 +173,20 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// printResult prints `<name>: <summary>` (with its CREATES REPOSITORY and
+// live-not-in-yaml suffixes), adopt-clean or the offending attributes, then
+// one `  live, not in YAML: <entry>` line per unmanaged object (stdout only;
+// summary.txt keeps one line per stack).
 func printResult(w io.Writer, name string, res runner.Result) {
 	fmt.Fprintf(w, "%s: %s\n", name, res.Summary)
 	if res.AdoptClean {
 		fmt.Fprintln(w, "adopt-clean")
-		return
 	}
 	for _, o := range res.Offending {
 		fmt.Fprintln(w, "  not state-only:", o)
+	}
+	for _, u := range res.Unmanaged {
+		fmt.Fprintln(w, "  live, not in YAML:", u)
 	}
 }
 
@@ -194,6 +222,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan-all", stderr)
 	jobs := fl.Int("jobs", 4, "repo stacks planned at once")
 	retry := retryFlags(fl)
+	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -203,6 +232,10 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	}
 	opt, err := retry()
 	if err != nil {
+		fmt.Fprintln(stderr, "plan-all:", err)
+		return exitError
+	}
+	if opt.Require, err = require(); err != nil {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
 	}

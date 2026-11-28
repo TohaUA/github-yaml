@@ -1,0 +1,253 @@
+package runner
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// unmanagedAddresses pairs each keyed section of the roots' `unmanaged`
+// output with its resource address prefix (terraform/root/*/imports.tf).
+var unmanagedAddresses = [][2]string{
+	{"rulesets", "module.repository.github_repository_ruleset.this"},
+	{"branch_protections", "module.repository.github_branch_protection.this"},
+	{"deploy_keys", "module.repository.github_repository_deploy_key.this"},
+	{"variables", "module.repository.github_actions_variable.this"},
+	{"environments", "module.repository.github_repository_environment.this"},
+	{"deployment_policies", "module.repository.github_repository_environment_deployment_policy.this"},
+	{"memberships", "module.organization.github_membership.this"},
+	{"teams", "module.organization.github_team.this"},
+	{"runner_groups", "module.organization.github_actions_runner_group.this"},
+}
+
+func unmanagedAddress(section string) (string, bool) {
+	for _, p := range unmanagedAddresses {
+		if p[0] == section {
+			return p[1], true
+		}
+	}
+	return "", false
+}
+
+// splitEntry splits `<section>[<key>]`.
+func splitEntry(e string) (section, key string, ok bool) {
+	i := strings.Index(e, "[")
+	if i < 0 || !strings.HasSuffix(e, "]") {
+		return "", "", false
+	}
+	return e[:i], e[i+1 : len(e)-1], true
+}
+
+// Unmanaged reads the root's `unmanaged` output from `terraform show -json`
+// (planned_values.outputs.unmanaged.value) and removes every entry whose
+// address the plan deletes: an object in state that the YAML dropped is
+// managed, its delete is the change. Org keys compare case-insensitively (the
+// org root imports them so), repo keys exactly. A missing output is an
+// error, never an empty list: the root that publishes it is the only source.
+func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
+	var p struct {
+		ResourceChanges []resourceChange `json:"resource_changes"`
+		PlannedValues   struct {
+			Outputs map[string]struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"outputs"`
+		} `json:"planned_values"`
+	}
+	if err := json.Unmarshal(showJSON, &p); err != nil {
+		return nil, fmt.Errorf("terraform show -json: %w", err)
+	}
+	out, ok := p.PlannedValues.Outputs["unmanaged"]
+	if !ok {
+		return nil, errors.New(`terraform show -json: the plan has no output "unmanaged" (the engine roots publish it; is the extracted engine tree stale?)`)
+	}
+	var entries []string
+	if err := json.Unmarshal(out.Value, &entries); err != nil || entries == nil {
+		return nil, fmt.Errorf(`terraform show -json: output "unmanaged" is not a list of strings: %s`, out.Value)
+	}
+	fold := s.Kind == "org"
+	deleted := func(section, key string) bool {
+		base, ok := unmanagedAddress(section)
+		if !ok {
+			return false
+		}
+		for _, rc := range p.ResourceChanges {
+			if !slices.Contains(rc.Change.Actions, "delete") {
+				continue
+			}
+			inner, ok := strings.CutPrefix(rc.Address, base+"[")
+			if !ok || !strings.HasSuffix(inner, "]") {
+				continue
+			}
+			var k string
+			if json.Unmarshal([]byte(inner[:len(inner)-1]), &k) != nil {
+				continue
+			}
+			if k == key || (fold && strings.EqualFold(k, key)) {
+				return true
+			}
+		}
+		return false
+	}
+	res := []string{}
+	for _, e := range entries {
+		if section, key, ok := splitEntry(e); ok && deleted(section, key) {
+			continue
+		}
+		res = append(res, e)
+	}
+	sort.Strings(res)
+	return res, nil
+}
+
+// orgUnlisted fails the org stack for a live member, team or runner group
+// that is in neither the YAML nor the state: what Unmanaged keeps after the
+// planned deletes. Members are authoritative, and a team or group left out
+// would be orphaned, so the stack fails with or without --require.
+func orgUnlisted(unmanaged []string) error {
+	type section struct{ key, what, file string }
+	var parts []string
+	for _, sec := range []section{
+		{"memberships", "members", "members.yaml"},
+		{"teams", "teams", "teams.yaml"},
+		{"runner_groups", "runner groups", "runner-groups.yaml"},
+	} {
+		var keys []string
+		for _, e := range unmanaged {
+			if s, k, ok := splitEntry(e); ok && s == sec.key {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) > 0 {
+			parts = append(parts, fmt.Sprintf("live %s not in org/%s and not managed in state: %s (%s are authoritative: add them to %s)",
+				sec.what, sec.file, strings.Join(sorted(keys), ", "), sec.what, sec.file))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(parts, "; "))
+}
+
+// GateError is a --require gate that failed: Failed names the stacks (and
+// "token" for the token gate) in plan order. It maps to exit 1.
+type GateError struct {
+	Require string
+	Failed  []string
+}
+
+func (e *GateError) Error() string {
+	return fmt.Sprintf("gate %s failed: %s", e.Require, strings.Join(e.Failed, ", "))
+}
+
+// stackGateError is one stack's failed gate: its text is the stack's summary
+// line after `<stack>: error: `.
+type stackGateError struct{ require, reason string }
+
+func (e *stackGateError) Error() string {
+	return fmt.Sprintf("gate %s failed: %s", e.require, e.reason)
+}
+
+// countExceptRepoCreate counts list without the repository's own create (or
+// replace) when CreatesRepo already reports it, so one create is not counted
+// twice in a gate's reason.
+func countExceptRepoCreate(res Result, list []string) int {
+	n := 0
+	for _, c := range list {
+		if res.CreatesRepo && (c == repositoryAddress+" (create)" || c == repositoryAddress+" (replace)") {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// CheckRequire decides gate req for one stack's result. reason joins the
+// failed parts with "; " in a fixed order:
+//
+//   - adopt-clean: CREATES REPOSITORY; live-not-in-yaml=<n>; not adopt-clean
+//     (<n> offending);
+//   - no-changes: CREATES REPOSITORY; live-not-in-yaml=<n>; <n> resource
+//     changes (resource_changes only, so an outputs-only plan passes);
+//   - creates-repo: no repository create; imports <n>; deletes <n>;
+//     live-not-in-yaml=<n>.
+//
+// The repository's own create, reported as CREATES REPOSITORY, is not counted
+// again among the offending or changed resources.
+func CheckRequire(req string, res Result) (ok bool, reason string) {
+	var parts []string
+	unmanaged := func() {
+		if len(res.Unmanaged) > 0 {
+			parts = append(parts, fmt.Sprintf("live-not-in-yaml=%d", len(res.Unmanaged)))
+		}
+	}
+	switch req {
+	case "":
+		return true, ""
+	case RequireAdoptClean:
+		if res.CreatesRepo {
+			parts = append(parts, "CREATES REPOSITORY")
+		}
+		unmanaged()
+		if n := countExceptRepoCreate(res, res.Offending); !res.AdoptClean && n > 0 {
+			parts = append(parts, fmt.Sprintf("not adopt-clean (%d offending)", n))
+		}
+	case RequireNoChanges:
+		if res.CreatesRepo {
+			parts = append(parts, "CREATES REPOSITORY")
+		}
+		unmanaged()
+		if n := countExceptRepoCreate(res, res.Changes); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d resource changes", n))
+		}
+	case RequireCreatesRepo:
+		if !res.CreatesRepo {
+			parts = append(parts, "no repository create")
+		}
+		var imports, deletes int
+		for _, c := range res.Changes {
+			switch {
+			case strings.HasSuffix(c, " (import)"):
+				imports++
+			case strings.HasSuffix(c, " (delete)"), strings.HasSuffix(c, " (replace)") && !strings.HasPrefix(c, repositoryAddress+" "):
+				deletes++
+			}
+		}
+		if imports > 0 {
+			parts = append(parts, fmt.Sprintf("imports %d", imports))
+		}
+		if deletes > 0 {
+			parts = append(parts, fmt.Sprintf("deletes %d", deletes))
+		}
+		unmanaged()
+	default:
+		return false, fmt.Sprintf("unknown gate %q", req)
+	}
+	return len(parts) == 0, strings.Join(parts, "; ")
+}
+
+// tokenGateWithin is how close an expiry fails --require no-changes.
+const tokenGateWithin = 14 * 24 * time.Hour
+
+// expiryGate is the expiry gate of a no-changes run: it fails, with the
+// expiry date, when the GitHub token expires within tokenGateWithin. Other
+// gates, and a token without an expiry header, pass.
+func expiryGate(req string, exp time.Time, known bool) (date string, failed bool) {
+	if req != RequireNoChanges || !known || exp.Sub(now()) >= tokenGateWithin {
+		return "", false
+	}
+	return exp.UTC().Format("2006-01-02"), true
+}
+
+// logExpiryGate prints the expiry gate's own Stderr line (no prefix).
+func logExpiryGate(date string) {
+	fmt.Fprintf(stdWriter{err: true}, "token expires %s; rotate it (README %q)\n", date, "PAT rotation")
+}
+
+// logStackGate prints a stack's failed gate on Stderr.
+func logStackGate(s Stack, ge *stackGateError) {
+	fmt.Fprintf(stdWriter{err: true}, "%s: %s\n", StackName(s), ge.Error())
+}

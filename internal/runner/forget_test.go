@@ -234,3 +234,29 @@ func TestForgetWithoutState(t *testing.T) {
 		t.Fatalf("tombstone:\n%s", tomb)
 	}
 }
+
+func TestForget_RemovesUnsupportedLines(t *testing.T) {
+	e := setup(t)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	_, dir, _ := forgetTree(t, e)
+	if err := os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte("repos/demo: x\nrepos/c: y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(dir, "unsupported.txt"))); got != "repos/c: y\n" {
+		t.Fatalf("unsupported.txt %q", got)
+	}
+
+	// A missing unsupported.txt is left missing.
+	e = setup(t)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	_, dir, _ = forgetTree(t, e)
+	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unsupported.txt: %v", err)
+	}
+}

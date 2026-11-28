@@ -129,7 +129,7 @@ show)
   if [ -n "$json" ]; then
     if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.json" ]; then cat "$FAKE_TF_DIR/$name.json"
     elif [ -n "$FAKE_TF_SHOW_JSON" ]; then cat "$FAKE_TF_SHOW_JSON"
-    else echo '{"format_version":"1.2","resource_changes":[]}'; fi
+    else echo '{"format_version":"1.2","resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}'; fi
   else
     if [ "$(wc -l <"$file" | tr -d ' ')" -gt 1 ]; then tail -n +2 "$file"
     else printf '\nNo changes. Your infrastructure matches the configuration.\n'; fi

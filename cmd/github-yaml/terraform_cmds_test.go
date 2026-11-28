@@ -65,6 +65,8 @@ func TestExitCodeFor(t *testing.T) {
 	}{
 		{&runner.ApplyInterruptedError{}, 75},
 		{&runner.LockedError{}, 75},
+		{&runner.GateError{}, 1},
+		{fmt.Errorf("wrapped: %w", &runner.GateError{Require: "no-changes"}), 1},
 		{fmt.Errorf("wrapped: %w", &runner.LockedError{}), 75},
 		{errors.New("x"), 2},
 		{nil, 0},
@@ -192,5 +194,40 @@ func TestCmdRefresh(t *testing.T) {
 	}
 	if code, _, errs := do("refresh", "--dir", dir, "--repo", "x"); code != exitError || !strings.Contains(errs, "rulesets[main]") {
 		t.Errorf("runner error: code %d err %q", code, errs)
+	}
+}
+
+// --require takes adopt-clean|no-changes|creates-repo on plan and
+// adopt-clean|no-changes on plan-all; anything else exits 2 before op.
+func TestPlanRequireFlagValues(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1") // never reach op
+	t.Setenv("GITHUB_API_URL", "http://127.0.0.1:1")
+	t.Setenv("GH_TOKEN", "t")
+	dir := userTree(t)
+	for _, args := range [][]string{
+		{"plan", "--dir", dir, "--repo", "x", "--require", "bogus"},
+		{"plan-all", "--dir", dir, "--require", "creates-repo"},
+		{"plan-all", "--dir", dir, "--require", "bogus"},
+	} {
+		code, _, errs := do(args...)
+		if code != 2 || !strings.Contains(errs, "--require") {
+			t.Errorf("%q: code %d err %q", args, code, errs)
+		}
+	}
+}
+
+func TestPrintResult_CreatesRepositorySuffix(t *testing.T) {
+	var buf strings.Builder
+	printResult(&buf, "repos/x", runner.Result{Summary: "Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY", Unmanaged: []string{"rulesets[z]"}})
+	lines := strings.Split(buf.String(), "\n")
+	if lines[0] != "repos/x: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY" {
+		t.Fatalf("first line %q", lines[0])
+	}
+	found := false
+	for _, l := range lines[1:] {
+		found = found || l == "  live, not in YAML: rulesets[z]"
+	}
+	if !found {
+		t.Fatalf("no live-not-in-YAML line:\n%s", buf.String())
 	}
 }

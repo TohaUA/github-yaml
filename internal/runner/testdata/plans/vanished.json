@@ -6,5 +6,6 @@
       "mode": "managed", "type": "github_repository", "name": "this",
       "change": {"actions": ["create"], "before": null, "after": {"name": "demo", "visibility": "private"}, "after_unknown": {"id": true}}
     }
-  ]
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
 }

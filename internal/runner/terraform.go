@@ -49,6 +49,16 @@ type Result struct {
 	Offending  []string // resource.attr paths (or "<address> (create)" …)
 	Warnings   []string // preflight and plan warnings
 	Text       string   // terraform show -no-color output
+
+	// Unmanaged is the root's `unmanaged` output (`<section>[<key>]`, sorted)
+	// minus the keys the plan deletes: live objects the YAML does not declare.
+	Unmanaged []string
+	// CreatesRepo: the plan creates module.repository.github_repository.this.
+	CreatesRepo bool
+	// Changes is `<address> (<action>)` for every resource change that is not
+	// a no-op or read, and `<address> (import)` for every import (planChanges);
+	// output changes never count.
+	Changes []string
 }
 
 // Stdout and Stderr receive streamed Terraform output (apply, state moves).
@@ -365,40 +375,82 @@ func validateTree(cfg config.Config) error {
 //
 // One budget, one GitHub client on its gate and the terraform gate serve the
 // whole invocation (opt.RetryBudget; see prepare).
+//
+// With opt.Require, the gate (CheckRequire) is decided here, never by the
+// caller: a stack that fails it has its plan file removed, its summary line
+// becomes `<stack>: error: gate <req> failed: <reason>`, the same text goes to
+// Stderr, and Plan returns *GateError. Under no-changes, a token expiring
+// within 14 days also fails it (Failed holds "token"); that alone keeps the
+// plan and the summary line.
 func Plan(cfg config.Config, s Stack, opt Options) (Result, error) {
 	if err := checkStack(cfg, s); err != nil {
 		return Result{}, err
 	}
-	res, err := plan(cfg, s, opt)
-	if err != nil {
+	if err := checkRequireValue(opt.Require, true); err != nil {
+		return Result{}, err
+	}
+	res, gh, err := plan(cfg, s, opt)
+	entry := summaryEntry(s, res, err)
+	var failed []string
+	if err == nil {
+		if ok, reason := CheckRequire(opt.Require, res); !ok {
+			ge := &stackGateError{require: opt.Require, reason: reason}
+			logStackGate(s, ge)
+			entry = StackName(s) + ": error: " + ge.Error()
+			failed = append(failed, StackName(s))
+		}
+		exp, known := gh.TokenExpiry()
+		if date, bad := expiryGate(opt.Require, exp, known); bad {
+			logExpiryGate(date)
+			failed = append(failed, "token")
+		}
+	}
+	if err != nil || (len(failed) > 0 && failed[0] != "token") {
 		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
 	}
-	if uerr := updateSummary(cfg.Dir, s, summaryEntry(s, res, err)); uerr != nil && err == nil {
+	if uerr := updateSummary(cfg.Dir, s, entry); uerr != nil && err == nil {
 		err = fmt.Errorf("%s: %w", SummaryFile, uerr)
+	}
+	if err == nil && len(failed) > 0 {
+		err = &GateError{Require: opt.Require, Failed: failed}
 	}
 	return res, err
 }
 
-func plan(cfg config.Config, s Stack, opt Options) (Result, error) {
+// checkRequireValue refuses an unknown gate, and creates-repo for plan-all.
+func checkRequireValue(req string, single bool) error {
+	switch req {
+	case "", RequireAdoptClean, RequireNoChanges:
+		return nil
+	case RequireCreatesRepo:
+		if single {
+			return nil
+		}
+		return fmt.Errorf("runner: --require %s applies to a single plan only", req)
+	}
+	return fmt.Errorf("runner: unknown --require %q (adopt-clean, no-changes or creates-repo)", req)
+}
+
+func plan(cfg config.Config, s Stack, opt Options) (Result, *ghapi.Client, error) {
 	if err := validateTree(cfg); err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
 	gh, budget, err := invocationClient(opt)
 	if err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
 	warns, err := Preflight(gh, cfg, []Stack{s})
 	if err != nil {
-		return Result{}, err
+		return Result{}, gh, err
 	}
 	e, err := prepare(cfg, opt, gh, budget)
 	if err != nil {
-		return Result{}, err
+		return Result{}, gh, err
 	}
 	var log bytes.Buffer
 	res, err := e.planStack(s, &log)
 	res.Warnings = append(warns, res.Warnings...)
-	return res, wrapStackErr(s, err, &log)
+	return res, gh, wrapStackErr(s, err, &log)
 }
 
 // planStack is import resolution, init, the recreated-object guard, plan,
@@ -459,6 +511,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, fmt.Errorf("terraform show -json: %w", err)
 	}
 	res.AdoptClean, res.Offending = Classify(js, StateOnly)
+	res.Changes = planChanges(js)
 	if s.Kind == "repo" {
 		res.Warnings = append(res.Warnings, visibilityWarnings(pc, e.cfg.Owner, s.Repo)...)
 		if pc.createsRepository() {
@@ -469,7 +522,24 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			if has {
 				return res, e.vanished(s)
 			}
+			res.CreatesRepo = true
 		}
+	}
+	if res.Unmanaged, err = Unmanaged(js, s); err != nil {
+		return res, err
+	}
+	if s.Kind == "org" {
+		if err := orgUnlisted(res.Unmanaged); err != nil {
+			return res, err
+		}
+	}
+	// The suffixes are part of the summary itself, so summary.txt, the CLI's
+	// result line and the progress line all carry them.
+	if res.CreatesRepo {
+		res.Summary += " CREATES REPOSITORY"
+	}
+	if n := len(res.Unmanaged); n > 0 {
+		res.Summary += fmt.Sprintf(" live-not-in-yaml=%d", n)
 	}
 	return res, nil
 }

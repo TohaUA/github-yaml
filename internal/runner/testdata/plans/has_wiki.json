@@ -12,5 +12,6 @@
         "importing": {"id": "demo"}
       }
     }
-  ]
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
 }

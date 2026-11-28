@@ -35,16 +35,20 @@ const (
 )
 
 // exitCodeFor maps a runner error to the exit code: 75 for
-// *runner.ApplyInterruptedError and *runner.LockedError, 2 for any other
-// error, 0 for nil.
+// *runner.ApplyInterruptedError and *runner.LockedError, 1 for a failed
+// --require gate (*runner.GateError), 2 for any other error, 0 for nil.
 func exitCodeFor(err error) int {
 	if err == nil {
 		return 0
 	}
 	var ai *runner.ApplyInterruptedError
 	var le *runner.LockedError
-	if errors.As(err, &ai) || errors.As(err, &le) {
+	var ge *runner.GateError
+	switch {
+	case errors.As(err, &ai) || errors.As(err, &le):
 		return exitTempFail
+	case errors.As(err, &ge):
+		return exitFindings
 	}
 	return exitError
 }

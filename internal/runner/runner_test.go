@@ -324,17 +324,23 @@ func TestPlanFailureAfterPlanLeavesNoPlanFile(t *testing.T) {
 	}
 }
 
+// A live member in neither members.yaml nor state (the root's unmanaged
+// output, not a planned delete) fails the org plan after terraform plan ran.
 func TestPlanOrgFailsOnUnlistedMembers(t *testing.T) {
 	e := setup(t)
 	orgRoutes(e)
 	e.gh.routes["/orgs/acme-org/members"] = `[{"login":"admin1"},{"login":"jdoe"},{"login":"x"}]`
+	shows(t, e, map[string]string{"org.json": `{"format_version":"1.2","resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":["memberships[x]"]}}}}`})
 	cfg := tree(t, "org", "", orgFiles(nil))
 	_, err := Plan(cfg, OrgStack(), DefaultOptions())
-	if err == nil || !strings.Contains(err.Error(), "x") || !strings.Contains(err.Error(), "members") {
+	if err == nil || !strings.Contains(err.Error(), "org: live members not in org/members.yaml and not managed in state: x") {
 		t.Fatalf("err %v", err)
 	}
-	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
-		t.Fatalf("terraform ran: %d calls", len(calls))
+	if countSub(t, e, "plan") != 1 {
+		t.Fatalf("terraform plan did not run once: %d", countSub(t, e, "plan"))
+	}
+	if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+		t.Fatal("org plan kept")
 	}
 }
 
@@ -888,18 +894,28 @@ func TestPublicRepoRunnerGroup(t *testing.T) {
 	}
 }
 
+// Preflight no longer fails on live teams or runner groups missing from
+// YAML; the org plan does, from the unmanaged output, once terraform ran.
 func TestPreflightUnlistedTeams(t *testing.T) {
 	e := setup(t)
 	orgRoutes(e)
 	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"core"},{"slug":"ghost-team"}]`
 	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":3,"runner_groups":[{"name":"Default","default":true},{"name":"ci"},{"name":"stray-group"}]}`
 	cfg := tree(t, "org", "", orgFiles(nil))
-	_, err := Preflight(testClient(e), cfg, []Stack{OrgStack()})
-	if err == nil || !strings.Contains(err.Error(), "ghost-team") || !strings.Contains(err.Error(), "stray-group") {
+	if _, err := Preflight(testClient(e), cfg, []Stack{OrgStack()}); err != nil {
+		t.Fatalf("preflight: %v", err)
+	}
+	shows(t, e, map[string]string{"org.json": `{"format_version":"1.2","resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":["runner_groups[stray-group]","teams[ghost-team]"]}}}}`})
+	_, err := Plan(cfg, OrgStack(), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "live teams not in org/teams.yaml and not managed in state: ghost-team") ||
+		!strings.Contains(err.Error(), "live runner groups not in org/runner-groups.yaml and not managed in state: stray-group") {
 		t.Fatalf("err %v", err)
 	}
 	if strings.Contains(err.Error(), "Default") || strings.Contains(err.Error(), "core") {
 		t.Fatalf("listed a known name: %v", err)
+	}
+	if countSub(t, e, "plan") != 1 {
+		t.Fatalf("terraform plan did not run once")
 	}
 }
 

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,7 +16,9 @@ import (
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/migrate"
+	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
+	"gopkg.in/yaml.v3"
 )
 
 func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
@@ -37,24 +41,58 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 }
 
 // cmdExport writes live GitHub state as YAML (import IDs are resolved by
-// plan, never written). It only reads GitHub (REST GET, read-only GraphQL), with the token from GH_TOKEN
-// (the Taskfile passes the operator's `gh auth token`) or GITHUB_TOKEN.
+// plan, never written). It only reads GitHub (REST GET, read-only GraphQL),
+// with the token from GH_TOKEN (the Taskfile passes the operator's `gh auth
+// token`) or GITHUB_TOKEN.
+//
+// Targets: --repo R and --org overwrite their files. A full export (no
+// target) refuses to overwrite an existing repos/*.yaml unless --overwrite is
+// given (it lists every such file and writes nothing); --missing writes only
+// repos that have no file. Every export writes unsupported.txt (sorted
+// `<stack>: <entry>`): a full export replaces every repos/ line, --repo,
+// --org and --missing only their stacks' lines.
+//
+// Checks (nothing written): --check renders every committed repos/*.yaml
+// (and, for an org, org/*.yaml) plus unsupported.txt and byte-compares them
+// with the committed files (`differs: <path>` / `missing: <path>`, exit 1);
+// it holds only between an adoption apply and the first edit.
+// --check-unsupported compares only the unsupported list with unsupported.txt
+// (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
+// unsupported.txt instead and touches no other file.
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("export", stderr)
 	repo := fl.String("repo", "", "export one repository: repos/R.yaml")
 	org := fl.Bool("org", false, "export the organization: org/*.yaml")
-	admins := fl.String("protected-admins", "", "with --org: comma-separated admin logins that may never be removed or demoted")
+	admins := fl.String("protected-admins", "", "with --org: comma-separated admin logins that may never be removed or demoted (default: protected_admins of org/org.yaml)")
+	missing := fl.Bool("missing", false, "export only repositories that have no repos/R.yaml")
+	overwrite := fl.Bool("overwrite", false, "let a full export overwrite existing repos/*.yaml")
+	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
+	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
+	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
-	if *repo != "" && *org {
-		fmt.Fprintln(stderr, "export: pass --repo R or --org, not both")
+	usage := func(msg string) int {
+		fmt.Fprintln(stderr, "export:", msg)
 		return exitError
+	}
+	switch {
+	case *repo != "" && *org:
+		return usage("pass --repo R or --org, not both")
+	case *update && !*checkUns:
+		return usage("--update only applies with --check-unsupported")
+	case *check && *checkUns:
+		return usage("pass --check or --check-unsupported, not both")
+	case (*check || *checkUns) && (*repo != "" || *org || *missing || *overwrite || *admins != ""):
+		return usage("--check and --check-unsupported cover the whole config; they take no target or write flag")
+	case *missing && (*repo != "" || *org):
+		return usage("--missing is a full export; it takes no --repo or --org")
+	case *overwrite && (*repo != "" || *org || *missing):
+		return usage("--overwrite only applies to a full export (--repo and --org always overwrite)")
 	}
 	if *repo != "" {
 		if err := config.ValidRepoName(*repo); err != nil {
-			fmt.Fprintln(stderr, "export:", err)
-			return exitError
+			return usage(err.Error())
 		}
 	}
 	var protected []string
@@ -63,70 +101,285 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			protected = append(protected, a)
 		}
 	}
-	if *org && len(protected) == 0 {
-		fmt.Fprintln(stderr, "export: --org needs --protected-admins a,b (the admins org.yaml protects)")
-		return exitError
-	}
 	if !*org && len(protected) > 0 {
-		fmt.Fprintln(stderr, "export: --protected-admins only applies with --org")
-		return exitError
+		return usage("--protected-admins only applies with --org")
 	}
 	cfg, err := config.Load(*dir)
 	if err != nil {
-		fmt.Fprintln(stderr, "export:", err)
-		return exitError
+		return usage(err.Error())
 	}
 	if *org && cfg.Kind != "org" {
-		fmt.Fprintf(stderr, "export: --org needs an org config repo; %s is kind %s\n", cfg.Owner, cfg.Kind)
-		return exitError
+		return usage(fmt.Sprintf("--org needs an org config repo; %s is kind %s", cfg.Owner, cfg.Kind))
+	}
+	if *org && len(protected) == 0 {
+		committed, ok, err := committedAdmins(*dir)
+		if err != nil {
+			return usage(err.Error())
+		}
+		if !ok {
+			return usage("--org needs --protected-admins a,b (the admins org.yaml protects); there is no org/org.yaml to read them from")
+		}
+		protected = committed
 	}
 	client, err := ghapi.NewFromEnv()
 	if err != nil {
-		fmt.Fprintln(stderr, "export:", err)
-		return exitError
+		return usage(err.Error())
 	}
 	export.EngineVersion = engineVersion()
+	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr}
 
-	if *org {
+	switch {
+	case *check:
+		return x.check()
+	case *checkUns:
+		return x.checkUnsupported(*update)
+	case *org:
 		files, uns, err := export.Org(client, cfg.Owner, protected)
-		if err != nil {
-			fmt.Fprintln(stderr, "export:", err)
-			return exitError
+		if err == nil {
+			err = writeFiles(*dir, files, stdout)
 		}
-		if err := writeFiles(*dir, files, stdout); err != nil {
+		if err == nil {
+			err = x.mergeUnsupported(map[string][]string{"org": uns}, nil)
+		}
+		if err != nil {
 			fmt.Fprintln(stderr, "export:", err)
 			return exitError
 		}
 		printUnsupported(stdout, "org", uns)
 		return 0
+	case *repo != "":
+		return x.repos([]string{*repo}, false)
 	}
 
-	repos := []string{*repo}
-	if *repo == "" {
-		if repos, err = listRepos(context.Background(), client, cfg); err != nil {
-			fmt.Fprintln(stderr, "export:", err)
-			return exitError
-		}
-		slices.Sort(repos)
+	repos, err := listRepos(context.Background(), client, cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, "export:", err)
+		return exitError
 	}
-	code := 0
+	slices.Sort(repos)
+	var todo, exist []string
 	for _, r := range repos {
+		if _, err := os.Stat(filepath.Join(*dir, "repos", r+".yaml")); err == nil {
+			exist = append(exist, "repos/"+r+".yaml")
+			if *missing {
+				continue
+			}
+		}
+		todo = append(todo, r)
+	}
+	if !*missing && !*overwrite && len(exist) > 0 {
+		fmt.Fprintf(stderr, "export: a full export would overwrite %s; pass --overwrite, --missing, or --repo R\n", strings.Join(exist, ", "))
+		return exitError
+	}
+	return x.repos(todo, !*missing)
+}
+
+// committedAdmins reads protected_admins from the committed org/org.yaml;
+// ok is false when the file does not exist.
+func committedAdmins(dir string) (admins []string, ok bool, err error) {
+	b, err := os.ReadFile(filepath.Join(dir, "org", "org.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var o struct {
+		ProtectedAdmins []string `yaml:"protected_admins"`
+	}
+	if err := yaml.Unmarshal(b, &o); err != nil {
+		return nil, false, fmt.Errorf("org/org.yaml: %w", err)
+	}
+	return o.ProtectedAdmins, true, nil
+}
+
+// exporter is one export invocation.
+type exporter struct {
+	dir            string
+	cfg            config.Config
+	c              *ghapi.Client
+	stdout, stderr io.Writer
+}
+
+// repos exports each repo to repos/<r>.yaml and merges its unsupported
+// lines. full: every repos/ line of a repo not exported here is dropped too
+// (a full export replaces the repos part of the baseline). A repo that fails
+// keeps its earlier lines.
+func (x exporter) repos(names []string, full bool) int {
+	code := 0
+	got := map[string][]string{}
+	for _, r := range names {
 		// A listed name is checked like a flag before it names a file.
 		if err := config.ValidRepoName(r); err != nil {
-			fmt.Fprintf(stderr, "export: %v\n", err)
+			fmt.Fprintf(x.stderr, "export: %v\n", err)
 			code = exitError
 			continue
 		}
-		y, uns, err := export.Repo(client, cfg.Owner, cfg.Kind, r)
+		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
 		if err == nil {
-			err = writeFiles(*dir, map[string][]byte{"repos/" + r + ".yaml": y}, stdout)
+			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "export: %s: %v\n", r, err)
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
 			code = exitError
 			continue
 		}
-		printUnsupported(stdout, r, uns)
+		got["repos/"+r] = uns
+		printUnsupported(x.stdout, r, uns)
+	}
+	var drop func(stack string) bool
+	if full {
+		listed := map[string]bool{}
+		for _, r := range names {
+			listed["repos/"+r] = true
+		}
+		drop = func(stack string) bool { return strings.HasPrefix(stack, "repos/") && !listed[stack] }
+	}
+	if err := x.mergeUnsupported(got, drop); err != nil {
+		fmt.Fprintln(x.stderr, "export:", err)
+		code = exitError
+	}
+	return code
+}
+
+// mergeUnsupported rewrites unsupported.txt: the lines of every stack in got
+// are replaced by its new entries, lines whose stack drop reports are
+// removed, and the rest is kept. The file is always written, also empty.
+func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack string) bool) error {
+	old, _, err := runner.ReadUnsupported(x.dir)
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, l := range old {
+		st := runner.UnsupportedStack(l)
+		if _, replaced := got[st]; replaced || (drop != nil && drop(st)) {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	for st, uns := range got {
+		for _, u := range uns {
+			lines = append(lines, st+": "+u)
+		}
+	}
+	return runner.WriteUnsupported(x.dir, lines)
+}
+
+// render exports every committed stack in memory: the files by config-dir
+// path and the unsupported lines. With yamlToo (--check) the org files are
+// rendered with the protected admins of the committed org/org.yaml, which
+// must exist (exit 1); without it (--check-unsupported) no admins are passed,
+// since the unsupported list does not depend on them.
+func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string, code int) {
+	files = map[string][]byte{}
+	repos, err := repoNames(x.dir)
+	if err != nil {
+		fmt.Fprintln(x.stderr, "export:", err)
+		return nil, nil, exitError
+	}
+	for _, r := range repos {
+		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		if err != nil {
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
+			return nil, nil, exitError
+		}
+		files["repos/"+r+".yaml"] = y
+		for _, u := range uns {
+			lines = append(lines, "repos/"+r+": "+u)
+		}
+	}
+	if x.cfg.Kind != "org" {
+		return files, lines, 0
+	}
+	var admins []string
+	if yamlToo {
+		a, ok, err := committedAdmins(x.dir)
+		if err != nil {
+			fmt.Fprintln(x.stderr, "export:", err)
+			return nil, nil, exitError
+		}
+		if !ok {
+			fmt.Fprintln(x.stderr, "export: --check needs the committed org/org.yaml (its protected_admins); it does not exist")
+			return nil, nil, exitFindings
+		}
+		admins = a
+	}
+	of, uns, err := export.Org(x.c, x.cfg.Owner, admins)
+	if err != nil {
+		fmt.Fprintln(x.stderr, "export: org:", err)
+		return nil, nil, exitError
+	}
+	for p, b := range of {
+		files[p] = b
+	}
+	for _, u := range uns {
+		lines = append(lines, "org: "+u)
+	}
+	return files, lines, 0
+}
+
+// check is export --check.
+func (x exporter) check() int {
+	files, lines, code := x.render(true)
+	if code != 0 {
+		return code
+	}
+	files[runner.UnsupportedFile] = runner.UnsupportedText(lines)
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	code = 0
+	for _, p := range paths {
+		b, err := os.ReadFile(filepath.Join(x.dir, filepath.FromSlash(p)))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			fmt.Fprintln(x.stdout, "missing:", p)
+			code = exitFindings
+		case err != nil:
+			fmt.Fprintln(x.stderr, "export:", err)
+			return exitError
+		case !bytes.Equal(b, files[p]):
+			fmt.Fprintln(x.stdout, "differs:", p)
+			code = exitFindings
+		}
+	}
+	return code
+}
+
+// checkUnsupported is export --check-unsupported [--update].
+func (x exporter) checkUnsupported(update bool) int {
+	_, lines, code := x.render(false)
+	if code != 0 {
+		return code
+	}
+	if update {
+		if err := runner.WriteUnsupported(x.dir, lines); err != nil {
+			fmt.Fprintln(x.stderr, "export:", err)
+			return exitError
+		}
+		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
+		return 0
+	}
+	base, _, err := runner.ReadUnsupported(x.dir)
+	if err != nil {
+		fmt.Fprintln(x.stderr, "export:", err)
+		return exitError
+	}
+	code = 0
+	for _, l := range lines {
+		if !slices.Contains(base, l) {
+			fmt.Fprintln(x.stdout, "+", l)
+			code = exitFindings
+		}
+	}
+	for _, l := range base {
+		if !slices.Contains(lines, l) {
+			fmt.Fprintln(x.stdout, "-", l)
+			code = exitFindings
+		}
 	}
 	return code
 }

@@ -47,6 +47,10 @@ func New(t *testing.T, routes map[string]json.RawMessage, opts ...ghapi.Option) 
 	return f, ghapi.New(srv.URL, "test-token", opts...)
 }
 
+// URL is the fake's base URL, for code that builds its own client (through
+// GITHUB_API_URL and ghapi.NewFromEnv).
+func (f *Fake) URL() string { return f.url }
+
 func routeKey(u *url.URL) string {
 	q := u.Query()
 	q.Del("per_page")

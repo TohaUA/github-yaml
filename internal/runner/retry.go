@@ -21,7 +21,15 @@ type Options struct {
 	RetryBudget time.Duration // wall-clock time blocked on limits; 0 = fail fast
 	MaxAttempts int           // attempts per terraform call on transient errors
 	LockTimeout time.Duration // -lock-timeout of every plan and apply
+	Require     string        // Plan/PlanAll gate: "", RequireAdoptClean, RequireNoChanges, RequireCreatesRepo (plan only)
 }
+
+// The --require gates (gates.go).
+const (
+	RequireAdoptClean  = "adopt-clean"
+	RequireNoChanges   = "no-changes"
+	RequireCreatesRepo = "creates-repo"
+)
 
 // DefaultOptions are the CLI defaults.
 func DefaultOptions() Options {

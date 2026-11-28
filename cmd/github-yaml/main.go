@@ -43,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdForget(args[1:], stdout, stderr)
 		case "export":
 			return cmdExport(args[1:], stdout, stderr)
+		case "new":
+			return cmdNew(args[1:], stdout, stderr)
 		case "init":
 			return cmdInit(args[1:], stdout, stderr)
 		case "upgrade":
@@ -50,9 +52,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
-		"  plan --repo R|--org | apply --repo R|--org | refresh --repo R|--org | plan-all [--jobs N] | apply-all |\n"+
+		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] | apply --repo R|--org |\n"+
+		"  refresh --repo R|--org | plan-all [--jobs N] [--require adopt-clean|no-changes] | apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
-		"  export [--repo R | --org --protected-admins a,b] | upgrade [--from vX.Y.Z] |\n"+
+		"  new --repo R |\n"+
+		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
+		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org --bucket B --endpoint URL --region R --key-prefix P [--engine-version vX.Y.Z]\n"+
 		"  (each takes --dir, default .; plan, apply, refresh, plan-all and apply-all also take\n"+
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m))")

@@ -117,11 +117,19 @@ func LookupRepo(ctx context.Context, c *ghapi.Client, owner, repo string) (live 
 	full, _ := live["full_name"].(string)
 	switch {
 	case !strings.EqualFold(login, owner) || !strings.EqualFold(name, repo):
-		return nil, false, fmt.Errorf("imports: %s/%s resolves to %s; use task rename or task forget", owner, repo, full)
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use task rename or task forget"}
 	case name != repo:
-		return nil, false, fmt.Errorf("imports: %s/%s resolves to %s; use the exact name (it is also the file name)", owner, repo, full)
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use the exact name (it is also the file name)"}
 	}
 	return live, true, nil
+}
+
+// IdentityError is a repository lookup that resolved to another repository
+// (a followed rename or transfer) or to a case variant of the name.
+type IdentityError struct{ Owner, Repo, FullName, Hint string }
+
+func (e *IdentityError) Error() string {
+	return fmt.Sprintf("imports: %s/%s resolves to %s; %s", e.Owner, e.Repo, e.FullName, e.Hint)
 }
 
 // Repo resolves the import map of owner/repo (kind user or org). A

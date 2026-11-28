@@ -1,0 +1,413 @@
+package runner
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// shows writes the fake terraform's per-stack fixtures: <name>.json is what
+// `show -json` prints for the stack's plan, <name>.txt what `show` prints.
+func shows(t *testing.T, e *env, files map[string]string) {
+	t.Helper()
+	dir := filepath.Join(e.tmp, "shows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FAKE_TF_DIR", dir)
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+const (
+	// A create of the repository, nothing else; unmanaged empty.
+	jsonCreateRepo = `{"format_version":"1.2","resource_changes":[{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this","change":{"actions":["create"],"before":null,"after":{"name":"x"},"after_unknown":{"id":true}}}],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+	txtCreateRepo  = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
+	// A no-op import of the repository.
+	jsonImportRepo = `{"format_version":"1.2","resource_changes":[{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this","change":{"actions":["no-op"],"before":{"name":"a"},"after":{"name":"a"},"after_unknown":{},"importing":{"id":"a"}}}],"planned_values":{"outputs":{"unmanaged":{"value":%s}}}}`
+	txtImportRepo  = "Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.\n"
+	// Only output changes.
+	jsonOutputsOnly = `{"format_version":"1.2","resource_changes":[{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this","change":{"actions":["no-op"],"before":{"name":"a"},"after":{"name":"a"},"after_unknown":{}}}],"output_changes":{"import_keys":{"actions":["update"]},"unmanaged":{"actions":["create"]}},"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+	txtOutputsOnly  = "Changes to Outputs:\n  ~ import_keys = {}\n"
+	// One in-place update of the repository.
+	jsonUpdateRepo = `{"format_version":"1.2","resource_changes":[{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this","change":{"actions":["update"],"before":{"name":"a","has_wiki":false},"after":{"name":"a","has_wiki":true},"after_unknown":{}}}],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+	txtUpdateRepo  = "Plan: 0 to add, 1 to change, 0 to destroy.\n"
+)
+
+func TestUnmanaged_FromOutput(t *testing.T) {
+	got, err := Unmanaged([]byte(`{"resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":["rulesets[b]"]}}}}`), RepoStack("a"))
+	if err != nil || !slices.Equal(got, []string{"rulesets[b]"}) {
+		t.Fatalf("Unmanaged = %q, %v", got, err)
+	}
+}
+
+func TestUnmanaged_MissingOutputIsError(t *testing.T) {
+	for _, js := range []string{
+		`{"resource_changes":[]}`,
+		`{"resource_changes":[],"planned_values":{"outputs":{"import_keys":{"value":{}}}}}`,
+	} {
+		if got, err := Unmanaged([]byte(js), RepoStack("a")); err == nil {
+			t.Errorf("%s: Unmanaged = %q, nil error", js, got)
+		}
+	}
+}
+
+func TestUnmanaged_PlannedDeleteExcluded(t *testing.T) {
+	js := `{"resource_changes":[{"address":"module.organization.github_membership.this[\"X\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["delete"],"before":{},"after":null}}],
+	"planned_values":{"outputs":{"unmanaged":{"value":["memberships[x]"]}}}}`
+	got, err := Unmanaged([]byte(js), OrgStack())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("Unmanaged = %q, %v", got, err)
+	}
+	// Repo keys compare exactly: a delete of another key leaves it.
+	js = `{"resource_changes":[{"address":"module.repository.github_repository_ruleset.this[\"Main\"]","mode":"managed","type":"github_repository_ruleset","name":"this","change":{"actions":["delete"],"before":{},"after":null}}],
+	"planned_values":{"outputs":{"unmanaged":{"value":["rulesets[main]","rulesets[Main]"]}}}}`
+	got, err = Unmanaged([]byte(js), RepoStack("a"))
+	if err != nil || !slices.Equal(got, []string{"rulesets[main]"}) {
+		t.Fatalf("Unmanaged = %q, %v", got, err)
+	}
+}
+
+func TestClassify_Changes(t *testing.T) {
+	if got := planChanges([]byte(jsonOutputsOnly)); len(got) != 0 {
+		t.Errorf("outputs-only: %q", got)
+	}
+	if got := planChanges([]byte(jsonUpdateRepo)); !slices.Equal(got, []string{"module.repository.github_repository.this (update)"}) {
+		t.Errorf("update: %q", got)
+	}
+	if got := planChanges([]byte(strings.Replace(jsonImportRepo, "%s", "[]", 1))); !slices.Equal(got, []string{"module.repository.github_repository.this (import)"}) {
+		t.Errorf("import: %q", got)
+	}
+	// The plan-time guards never count.
+	guard := `{"resource_changes":[{"address":"terraform_data.schema","mode":"managed","type":"terraform_data","name":"schema","change":{"actions":["create"]}},{"address":"module.organization.terraform_data.guard","mode":"managed","type":"terraform_data","name":"guard","change":{"actions":["create"]}}]}`
+	if got := planChanges([]byte(guard)); len(got) != 0 {
+		t.Errorf("guards: %q", got)
+	}
+}
+
+func TestCheckRequire(t *testing.T) {
+	create := Result{AdoptClean: false, Offending: []string{"module.repository.github_repository.this (create)"},
+		CreatesRepo: true, Changes: []string{"module.repository.github_repository.this (create)"}}
+	createImport := create
+	createImport.Changes = append(slices.Clone(create.Changes), "module.repository.github_repository_ruleset.this[\"main\"] (import)")
+	for _, tc := range []struct {
+		name, req string
+		res       Result
+		ok        bool
+		reason    string
+	}{
+		{"adopt-clean clean", RequireAdoptClean, Result{AdoptClean: true, Changes: []string{"m.r (import)"}}, true, ""},
+		{"adopt-clean unmanaged", RequireAdoptClean, Result{AdoptClean: true, Unmanaged: []string{"rulesets[z]"}}, false, "live-not-in-yaml=1"},
+		{"adopt-clean creates repo", RequireAdoptClean, create, false, "CREATES REPOSITORY"},
+		{"adopt-clean offending", RequireAdoptClean, Result{AdoptClean: false, Offending: []string{"a.b", "c.d"}}, false, "not adopt-clean (2 offending)"},
+		{"adopt-clean all", RequireAdoptClean, Result{CreatesRepo: true, Unmanaged: []string{"x[y]"},
+			Offending: []string{"module.repository.github_repository.this (create)", "a.b"}}, false, "CREATES REPOSITORY; live-not-in-yaml=1; not adopt-clean (1 offending)"},
+		{"no-changes outputs only", RequireNoChanges, Result{AdoptClean: true}, true, ""},
+		{"no-changes update", RequireNoChanges, Result{Changes: []string{"module.repository.github_repository.this (update)"}}, false, "1 resource changes"},
+		{"no-changes unmanaged", RequireNoChanges, Result{AdoptClean: true, Unmanaged: []string{"a[b]", "c[d]"}}, false, "live-not-in-yaml=2"},
+		{"no-changes creates repo", RequireNoChanges, create, false, "CREATES REPOSITORY"},
+		{"creates-repo ok", RequireCreatesRepo, create, true, ""},
+		{"creates-repo import", RequireCreatesRepo, createImport, false, "imports 1"},
+		{"creates-repo none", RequireCreatesRepo, Result{AdoptClean: true}, false, "no repository create"},
+		{"creates-repo delete", RequireCreatesRepo, Result{CreatesRepo: true, Changes: []string{"module.repository.github_repository.this (create)", "x.y (delete)"}}, false, "deletes 1"},
+		{"creates-repo unmanaged", RequireCreatesRepo, Result{CreatesRepo: true, Unmanaged: []string{"a[b]"}, Changes: []string{"module.repository.github_repository.this (create)"}}, false, "live-not-in-yaml=1"},
+	} {
+		ok, reason := CheckRequire(tc.req, tc.res)
+		if ok != tc.ok || reason != tc.reason {
+			t.Errorf("%s: CheckRequire = %v %q, want %v %q", tc.name, ok, reason, tc.ok, tc.reason)
+		}
+	}
+}
+
+func optRequire(req string) Options {
+	o := DefaultOptions()
+	o.Require = req
+	return o
+}
+
+func TestRequire_CreatesRepository(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"x.json": jsonCreateRepo, "x.txt": txtCreateRepo})
+	cfg := userTree(t, "x")
+	pf := filepath.Join(cfg.Dir, ".plans", "repos", "x.tfplan")
+	sumPath := filepath.Join(cfg.Dir, SummaryFile)
+
+	// (a) plan-all without a gate: the suffix is in summary.txt.
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(mustRead(t, sumPath)), "repos/x: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n# retries: 0, waited: 0s\n"; got != want {
+		t.Errorf("(a) summary.txt\n%q\nwant\n%q", got, want)
+	}
+
+	// (b) plan-all --require adopt-clean fails on it and keeps no plan.
+	_, err := PlanAll(cfg, 1, optRequire(RequireAdoptClean))
+	var ge *GateError
+	if !errors.As(err, &ge) {
+		t.Fatalf("(b) err %v, want *GateError", err)
+	}
+	if !strings.Contains(stderrText(), "repos/x: gate adopt-clean failed: CREATES REPOSITORY\n") {
+		t.Errorf("(b) stderr %q", stderrText())
+	}
+	if exists(pf) {
+		t.Error("(b) plan file kept after a failed gate")
+	}
+	if sum := string(mustRead(t, sumPath)); !slices.Contains(strings.Split(sum, "\n"), "repos/x: error: gate adopt-clean failed: CREATES REPOSITORY") {
+		t.Errorf("(b) summary.txt\n%s", sum)
+	}
+
+	// (c) plan without a gate: the suffix is in the result, the plan kept.
+	res, err := Plan(cfg, RepoStack("x"), DefaultOptions())
+	if err != nil || res.Summary != "Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY" || !res.CreatesRepo {
+		t.Errorf("(c) summary %q creates %v err %v", res.Summary, res.CreatesRepo, err)
+	}
+	if !exists(pf) {
+		t.Fatal("(c) plan file not kept")
+	}
+
+	// (d) plan --require creates-repo passes.
+	res, err = Plan(cfg, RepoStack("x"), optRequire(RequireCreatesRepo))
+	if err != nil || !strings.HasSuffix(res.Summary, " CREATES REPOSITORY") || !exists(pf) {
+		t.Errorf("(d) summary %q err %v plan kept %v", res.Summary, err, exists(pf))
+	}
+
+	// (e) plan --require adopt-clean fails inside Plan: no plan, the summary
+	// line says so, and apply has nothing to apply.
+	_, err = Plan(cfg, RepoStack("x"), optRequire(RequireAdoptClean))
+	if !errors.As(err, &ge) {
+		t.Fatalf("(e) err %v, want *GateError", err)
+	}
+	if exists(pf) {
+		t.Error("(e) plan file kept after a failed gate")
+	}
+	if sum := string(mustRead(t, sumPath)); !slices.Contains(strings.Split(sum, "\n"), "repos/x: error: gate adopt-clean failed: CREATES REPOSITORY") {
+		t.Errorf("(e) summary.txt\n%s", sum)
+	}
+	n := len(readCalls(t, e.tfLog))
+	if err := Apply(cfg, RepoStack("x"), DefaultOptions()); err == nil || !strings.Contains(err.Error(), "repos/x: no saved plan at") {
+		t.Fatalf("(e) apply: %v", err)
+	}
+	for _, c := range readCalls(t, e.tfLog)[n:] {
+		if c.sub() == "apply" {
+			t.Fatal("(e) terraform apply ran")
+		}
+	}
+}
+
+func TestRequireFailureLeavesNothingToApply(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		repos   []string
+		wantErr bool
+	}{
+		{"b fails", []string{"a", "b"}, true},
+		{"control: a only", []string{"a"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			shows(t, e, map[string]string{
+				"a.json": strings.Replace(jsonImportRepo, "%s", "[]", 1), "a.txt": txtImportRepo,
+				"b.json": strings.Replace(jsonImportRepo, "%s", `["rulesets[z]"]`, 1), "b.txt": txtImportRepo,
+			})
+			cfg := userTree(t, tc.repos...)
+			_, err := PlanAll(cfg, 2, optRequire(RequireAdoptClean))
+			var ge *GateError
+			if tc.wantErr != errors.As(err, &ge) {
+				t.Fatalf("plan-all err %v", err)
+			}
+			if !exists(filepath.Join(cfg.Dir, ".plans", "repos", "a.tfplan")) {
+				t.Fatal("a's passing plan was removed")
+			}
+			n := len(readCalls(t, e.tfLog))
+			err = ApplyAll(cfg, DefaultOptions())
+			var applies []string
+			for _, c := range readCalls(t, e.tfLog)[n:] {
+				if c.sub() == "apply" {
+					applies = append(applies, filepath.Base(c.args[len(c.args)-1]))
+				}
+			}
+			if tc.wantErr {
+				if exists(filepath.Join(cfg.Dir, ".plans", "repos", "b.tfplan")) {
+					t.Error("b's plan kept after a failed gate")
+				}
+				if err == nil || !strings.Contains(err.Error(), "the last plan of repos/b failed") {
+					t.Fatalf("apply-all err %v", err)
+				}
+				if len(applies) != 0 {
+					t.Fatalf("applied %q", applies)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(applies, []string{"a.tfplan"}) {
+				t.Fatalf("control: apply-all err %v applied %q", err, applies)
+			}
+		})
+	}
+}
+
+func TestPlanAllRequire_OutputsOnlyPasses(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"a.json": jsonOutputsOnly, "a.txt": txtOutputsOnly, "b.json": jsonOutputsOnly, "b.txt": txtOutputsOnly})
+	cfg := userTree(t, "a", "b")
+	if _, err := PlanAll(cfg, 2, optRequire(RequireNoChanges)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPlanAllRequire_ResourceUpdateFails(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"a.json": jsonOutputsOnly, "a.txt": txtOutputsOnly, "b.json": jsonUpdateRepo, "b.txt": txtUpdateRepo})
+	cfg := userTree(t, "a", "b")
+	_, err := PlanAll(cfg, 2, optRequire(RequireNoChanges))
+	var ge *GateError
+	if !errors.As(err, &ge) || !slices.Equal(ge.Failed, []string{"repos/b"}) || ge.Require != RequireNoChanges {
+		t.Fatalf("err %v (%+v)", err, ge)
+	}
+	if !strings.Contains(stderrText(), "repos/b: gate no-changes failed: 1 resource changes\n") {
+		t.Errorf("stderr %q", stderrText())
+	}
+}
+
+// orgDelete is an org plan that deletes <res>.this["x"] with x unmanaged.
+func orgDelete(typ, section string) string {
+	return `{"format_version":"1.2","resource_changes":[{"address":"module.organization.` + typ + `.this[\"x\"]","mode":"managed","type":"` + typ + `","name":"this","change":{"actions":["delete"],"before":{},"after":null}}],"planned_values":{"outputs":{"unmanaged":{"value":["` + section + `[x]"]}}}}`
+}
+
+func TestPlanOrg_RemovedMemberPlansDelete(t *testing.T) {
+	for _, c := range []struct{ typ, section string }{
+		{"github_membership", "memberships"},
+		{"github_team", "teams"},
+		{"github_actions_runner_group", "runner_groups"},
+	} {
+		t.Run(c.section, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			shows(t, e, map[string]string{"org.json": orgDelete(c.typ, c.section), "org.txt": "Plan: 0 to add, 0 to change, 1 to destroy.\n"})
+			cfg := tree(t, "org", "", orgFiles(nil))
+			res, err := Plan(cfg, OrgStack(), DefaultOptions())
+			if err != nil || len(res.Unmanaged) != 0 {
+				t.Fatalf("res %+v err %v", res, err)
+			}
+			if !exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+				t.Fatal("org plan not kept")
+			}
+		})
+	}
+}
+
+func TestPlanOrg_UnlistedLiveMemberFails(t *testing.T) {
+	for _, c := range []struct{ section, want string }{
+		{"memberships", "live members not in org/members.yaml and not managed in state: x (members are authoritative: add them to members.yaml)"},
+		{"teams", "live teams not in org/teams.yaml and not managed in state: x"},
+		{"runner_groups", "live runner groups not in org/runner-groups.yaml and not managed in state: x"},
+	} {
+		t.Run(c.section, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			shows(t, e, map[string]string{"org.json": `{"format_version":"1.2","resource_changes":[],"planned_values":{"outputs":{"unmanaged":{"value":["` + c.section + `[x]"]}}}}`})
+			cfg := tree(t, "org", "", orgFiles(nil))
+			_, err := Plan(cfg, OrgStack(), DefaultOptions())
+			if err == nil || !strings.Contains(err.Error(), "org: "+c.want) {
+				t.Fatalf("err %v", err)
+			}
+			if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+				t.Fatal("org plan kept")
+			}
+		})
+	}
+}
+
+func TestRequireNoChanges_FailsOnExpiringToken(t *testing.T) {
+	e := setup(t)
+	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-08 12:00:00 UTC"
+	cfg := userTree(t, "a", "b")
+	_, err := PlanAll(cfg, 2, optRequire(RequireNoChanges))
+	var ge *GateError
+	if !errors.As(err, &ge) || !slices.Equal(ge.Failed, []string{"token"}) {
+		t.Fatalf("plan-all err %v (%+v)", err, ge)
+	}
+	if !strings.Contains(stderrText(), `token expires 2026-12-08; rotate it (README "PAT rotation")`) {
+		t.Errorf("stderr %q", stderrText())
+	}
+	for _, l := range strings.Split(string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))), "\n") {
+		if _, rest, _ := strings.Cut(l, ": "); strings.HasPrefix(rest, "error:") {
+			t.Errorf("summary line %q", l)
+		}
+	}
+	for _, r := range []string{"a", "b"} {
+		if !exists(filepath.Join(cfg.Dir, ".plans", "repos", r+".tfplan")) {
+			t.Errorf("%s's plan removed", r)
+		}
+	}
+	if _, err := Plan(cfg, RepoStack("a"), optRequire(RequireNoChanges)); !errors.As(err, &ge) || !slices.Equal(ge.Failed, []string{"token"}) {
+		t.Fatalf("plan err %v", err)
+	}
+	if _, err := PlanAll(cfg, 2, optRequire(RequireAdoptClean)); err != nil {
+		t.Fatalf("adopt-clean: %v", err)
+	}
+	if _, err := Plan(cfg, RepoStack("a"), optRequire(RequireAdoptClean)); err != nil {
+		t.Fatalf("adopt-clean plan: %v", err)
+	}
+	delete(e.gh.header, "GitHub-Authentication-Token-Expiration")
+	if _, err := PlanAll(cfg, 2, optRequire(RequireNoChanges)); err != nil {
+		t.Fatalf("no header: %v", err)
+	}
+}
+
+func TestSummary_TokenWarningComment(t *testing.T) {
+	e := setup(t)
+	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-20 12:00:00 UTC"
+	cfg := userTree(t, "a")
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	want := "repos/a: No changes.\n# warning: the GitHub token expires on 2026-12-20 (within 30 days)\n# retries: 0, waited: 0s\n"
+	if got := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))); got != want {
+		t.Fatalf("summary.txt\n%q\nwant\n%q", got, want)
+	}
+	// A later single-stack plan keeps both comment lines last.
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))); got != want {
+		t.Fatalf("after plan: summary.txt\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRename_RewritesUnsupportedLines(t *testing.T) {
+	for _, tc := range []struct{ to, want string }{
+		{"b", "repos/b: x\nrepos/c: y\n"},
+		{"z", "repos/c: y\nrepos/z: x\n"}, // sorted
+	} {
+		t.Run(tc.to, func(t *testing.T) {
+			setup(t)
+			cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo description: d\n", "unsupported.txt": "repos/a: x\nrepos/c: y\n"})
+			git(t, cfg.Dir, "init", "-q")
+			git(t, cfg.Dir, "add", "-A")
+			if err := Rename(cfg, "a", tc.to); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(mustRead(t, filepath.Join(cfg.Dir, "unsupported.txt"))); got != tc.want {
+				t.Fatalf("unsupported.txt %q, want %q", got, tc.want)
+			}
+		})
+	}
+	setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo description: d\n"})
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	if err := Rename(cfg, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(cfg.Dir, "unsupported.txt")) {
+		t.Fatal("rename created unsupported.txt")
+	}
+}

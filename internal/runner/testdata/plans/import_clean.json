@@ -30,5 +30,6 @@
       "mode": "data", "type": "github_repository", "name": "live", "index": 0,
       "change": {"actions": ["read"], "before": null, "after": {}, "after_unknown": {}}
     }
-  ]
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
 }

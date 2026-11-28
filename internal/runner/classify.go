@@ -151,3 +151,35 @@ func anyTrue(v any) bool {
 	}
 	return false
 }
+
+// planChanges lists a plan's resource changes, sorted: `<address> (<action>)`
+// for every change whose actions are not ["no-op"] or ["read"] (action is
+// the single action, or replace for a delete+create pair), plus `<address>
+// (import)` for every change with importing set. terraform_data.schema and
+// terraform_data.guard are left out; output_changes are never read.
+// Unparseable input yields one entry, so a gate never passes on it.
+func planChanges(planJSON []byte) []string {
+	p, err := parsePlan(planJSON)
+	if err != nil {
+		return []string{"plan JSON: " + err.Error()}
+	}
+	var out []string
+	for _, rc := range p.ResourceChanges {
+		if rc.Type == "terraform_data" && ignoredResources[rc.Name] {
+			continue
+		}
+		if imp := rc.Change.Importing; len(imp) > 0 && string(imp) != "null" {
+			out = append(out, rc.Address+" (import)")
+		}
+		acts := rc.Change.Actions
+		switch {
+		case len(acts) == 0, slices.Equal(acts, []string{"no-op"}), slices.Equal(acts, []string{"read"}):
+		case len(acts) == 2:
+			out = append(out, rc.Address+" (replace)")
+		default:
+			out = append(out, rc.Address+" ("+acts[0]+")")
+		}
+	}
+	sort.Strings(out)
+	return out
+}

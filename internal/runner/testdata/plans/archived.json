@@ -12,5 +12,6 @@
         "importing": {"id": "old"}
       }
     }
-  ]
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
 }

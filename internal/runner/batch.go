@@ -51,7 +51,19 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 // the plugin cache once; then the pool plans the rest. One budget, client and
 // gate pair serve every job. The summary ends with `# retries: <n>, waited:
 // <d>`, also printed to Stdout as `retries: <n>, waited: <d>`.
+//
+// With opt.Require (adopt-clean or no-changes), every planned stack is then
+// gated (CheckRequire): a stack that fails has its plan removed, its summary
+// line is `<stack>: error: gate <req> failed: <reason>` (so apply-all refuses
+// the batch) and the same text goes to Stderr; the passing stacks keep their
+// plans. Under no-changes a token expiring within 14 days fails the run too
+// (Failed holds "token"), with no summary line or plan touched. When the only
+// failures are gates, the error is *GateError; otherwise the stack errors.
+// A token expiring within 30 days adds `# warning: …` above `# retries:`.
 func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error) {
+	if err := checkRequireValue(opt.Require, false); err != nil {
+		return nil, err
+	}
 	if err := removeStalePlans(cfg.Dir); err != nil {
 		return nil, err
 	}
@@ -126,12 +138,28 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 
 	var sum strings.Builder
 	var all []error
+	var failed []string
 	for _, s := range stacks {
 		err := errs[s]
-		sum.WriteString(summaryEntry(s, results[s], err) + "\n")
+		entry := summaryEntry(s, results[s], err)
 		if err != nil {
 			all = append(all, err)
+		} else if ok, reason := CheckRequire(opt.Require, results[s]); !ok {
+			ge := &stackGateError{require: opt.Require, reason: reason}
+			logStackGate(s, ge)
+			_ = os.Remove(e.planFile(s))
+			entry = StackName(s) + ": error: " + ge.Error()
+			failed = append(failed, StackName(s))
 		}
+		sum.WriteString(entry + "\n")
+	}
+	exp, known := gh.TokenExpiry()
+	if date, bad := expiryGate(opt.Require, exp, known); bad {
+		logExpiryGate(date)
+		failed = append(failed, "token")
+	}
+	if known && exp.Sub(now()) < tokenWarnWithin {
+		sum.WriteString(fmt.Sprintf("# warning: the GitHub token expires on %s (within 30 days)\n", exp.UTC().Format("2006-01-02")))
 	}
 	retries, waited := budget.Stats()
 	stats := fmt.Sprintf("retries: %d, waited: %s", retries, waited.Round(time.Second))
@@ -143,6 +171,9 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 		return results, err
 	}
 	fmt.Fprintln(stdWriter{}, stats)
+	if len(all) == 0 && len(failed) > 0 {
+		return results, &GateError{Require: opt.Require, Failed: failed}
+	}
 	return results, errors.Join(all...)
 }
 

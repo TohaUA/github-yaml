@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,18 +17,66 @@ import (
 // plus the query without per_page/page), 404 for anything else.
 func fixtureServer(t *testing.T, base string, extra map[string]string) *httptest.Server {
 	t.Helper()
+	routes := fixtureRoutes(t, base, "")
+	for k, v := range extra {
+		routes[k] = json.RawMessage(v)
+	}
+	return serveRoutes(t, routes)
+}
+
+// fixtureRoutes reads internal/export/testdata/<base>.json; with repo set,
+// every "demo" in the file becomes repo, so one base serves many repos.
+func fixtureRoutes(t *testing.T, base, repo string) map[string]json.RawMessage {
+	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "export", "testdata", base+".json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if repo != "" {
+		b = []byte(strings.ReplaceAll(string(b), "demo", repo))
 	}
 	routes := map[string]json.RawMessage{}
 	if err := json.Unmarshal(b, &routes); err != nil {
 		t.Fatal(err)
 	}
+	return routes
+}
+
+// orgAndRepos serves org_base plus repo_base once per repo (the org listing
+// names them all), with extra routes on top. The handler reads routes at
+// request time, so a test may change them between commands.
+func orgAndRepos(t *testing.T, extra map[string]string, repos ...string) (set func(path, body string)) {
+	t.Helper()
+	routes := fixtureRoutes(t, "org_base", "")
+	var list []string
+	for _, r := range repos {
+		for k, v := range fixtureRoutes(t, "repo_base", r) {
+			routes[k] = v
+		}
+		list = append(list, fmt.Sprintf(`{"name":%q,"owner":{"login":"acme-org"}}`, r))
+	}
+	routes["/orgs/acme-org/repos?type=all"] = json.RawMessage("[" + strings.Join(list, ",") + "]")
 	for k, v := range extra {
 		routes[k] = json.RawMessage(v)
 	}
+	_, set = serveRoutesSet(t, routes)
+	return set
+}
+
+func serveRoutes(t *testing.T, routes map[string]json.RawMessage) *httptest.Server {
+	t.Helper()
+	srv, _ := serveRoutesSet(t, routes)
+	return srv
+}
+
+// serveRoutesSet is serveRoutes plus a setter that changes a route between
+// requests under the handler's lock.
+func serveRoutesSet(t *testing.T, routes map[string]json.RawMessage) (*httptest.Server, func(path, body string)) {
+	t.Helper()
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			var req struct {
 				Query     string         `json:"query"`
@@ -72,7 +122,11 @@ func fixtureServer(t *testing.T, base string, extra map[string]string) *httptest
 	t.Cleanup(srv.Close)
 	t.Setenv("GH_TOKEN", "tok")
 	t.Setenv("GITHUB_API_URL", srv.URL)
-	return srv
+	return srv, func(path, body string) {
+		mu.Lock()
+		defer mu.Unlock()
+		routes[path] = json.RawMessage(body)
+	}
 }
 
 func setEngineVersion(t *testing.T, v string) {
@@ -126,7 +180,7 @@ func TestExportCommandOrg(t *testing.T) {
 	fixtureServer(t, "org_base", nil)
 	dir := writeTree(t, map[string]string{})
 	if code, _, errs := do("export", "--org", "--dir", dir); code != 2 || !strings.Contains(errs, "--protected-admins") {
-		t.Fatalf("without --protected-admins: code %d err %q", code, errs)
+		t.Fatalf("without --protected-admins and org/org.yaml: code %d err %q", code, errs)
 	}
 	code, out, errs := do("export", "--org", "--protected-admins", "Admin1", "--dir", dir)
 	if code != 0 {
@@ -186,5 +240,233 @@ func TestUpgradeCommand(t *testing.T) {
 	setEngineVersion(t, "(devel)")
 	if code, _, errs := do("upgrade", "--dir", dir); code != 2 || !strings.Contains(errs, "version") {
 		t.Errorf("devel upgrade: code %d err %q", code, errs)
+	}
+}
+
+// tree hashes: every file under dir (path -> content).
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(dir, p)
+		m[rel] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func mustExport(t *testing.T, args ...string) string {
+	t.Helper()
+	code, out, errs := do(append([]string{"export"}, args...)...)
+	if code != 0 {
+		t.Fatalf("export %q: code %d out %q err %q", args, code, out, errs)
+	}
+	return out
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// adopted is an org config repo exported from the fixtures: the org, then
+// every listed repo.
+func adopted(t *testing.T, extra map[string]string, repos ...string) (string, func(path, body string)) {
+	t.Helper()
+	setEngineVersion(t, "v0.1.0")
+	set := orgAndRepos(t, extra, repos...)
+	dir := writeTree(t, map[string]string{})
+	mustExport(t, "--org", "--protected-admins", "Admin1", "--dir", dir)
+	mustExport(t, "--dir", dir)
+	return dir, set
+}
+
+const hooksOne = `[{"id":1}]`
+
+func TestExportWritesUnsupportedTxt(t *testing.T) {
+	dir, _ := adopted(t, map[string]string{"/repos/acme-org/b/hooks": hooksOne, "/repos/acme-org/a/hooks": `[{"id":1},{"id":2}]`}, "b", "a")
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "repos/a: webhooks: 2 (not managed)\nrepos/b: webhooks: 1 (not managed)\n"; got != want {
+		t.Fatalf("unsupported.txt %q, want %q", got, want)
+	}
+}
+
+func TestExportOrg_WritesEmptyUnsupported(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "org_base", nil)
+	dir := writeTree(t, map[string]string{})
+	mustExport(t, "--org", "--protected-admins", "Admin1", "--dir", dir)
+	st, err := os.Stat(filepath.Join(dir, "unsupported.txt"))
+	if err != nil || st.Size() != 0 {
+		t.Fatalf("unsupported.txt: %v %v", st, err)
+	}
+}
+
+func TestExportOrg_DefaultsProtectedAdmins(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "org_base", nil)
+	dir := writeTree(t, map[string]string{})
+	mustExport(t, "--org", "--protected-admins", "Admin1", "--dir", dir)
+	before := snapshot(t, dir)
+	mustExport(t, "--org", "--dir", dir)
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		t.Fatalf("export --org without the flag wrote different files")
+	}
+}
+
+func TestExportMissingSkipsExisting(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	orgAndRepos(t, map[string]string{"/repos/acme-org/b/hooks": hooksOne}, "a", "b")
+	dir := writeTree(t, map[string]string{"repos/a.yaml": "sentinel\n", "unsupported.txt": "repos/a: kept\n"})
+	out := mustExport(t, "--missing", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "repos", "a.yaml")); got != "sentinel\n" {
+		t.Errorf("repos/a.yaml overwritten: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "repos", "b.yaml")); err != nil {
+		t.Errorf("repos/b.yaml: %v (%s)", err, out)
+	}
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "repos/a: kept\nrepos/b: webhooks: 1 (not managed)\n"; got != want {
+		t.Errorf("unsupported.txt %q, want %q", got, want)
+	}
+}
+
+func TestExportRefusesOverwrite(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	orgAndRepos(t, nil, "a", "b")
+	dir := writeTree(t, map[string]string{"repos/a.yaml": "sentinel\n"})
+	before := snapshot(t, dir)
+	code, _, errs := do("export", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "repos/a.yaml") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		t.Fatalf("a refused export wrote files")
+	}
+	mustExport(t, "--overwrite", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "repos", "a.yaml")); got == "sentinel\n" {
+		t.Error("--overwrite did not overwrite")
+	}
+	os.WriteFile(filepath.Join(dir, "repos", "a.yaml"), []byte("sentinel\n"), 0o644)
+	mustExport(t, "--repo", "a", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "repos", "a.yaml")); got == "sentinel\n" {
+		t.Error("--repo a did not overwrite")
+	}
+}
+
+func TestExportCheck_DiffListed(t *testing.T) {
+	dir, _ := adopted(t, nil, "a")
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("identical: code %d out %q err %q", code, out, errs)
+	}
+	p := filepath.Join(dir, "repos", "a.yaml")
+	b := readFile(t, p)
+	os.WriteFile(p, []byte(b+"#"), 0o644)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || out != "differs: repos/a.yaml\n" {
+		t.Fatalf("changed: code %d out %q", code, out)
+	}
+	os.Remove(p)
+	os.WriteFile(filepath.Join(dir, "repos", "zz.yaml"), []byte(b), 0o644)
+	// A committed file GitHub does not have is an error, not a pass.
+	if code, _, _ := do("export", "--check", "--dir", dir); code == 0 {
+		t.Fatal("check passed with a repo file GitHub does not have")
+	}
+}
+
+func TestExportCheck_UnsupportedDiffers(t *testing.T) {
+	dir, _ := adopted(t, map[string]string{"/repos/acme-org/a/hooks": hooksOne}, "a")
+	os.WriteFile(filepath.Join(dir, "unsupported.txt"), nil, 0o644)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || out != "differs: unsupported.txt\n" {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	os.Remove(filepath.Join(dir, "unsupported.txt"))
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || out != "missing: unsupported.txt\n" {
+		t.Fatalf("missing: code %d out %q", code, out)
+	}
+}
+
+func TestExportCheck_OrgReadsProtectedAdmins(t *testing.T) {
+	dir, _ := adopted(t, nil, "a")
+	p := filepath.Join(dir, "org", "members.yaml")
+	os.WriteFile(p, []byte(readFile(t, p)+"#"), 0o644)
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 1 || out != "differs: org/members.yaml\n" {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+func TestExportCheck_OrgMissingOrgYAML(t *testing.T) {
+	dir, _ := adopted(t, nil, "a")
+	os.Remove(filepath.Join(dir, "org", "org.yaml"))
+	code, _, errs := do("export", "--check", "--dir", dir)
+	if code != 1 || !strings.Contains(errs, "org/org.yaml") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+}
+
+func TestExportCheckUnsupported_NewHook(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/repos/acme-org/a/hooks", hooksOne)
+	code, out, _ := do("export", "--check-unsupported", "--dir", dir)
+	if code != 1 || out != "+ repos/a: webhooks: 1 (not managed)\n" {
+		t.Fatalf("code %d out %q", code, out)
+	}
+	// And the reverse: a baseline line GitHub no longer reports.
+	set("/repos/acme-org/a/hooks", `[]`)
+	os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte("repos/a: webhooks: 1 (not managed)\n"), 0o644)
+	if code, out, _ := do("export", "--check-unsupported", "--dir", dir); code != 1 || out != "- repos/a: webhooks: 1 (not managed)\n" {
+		t.Fatalf("removed: code %d out %q", code, out)
+	}
+}
+
+func TestExportCheckUnsupported_IgnoresYAMLEdits(t *testing.T) {
+	dir, _ := adopted(t, nil, "a")
+	p := filepath.Join(dir, "repos", "a.yaml")
+	os.WriteFile(p, []byte(readFile(t, p)+"# edited\n"), 0o644)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+func TestExportCheckUnsupported_UpdateRewritesBaselineOnly(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/repos/acme-org/a/hooks", hooksOne)
+	before := snapshot(t, dir)
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	after := snapshot(t, dir)
+	if got := after["unsupported.txt"]; got != "repos/a: webhooks: 1 (not managed)\n" {
+		t.Fatalf("unsupported.txt %q", got)
+	}
+	delete(before, "unsupported.txt")
+	delete(after, "unsupported.txt")
+	if !maps.Equal(before, after) {
+		t.Fatal("--update changed a file other than unsupported.txt")
+	}
+	if code, out, _ := do("export", "--check-unsupported", "--dir", dir); code != 0 {
+		t.Fatalf("after --update: code %d out %q", code, out)
+	}
+}
+
+func TestExportFlagConflicts(t *testing.T) {
+	dir := writeTree(t, map[string]string{})
+	for _, args := range [][]string{
+		{"--missing", "--repo", "a"},
+		{"--missing", "--org"},
+		{"--check", "--repo", "a"},
+		{"--check", "--check-unsupported"},
+		{"--update"},
+		{"--check-unsupported", "--overwrite"},
+	} {
+		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || errs == "" {
+			t.Errorf("%q: code %d err %q", args, code, errs)
+		}
 	}
 }

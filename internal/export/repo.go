@@ -33,6 +33,7 @@ import (
 //	GET .../actions/variables                  variables (non-secret by contract)
 //	GET .../actions/secrets                    count only, reported as unsupported
 //	GET .../environments                       environments (+ .../deployment-branch-policies for custom)
+//	GET .../environments/{e}/secrets|variables counts only, reported as unsupported
 //	GET .../hooks                              count only, reported as unsupported
 //	GET /orgs/{o}/actions/runner-groups        runner_group (orgs only; selected groups listing the repo)
 //
@@ -406,8 +407,13 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 				CodeOwner      bool `json:"require_code_owner_review"`
 				LastPush       bool `json:"require_last_push_approval"`
 				ResolveThreads bool `json:"required_review_thread_resolution"`
+				// Counted, never read: the contract has no reviewer rules.
+				Reviewers []json.RawMessage `json:"required_reviewers"`
 			}
 			_ = remarshal(rule.Parameters, &p)
+			if n := len(p.Reviewers); n > 0 {
+				e.report("ruleset %s: pull_request required_reviewers: %d (not modeled)", rs.Name, n)
+			}
 			pr = obj{
 				{"required_approvals", p.Approvals}, {"dismiss_stale", p.DismissStale},
 				{"code_owner_review", p.CodeOwner}, {"last_push_approval", p.LastPush},
@@ -643,6 +649,9 @@ func (e *repoExport) environments() (envs, patterns obj, err error) {
 		if en.CanAdminsBypass != nil && !*en.CanAdminsBypass {
 			e.report("environment %s: can_admins_bypass false is not modeled", en.Name)
 		}
+		if err := e.environmentCounts(en.Name); err != nil {
+			return nil, nil, err
+		}
 		envs.set(en.Name, obj{{"wait_timer", wait}, {"branch_policy", en.BranchPolicy}})
 		if en.BranchPolicy != "custom" {
 			continue
@@ -663,6 +672,26 @@ func (e *repoExport) environments() (envs, patterns obj, err error) {
 		patterns.set(en.Name, pats)
 	}
 	return envs, patterns, nil
+}
+
+// environmentCounts reports an environment's own secrets (count only;
+// values are never read) and variables, neither of which is modeled.
+func (e *repoExport) environmentCounts(env string) error {
+	for _, k := range []struct{ what, note string }{
+		{"secrets", "values are never read; not managed"},
+		{"variables", "not managed"},
+	} {
+		n, err := e.f.count(e.base + "/environments/" + seg(env) + "/" + k.what)
+		switch {
+		case err == nil && n > 0:
+			e.report("environment %s: %s: %d (%s)", env, k.what, n, k.note)
+		case err != nil && optional(err):
+			e.report("%s", unreadable("environment "+env+" "+k.what, err))
+		case err != nil:
+			return err
+		}
+	}
+	return nil
 }
 
 // runnerGroup finds the org runner group with visibility selected that

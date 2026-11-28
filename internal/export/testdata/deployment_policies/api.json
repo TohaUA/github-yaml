@@ -1,4 +1,8 @@
 {
+  "/repos/acme-org/demo/environments/production/secrets": {"total_count": 0, "secrets": []},
+  "/repos/acme-org/demo/environments/production/variables": {"total_count": 0, "variables": []},
+  "/repos/acme-org/demo/environments/staging/secrets": {"total_count": 0, "secrets": []},
+  "/repos/acme-org/demo/environments/staging/variables": {"total_count": 0, "variables": []},
   "/repos/acme-org/demo/environments": {"total_count": 2, "environments": [
     {"id": 1, "name": "production", "can_admins_bypass": true,
      "protection_rules": [{"id": 11, "node_id": "GA_1", "type": "branch_policy"}],

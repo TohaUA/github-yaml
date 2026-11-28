@@ -79,7 +79,8 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 // Rename moves a repository's stack from name from to name to: it copies
 // the state object to the new key, empties the old object (emptyState; it is
 // not deleted), `git mv`s repos/<from>.yaml, and writes and stages the marker renamed/<from>.yaml ({to, renamed_on}) that
-// `changed` needs to accept the move. The next plan of <to> renames the
+// `changed` needs to accept the move. The repo's unsupported.txt lines are
+// renamed with it. The next plan of <to> renames the
 // repository on GitHub in place.
 func Rename(cfg config.Config, from, to string) error {
 	for _, n := range []string{from, to} {
@@ -146,6 +147,25 @@ func Rename(cfg config.Config, from, to string) error {
 	add.Dir = e.dir
 	if out, err := add.CombinedOutput(); err != nil {
 		return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", marker, err, out)
+	}
+	// The repo's unsupported.txt lines follow it, so task verify sees no
+	// stale baseline; the rewrite is staged with the moves.
+	fromPrefix := StackName(RepoStack(from)) + ": "
+	had, err := rewriteUnsupported(e.dir, func(l string) (string, bool) {
+		if rest, ok := strings.CutPrefix(l, fromPrefix); ok {
+			return StackName(RepoStack(to)) + ": " + rest, true
+		}
+		return l, true
+	})
+	if err != nil {
+		return fmt.Errorf("rename: files moved, but %s was not rewritten: %w", UnsupportedFile, err)
+	}
+	if had {
+		add := exec.Command("git", "add", "--", UnsupportedFile)
+		add.Dir = e.dir
+		if out, err := add.CombinedOutput(); err != nil {
+			return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", UnsupportedFile, err, out)
+		}
 	}
 	_ = os.Remove(e.planFile(RepoStack(from)))
 	_ = os.RemoveAll(e.dataDir(RepoStack(from)))

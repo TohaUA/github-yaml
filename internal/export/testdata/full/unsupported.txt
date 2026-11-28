@@ -1,6 +1,9 @@
 pages: not managed (adopt via github_repository_pages later)
 ruleset main: rule creation is not modeled
+ruleset main: pull_request required_reviewers: 1 (not modeled)
 branch protection release/1.x: required_conversation_resolution is not modeled
 environment production: required_reviewers is not modeled
 environment production: can_admins_bypass false is not modeled
+environment production: secrets: 1 (values are never read; not managed)
+environment production: variables: 2 (not managed)
 actions secrets: 2 (values are never read; not managed)
