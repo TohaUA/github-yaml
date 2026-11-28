@@ -1,21 +1,67 @@
 #!/bin/sh
 # Fake terraform for internal/runner tests. Logs every call to $FAKE_TF_LOG:
 #   CALL / one argv element per line / ENV lines for the watched variables / END
-# Behaviour is steered by FAKE_TF_* variables (see runner_test.go).
+# ghFake appends `GH <path>` lines to the same log (readSeq reads both).
+# Behaviour is steered by FAKE_TF_* variables (see runner_test.go), and per
+# call by $FAKE_TF_SCRIPT_DIR: call N of <cmd> (init, plan, apply, show, state)
+# first sleeps for <cmd>.<N>.sleep seconds if that file exists; then, if
+# <cmd>.<N>.rc exists, it prints <cmd>.<N>.out / .err (each optional) and exits
+# with that code instead of behaving as below. <cmd>.n holds the counter.
 log=${FAKE_TF_LOG:-/dev/null}
+
+# The subcommand comes first, so the record can depend on it.
+cmd=""
+for a in "$@"; do
+  case "$a" in -chdir=*) ;; *) cmd=$a; break ;; esac
+done
+
 rec="CALL
 "
 for a in "$@"; do rec="$rec$a
 "; done
-for v in TF_DATA_DIR TF_PLUGIN_CACHE_DIR GITHUB_TOKEN GH_TOKEN GH_PATH GITHUB_OWNER GITHUB_ORGANIZATION GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PEM_FILE GITHUB_YAML_IN_OP TF_CLI_ARGS TF_CLI_ARGS_plan TF_WORKSPACE; do
+for v in TF_DATA_DIR TF_PLUGIN_CACHE_DIR GITHUB_TOKEN GH_TOKEN GH_PATH GITHUB_OWNER GITHUB_ORGANIZATION GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PEM_FILE GITHUB_YAML_IN_OP TF_CLI_ARGS TF_CLI_ARGS_plan TF_CLI_ARGS_apply TF_WORKSPACE GITHUB_LEGACY_CLIENT TF_LOG_PROVIDER; do
   eval "set_=\${$v+x}"
   if [ -n "$set_" ]; then eval "val=\$$v"; rec="${rec}ENV $v=$val
 "; fi
 done
-# Parallel plans append to the same log: serialise with a mkdir lock.
+# On plan: does the file named by `-var imports_file=<p>` exist?
+if [ "$cmd" = plan ]; then
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-var" ]; then
+      case "$a" in imports_file=*)
+        if [ -e "${a#imports_file=}" ]; then ex=1; else ex=0; fi
+        rec="${rec}ENV IMPORTS_EXISTS=$ex
+" ;;
+      esac
+    fi
+    prev=$a
+  done
+fi
+# Parallel plans append to the same log: serialise with a mkdir lock. The
+# per-call script counters are updated under the same lock.
+n=""
 while ! mkdir "$log.lock" 2>/dev/null; do sleep 0.01; done
 printf '%sEND\n' "$rec" >>"$log"
+if [ -n "$FAKE_TF_SCRIPT_DIR" ]; then
+  case "$cmd" in init | plan | apply | show | state)
+    mkdir -p "$FAKE_TF_SCRIPT_DIR"
+    n=$(cat "$FAKE_TF_SCRIPT_DIR/$cmd.n" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" >"$FAKE_TF_SCRIPT_DIR/$cmd.n" ;;
+  esac
+fi
 rmdir "$log.lock"
+
+if [ -n "$n" ]; then
+  s="$FAKE_TF_SCRIPT_DIR/$cmd.$n"
+  if [ -f "$s.sleep" ]; then sleep "$(cat "$s.sleep")"; fi
+  if [ -f "$s.rc" ]; then
+    if [ -f "$s.out" ]; then cat "$s.out"; fi
+    if [ -f "$s.err" ]; then cat "$s.err" >&2; fi
+    exit "$(cat "$s.rc")"
+  fi
+fi
 
 chdir=""
 case "$1" in -chdir=*) chdir=${1#-chdir=}; shift ;; esac

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TohaUA/github-yaml/internal/config"
 )
@@ -78,24 +79,53 @@ func (e *env) object(key string) string {
 	return filepath.Join(e.backend, strings.ReplaceAll(key, "/", "_"))
 }
 
+// ghFail is a scripted non-success answer of ghFake.
+type ghFail struct {
+	Status int
+	Body   string
+	Header map[string]string
+}
+
 // ghFake is a GitHub API stand-in: path (query stripped) -> JSON body.
-// Anything else is 404.
+// A path in fail gets that answer and one in redirect a 301 to its Location,
+// both checked before routes. Anything else is 404. With log set, every hit
+// is appended to it as `GH <path>`, interleaved with the fake terraform's
+// records (see readSeq).
 type ghFake struct {
-	srv    *httptest.Server
-	routes map[string]string
-	header map[string]string
-	mu     sync.Mutex
-	hits   []string
+	srv      *httptest.Server
+	routes   map[string]string
+	header   map[string]string
+	fail     map[string]ghFail
+	redirect map[string]string
+	log      string
+	mu       sync.Mutex
+	hits     []string
 }
 
 func (g *ghFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.hits = append(g.hits, r.URL.Path)
+	f, failed := g.fail[r.URL.Path]
+	loc, redirected := g.redirect[r.URL.Path]
+	body, ok := g.routes[r.URL.Path]
 	g.mu.Unlock()
+	g.appendLog("GH " + r.URL.Path + "\n")
 	for k, v := range g.header {
 		w.Header().Set(k, v)
 	}
-	body, ok := g.routes[r.URL.Path]
+	if failed {
+		for k, v := range f.Header {
+			w.Header().Set(k, v)
+		}
+		w.WriteHeader(f.Status)
+		fmt.Fprint(w, f.Body)
+		return
+	}
+	if redirected {
+		w.Header().Set("Location", loc)
+		w.WriteHeader(http.StatusMovedPermanently)
+		return
+	}
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -103,6 +133,27 @@ func (g *ghFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprint(w, body)
+}
+
+// appendLog writes line to the shared log under the same mkdir lock the fake
+// terraform takes, so the two writers never interleave inside a record.
+func (g *ghFake) appendLog(line string) {
+	if g.log == "" {
+		return
+	}
+	lock := g.log + ".lock"
+	for os.Mkdir(lock, 0o755) != nil {
+		time.Sleep(time.Millisecond)
+	}
+	defer os.Remove(lock)
+	f, err := os.OpenFile(g.log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line); err != nil {
+		panic(err)
+	}
 }
 
 func (g *ghFake) hitsCopy() []string {
@@ -124,7 +175,8 @@ func setup(t *testing.T) *env {
 	t.Setenv("FAKE_TF_LOG", e.tfLog)
 	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_CONC_DIR", "FAKE_TF_DIR",
 		"FAKE_TF_SHOW_JSON", "FAKE_TF_SHOW_FAIL", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
-		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR"} {
+		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR",
+		"FAKE_TF_SCRIPT_DIR"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -143,7 +195,8 @@ func setup(t *testing.T) *env {
 	e.backend = filepath.Join(tmp, "backend")
 	t.Setenv("FAKE_TF_BACKEND", e.backend)
 
-	e.gh = &ghFake{routes: map[string]string{}, header: map[string]string{}}
+	e.gh = &ghFake{routes: map[string]string{}, header: map[string]string{},
+		fail: map[string]ghFail{}, redirect: map[string]string{}, log: e.tfLog}
 	e.gh.srv = httptest.NewServer(e.gh)
 	t.Cleanup(e.gh.srv.Close)
 	t.Setenv("GITHUB_API_URL", e.gh.srv.URL)
@@ -228,6 +281,72 @@ func readCalls(t *testing.T, path string) []call {
 			out = append(out, call{env: map[string]string{}})
 			cur = &out[len(out)-1]
 		case l == "END":
+			cur = nil
+		case cur != nil && strings.HasPrefix(l, "ENV "):
+			k, v, _ := strings.Cut(strings.TrimPrefix(l, "ENV "), "=")
+			cur.env[k] = v
+		case cur != nil:
+			cur.args = append(cur.args, l)
+		}
+	}
+	return out
+}
+
+// script makes call n of terraform subcommand cmd print out and errText (each
+// written with a trailing newline when non-empty) and exit rc, through
+// FAKE_TF_SCRIPT_DIR. A test that needs a sleep writes <cmd>.<n>.sleep itself.
+func script(t *testing.T, e *env, cmd string, n int, out, errText string, rc int) {
+	t.Helper()
+	dir := filepath.Join(e.tmp, "tfscript")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_SCRIPT_DIR", dir)
+	base := filepath.Join(dir, fmt.Sprintf("%s.%d", cmd, n))
+	write := func(ext, body string) {
+		if body == "" {
+			return
+		}
+		if !strings.HasSuffix(body, "\n") {
+			body += "\n"
+		}
+		if err := os.WriteFile(base+ext, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".out", out)
+	write(".err", errText)
+	if err := os.WriteFile(base+".rc", []byte(fmt.Sprintf("%d\n", rc)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readSeq returns the shared log in file order: `GH <path>` for each ghFake
+// hit and, for each terraform call, `TF <sub>` plus ` <TF_DATA_DIR>` when the
+// call recorded a non-empty TF_DATA_DIR.
+func readSeq(t *testing.T, path string) []string {
+	t.Helper()
+	var out []string
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cur *call
+	for _, l := range strings.Split(string(b), "\n") {
+		switch {
+		case cur == nil && l == "CALL":
+			cur = &call{env: map[string]string{}}
+		case cur == nil && strings.HasPrefix(l, "GH "):
+			out = append(out, l)
+		case cur != nil && l == "END":
+			s := "TF " + cur.sub()
+			if d := cur.env["TF_DATA_DIR"]; d != "" {
+				s += " " + d
+			}
+			out = append(out, s)
 			cur = nil
 		case cur != nil && strings.HasPrefix(l, "ENV "):
 			k, v, _ := strings.Cut(strings.TrimPrefix(l, "ENV "), "=")
