@@ -20,6 +20,7 @@ import (
 type stateStore interface {
 	File(key string) string
 	BlobID(key string) (string, error)
+	StateKeys() ([]string, error)
 	CommitAndPush(ctx context.Context, msg string, paths []string) error
 }
 

@@ -247,6 +247,12 @@ func (e *engine) tf(chdir, dataDir string, out, errw io.Writer, args ...string) 
 // both are also captured and returned, so retryStack sees this call's own
 // output. While the child runs, a heartbeat is logged every heartbeatEvery.
 func (e *engine) tfCall(stack, chdir, dataDir string, out, errw io.Writer, args ...string) (string, error) {
+	return e.tfCallIn(stack, chdir, dataDir, nil, out, errw, args...)
+}
+
+// tfCallIn is tfCall with in as the child's stdin (nil: none), for
+// `state push -`: the state then never touches a file.
+func (e *engine) tfCallIn(stack, chdir, dataDir string, in io.Reader, out, errw io.Writer, args ...string) (string, error) {
 	if out == nil {
 		out = io.Discard
 	}
@@ -257,7 +263,7 @@ func (e *engine) tfCall(stack, chdir, dataDir string, out, errw io.Writer, args 
 	pw := &providerWarnWriter{w: sink{c, errw}, stack: stack}
 	cmd := exec.Command(tofuBin, append([]string{"-chdir=" + chdir}, args...)...)
 	cmd.Env = e.childEnv(dataDir)
-	cmd.Stdout, cmd.Stderr = sink{c, out}, pw
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, sink{c, out}, pw
 	if stack != "" {
 		stop := make(chan struct{})
 		done := make(chan struct{})

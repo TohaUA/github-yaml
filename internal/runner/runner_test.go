@@ -1265,6 +1265,7 @@ type fakeStore string
 
 func (s fakeStore) File(key string) string                                { return filepath.Join(string(s), key) }
 func (s fakeStore) BlobID(string) (string, error)                         { return "", nil }
+func (s fakeStore) StateKeys() ([]string, error)                          { return nil, nil }
 func (s fakeStore) CommitAndPush(context.Context, string, []string) error { return nil }
 
 // In git mode init points the local backend at the state file in the clone,

@@ -40,6 +40,7 @@ var (
 	runRefresh   = runner.Refresh
 	runPlanAll   = runner.PlanAll
 	runStatePush = runner.StatePush
+	runRekey     = runner.Rekey
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -361,6 +362,36 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 	if err := runStatePush(cfg); err != nil {
 		fmt.Fprintln(stderr, "state push:", err)
 		return exitError
+	}
+	return 0
+}
+
+// cmdRekey is `rekey`: rewrite every state file with
+// GITHUB_YAML_STATE_KEY_NEXT (runner.Rekey). It prints only
+// `rekeyed=<n> failed=<n>`, never a stack name, and exits 1 when any file
+// failed.
+func cmdRekey(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("rekey", stderr)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if fl.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: github-yaml rekey [--dir D]")
+		return exitError
+	}
+	cfg, done, code := inOp("rekey", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	res, err := runRekey(cfg)
+	fmt.Fprintf(stdout, "rekeyed=%d failed=%d\n", res.Rekeyed, res.Failed)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	if res.Failed > 0 {
+		return exitFindings
 	}
 	return 0
 }

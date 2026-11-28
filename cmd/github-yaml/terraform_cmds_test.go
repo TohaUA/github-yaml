@@ -287,3 +287,34 @@ func TestCmdStatePush(t *testing.T) {
 		}
 	}
 }
+
+// rekey prints only the counts and exits 1 when any file failed, 2 on an
+// error, 0 otherwise; nothing else reaches stdout or stderr.
+func TestCmdRekey(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	old := runRekey
+	t.Cleanup(func() { runRekey = old })
+	var got string
+	runRekey = func(cfg config.Config) (runner.RekeyResult, error) {
+		got = cfg.Dir
+		return runner.RekeyResult{Rekeyed: 2, Failed: 1}, nil
+	}
+	code, out, errs := do("rekey", "--dir", dir)
+	if code != 1 || got != dir || out != "rekeyed=2 failed=1\n" || errs != "" {
+		t.Fatalf("code %d dir %q stdout %q stderr %q", code, got, out, errs)
+	}
+	runRekey = func(config.Config) (runner.RekeyResult, error) { return runner.RekeyResult{Rekeyed: 3}, nil }
+	if code, out, errs := do("rekey", "--dir", dir); code != 0 || out != "rekeyed=3 failed=0\n" || errs != "" {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	runRekey = func(config.Config) (runner.RekeyResult, error) {
+		return runner.RekeyResult{}, errors.New("rekey: GITHUB_YAML_STATE_KEY_NEXT is required")
+	}
+	if code, out, errs := do("rekey", "--dir", dir); code != 2 || out != "rekeyed=0 failed=0\n" || !strings.Contains(errs, "GITHUB_YAML_STATE_KEY_NEXT is required") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	if code, _, errs := do("rekey", "--dir", dir, "extra"); code != 2 || !strings.Contains(errs, "usage: github-yaml rekey") {
+		t.Fatalf("extra arg: code %d stderr %q", code, errs)
+	}
+}

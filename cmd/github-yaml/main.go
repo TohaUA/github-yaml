@@ -43,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdForget(args[1:], stdout, stderr)
 		case "state":
 			return cmdState(args[1:], stdout, stderr)
+		case "rekey":
+			return cmdRekey(args[1:], stdout, stderr)
 		case "export":
 			return cmdExport(args[1:], stdout, stderr)
 		case "new":
@@ -57,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] | apply --repo R|--org |\n"+
 		"  refresh --repo R|--org | plan-all [--jobs N] [--require adopt-clean|no-changes] | apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R] |\n"+
-		"  state push |\n"+
+		"  state push | rekey |\n"+
 		"  new --repo R |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
