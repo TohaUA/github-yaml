@@ -1,0 +1,43 @@
+{
+  "/repos/acme-org/demo": {
+    "id": 900001,
+    "node_id": "R_kgDOdemo01",
+    "name": "demo",
+    "full_name": "acme-org/demo",
+    "owner": {
+      "login": "acme-org",
+      "type": "Organization"
+    },
+    "private": true,
+    "visibility": "private",
+    "description": "Demo repository",
+    "homepage": null,
+    "fork": false,
+    "archived": false,
+    "is_template": false,
+    "allow_forking": false,
+    "topics": [
+      "demo",
+      "test"
+    ],
+    "default_branch": "main",
+    "has_issues": true,
+    "has_wiki": true,
+    "has_projects": true,
+    "has_discussions": false,
+    "has_downloads": true,
+    "has_pages": false,
+    "allow_merge_commit": true,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false,
+    "allow_auto_merge": false,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+    "merge_commit_title": "MERGE_MESSAGE",
+    "merge_commit_message": "PR_TITLE",
+    "web_commit_signoff_required": false,
+    "size": 0
+  }
+}

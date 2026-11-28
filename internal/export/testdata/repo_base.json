@@ -37,7 +37,8 @@
     "squash_merge_commit_message": "PR_BODY",
     "merge_commit_title": "MERGE_MESSAGE",
     "merge_commit_message": "PR_TITLE",
-    "web_commit_signoff_required": false
+    "web_commit_signoff_required": false,
+    "size": 42
   },
   "/repos/acme-org/demo/vulnerability-alerts": {
     "$status": 404

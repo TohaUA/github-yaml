@@ -163,3 +163,56 @@ func TestConfigVersionDisagreement(t *testing.T) {
 		t.Errorf("err = %v, want a disagreement naming both versions", err)
 	}
 }
+
+// TestMigratePatchVersionHeader: a config written by v0.1.3 still gets the
+// v0.1.0 -> v0.2.0 migration (ordered by semver, not matched by string).
+func TestMigratePatchVersionHeader(t *testing.T) {
+	saved := Registry
+	t.Cleanup(func() { Registry = saved })
+	var log []string
+	Registry = []Migration{
+		{From: "v0.1.0", To: "v0.2.0", Apply: setDescription(&log, "m1", func(string) string { return "m1" })},
+		{From: "v0.0.1", To: "v0.1.0", Apply: setDescription(&log, "old", func(string) string { return "old" })},
+	}
+	dir := copyTree(t, "testdata/v01")
+	for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/demo.yaml"} {
+		p := filepath.Join(dir, f)
+		if err := os.WriteFile(p, []byte(strings.Replace(readFile(t, dir, f), "/v0.1/", "/v0.1.3/", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from, err := ConfigVersion(dir)
+	if err != nil || from != "v0.1.3" {
+		t.Fatalf("ConfigVersion = %q, %v", from, err)
+	}
+	if _, err := Run(dir, from, "v0.2.0"); err != nil {
+		t.Fatal(err)
+	}
+	demo := readFile(t, dir, "repos/demo.yaml")
+	if !strings.Contains(demo, "description: m1\n") || !strings.Contains(demo, "/github-yaml/v0.2.0/schema/") {
+		t.Errorf("v0.1.3 -> v0.2.0 did not apply the v0.1.0 -> v0.2.0 migration:\n%s", demo)
+	}
+	if slices.ContainsFunc(log, func(s string) bool { return strings.HasPrefix(s, "old ") }) {
+		t.Errorf("a migration that ends before v0.1.3 ran: %q", log)
+	}
+}
+
+func TestMigrateRefusesUnorderableVersions(t *testing.T) {
+	saved := Registry
+	t.Cleanup(func() { Registry = saved })
+	Registry = nil
+	dir := copyTree(t, "testdata/v01")
+	for _, v := range []string{"v0.0.0-20261128000000-abcdef123456", "main", "v1.0.0-rc.1"} {
+		before := readFile(t, dir, "repos/demo.yaml")
+		if _, err := Run(dir, v, "v0.2.0"); err == nil || !strings.Contains(err.Error(), "cannot order") {
+			t.Errorf("from %q: err = %v, want cannot order", v, err)
+		}
+		if readFile(t, dir, "repos/demo.yaml") != before {
+			t.Errorf("from %q: files changed after a refusal", v)
+		}
+	}
+	Registry = []Migration{{From: "v0.1.0", To: "v0.2.0-rc.1", Apply: nil}}
+	if _, err := Run(dir, "v0.1", "v0.3.0"); err == nil {
+		t.Error("an unorderable registered migration was accepted")
+	}
+}

@@ -40,11 +40,7 @@ actions:
     github_owned_allowed: true
     verified_allowed: false
     patterns_allowed: [acme-org/*]
-pages:
-  build_type: legacy
-  source_branch: gh-pages
-  source_path: /
-  cname: docs.example.test
+pages: null
 rulesets:
   main:
     target: branch

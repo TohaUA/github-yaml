@@ -77,7 +77,7 @@ read at commit `d560905`, 2026-11-26), request bodies of `POST /user/repos`,
 | `actions.selected` | `github_actions_repository_permissions.allowed_actions_config` | null (no allow-list sent) | only with `allowed: selected`; GitHub has no allow-list until one is set |
 | `actions.default_token` | `github_workflow_repository_permissions.default_workflow_permissions` | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
 | `actions.can_approve_prs` | `github_workflow_repository_permissions.can_approve_pull_request_reviews` | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
-| `pages` | `pages` | null (no Pages) | GitHub: Pages is off until enabled |
+| `pages` | `pages` | null (not managed) | Pages is off until enabled. null sends no `pages` block, so a live site is left alone; the provider reads `pages` back only when it is already in state (v6.13.0 Read: `repo.GetHasPages() && isPagesConfigured`), so `export` writes null and reports a live site as unsupported (adopt later via `github_repository_pages`) |
 | `pages.build_type` | `pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
 | `template.include_all_branches` | `template.include_all_branches` | `false` | provider `Default: false` |
 

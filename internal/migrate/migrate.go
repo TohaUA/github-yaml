@@ -81,32 +81,36 @@ func ConfigVersion(dir string) (string, error) {
 	return "", fmt.Errorf("migrate: `$schema` headers disagree: %s", strings.Join(parts, "; "))
 }
 
-// chain picks the migrations from fromVersion up to toVersion, in order.
+// chain picks, in From order, every migration that moves past fromVersion
+// without passing toVersion: To > from and To <= to. Versions compare as
+// semver, so a config at v0.1.3 still gets a v0.1.0 -> v0.2.0 migration.
+// A version that cannot be ordered (a pseudo-version, a pre-release, a
+// branch name) is an error, never a silent skip.
 func chain(reg []Migration, from, to string) ([]Migration, error) {
-	if cmp, ok := compare(from, to); !ok {
-		return nil, fmt.Errorf("migrate: cannot order versions %q and %q", from, to)
-	} else if cmp > 0 {
+	cmp, ok := compare(from, to)
+	if !ok {
+		return nil, fmt.Errorf("migrate: cannot order versions %q and %q (need vMAJOR.MINOR.PATCH)", from, to)
+	}
+	if cmp > 0 {
 		return nil, fmt.Errorf("migrate: config is for %s, newer than the running engine %s; downgrades are not supported", from, to)
 	}
 	var steps []Migration
-	cur := from
-	for range reg {
-		next := -1
-		for i, m := range reg {
-			if m.From != cur {
-				continue
-			}
-			if c, ok := compare(m.To, to); ok && c <= 0 {
-				next = i
-				break
-			}
+	for _, m := range reg {
+		c, ok1 := compare(m.From, m.To)
+		_, ok2 := compare(m.To, to)
+		if !ok1 || !ok2 || c >= 0 {
+			return nil, fmt.Errorf("migrate: registered migration %q -> %q cannot be ordered", m.From, m.To)
 		}
-		if next < 0 {
-			break
+		pastFrom, _ := compare(m.To, from)
+		notPastTo, _ := compare(m.To, to)
+		if pastFrom > 0 && notPastTo <= 0 {
+			steps = append(steps, m)
 		}
-		steps = append(steps, reg[next])
-		cur = reg[next].To
 	}
+	sort.SliceStable(steps, func(i, j int) bool {
+		c, _ := compare(steps[i].From, steps[j].From)
+		return c < 0
+	})
 	return steps, nil
 }
 
@@ -192,8 +196,8 @@ func rewriteHeader(b []byte, schema, version string) []byte {
 	return []byte(want + "\n" + string(b))
 }
 
-// compare orders vMAJOR[.MINOR[.PATCH]][-pre] versions; ok is false when
-// either is not one. A pre-release sorts before its release.
+// compare orders vMAJOR[.MINOR[.PATCH]] release versions; ok is false
+// when either is not one (pre-releases and pseudo-versions included).
 func compare(a, b string) (int, bool) {
 	pa, oka := parse(a)
 	pb, okb := parse(b)
@@ -211,19 +215,12 @@ func compare(a, b string) (int, bool) {
 	return 0, true
 }
 
-// parse returns major, minor, patch and 1 for a release / 0 for a pre-release.
-func parse(v string) ([4]int, bool) {
-	var out [4]int
+// parse returns major, minor and patch of a release version.
+func parse(v string) ([3]int, bool) {
+	var out [3]int
 	s, ok := strings.CutPrefix(v, "v")
-	if !ok || s == "" {
+	if !ok || s == "" || strings.ContainsAny(s, "-+") {
 		return out, false
-	}
-	out[3] = 1
-	if i := strings.IndexAny(s, "-+"); i >= 0 {
-		if s[i] == '-' {
-			out[3] = 0
-		}
-		s = s[:i]
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) > 3 {

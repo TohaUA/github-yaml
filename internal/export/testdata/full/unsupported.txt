@@ -1,3 +1,4 @@
+pages: not managed (adopt via github_repository_pages later)
 ruleset main: rule creation is not modeled
 branch protection release/1.x: required_conversation_resolution is not modeled
 environment production: required_reviewers is not modeled

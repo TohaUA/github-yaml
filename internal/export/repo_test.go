@@ -237,15 +237,15 @@ func TestExportRepo_DeploymentPolicies(t *testing.T) {
 	}
 }
 
-// TestExportRepo_Full covers pages, the Actions allow-list, collaborators,
+// TestExportRepo_Full covers a live Pages site (reported, not managed), the Actions allow-list, collaborators,
 // invitations, teams, runner group membership and unmodeled rules.
 func TestExportRepo_Full(t *testing.T) {
 	doc, imp, uns, _ := exportRepo(t, "full", orgRepo)
 	if sub(t, doc, "actions", "selected", "github_owned_allowed") != true {
 		t.Errorf("actions = %v", doc["actions"])
 	}
-	if sub(t, doc, "pages", "build_type") != "legacy" || sub(t, doc, "pages", "source_branch") != "gh-pages" {
-		t.Errorf("pages = %v", doc["pages"])
+	if sub(t, doc, "pages") != nil {
+		t.Errorf("pages = %v, want null (not managed) for a live site", doc["pages"])
 	}
 	if sub(t, doc, "access", "collaborators", "user2") != "push" || sub(t, doc, "access", "collaborators", "jdoe") != "pull" {
 		t.Errorf("collaborators = %v", sub(t, doc, "access", "collaborators"))
@@ -259,7 +259,7 @@ func TestExportRepo_Full(t *testing.T) {
 	if imp["collaborators"] != "demo" {
 		t.Errorf("imports = %v", imp)
 	}
-	for _, w := range []string{"actions secrets: 2", "ruleset main: rule creation", "branch protection release/1.x: required_conversation_resolution", "environment production: required_reviewers"} {
+	for _, w := range []string{"pages: not managed (adopt via github_repository_pages later)", "actions secrets: 2", "ruleset main: rule creation", "branch protection release/1.x: required_conversation_resolution", "environment production: required_reviewers"} {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
 		}
@@ -291,5 +291,50 @@ func TestExportRepo_WildcardProtection(t *testing.T) {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
 		}
+	}
+}
+
+func TestExportRepo_SecurityAdvancedSecurity(t *testing.T) {
+	doc, _, uns, _ := exportRepo(t, "sa_advanced", orgRepo)
+	if sub(t, doc, "security", "secret_scanning") != nil || sub(t, doc, "security", "secret_scanning_push_protection") != nil {
+		t.Errorf("security = %v, want both null when GitHub returns advanced_security", doc["security"])
+	}
+	want := "security_and_analysis: not managed (GitHub returned advanced_security, secret_scanning, secret_scanning_push_protection)"
+	if !contains(uns, want) {
+		t.Errorf("unsupported %q lacks %q", uns, want)
+	}
+}
+
+func TestExportRepo_SecurityPartial(t *testing.T) {
+	doc, _, uns, _ := exportRepo(t, "sa_partial", orgRepo)
+	if sub(t, doc, "security", "secret_scanning") != nil || sub(t, doc, "security", "secret_scanning_push_protection") != nil {
+		t.Errorf("security = %v, want both null when only one key is returned", doc["security"])
+	}
+	if want := "security_and_analysis: not managed (GitHub returned secret_scanning)"; !contains(uns, want) {
+		t.Errorf("unsupported %q lacks %q", uns, want)
+	}
+}
+
+func TestExportRepo_EmptyRepository(t *testing.T) {
+	_, _, uns, _ := exportRepo(t, "empty", orgRepo)
+	if want := "empty repository: push a first commit before adopting"; !contains(uns, want) {
+		t.Errorf("unsupported %q lacks %q", uns, want)
+	}
+	_, _, uns, _ = exportRepo(t, "plain", orgRepo)
+	if contains(uns, "empty repository: push a first commit before adopting") {
+		t.Error("a repository with commits is reported empty")
+	}
+}
+
+func TestExportRepo_TransferredRedirect(t *testing.T) {
+	_, c := newFake(t, loadRoutes(t, "repo_base", "transferred"))
+	_, _, _, err := Repo(c, "acme-org", "org", "demo")
+	if err == nil || !strings.Contains(err.Error(), "other-org/demo") {
+		t.Fatalf("err = %v, want an error naming the new full_name other-org/demo", err)
+	}
+	// GitHub's owner login differs only in case: still the same owner.
+	_, c = newFake(t, loadRoutes(t, "repo_base", "owner_case"))
+	if _, _, _, err := Repo(c, "acme-org", "org", "demo"); err != nil {
+		t.Errorf("owner compared case-sensitively: %v", err)
 	}
 }

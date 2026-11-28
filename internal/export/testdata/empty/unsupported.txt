@@ -1,0 +1,1 @@
+empty repository: push a first commit before adopting

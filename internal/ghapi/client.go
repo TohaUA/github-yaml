@@ -280,30 +280,52 @@ func (e *GraphQLError) Error() string {
 	return fmt.Sprintf("github: POST /graphql: %d %s", e.Status, strings.Join(e.Messages, "; "))
 }
 
-// isMutation reports whether the first token of query, after whitespace
-// and # comments, is the keyword "mutation" (or "subscription").
+// isMutation reports whether any top-level definition of query (outside
+// braces, strings and # comments) is a mutation or subscription operation,
+// e.g. the second definition of `fragment F on X { a } mutation { b }`.
 func isMutation(query string) bool {
-	s := query
-	for {
-		s = strings.TrimLeft(s, " \t\r\n,\uFEFF")
-		if !strings.HasPrefix(s, "#") {
-			break
+	depth := 0
+	for i := 0; i < len(query); {
+		c := query[i]
+		switch {
+		case c == '#':
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(query[i:], `"""`):
+			end := strings.Index(query[i+3:], `"""`)
+			if end < 0 {
+				return false
+			}
+			i += 3 + end + 3
+		case c == '"':
+			i++
+			for i < len(query) && query[i] != '"' {
+				if query[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			i++
+		case c == '{':
+			depth++
+			i++
+		case c == '}':
+			depth--
+			i++
+		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
+			j := i
+			for j < len(query) && (query[j] == '_' || query[j] >= 'a' && query[j] <= 'z' || query[j] >= 'A' && query[j] <= 'Z' || query[j] >= '0' && query[j] <= '9') {
+				j++
+			}
+			word := query[i:j]
+			if depth == 0 && (i == 0 || query[i-1] != '$') && (word == "mutation" || word == "subscription") {
+				return true
+			}
+			i = j
+		default:
+			i++
 		}
-		if i := strings.IndexByte(s, '\n'); i >= 0 {
-			s = s[i+1:]
-		} else {
-			s = ""
-		}
-	}
-	end := strings.IndexFunc(s, func(r rune) bool {
-		return !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
-	})
-	if end < 0 {
-		end = len(s)
-	}
-	switch s[:end] {
-	case "mutation", "subscription":
-		return true
 	}
 	return false
 }

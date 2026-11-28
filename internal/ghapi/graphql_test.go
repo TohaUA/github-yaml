@@ -19,6 +19,8 @@ func TestGraphQLRefusesMutations(t *testing.T) {
 		"  \n\tmutation X { a }",
 		"# comment\nmutation{a}",
 		"subscription { a }",
+		"fragment F on Repository { name } mutation { addStar(input:{}) { clientMutationId } }",
+		"query Q { viewer { login } }\nmutation M { a }",
 	} {
 		err := c.GraphQL(context.Background(), q, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "mutation") {
@@ -28,8 +30,14 @@ func TestGraphQLRefusesMutations(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("a refused query reached the server (%d calls)", calls)
 	}
-	if isMutation("query { mutationCount }") || isMutation("{ viewer { login } }") || isMutation("mutationish { a }") {
-		t.Error("a query was taken for a mutation")
+	for _, q := range []string{
+		"query { mutationCount }", "{ viewer { login } }", "mutationish { a }",
+		"query { a(note: \"mutation\") { b } }", "# mutation\nquery { a }",
+		"query($mutation: String) { a(x: $mutation) }", "query { mutation { a } }",
+	} {
+		if isMutation(q) {
+			t.Errorf("%q was taken for a mutation", q)
+		}
 	}
 }
 

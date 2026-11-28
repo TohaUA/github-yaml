@@ -23,7 +23,7 @@ import (
 //	GET .../actions/permissions                actions.enabled, actions.allowed
 //	GET .../actions/permissions/selected-actions  actions.selected (only with allowed: selected)
 //	GET .../actions/permissions/workflow       actions.default_token, actions.can_approve_prs
-//	GET .../pages                              pages (only when has_pages)
+//	(has_pages)                                pages is always null (not managed); a live site is reported
 //	GET .../rulesets?includes_parents=false    rulesets (+ GET .../rulesets/{id} each)
 //	GraphQL repository.branchProtectionRules   branch_protections, keyed by rule pattern
 //	GET .../collaborators?affiliation=direct   access.collaborators (role_name; read->pull, write->push)
@@ -99,6 +99,14 @@ func (e *repoExport) build() (obj, error) {
 		}
 		return nil, err
 	}
+	ownerLogin := ""
+	if o, ok := r["owner"].(map[string]any); ok {
+		ownerLogin, _ = o["login"].(string)
+	}
+	if !strings.EqualFold(ownerLogin, e.owner) {
+		full, _ := r["full_name"].(string)
+		return nil, fmt.Errorf("export: %s/%s resolves to %s (transferred or renamed?); it is not owned by %s", e.owner, e.repo, full, e.owner)
+	}
 	if name, _ := r["name"].(string); name != e.repo {
 		return nil, fmt.Errorf("export: GitHub names the repository %q, not %q; use the exact name (it is also the file name)", name, e.repo)
 	}
@@ -107,6 +115,9 @@ func (e *repoExport) build() (obj, error) {
 		return nil, fmt.Errorf("export: %s has visibility %q; the contract supports private and public only", e.repo, vis)
 	}
 	archived := r["archived"] == true
+	if size, _ := r["size"].(json.Number); size.String() == "0" || r["default_branch"] == nil || r["default_branch"] == "" {
+		e.report("empty repository: push a first commit before adopting")
+	}
 
 	doc := obj{}
 	doc.set("description", nullIfEmpty(r["description"]))
@@ -170,11 +181,14 @@ func (e *repoExport) build() (obj, error) {
 	}
 	doc.set("actions", act)
 
-	pages, err := e.pages(r)
-	if err != nil {
-		return nil, err
+	// pages: null = not managed. The provider reads pages back only when
+	// they are already in state (Read: GetHasPages() && pages configured),
+	// and import does not put them there, so exporting a live site would
+	// plan "+ pages".
+	doc.set("pages", nil)
+	if r["has_pages"] == true {
+		e.report("pages: not managed (adopt via github_repository_pages later)")
 	}
-	doc.set("pages", pages)
 
 	steps := []struct {
 		key string
@@ -261,15 +275,38 @@ func (e *repoExport) security(r map[string]any) (obj, error) {
 		return nil, err
 	}
 	sec.set("dependabot_security_updates", asf.Enabled)
+	// security_and_analysis is Optional+Computed in provider v6.13.0, and
+	// its Read flattens advanced_security, secret_scanning and
+	// secret_scanning_push_protection together. The two secret scanning
+	// keys are managed only when GitHub returns both and no
+	// advanced_security (which the contract cannot express); otherwise both
+	// stay null (not managed) and the returned keys are reported.
 	sa, _ := r["security_and_analysis"].(map[string]any)
-	for _, k := range []string{"secret_scanning", "secret_scanning_push_protection"} {
-		var v any
-		if m, ok := sa[k].(map[string]any); ok {
-			if s, ok := m["status"].(string); ok && (s == "enabled" || s == "disabled") {
-				v = s
-			}
+	status := func(k string) (string, bool) {
+		m, ok := sa[k].(map[string]any)
+		if !ok {
+			return "", false
 		}
-		sec.set(k, v)
+		s, ok := m["status"].(string)
+		return s, ok && (s == "enabled" || s == "disabled")
+	}
+	ss, okSS := status("secret_scanning")
+	pp, okPP := status("secret_scanning_push_protection")
+	_, hasAS := sa["advanced_security"]
+	if okSS && okPP && !hasAS {
+		sec.set("secret_scanning", ss)
+		sec.set("secret_scanning_push_protection", pp)
+		return sec, nil
+	}
+	sec.set("secret_scanning", nil)
+	sec.set("secret_scanning_push_protection", nil)
+	if len(sa) > 0 {
+		keys := make([]string, 0, len(sa))
+		for k := range sa {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		e.report("security_and_analysis: not managed (GitHub returned %s)", strings.Join(keys, ", "))
 	}
 	return sec, nil
 }
@@ -322,36 +359,6 @@ func selectedActions(f fetcher, path string) (obj, error) {
 		s.Patterns = []string{}
 	}
 	return obj{{"github_owned_allowed", s.GitHubOwned}, {"verified_allowed", s.Verified}, {"patterns_allowed", s.Patterns}}, nil
-}
-
-func (e *repoExport) pages(r map[string]any) (any, error) {
-	if r["has_pages"] != true {
-		return nil, nil
-	}
-	var p struct {
-		BuildType string `json:"build_type"`
-		CNAME     string `json:"cname"`
-		Source    *struct {
-			Branch string `json:"branch"`
-			Path   string `json:"path"`
-		} `json:"source"`
-	}
-	if err := e.f.get(e.base+"/pages", &p); err != nil {
-		return nil, err
-	}
-	bt := p.BuildType
-	if bt == "" {
-		bt = "legacy" // GitHub omits build_type only for old legacy sites
-	}
-	o := obj{{"build_type", bt}}
-	var branch, path any
-	if bt == "legacy" && p.Source != nil { // flattenPages reads source only for legacy
-		branch, path = p.Source.Branch, p.Source.Path
-	}
-	o.set("source_branch", branch)
-	o.set("source_path", path)
-	o.set("cname", nullIfEmpty(p.CNAME))
-	return o, nil
 }
 
 type ghRuleset struct {

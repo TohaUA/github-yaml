@@ -297,7 +297,7 @@
       ]
     },
     "pages": {
-      "description": "null = no Pages.",
+      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null (the provider reads pages back only once they are in state, so an imported site would plan + pages).",
       "type": [
         "object",
         "null"

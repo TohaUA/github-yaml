@@ -54,7 +54,11 @@ reads a secret value.
   `allow_forking`, which the provider does not read for them; their child
   resources are still exported. Collaborators of a personal repository are
   written as `push` (the provider requires it) and the owner is left out.
-  Logins keep GitHub's casing. `internal/export/repo.go` and `org.go` list
+  Logins keep GitHub's casing. `pages` is always written as null (not
+  managed; a live site is reported), and `security.secret_scanning*` only
+  when GitHub returns both keys and no `advanced_security` (otherwise null
+  and reported). A repository that now resolves under another owner
+  (transferred) is an error; an empty repository is reported. `internal/export/repo.go` and `org.go` list
   the endpoint behind every key.
 
 `org.yaml` `settings` is filled from `GET /orgs/{org}`; every argument of

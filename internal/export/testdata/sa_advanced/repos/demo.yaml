@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+description: Demo repository
+homepage: null
+visibility: private
+archived: false
+is_template: false
+allow_forking: false
+template: null
+topics: [demo, test]
+default_branch: main
+features:
+  issues: true
+  wiki: true
+  projects: true
+  discussions: false
+  downloads: true
+merge:
+  merge_commit: true
+  squash: true
+  rebase: false
+  auto_merge: false
+  delete_branch_on_merge: true
+  update_branch: false
+  squash_title: PR_TITLE
+  squash_message: PR_BODY
+  merge_title: MERGE_MESSAGE
+  merge_message: PR_TITLE
+  web_commit_signoff_required: false
+security:
+  vulnerability_alerts: false
+  dependabot_security_updates: false
+  secret_scanning: null
+  secret_scanning_push_protection: null
+actions:
+  enabled: true
+  allowed: all
+  default_token: read
+  can_approve_prs: false
+  selected: null
+pages: null
+rulesets: {}
+branch_protections: {}
+access:
+  collaborators: {}
+  teams: {}
+deploy_keys: {}
+variables: {}
+environments: {}
+environment_branch_patterns: {}
+runner_group: null
