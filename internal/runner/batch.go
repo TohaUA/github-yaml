@@ -103,7 +103,7 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
-			errs[s] = wrapStackErr(s, err, &log)
+			errs[s] = wrapStackErr(s, err, &log, opt.summary())
 			return
 		}
 		results[s] = res
@@ -356,11 +356,11 @@ func (e *engine) planHasChanges(s Stack) (bool, error) {
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(StackName(s), chdir, dd, &log, &log, e.initArgs(e.key(s))...)
 	}); err != nil {
-		return false, wrapStackErr(s, err, &log)
+		return false, wrapStackErr(s, err, &log, e.opt.summary())
 	}
 	text, err := e.tfOut(chdir, dd, &log, "show", "-no-color", pf)
 	if err != nil {
-		return false, wrapStackErr(s, err, &log)
+		return false, wrapStackErr(s, err, &log, e.opt.summary())
 	}
 	return summaryLine(string(text)) != "No changes.", nil
 }

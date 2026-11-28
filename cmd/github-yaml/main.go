@@ -66,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  init --owner O --kind user|org --bucket B --endpoint URL --region R --key-prefix P [--engine-version vX.Y.Z]\n"+
 		"  (each takes --dir, default .; plan, apply, refresh, plan-all and apply-all also take\n"+
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m);\n"+
+		"  those five and unmanaged take --log full|summary (summary: stack names, counts and\n"+
+		"  gate results only; forced in a public-scope config repo when CI=true);\n"+
 		"  plan, apply, refresh, plan-all, apply-all, rename, forget, state push and rekey take\n"+
 		"  --secrets op|env (default env when CI=true and the env file is absent, else op))")
 	return 2

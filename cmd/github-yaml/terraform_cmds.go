@@ -97,6 +97,15 @@ func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
 	}
 }
 
+// logFlag adds --log full|summary and returns a parser that refuses any
+// other value. The mode of the run is runner.LogMode of the loaded config
+// and this value (summary is forced in a public-scope config repo in CI).
+func logFlag(fl *flag.FlagSet) func() (string, error) {
+	l := fl.String("log", "", "output: "+runner.LogFull+" (default) or "+runner.LogSummary+
+		" (stack names, counts and gate results only; forced in a public-scope config repo when CI=true)")
+	return func() (string, error) { return *l, runner.CheckLogFlag(*l) }
+}
+
 // requireFlag adds --require and returns a parser that accepts only allowed.
 func requireFlag(fl *flag.FlagSet, allowed ...string) func() (string, error) {
 	req := fl.String("require", "", "gate the plan: "+strings.Join(allowed, "|"))
@@ -114,10 +123,16 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges, runner.RequireCreatesRepo)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan:", err)
+		return exitError
+	}
+	logArg, err := logMode()
 	if err != nil {
 		fmt.Fprintln(stderr, "plan:", err)
 		return exitError
@@ -135,6 +150,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stderr = stderr
 	res, err := runner.Plan(cfg, s, opt)
 	for _, w := range res.Warnings {
@@ -142,13 +158,15 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	var ge *runner.GateError
 	if err != nil && !errors.As(err, &ge) {
-		return reportRunErr(stderr, "", err)
+		return reportRunErr(stderr, "", err, opt.Log)
 	}
 	// A failed gate still shows what was planned (its plan file is gone).
-	fmt.Fprint(stdout, res.Text)
-	printResult(stdout, runner.StackName(s), res)
+	if opt.Log != runner.LogSummary {
+		fmt.Fprint(stdout, res.Text)
+	}
+	printResult(stdout, runner.StackName(s), res, opt.Log)
 	if err != nil {
-		return reportRunErr(stderr, "", err)
+		return reportRunErr(stderr, "", err, opt.Log)
 	}
 	return 0
 }
@@ -161,10 +179,16 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	secrets := secretsFlag(fl)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "refresh:", err)
+		return exitError
+	}
+	logArg, err := logMode()
 	if err != nil {
 		fmt.Fprintln(stderr, "refresh:", err)
 		return exitError
@@ -178,15 +202,18 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stderr = stderr
 	res, err := runRefresh(cfg, s, opt)
 	for _, w := range res.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	if err != nil {
-		return reportRunErr(stderr, "", err)
+		return reportRunErr(stderr, "", err, opt.Log)
 	}
-	fmt.Fprint(stdout, res.Text)
+	if opt.Log != runner.LogSummary {
+		fmt.Fprint(stdout, res.Text)
+	}
 	fmt.Fprintf(stdout, "%s: %s\n", runner.StackName(s), res.Summary)
 	return 0
 }
@@ -194,11 +221,22 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 // printResult prints `<name>: <summary>` (with its CREATES REPOSITORY and
 // live-not-in-yaml suffixes), adopt-clean or the offending attributes, then
 // one `  live, not in YAML: <entry>` line per unmanaged object (stdout only;
-// summary.txt keeps one line per stack).
-func printResult(w io.Writer, name string, res runner.Result) {
+// summary.txt keeps one line per stack). In summary mode (logMode
+// runner.LogSummary) the per-object lines are replaced by their counts,
+// `  not state-only: <n>` and `  live, not in YAML: <n>`, each only when n > 0.
+func printResult(w io.Writer, name string, res runner.Result, logMode string) {
 	fmt.Fprintf(w, "%s: %s\n", name, res.Summary)
 	if res.AdoptClean {
 		fmt.Fprintln(w, "adopt-clean")
+	}
+	if logMode == runner.LogSummary {
+		if n := len(res.Offending); n > 0 {
+			fmt.Fprintln(w, "  not state-only:", n)
+		}
+		if n := len(res.Unmanaged); n > 0 {
+			fmt.Fprintln(w, "  live, not in YAML:", n)
+		}
+		return
 	}
 	for _, o := range res.Offending {
 		fmt.Fprintln(w, "  not state-only:", o)
@@ -213,10 +251,16 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	secrets := secretsFlag(fl)
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "apply:", err)
+		return exitError
+	}
+	logArg, err := logMode()
 	if err != nil {
 		fmt.Fprintln(stderr, "apply:", err)
 		return exitError
@@ -230,9 +274,10 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stdout, runner.Stderr = stdout, stderr
 	if err := runApply(cfg, s, opt); err != nil {
-		return reportRunErr(stderr, "apply", err)
+		return reportRunErr(stderr, "apply", err, opt.Log)
 	}
 	return 0
 }
@@ -243,7 +288,13 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	jobs := fl.Int("jobs", 4, "repo stacks planned at once")
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	logArg, err := logMode()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
 	}
 	if *jobs < 1 {
@@ -263,6 +314,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stdout, runner.Stderr = stdout, stderr
 	results, err := runPlanAll(cfg, *jobs, opt)
 	if stacks, serr := runner.Stacks(cfg); serr == nil {
@@ -271,12 +323,12 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 				for _, w := range res.Warnings {
 					fmt.Fprintf(stderr, "warning: %s: %s\n", runner.StackName(s), w)
 				}
-				printResult(stdout, runner.StackName(s), res)
+				printResult(stdout, runner.StackName(s), res, opt.Log)
 			}
 		}
 	}
 	if err != nil {
-		return reportRunErr(stderr, "", err)
+		return reportRunErr(stderr, "", err, opt.Log)
 	}
 	return 0
 }
@@ -285,6 +337,7 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("apply-all", stderr)
 	secrets := secretsFlag(fl)
 	retry := retryFlags(fl)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -293,13 +346,19 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "apply-all:", err)
 		return exitError
 	}
+	logArg, err := logMode()
+	if err != nil {
+		fmt.Fprintln(stderr, "apply-all:", err)
+		return exitError
+	}
 	cfg, done, code := inOp("apply-all", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
+	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stdout, runner.Stderr = stdout, stderr
 	if err := runApplyAll(cfg, opt); err != nil {
-		return reportRunErr(stderr, "", err)
+		return reportRunErr(stderr, "", err, opt.Log)
 	}
 	return 0
 }

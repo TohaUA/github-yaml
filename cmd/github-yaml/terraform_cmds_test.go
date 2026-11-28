@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,9 +172,18 @@ func TestReportRunErr(t *testing.T) {
 	} {
 		var b strings.Builder
 		runner.Stderr = &b
-		if code := reportRunErr(&b, tc.prefix, tc.err); code != tc.code || b.String() != tc.want {
+		if code := reportRunErr(&b, tc.prefix, tc.err, runner.LogFull); code != tc.code || b.String() != tc.want {
 			t.Errorf("reportRunErr(%q, %v) = %d %q, want %d %q", tc.prefix, tc.err, code, b.String(), tc.code, tc.want)
 		}
+	}
+	// Summary mode: one line per joined part, cut at quoted text; a held
+	// lock keeps its text.
+	var b strings.Builder
+	runner.Stderr = &b
+	joined := errors.Join(errors.New("repos/a: bad \"PLAN-BODY-MARKER\"\nresource \"x\" {"), locked, errors.New("repos/b: tofu plan: exit status 1\nlog"))
+	want := "repos/a: bad [...]\n" + locked.Error() + "\nrepos/b: tofu plan: exit status 1\n"
+	if code := reportRunErr(&b, "", joined, runner.LogSummary); code != 2 || b.String() != want {
+		t.Errorf("summary: code %d\n%q\nwant\n%q", code, b.String(), want)
 	}
 }
 
@@ -247,7 +258,7 @@ func TestPlanRequireFlagValues(t *testing.T) {
 
 func TestPrintResult_CreatesRepositorySuffix(t *testing.T) {
 	var buf strings.Builder
-	printResult(&buf, "repos/x", runner.Result{Summary: "Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY", Unmanaged: []string{"rulesets[z]"}})
+	printResult(&buf, "repos/x", runner.Result{Summary: "Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY", Unmanaged: []string{"rulesets[z]"}}, runner.LogFull)
 	lines := strings.Split(buf.String(), "\n")
 	if lines[0] != "repos/x: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY" {
 		t.Fatalf("first line %q", lines[0])
@@ -397,5 +408,157 @@ func TestSecretsEnv_RunsWithoutOp(t *testing.T) {
 	}
 	if code, _, errs := do("rekey", "--dir", dir, "--secrets", "op"); code != 97 || !ran() || calls != 2 {
 		t.Fatalf("--secrets op: code %d calls %d stderr %q", code, calls, errs)
+	}
+}
+
+// fakeTofu runs the CLI against the runner's fake tofu
+// (internal/runner/testdata/bin) and a GitHub stand-in that answers 404 to
+// everything, inside this process (GITHUB_YAML_IN_OP=1).
+func fakeTofu(t *testing.T) {
+	t.Helper()
+	bin, err := filepath.Abs(filepath.Join("..", "..", "internal", "runner", "testdata", "bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
+	t.Setenv("FAKE_TF_LOG", filepath.Join(tmp, "tf.log"))
+	t.Setenv("FAKE_TF_BACKEND", filepath.Join(tmp, "backend"))
+	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_DIR", "FAKE_TF_SHOW_JSON",
+		"FAKE_TF_SHOW_FAIL", "FAKE_TF_APPLY_FAIL", "FAKE_TF_SCRIPT_DIR", "FAKE_TF_CONC_DIR", "TF_DATA_DIR", "TF_ENCRYPTION"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	t.Setenv("CI", "")
+	oldOut, oldErr := runner.Stdout, runner.Stderr
+	t.Cleanup(func() { runner.Stdout, runner.Stderr = oldOut, oldErr })
+}
+
+// publicScope makes dir's config repo a public-scope one.
+func publicScope(t *testing.T, dir string) {
+	t.Helper()
+	p := filepath.Join(dir, "github-yaml.yaml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, append(b, []byte("repos: {visibility: public}\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const planBody = "Error: Invalid value\n\n  on main.tf line 3:\n   3: resource \"github_actions_variable\" \"this\" {\n   4:   value = \"PLAN-BODY-MARKER\"\n"
+
+// A stack whose plan fails prints, in summary mode, its name and nothing of
+// the OpenTofu output (plan, plan-all); full mode still shows all of it.
+func TestLogSummary_FailingStackPrintsNoPlanBody(t *testing.T) {
+	fakeTofu(t)
+	dir := userTree(t)
+	t.Setenv("FAKE_TF_PLAN_FAIL", planBody)
+	code, out, errs := do("plan", "--dir", dir, "--repo", "x")
+	if code != 2 || !strings.Contains(out+errs, "PLAN-BODY-MARKER") {
+		t.Fatalf("full mode: code %d stdout %q stderr %q (the test cannot fail)", code, out, errs)
+	}
+	for _, args := range [][]string{
+		{"plan", "--dir", dir, "--repo", "x", "--log", "summary"},
+		{"plan-all", "--dir", dir, "--log", "summary"},
+	} {
+		code, out, errs := do(args...)
+		all := out + errs
+		if code != 2 || strings.Contains(all, "PLAN-BODY-MARKER") || strings.Contains(all, `resource "github_actions_variable"`) ||
+			strings.Contains(all, "Invalid value") {
+			t.Errorf("%q: code %d stdout %q stderr %q", args, code, out, errs)
+		}
+		if !strings.Contains(errs, "repos/x: ") {
+			t.Errorf("%q: stack name missing from stderr %q", args, errs)
+		}
+	}
+}
+
+// In a public-scope config repo under CI=true, plan and refresh never print
+// the show text, even with --log full.
+func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
+	fakeTofu(t)
+	dir := userTree(t)
+	publicScope(t, dir)
+	const show = "Your infrastructure matches the configuration"
+	code, out, errs := do("plan", "--dir", dir, "--repo", "x", "--log", "full")
+	if code != 0 || !strings.Contains(out, show) {
+		t.Fatalf("local: code %d stdout %q stderr %q (the test cannot fail)", code, out, errs)
+	}
+	t.Setenv("CI", "true")
+	code, out, errs = do("plan", "--dir", dir, "--repo", "x", "--log", "full")
+	if code != 0 || strings.Contains(out+errs, show) || !strings.Contains(out, "repos/x: No changes.") {
+		t.Fatalf("public CI: code %d stdout %q stderr %q", code, out, errs)
+	}
+
+	old := runRefresh
+	t.Cleanup(func() { runRefresh = old })
+	var got runner.Options
+	runRefresh = func(_ config.Config, _ runner.Stack, opt runner.Options) (runner.Result, error) {
+		got = opt
+		return runner.Result{Text: "REFRESH-TEXT\n", Summary: "Refresh-only: 0 changed outside Terraform"}, nil
+	}
+	code, out, errs = do("refresh", "--dir", dir, "--repo", "x")
+	if code != 0 || strings.Contains(out, "REFRESH-TEXT") || out != "repos/x: Refresh-only: 0 changed outside Terraform\n" || got.Log != runner.LogSummary {
+		t.Fatalf("refresh: code %d stdout %q stderr %q opt.Log %q", code, out, errs, got.Log)
+	}
+}
+
+// Summary mode prints counts, never names: unmanaged's missing and
+// case-mismatch repositories, and a plan's live-not-in-YAML and
+// not-state-only objects.
+func TestLogSummary_UnmanagedPrintsCounts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"name":"demo"},{"name":"secret-extra"},{"name":"MixedCase"}]`)
+	}))
+	defer srv.Close()
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("CI", "")
+	dir := writeTree(t, map[string]string{
+		"repos/demo.yaml":      fmt.Sprintf(hdr, "repo"),
+		"repos/mixedcase.yaml": fmt.Sprintf(hdr, "repo"),
+	})
+	code, out, errs := do("unmanaged", "--dir", dir, "--log", "summary")
+	if code != 1 || out != "unmanaged: missing=1 case-mismatch=1\n" || strings.Contains(out+errs, "secret-extra") {
+		t.Fatalf("summary: code %d stdout %q stderr %q", code, out, errs)
+	}
+	publicScope(t, dir)
+	t.Setenv("CI", "true")
+	if code, out, _ := do("unmanaged", "--dir", dir); code != 1 || out != "unmanaged: missing=1 case-mismatch=1\n" {
+		t.Fatalf("public CI: code %d stdout %q", code, out)
+	}
+
+	var buf strings.Builder
+	printResult(&buf, "repos/x", runner.Result{Summary: "Plan: 0 to add, 1 to change, 0 to destroy. live-not-in-yaml=2",
+		Offending: []string{"github_repository.this.description"}, Unmanaged: []string{"rulesets[z]", "variables[V]"}}, runner.LogSummary)
+	want := "repos/x: Plan: 0 to add, 1 to change, 0 to destroy. live-not-in-yaml=2\n  not state-only: 1\n  live, not in YAML: 2\n"
+	if buf.String() != want {
+		t.Fatalf("printResult summary\n%q\nwant\n%q", buf.String(), want)
+	}
+}
+
+// --log takes full or summary; anything else is a usage error before op.
+func TestLogFlagValues(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	for _, args := range [][]string{
+		{"plan", "--repo", "x"}, {"plan-all"}, {"apply", "--repo", "x"}, {"apply-all"}, {"refresh", "--repo", "x"}, {"unmanaged"},
+	} {
+		args = append(args, "--dir", dir, "--log", "quiet")
+		if code, _, errs := do(args...); code != 2 || !strings.Contains(errs, "--log") {
+			t.Errorf("%q: code %d stderr %q", args, code, errs)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -1418,5 +1419,113 @@ func TestInitArgs_GitModeUsesPath(t *testing.T) {
 	}
 	if args := s3.initArgs("k"); !slices.Contains(args, "-backend-config=bucket=b") || slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "path=") }) {
 		t.Errorf("s3 argv %q", args)
+	}
+}
+
+// LogMode is summary when asked for, and always in a public-scope config
+// repo under CI=true, whatever the flag says; otherwise the flag, full by
+// default.
+func TestLogSummary_ForcedInPublicScopeCI(t *testing.T) {
+	public := config.Config{Repos: config.Repos{Visibility: config.ScopePublic}}
+	private := config.Config{Repos: config.Repos{Visibility: config.ScopePrivate}}
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+		ci   string
+		flag string
+		want string
+	}{
+		{"default", config.Config{}, "", "", LogFull},
+		{"flag summary", config.Config{}, "", LogSummary, LogSummary},
+		{"flag full", private, "true", LogFull, LogFull},
+		{"private CI default", private, "true", "", LogFull},
+		{"public local full", public, "", LogFull, LogFull},
+		{"public CI not true", public, "1", LogFull, LogFull},
+		{"public CI full forced", public, "true", LogFull, LogSummary},
+		{"public CI default forced", public, "true", "", LogSummary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CI", tc.ci)
+			if got := LogMode(tc.cfg, tc.flag); got != tc.want {
+				t.Fatalf("LogMode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// In summary mode apply streams nothing from the child: no plan body, no
+// provider WARN text; only the provider's own rate-limit wait is logged.
+// A failed apply's error carries no OpenTofu output either.
+func TestLogSummary_ApplyStreamsNothing(t *testing.T) {
+	body := "  # module.repository.github_actions_variable.this[\"X\"] will be created\n  + resource \"github_actions_variable\" \"this\" {\n      + value = \"PLAN-BODY-MARKER\"\n    }"
+	warn := "2026-11-28T12:00:00.000Z [WARN]  provider.terraform-provider-github: WARN-VALUE-MARKER\n" +
+		"2026-11-28T12:00:00.000Z [WARN]  provider.terraform-provider-github: Rate limit 5000 reached, sleeping for 1s before retrying"
+	for _, mode := range []string{LogFull, LogSummary} {
+		t.Run(mode, func(t *testing.T) {
+			e := setup(t)
+			cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+			opt := DefaultOptions()
+			opt.Log = mode
+			if _, err := Plan(cfg, RepoStack("demo"), opt); err != nil {
+				t.Fatal(err)
+			}
+			script(t, e, "apply", 1, body, warn, 0)
+			if err := Apply(cfg, RepoStack("demo"), opt); err != nil {
+				t.Fatal(err)
+			}
+			out := Stdout.(*strings.Builder).String() + Stderr.(*strings.Builder).String()
+			if !strings.Contains(out, "provider waiting on GitHub: Rate limit 5000 reached") {
+				t.Errorf("wait line not logged:\n%s", out)
+			}
+			leaked := strings.Contains(out, "PLAN-BODY-MARKER") || strings.Contains(out, "WARN-VALUE-MARKER") || strings.Contains(out, `resource "github_actions_variable"`)
+			if mode == LogFull && !leaked {
+				t.Fatalf("full mode streamed nothing (the test cannot fail):\n%s", out)
+			}
+			if mode == LogSummary && leaked {
+				t.Fatalf("summary mode streamed child output:\n%s", out)
+			}
+
+			// A failed apply: the error names the stack, never the output.
+			if _, err := Plan(cfg, RepoStack("demo"), opt); err != nil {
+				t.Fatal(err)
+			}
+			script(t, e, "apply", 2, body, "Error: PLAN-BODY-MARKER failed", 1)
+			err := Apply(cfg, RepoStack("demo"), opt)
+			if err == nil || !strings.Contains(err.Error(), "repos/demo") {
+				t.Fatalf("apply error %v", err)
+			}
+			if mode == LogSummary {
+				all := err.Error() + Stdout.(*strings.Builder).String() + Stderr.(*strings.Builder).String()
+				if strings.Contains(all, "PLAN-BODY-MARKER") {
+					t.Fatalf("summary apply failure leaked output:\n%s", all)
+				}
+			}
+		})
+	}
+}
+
+// In summary mode a failed stack's error is one line: the stack and the
+// first error line, cut at any quoted text, with no OpenTofu output; it
+// still unwraps to the runner's typed errors.
+func TestLogSummary_WrapStackErr(t *testing.T) {
+	var log bytes.Buffer
+	log.WriteString("resource \"github_actions_variable\" \"this\" {\n PLAN-BODY-MARKER\n}\n")
+	s := RepoStack("demo")
+	full := wrapStackErr(s, errors.New("tofu plan: exit status 1"), &log, false)
+	if !strings.Contains(full.Error(), "PLAN-BODY-MARKER") {
+		t.Fatalf("full mode dropped the log: %v", full)
+	}
+	sum := wrapStackErr(s, errors.New("tofu plan: exit status 1"), &log, true)
+	if sum.Error() != "repos/demo: tofu plan: exit status 1" {
+		t.Fatalf("summary error %q", sum)
+	}
+	cut := wrapStackErr(s, errors.New("bad value \"PLAN-BODY-MARKER\" in x\nmore PLAN-BODY-MARKER"), &log, true)
+	if strings.Contains(cut.Error(), "PLAN-BODY-MARKER") || !strings.HasPrefix(cut.Error(), "repos/demo: bad value") || strings.Contains(cut.Error(), "\n") {
+		t.Fatalf("summary error not cut: %q", cut)
+	}
+	le := &LockedError{Stack: s, LockID: "id1"}
+	var got *LockedError
+	if w := wrapStackErr(s, le, &log, true); !errors.As(w, &got) || w.Error() != le.Error() {
+		t.Fatalf("locked error lost: %v", w)
 	}
 }

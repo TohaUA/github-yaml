@@ -504,7 +504,7 @@ func plan(cfg config.Config, s Stack, opt Options) (Result, *ghapi.Client, error
 	if err == nil && e.store != nil {
 		err = writeStateBlobs(e.dir, map[string]string{StackName(s): res.stateBlob})
 	}
-	return res, gh, wrapStackErr(s, err, &log)
+	return res, gh, wrapStackErr(s, err, &log, opt.summary())
 }
 
 // planStack is import resolution, init, the recreated-object guard, plan,
@@ -517,6 +517,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	logf("stack %s: started", name)
 	defer func() {
 		_, line, _ := strings.Cut(summaryEntry(s, res, err), ": ")
+		if e.opt.summary() {
+			line = SummaryLine(line)
+		}
 		logf("stack %s: done (%s) in %s", name, line, now().Sub(start).Round(time.Second))
 	}()
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
@@ -623,15 +626,56 @@ func (v *VanishedError) Error() string {
 
 func (e *engine) vanished(s Stack) error { return &VanishedError{Owner: e.cfg.Owner, Repo: s.Repo} }
 
-// wrapStackErr adds the stack name and Terraform's full output to err.
+// wrapStackErr adds the stack name and OpenTofu's full output to err.
 // Every stack error goes through it, a VanishedError too (errors.As still
-// finds it), so no failure loses the Terraform log. An error whose text
+// finds it), so no failure loses the OpenTofu log. An error whose text
 // already starts with the stack name (the retry errors) is not prefixed twice.
-func wrapStackErr(s Stack, err error, log *bytes.Buffer) error {
+// With summary (--log summary) it appends no OpenTofu output: the error is
+// summaryErr's one line.
+func wrapStackErr(s Stack, err error, log *bytes.Buffer, summary bool) error {
 	if err == nil {
 		return nil
 	}
+	if summary {
+		return summaryErr(s, err)
+	}
 	return fmt.Errorf("%w\n%s", stackErr(s, err), strings.TrimSpace(log.String()))
+}
+
+// summaryError is a stack error as --log summary prints it: one line,
+// `<stack>: <first error line>`, cut at the first quote character (a quoted
+// HCL or plan value, or any other quoted text, never reaches the log). It
+// unwraps to the error it stands for, so exit codes and errors.As are
+// unchanged.
+type summaryError struct {
+	text string
+	err  error
+}
+
+func (e *summaryError) Error() string { return e.text }
+func (e *summaryError) Unwrap() error { return e.err }
+
+// summaryErr is err as one summary line. A *LockedError or
+// *ApplyInterruptedError keeps its text: the engine builds it from the stack
+// name, the lock ID and a marker name only, and its runbook pointer is
+// needed in CI.
+func summaryErr(s Stack, err error) error {
+	var le *LockedError
+	var ai *ApplyInterruptedError
+	if errors.As(err, &le) || errors.As(err, &ai) {
+		return err
+	}
+	return &summaryError{text: SummaryLine(stackErr(s, err).Error()), err: err}
+}
+
+// SummaryLine is text's first line cut before its first `"` or backtick
+// (a cut line ends in " [...]"), for --log summary.
+func SummaryLine(text string) string {
+	first, _, _ := strings.Cut(text, "\n")
+	if i := strings.IndexAny(first, "\"`"); i >= 0 {
+		return strings.TrimRight(first[:i], " :=({[") + " [...]"
+	}
+	return strings.TrimRight(first, " ")
 }
 
 // stackErr prefixes err with `<stack>: ` unless its text already has it.
@@ -759,8 +803,10 @@ func Apply(cfg config.Config, s Stack, opt Options) (err error) {
 }
 
 // apply streams init and apply to Stdout/Stderr (also captured per call for
-// retryStack). Interrupted and lock errors are returned as they are; any
-// other error is prefixed with the stack name.
+// retryStack); under --log summary it streams nothing from the child (the
+// provider's rate-limit waits are still logged, providerWarnWriter).
+// Interrupted and lock errors are returned as they are; any other error is
+// prefixed with the stack name (and, in summary mode, cut to one line).
 func (e *engine) apply(s Stack) error {
 	name := StackName(s)
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
@@ -776,25 +822,31 @@ func (e *engine) apply(s Stack) error {
 			return err
 		}
 	}
-	out, errw := stdWriter{}, stdWriter{err: true}
+	var out, errw io.Writer = stdWriter{}, stdWriter{err: true}
+	if e.opt.summary() {
+		out, errw = io.Discard, io.Discard
+	}
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(name, chdir, dd, out, errw, e.initArgs(e.key(s))...)
 	}); err != nil {
-		return applyErr(s, err)
+		return e.applyErr(s, err)
 	}
 	if err := e.retryStackApply(s, "apply", func() (string, error) {
 		return e.tfCall(name, chdir, dd, out, errw, "apply", "-input=false", e.lockTimeoutArg(), pf)
 	}, true); err != nil {
-		return applyErr(s, err)
+		return e.applyErr(s, err)
 	}
 	return os.Remove(pf)
 }
 
-func applyErr(s Stack, err error) error {
+func (e *engine) applyErr(s Stack, err error) error {
 	var ai *ApplyInterruptedError
 	var le *LockedError
 	if errors.As(err, &ai) || errors.As(err, &le) {
 		return err
+	}
+	if e.opt.summary() {
+		return summaryErr(s, err)
 	}
 	return stackErr(s, err)
 }
@@ -1080,7 +1132,7 @@ func refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
 	if err == nil && e.store != nil {
 		err = writeStateBlobs(e.dir, map[string]string{StackName(s): res.stateBlob})
 	}
-	return res, wrapStackErr(s, err, &log)
+	return res, wrapStackErr(s, err, &log, opt.summary())
 }
 
 func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error) {

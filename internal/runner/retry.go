@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
@@ -22,7 +23,43 @@ type Options struct {
 	MaxAttempts int           // attempts per tofu call on transient errors
 	LockTimeout time.Duration // -lock-timeout of every plan and apply
 	Require     string        // Plan/PlanAll gate: "", RequireAdoptClean, RequireNoChanges, RequireCreatesRepo (plan only)
+	Log         string        // LogFull (default; "" too) or LogSummary
 }
+
+// The --log modes. Summary mode is for CI logs, public ones included
+// (design "Decisions after plan drafting" 2): stack names, counts, class and
+// gate results, never OpenTofu output or attribute values. A failed stack's
+// error is one line (wrapStackErr), apply streams nothing from the child, and
+// the CLI prints neither the show text nor per-object lines.
+const (
+	LogFull    = "full"
+	LogSummary = "summary"
+)
+
+// LogMode is the --log mode of a run: LogSummary when flag asks for it, and
+// always in a public-scope config repo under CI=true, whatever flag says
+// (design "Decisions after plan drafting" 5); otherwise flag, LogFull when
+// empty. The caller checks flag's value first (CheckLogFlag).
+func LogMode(cfg config.Config, flag string) string {
+	if flag == LogSummary || (cfg.Scope() == config.ScopePublic && os.Getenv("CI") == "true") {
+		return LogSummary
+	}
+	if flag == "" {
+		return LogFull
+	}
+	return flag
+}
+
+// CheckLogFlag refuses a --log value other than full or summary ("" is full).
+func CheckLogFlag(flag string) error {
+	switch flag {
+	case "", LogFull, LogSummary:
+		return nil
+	}
+	return fmt.Errorf("--log must be %s or %s, got %q", LogFull, LogSummary, flag)
+}
+
+func (o Options) summary() bool { return o.Log == LogSummary }
 
 // The --require gates (gates.go).
 const (
@@ -33,7 +70,7 @@ const (
 
 // DefaultOptions are the CLI defaults.
 func DefaultOptions() Options {
-	return Options{Ctx: context.Background(), RetryBudget: ghapi.DefaultRetryBudget, MaxAttempts: 6, LockTimeout: 5 * time.Minute}
+	return Options{Ctx: context.Background(), RetryBudget: ghapi.DefaultRetryBudget, MaxAttempts: 6, LockTimeout: 5 * time.Minute, Log: LogFull}
 }
 
 func (o Options) ctx() context.Context {
@@ -384,8 +421,11 @@ var providerWaitRe = regexp.MustCompile(`Rate limit \d+ reached, sleeping for .*
 
 // providerWarnWriter passes every byte to w unchanged and, for each complete
 // line holding the legacy client's own wait message, logs `stack <name>:
-// provider waiting on GitHub: <text>`. A trailing partial line is held until
-// its newline or Close. It touches no gate.
+// provider waiting on GitHub: <text>`: only the matched wait text, never the
+// rest of the line, so in summary mode (where w is a stack's buffer or
+// io.Discard, never the terminal) the wait lines are all of the provider's
+// WARN output that is printed. A trailing partial line is held until its
+// newline or Close. It touches no gate.
 type providerWarnWriter struct {
 	w       io.Writer
 	stack   string

@@ -193,7 +193,13 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 
 func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("unmanaged", stderr)
+	logMode := logFlag(fl)
 	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	logArg, err := logMode()
+	if err != nil {
+		fmt.Fprintln(stderr, "unmanaged:", err)
 		return exitError
 	}
 	cfg, err := config.Load(*dir)
@@ -217,6 +223,15 @@ func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	missing, mismatch := unmanaged.Diff(onGitHub, inConfig)
+	if runner.LogMode(cfg, logArg) == runner.LogSummary {
+		// Counts only: the listing may hold repositories this config repo
+		// must never name (a private one in a public config repo's CI log).
+		if len(missing)+len(mismatch) > 0 {
+			fmt.Fprintf(stdout, "unmanaged: missing=%d case-mismatch=%d\n", len(missing), len(mismatch))
+			return exitFindings
+		}
+		return 0
+	}
 	for _, m := range missing {
 		fmt.Fprintf(stdout, "missing: %s has no repos/%s.yaml\n", m, m)
 	}
@@ -252,17 +267,35 @@ var engineVersion = version
 // reportRunErr prints a runner error and returns its exit code. An exit-75
 // error goes through runner.Logf (runner.Stderr, `github-yaml: ` prefix,
 // the log mutex) with no command prefix, so its `stopped mid-way` or `state
-// locked by another run` line reads the same from every command.
-func reportRunErr(stderr io.Writer, prefix string, err error) int {
+// locked by another run` line reads the same from every command. In summary
+// mode (logMode runner.LogSummary) any other error prints one line per
+// joined part (plan-all joins every stack's), each its runner.SummaryLine,
+// so an error that did not go through the runner's stack wrapping still
+// prints no OpenTofu output or quoted value. A temporary part (a held lock,
+// an interrupted apply) keeps its engine-built text.
+func reportRunErr(stderr io.Writer, prefix string, err error, logMode string) int {
 	code := exitCodeFor(err)
 	if code == exitTempFail {
 		runner.Logf("%s", err)
 		return code
 	}
 	if prefix != "" {
-		fmt.Fprintln(stderr, prefix+":", err)
-	} else {
-		fmt.Fprintln(stderr, err)
+		prefix += ": "
+	}
+	if logMode != runner.LogSummary {
+		fmt.Fprintln(stderr, prefix+err.Error())
+		return code
+	}
+	parts := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		parts = j.Unwrap()
+	}
+	for _, p := range parts {
+		if onlyTemp(p) { // engine-built text, its runbook pointer kept
+			fmt.Fprintln(stderr, prefix+p.Error())
+			continue
+		}
+		fmt.Fprintln(stderr, prefix+runner.SummaryLine(p.Error()))
 	}
 	return code
 }
