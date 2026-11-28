@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -766,8 +767,13 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	e.seed(t, key, stateWithRepo)
 	_, err := Plan(cfg, RepoStack("demo"))
 	want := "vanished: jdoe/demo exists in state but not on GitHub — investigate; use forget if it was transferred"
-	if err == nil || err.Error() != want {
+	var ve *VanishedError
+	if !errors.As(err, &ve) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err %v", err)
+	}
+	// The vanished error keeps the full Terraform output, like every stack error.
+	if !strings.Contains(err.Error(), "fake plan output for demo") {
+		t.Fatalf("vanished error dropped the Terraform log: %v", err)
 	}
 	if _, err := os.Stat(planFile); !os.IsNotExist(err) {
 		t.Fatal("plan file kept for a vanished repo")
@@ -795,21 +801,23 @@ func TestVanishedRepoBlocked(t *testing.T) {
 	}
 	e.seed(t, key, stateWithRepo)
 
-	// The root-level visibility lookup fails first when the repo is gone.
+	// A 404 anywhere in a failed plan is an ordinary plan error, never
+	// "vanished" (provider 6.13.0's data.github_repository returns nulls,
+	// not an error, for a missing repository), and it keeps the full log.
 	t.Setenv("FAKE_TF_SHOW_JSON", "")
-	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: GET https://api.github.com/repos/jdoe/demo: 404 Not Found []\n\n  with data.github_repository.live[0],\n  on checks.tf line 197")
-	if _, err := Plan(cfg, RepoStack("demo")); err == nil || err.Error() != want {
-		t.Fatalf("plan-failure path: %v", err)
-	}
-	// Same failure with an empty or emptied state is an ordinary plan error.
-	for _, st := range []string{"", stateEmptied} {
+	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: GET https://api.github.com/repos/jdoe/demo/actions/runners: 404 Not Found []\n\n  with data.github_repository.live[0],\n  on checks.tf line 197")
+	for _, st := range []string{stateWithRepo, "", stateEmptied} {
 		if st == "" {
 			os.Remove(e.object(key))
 		} else {
 			e.seed(t, key, st)
 		}
-		if _, err := Plan(cfg, RepoStack("demo")); err == nil || strings.HasPrefix(err.Error(), "vanished:") {
+		_, err := Plan(cfg, RepoStack("demo"))
+		if err == nil || errors.As(err, &ve) || strings.Contains(err.Error(), "vanished:") {
 			t.Fatalf("state %q: %v", st, err)
+		}
+		if !strings.Contains(err.Error(), "on checks.tf line 197") {
+			t.Fatalf("state %q: plan error dropped the Terraform log: %v", st, err)
 		}
 	}
 }

@@ -61,6 +61,7 @@ plan)
     rm -f "$FAKE_TF_CONC_DIR/running/$$"
   fi
   name=$(stackname "$@")
+  echo "fake plan output for $name"
   for a in "$@"; do
     case "$a" in -out=*) printf 'fakeplan %s\n' "$name" >"${a#-out=}" ;; esac
   done

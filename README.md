@@ -183,11 +183,15 @@ not state-only, from `terraform show -json`:
 
 A visibility change of an existing repository is printed as a warning.
 A repo stack whose state holds a managed resource fails as `vanished: …`
-when the plan creates `github_repository.this` or the plan's repository
-lookup returns 404; its plan file is removed. Any failure after `terraform plan` (show, JSON
-parsing, the guard) removes the plan file too, so `apply` refuses. A missing state, a state with
-no resources (as `forget` leaves it) and one with only data sources count as
-empty.
+when the plan creates `github_repository.this`; its plan file is removed.
+That planned create is the only signal: a failed `terraform plan` is always
+reported as a plan error, whatever it says (provider 6.13.0's
+`data.github_repository` returns null attributes, not a 404 error, for a
+missing repository). Any failure after `terraform plan` (show, JSON parsing,
+the guard) removes the plan file too, so `apply` refuses. A missing state, a
+state with no resources (as `forget` leaves it) and one with only data
+sources count as empty. Every stack error, `vanished` included, carries the
+full Terraform output of that stack.
 
 ### State moves
 

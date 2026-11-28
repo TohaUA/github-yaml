@@ -309,8 +309,6 @@ func Plan(cfg config.Config, s Stack) (Result, error) {
 	return res, wrapStackErr(s, err, &log)
 }
 
-var vanishedPlanErr = regexp.MustCompile(`(?s)(404|Not Found).*data\.github_repository|data\.github_repository.*(404|Not Found)`)
-
 // planStack is init, plan, show and classification of one stack. Terraform
 // output is collected in log.
 func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
@@ -329,14 +327,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err := e.tf(chdir, dd, log, log, e.initArgs(e.key(s))...); err != nil {
 		return res, err
 	}
-	var planErr bytes.Buffer
-	w := io.MultiWriter(log, &planErr) // one writer for both streams: no concurrent writes
-	if err := e.tf(chdir, dd, w, w, e.planArgs(s)...); err != nil {
-		if s.Kind == "repo" && vanishedPlanErr.Match(planErr.Bytes()) {
-			if has, serr := e.stateHasResources(chdir, dd, log); serr == nil && has {
-				return res, e.vanished(s)
-			}
-		}
+	if err := e.tf(chdir, dd, log, log, e.planArgs(s)...); err != nil {
 		return res, err
 	}
 	text, err := e.tfOut(chdir, dd, log, "show", "-no-color", pf)
@@ -370,8 +361,10 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 }
 
 // VanishedError is a repository that the stack's state holds but GitHub
-// does not: a planned create of it, or the plan's lookup of it failing
-// with 404, while the state is non-empty.
+// does not: the plan creates github_repository.this while the state holds
+// managed resources. (A failed plan is never taken for this: provider
+// 6.13.0's data.github_repository returns null attributes, not a 404 error,
+// for a missing repository.)
 type VanishedError struct{ Owner, Repo string }
 
 func (v *VanishedError) Error() string {
@@ -380,12 +373,12 @@ func (v *VanishedError) Error() string {
 
 func (e *engine) vanished(s Stack) error { return &VanishedError{Owner: e.cfg.Owner, Repo: s.Repo} }
 
-// wrapStackErr adds the stack name and Terraform's output to err; a
-// VanishedError is returned as is.
+// wrapStackErr adds the stack name and Terraform's full output to err.
+// Every stack error goes through it, a VanishedError too (errors.As still
+// finds it), so no failure loses the Terraform log.
 func wrapStackErr(s Stack, err error, log *bytes.Buffer) error {
-	var ve *VanishedError
-	if err == nil || errors.As(err, &ve) {
-		return err
+	if err == nil {
+		return nil
 	}
 	return fmt.Errorf("%s: %w\n%s", StackName(s), err, strings.TrimSpace(log.String()))
 }
