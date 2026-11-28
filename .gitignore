@@ -1,0 +1,7 @@
+.terraform*/
+*.tfplan
+.plans/
+.terraform-data/
+crash.log
+*.tfstate*
+.superpowers/

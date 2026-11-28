@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-no-owner-data.sh
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # The dynamic "app_auth" block makes validate/test require these.
+      GITHUB_APP_ID: "1"
+      GITHUB_APP_INSTALLATION_ID: "1"
+      GITHUB_APP_PEM_FILE: dummy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: tfv
+        run: echo "version=$(cat .terraform-version)" >> "$GITHUB_OUTPUT"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.tfv.outputs.version }}
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive terraform
+      - name: terraform test
+        run: |
+          set -eu
+          for dir in terraform/modules/*/ terraform/root/*/; do
+            [ -d "$dir" ] || continue
+            export TF_DATA_DIR="$RUNNER_TEMP/tfdata/$(echo "$dir" | tr / _)"
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
