@@ -222,3 +222,21 @@ func repoNames(dir string) ([]string, error) {
 
 // engineVersion is the running engine version export, init and upgrade use.
 var engineVersion = version
+
+// reportRunErr prints a runner error and returns its exit code. An exit-75
+// error goes through runner.Logf (runner.Stderr, `github-yaml: ` prefix,
+// the log mutex) with no command prefix, so its `stopped mid-way` or `state
+// locked by another run` line reads the same from every command.
+func reportRunErr(stderr io.Writer, prefix string, err error) int {
+	code := exitCodeFor(err)
+	if code == exitTempFail {
+		runner.Logf("%s", err)
+		return code
+	}
+	if prefix != "" {
+		fmt.Fprintln(stderr, prefix+":", err)
+	} else {
+		fmt.Fprintln(stderr, err)
+	}
+	return code
+}

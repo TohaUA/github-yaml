@@ -106,8 +106,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitCodeFor(err)
+		return reportRunErr(stderr, "", err)
 	}
 	fmt.Fprint(stdout, res.Text)
 	printResult(stdout, runner.StackName(s), res)
@@ -148,8 +147,7 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
 	if err := runApply(cfg, s, opt); err != nil {
-		fmt.Fprintln(stderr, "apply:", err)
-		return exitCodeFor(err)
+		return reportRunErr(stderr, "apply", err)
 	}
 	return 0
 }
@@ -187,8 +185,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitCodeFor(err)
+		return reportRunErr(stderr, "", err)
 	}
 	return 0
 }
@@ -210,8 +207,7 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
 	if err := runApplyAll(cfg, opt); err != nil {
-		fmt.Fprintln(stderr, err)
-		return exitCodeFor(err)
+		return reportRunErr(stderr, "", err)
 	}
 	return 0
 }

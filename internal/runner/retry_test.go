@@ -23,6 +23,7 @@ const (
 	lineWriteStarted = "module.repository.github_repository.this: Modifying... [id=a]"
 	lineApply502     = "Error: PATCH https://api.github.com/repos/jdoe/a: 502  []"
 	lineLockID       = "  ID:        3c2e7a1b-0000-0000-0000-000000000000"
+	lineS3Lock412    = "operation error S3: PutObject, https response error StatusCode: 412, RequestID: r, HostID: h, api error PreconditionFailed: At least one of the pre-conditions you specified did not hold"
 )
 
 func TestRetryableMarkers(t *testing.T) {
@@ -633,9 +634,43 @@ func TestApplyAll_InterruptedSaysPlanAll(t *testing.T) {
 	}
 }
 
+// lockBody is the body of Terraform's state-lock diagnostic under S3-native
+// locking (statemgr.LockError: the failed conditional PutObject first, then
+// Lock Info). The SDK line carries `RequestID: r,` ahead of the lock's ID.
+var lockBody = []string{
+	"Error: Error acquiring the state lock",
+	"",
+	"Error message: " + lineS3Lock412,
+	"Lock Info:",
+	lineLockID,
+	"  Path:      tf-state/github/jdoe/repos/a.tfstate",
+	"  Operation: OperationTypePlan",
+	"  Info:      ",
+}
+
+// lockOutputs are lockBody as `-no-color` prints it, and as plan and apply
+// print it (red `│ ` border with ANSI codes; checked against terraform
+// v1.17.2 output on 2026-11-28).
+func lockOutputs() map[string]string {
+	bordered := []string{"\x1b[31m╷\x1b[0m\x1b[0m"}
+	for _, l := range lockBody {
+		bordered = append(bordered, "\x1b[31m│\x1b[0m \x1b[0m"+l)
+	}
+	bordered = append(bordered, "\x1b[31m╵\x1b[0m\x1b[0m")
+	return map[string]string{
+		"plain":    strings.Join(lockBody, "\n"),
+		"bordered": strings.Join(bordered, "\n"),
+	}
+}
+
 func TestLockErrorNotRetried(t *testing.T) {
+	for name, lockOut := range lockOutputs() {
+		t.Run(name, func(t *testing.T) { testLockErrorNotRetried(t, lockOut) })
+	}
+}
+
+func testLockErrorNotRetried(t *testing.T, lockOut string) {
 	const id = "3c2e7a1b-0000-0000-0000-000000000000"
-	lockOut := "Error: Error acquiring the state lock\n\nLock Info:\n" + lineLockID + "\n  Path:      tf-state/github/jdoe/repos/a.tfstate"
 
 	e := setup(t)
 	cfg := userTree(t, "a")

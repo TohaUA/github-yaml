@@ -339,7 +339,7 @@ prints `retries: <n>, waited: <d>`.
 ### Exit 75
 
 The CLI exits 0 on success, 2 on an error and 75 on a temporary failure,
-told apart by its stderr line:
+told apart by its stderr line (prefixed `github-yaml: `):
 
 - `stopped mid-way`: a retryable error after the apply had begun writing
   (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub

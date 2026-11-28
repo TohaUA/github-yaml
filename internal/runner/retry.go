@@ -72,6 +72,9 @@ func logf(format string, args ...any) {
 	fmt.Fprint(Stderr, "github-yaml: "+fmt.Sprintf(format, args...)+"\n")
 }
 
+// Logf is logf for the CLI: it writes the exit-75 line the same way.
+func Logf(format string, args ...any) { logf(format, args...) }
+
 // stdWriter writes to Stdout or Stderr (read at write time) under logMu, so
 // a streaming child never interleaves with a logf line.
 type stdWriter struct{ err bool }
@@ -170,7 +173,10 @@ var (
 	rateResetRe = regexp.MustCompile(`\[rate reset in ([0-9hms]+)\]`)
 	waitUntilRe = regexp.MustCompile(`wait until (.+?) before sending`)
 	monoRe      = regexp.MustCompile(` m=[+-][0-9.]+$`)
-	lockIDRe    = regexp.MustCompile(`ID:\s+(\S+)`)
+	// lockIDRe is the `  ID:  <id>` line of Lock Info, alone on its line
+	// after any diagnostic border (`│ `, ANSI codes) and indent, so the
+	// `RequestID: r,` of an S3 error line ahead of it never matches.
+	lockIDRe = regexp.MustCompile(`(?m)^(?:\x1b\[[0-9;]*m|│|[ \t])*ID:[ \t]+(\S+)[ \t]*$`)
 )
 
 // rateLimitWait is the wait for a rate-limit failure: the go-github reset

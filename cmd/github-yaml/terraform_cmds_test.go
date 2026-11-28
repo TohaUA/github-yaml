@@ -105,10 +105,40 @@ func TestCmdApply_InterruptedExits75(t *testing.T) {
 		if code != tc.want || !strings.Contains(errs, tc.inStderr) {
 			t.Errorf("apply with %v: code %d stderr %q", tc.err, code, errs)
 		}
+		// The exit-75 line goes through runner's logf: prefixed, one line.
+		if tc.want == 75 && errs != "github-yaml: "+tc.err.Error()+"\n" {
+			t.Errorf("apply with %v: stderr %q, want the logf line", tc.err, errs)
+		}
 	}
 	code, _, errs := do("apply-all", "--dir", dir)
-	if code != 75 || !strings.Contains(errs, "stopped mid-way") {
-		t.Errorf("apply-all: code %d stderr %q", code, errs)
+	want := "github-yaml: " + (&runner.ApplyInterruptedError{Stack: runner.RepoStack("x"), Marker: "REST 5xx", Batch: true}).Error() + "\n"
+	if code != 75 || !strings.Contains(errs, "stopped mid-way") || errs != want {
+		t.Errorf("apply-all: code %d stderr %q, want %q", code, errs, want)
+	}
+}
+
+// reportRunErr writes an exit-75 error as one runner logf line (no command
+// prefix) and any other error as `<cmd>: <err>` or bare.
+func TestReportRunErr(t *testing.T) {
+	old := runner.Stderr
+	t.Cleanup(func() { runner.Stderr = old })
+	locked := &runner.LockedError{Stack: runner.OrgStack(), LockID: "id1"}
+	for _, tc := range []struct {
+		prefix string
+		err    error
+		code   int
+		want   string
+	}{
+		{"plan", locked, 75, "github-yaml: " + locked.Error() + "\n"},
+		{"", fmt.Errorf("wrapped: %w", locked), 75, "github-yaml: wrapped: " + locked.Error() + "\n"},
+		{"apply", errors.New("boom"), 2, "apply: boom\n"},
+		{"", errors.New("boom"), 2, "boom\n"},
+	} {
+		var b strings.Builder
+		runner.Stderr = &b
+		if code := reportRunErr(&b, tc.prefix, tc.err); code != tc.code || b.String() != tc.want {
+			t.Errorf("reportRunErr(%q, %v) = %d %q, want %d %q", tc.prefix, tc.err, code, b.String(), tc.code, tc.want)
+		}
 	}
 }
 
