@@ -1,3 +1,7 @@
+{{- $a := "{{.CLI_ARGS}}" -}}
+{{- $p := "GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) " -}}
+{{- $o := "" -}}
+{{- if eq .Kind "org"}}{{$o = $p}}{{end -}}
 version: "3"
 
 # GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
@@ -5,53 +9,123 @@ version: "3"
 env:
   GITHUB_YAML_SOUND: "1"
 
+# Token rule: export, unmanaged and new run outside op run and use the
+# operator's gh token, never a GITHUB_TOKEN from the environment.
+{{- if eq .Kind "org"}}
+# plan, plan-all, refresh and forget use it too: op.env holds only the
+# GitHub App, which only Terraform uses, so the CLI's own GitHub reads
+# (preflight, import resolution, forget's checks) need the gh token.
+{{- else}}
+# plan, plan-all, refresh and forget keep the PAT from op.env, so preflight
+# and import resolution use the token Terraform uses.
+{{- end}}
+# validate, apply, apply-all, rename and upgrade never take it.
+#
+# A task with several commands stops at the first one that fails. `task`
+# reports a failing command as exit 201; `task -x` passes its own code
+# through (1 = a gate failed, 75 = see README "After exit 75").
+
 tasks:
   validate:
     desc: Schema-check every YAML file
     cmds:
       - go tool github-yaml validate
   plan:
-    desc: "Plan one stack: task plan -- --repo R | --org"
-{{- if eq .Kind "org"}}
-    # The CLI's own GitHub reads (preflight, forget's checks) use the
-    # operator's gh token: op.env holds only the GitHub App, which only
-    # Terraform uses.
+    desc: "Plan one stack: task plan -- --repo R | --org [--require adopt-clean|no-changes|creates-repo]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- else}}
-    cmds:
-      - go tool github-yaml plan {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- end}}
+      - {{$o}}go tool github-yaml plan {{$a}}
   apply:
     desc: "Apply the saved plan of one stack: task apply -- --repo R | --org"
     cmds:
-      - go tool github-yaml apply {{"{{"}}.CLI_ARGS{{"}}"}}
+      - go tool github-yaml apply {{$a}}
   plan-all:
-    desc: Plan every repository, then the organization
+    desc: "Plan every repository, then the organization: task plan-all [-- --require adopt-clean|no-changes]"
     cmds:
-{{- if eq .Kind "org"}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan-all {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- else}}
-      - go tool github-yaml plan-all {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- end}}
+      - {{$o}}go tool github-yaml plan-all {{$a}}
   apply-all:
     desc: Apply every saved plan that has changes
     cmds:
-      - go tool github-yaml apply-all
+      - go tool github-yaml apply-all {{$a}}
   forget:
     desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other [--new-location owner/repo]"
     cmds:
-{{- if eq .Kind "org"}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml forget {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- else}}
-      - go tool github-yaml forget {{"{{"}}.CLI_ARGS{{"}}"}}
-{{- end}}
+      - {{$o}}go tool github-yaml forget {{$a}}
   export:
-    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org --protected-admins a,b]"
-    # The operator's gh token, never a GITHUB_TOKEN from the environment.
+    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org | --missing | --check | --check-unsupported [--update]]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export {{"{{"}}.CLI_ARGS{{"}}"}}
+      - {{$p}}go tool github-yaml export {{$a}}
   unmanaged:
     desc: List repositories on GitHub without a repos/<repo>.yaml
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml unmanaged
+      - {{$p}}go tool github-yaml unmanaged
+  refresh:
+    desc: "Plan a refresh-only update of one stack after an object was recreated on GitHub: task refresh -- --repo R | --org"
+    cmds:
+      - {{$o}}go tool github-yaml refresh {{$a}}
+  rename:
+    desc: "Follow a repository rename: task rename -- --from A --to B"
+    cmds:
+      - go tool github-yaml rename {{$a}}
+  upgrade:
+    desc: "Move to another engine release, then run task verify: task upgrade -- vX.Y.Z"
+    preconditions:
+      - sh: test -n "{{$a}}"
+        msg: "usage: task upgrade -- vX.Y.Z"
+    cmds:
+      - go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@{{$a}}
+      - go mod tidy
+      - go tool github-yaml upgrade
+      - go tool github-yaml validate
+  adopt:
+    desc: Export every repository without a YAML file, then plan every stack; every plan must be adopt-clean
+    cmds:
+      - go tool github-yaml validate
+      - {{$p}}go tool github-yaml export --missing
+      - {{$o}}go tool github-yaml plan-all --require adopt-clean {{$a}}
+  adopt-repo:
+    desc: "Adopt one repository created in the UI: task adopt-repo -- R"
+    preconditions:
+      - sh: test -n "{{$a}}"
+        msg: "usage: task adopt-repo -- R"
+      - sh: test ! -e "repos/{{$a}}.yaml"
+        msg: "repos/{{$a}}.yaml exists; use task plan -- --repo {{$a}}"
+    cmds:
+      - {{$p}}go tool github-yaml export --repo {{$a}}
+      - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
+{{- if eq .Kind "org"}}
+      # The org stack reads runner_group and archived from every repo file.
+      - {{$p}}go tool github-yaml plan --org --require no-changes
+{{- end}}
+  new-repo:
+    desc: "Start a repository that does not exist on GitHub yet: task new-repo -- R"
+    preconditions:
+      - sh: test -n "{{$a}}"
+        msg: "usage: task new-repo -- R"
+    cmds:
+      - {{$p}}go tool github-yaml new --repo {{$a}}
+      - {{$o}}go tool github-yaml plan --repo {{$a}} --require creates-repo
+  verify:
+    desc: "The day-2 gate: no unmanaged repositories, no changes in any stack, unsupported.txt matches GitHub"
+    cmds:
+      - {{$p}}go tool github-yaml unmanaged
+      - {{$o}}go tool github-yaml plan-all --require no-changes {{$a}}
+      - {{$p}}go tool github-yaml export --check-unsupported
+  adopt-roundtrip:
+    desc: "Re-export and compare with the committed YAML; valid only between the adoption apply and the first edit"
+    cmds:
+      - {{$p}}go tool github-yaml export --check
+  accept:
+    desc: "Take live GitHub state into repos/R.yaml (rewrites the whole file): task accept -- R"
+    preconditions:
+      - sh: test -n "{{$a}}"
+        msg: "usage: task accept -- R"
+    cmds:
+      - {{$p}}go tool github-yaml export --repo {{$a}}
+      - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
+{{- if eq .Kind "org"}}
+  accept-org:
+    desc: Take live GitHub state into org/ (rewrites every org file)
+    cmds:
+      - {{$p}}go tool github-yaml export --org
+      - {{$p}}go tool github-yaml plan --org --require adopt-clean
+{{- end}}
