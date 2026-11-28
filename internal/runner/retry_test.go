@@ -126,7 +126,7 @@ func TestPlan_RetriesOnRateLimitMarker(t *testing.T) {
 	if got := e.clock.sleeps(); !slices.Equal(got, []time.Duration{41*time.Minute + 5*time.Second}) {
 		t.Errorf("sleeps %v", got)
 	}
-	if want := "stack repos/a: terraform plan hit rate limit; waiting 41m5s then retrying (retry 1)"; !strings.Contains(stderrText(), want) {
+	if want := "stack repos/a: tofu plan hit rate limit; waiting 41m5s then retrying (retry 1)"; !strings.Contains(stderrText(), want) {
 		t.Errorf("stderr lacks %q:\n%s", want, stderrText())
 	}
 }
@@ -178,7 +178,7 @@ func TestPlan_GivesUpAfterMaxAttempts(t *testing.T) {
 	if got := e.clock.sleeps(); !slices.Equal(got, want) {
 		t.Errorf("sleeps %v, want %v", got, want)
 	}
-	if !strings.Contains(stderrText(), "stack repos/a: terraform plan hit REST 5xx; waiting 10s then retrying (attempt 1/6)") {
+	if !strings.Contains(stderrText(), "stack repos/a: tofu plan hit REST 5xx; waiting 10s then retrying (attempt 1/6)") {
 		t.Errorf("stderr:\n%s", stderrText())
 	}
 }
@@ -263,7 +263,7 @@ func TestRunner_StackWaitSharesBudget(t *testing.T) {
 	if !errors.As(err, &gu) || !errors.Is(err, ghapi.ErrBudgetSpent) {
 		t.Fatalf("err %T %v, want a GiveUpError", err, err)
 	}
-	if !strings.Contains(err.Error(), "repos/a: terraform plan hit rate limit:") || !strings.Contains(err.Error(), "gave up after") {
+	if !strings.Contains(err.Error(), "repos/a: tofu plan hit rate limit:") || !strings.Contains(err.Error(), "gave up after") {
 		t.Errorf("err %v", err)
 	}
 	if n := countSub(t, env, "plan"); n != 1 {
@@ -534,7 +534,7 @@ func TestPlanAll_ProgressLinesOnStderr(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(stderrText(), "stack repos/b: terraform plan hit REST 5xx; waiting 10s then retrying (attempt 1/6)") {
+	if !strings.Contains(stderrText(), "stack repos/b: tofu plan hit REST 5xx; waiting 10s then retrying (attempt 1/6)") {
 		t.Errorf("no retry line:\n%s", stderrText())
 	}
 }
@@ -554,7 +554,7 @@ func TestPlan_HeartbeatWhileChildRuns(t *testing.T) {
 	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if want := "stack repos/a: terraform plan still running after"; !strings.Contains(stderrText(), want) {
+	if want := "stack repos/a: tofu plan still running after"; !strings.Contains(stderrText(), want) {
 		t.Errorf("stderr lacks %q:\n%s", want, stderrText())
 	}
 }
@@ -728,7 +728,7 @@ func testLockErrorNotRetried(t *testing.T, lockOut string) {
 	if !errors.As(err, &le) || le.LockID != id || le.Stack != RepoStack("a") {
 		t.Fatalf("plan: err %T %v", err, err)
 	}
-	if !strings.Contains(err.Error(), "terraform force-unlock "+id) {
+	if !strings.Contains(err.Error(), "tofu force-unlock "+id) {
 		t.Errorf("plan: err %v", err)
 	}
 	if n := countSub(t, e, "plan"); n != 1 {
@@ -745,7 +745,7 @@ func testLockErrorNotRetried(t *testing.T, lockOut string) {
 	if !errors.As(err, &le) || le.LockID != id {
 		t.Fatalf("apply: err %T %v", err, err)
 	}
-	if !strings.Contains(err.Error(), "terraform force-unlock "+id) {
+	if !strings.Contains(err.Error(), "tofu force-unlock "+id) {
 		t.Errorf("apply: err %v", err)
 	}
 	if n := countSub(t, e, "apply"); n != 1 {
@@ -883,7 +883,7 @@ func TestPreflight_PrintsTokenExpiryInfo(t *testing.T) {
 }
 
 func TestExitErrorTypes(t *testing.T) {
-	if got := (&LockedError{Stack: OrgStack(), LockID: "x"}).Error(); got != `org: state locked by another run (lock ID x); if no other run is active, the owner runs terraform force-unlock x for this stack (config repo README "After exit 75")` {
+	if got := (&LockedError{Stack: OrgStack(), LockID: "x"}).Error(); got != `org: state locked by another run (lock ID x); if no other run is active, the owner runs tofu force-unlock x for this stack (config repo README "After exit 75")` {
 		t.Errorf("LockedError: %s", got)
 	}
 	if got := (&ApplyInterruptedError{Stack: OrgStack(), Marker: "network"}).Error(); got != "apply of org stopped mid-way on network; GitHub may be partly changed. Run: task plan -- --org, then (owner go) task apply -- --org" {

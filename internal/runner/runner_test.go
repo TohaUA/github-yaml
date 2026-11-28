@@ -344,30 +344,43 @@ func TestPlanOrgFailsOnUnlistedMembers(t *testing.T) {
 	}
 }
 
-func TestTerraformVersionGate(t *testing.T) {
-	setup(t)
-	for v, ok := range map[string]bool{"1.8.5": false, "1.9.0": true, "1.17.2": true, "1.10.0-beta1": true, "0.15.0": false} {
+// The gate execs `tofu version -json` (the fake testdata/bin/tofu, which
+// prints {"terraform_version": …}, the field OpenTofu uses; spike "Version")
+// and compares it with the roots' required_version floor.
+func TestCheckTofuVersion_ReadsTofuJSON(t *testing.T) {
+	e := setup(t)
+	for v, ok := range map[string]bool{"1.12.12": false, "1.13.0": true, "1.13.9": true, "1.14.0-beta1": true, "0.15.0": false} {
 		t.Setenv("FAKE_TF_VERSION", v)
-		err := CheckTerraformVersion()
+		err := CheckTofuVersion()
 		if (err == nil) != ok {
 			t.Errorf("version %s: err %v", v, err)
 		}
-		if err != nil && !strings.Contains(err.Error(), ">= 1.9") {
+		if err != nil && (!strings.Contains(err.Error(), "does not satisfy") || !strings.Contains(err.Error(), ">= 1.13")) {
 			t.Errorf("version %s: error does not name the constraint: %v", v, err)
 		}
 	}
+	calls := readCalls(t, e.tfLog)
+	if len(calls) == 0 {
+		t.Fatal("tofu version was not run")
+	}
+	for _, c := range calls {
+		if c.sub() != "version" {
+			t.Errorf("unexpected tofu %s", c.sub())
+		}
+		assertNoCredentials(t, c)
+	}
 }
 
-func TestPlanFailsEarlyOnOldTerraform(t *testing.T) {
+func TestPlanFailsEarlyOnOldTofu(t *testing.T) {
 	e := setup(t)
 	t.Setenv("FAKE_TF_VERSION", "1.5.7")
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
 	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err == nil {
-		t.Fatal("plan ran with terraform 1.5.7")
+		t.Fatal("plan ran with tofu 1.5.7")
 	}
 	for _, c := range readCalls(t, e.tfLog) {
 		if c.sub() != "version" {
-			t.Fatalf("terraform %s ran after a failed version gate", c.sub())
+			t.Fatalf("tofu %s ran after a failed version gate", c.sub())
 		}
 	}
 }

@@ -67,11 +67,14 @@ run "seed_member" {
 run "role_change_is_in_place" {
   command = plan
 
+  # OpenTofu does not allow run.<name> in an assert condition; the seeded
+  # IDs come in through a run variable (docs/opentofu-spike.md, S3).
   variables {
     members = {
       admin1 = "admin"
       user2  = "admin"
     }
+    seed_ids = run.seed_member.membership_ids
   }
 
   assert {
@@ -79,7 +82,7 @@ run "role_change_is_in_place" {
     error_message = "user2 must plan as admin"
   }
   assert {
-    condition     = github_membership.this["user2"].id == run.seed_member.membership_ids["user2"]
+    condition     = github_membership.this["user2"].id == var.seed_ids["user2"]
     error_message = "the user2 membership must be updated in place, not replaced"
   }
   assert {
@@ -96,7 +99,8 @@ run "removed_member_leaves_plan" {
   command = plan
 
   variables {
-    members = { admin1 = "admin" }
+    members  = { admin1 = "admin" }
+    seed_ids = run.seed_member.membership_ids
   }
 
   assert {
@@ -104,7 +108,7 @@ run "removed_member_leaves_plan" {
     error_message = "a login removed from members must not stay in the plan"
   }
   assert {
-    condition     = github_membership.this["admin1"].id == run.seed_member.membership_ids["admin1"]
+    condition     = github_membership.this["admin1"].id == var.seed_ids["admin1"]
     error_message = "the remaining membership must be kept in place"
   }
   assert {

@@ -60,74 +60,7 @@ output "unmanaged" {
   value       = local.unmanaged
 }
 
-import {
-  for_each = local.import_one.repository
-  to       = module.repository.github_repository.this
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.branch_default
-  to       = module.repository.github_branch_default.this[0]
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.collaborators
-  to       = module.repository.github_repository_collaborators.this[0]
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.dependabot_security_updates
-  to       = module.repository.github_repository_dependabot_security_updates.this[0]
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.actions_permissions
-  to       = module.repository.github_actions_repository_permissions.this[0]
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.workflow_permissions
-  to       = module.repository.github_workflow_repository_permissions.this[0]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "rulesets", {})
-  to       = module.repository.github_repository_ruleset.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "branch_protections", {})
-  to       = module.repository.github_branch_protection.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "deploy_keys", {})
-  to       = module.repository.github_repository_deploy_key.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "variables", {})
-  to       = module.repository.github_actions_variable.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "environments", {})
-  to       = module.repository.github_repository_environment.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "deployment_policies", {})
-  to       = module.repository.github_repository_environment_deployment_policy.this[each.key]
-  id       = each.value
-}
+# The import blocks that use these locals live in imports.blocks.hcl, which
+# the engine writes into the extracted root as imports_blocks.tf (Extract,
+# internal/runner). `tofu test` crashes on a root with import blocks
+# (opentofu/opentofu#4776), so the embedded root holds none.

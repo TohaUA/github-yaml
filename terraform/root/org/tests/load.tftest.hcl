@@ -1,9 +1,14 @@
 # Loading of org/*.yaml, the runner-group lookup from repos/*.yaml, the
 # schema-derived key check and import filtering.
 #
-# Mock providers execute import blocks: an import to a target without an
-# override_resource fails with "Cannot import resources from mock providers".
-# A run without overrides therefore proves that no import was attempted.
+# The import blocks are not in this root: the engine generates them into the
+# extracted root (imports.blocks.hcl -> imports_blocks.tf), because `tofu test`
+# crashes on a root with import blocks (opentofu/opentofu#4776). These runs
+# test the import filtering (output.import_keys, output.unmanaged); the
+# blocks themselves are covered by TestExtract_WritesImportBlocks and
+# TestExtract_ImportBlocksValidate (internal/runner) and by the OpenTofu spike
+# (docs/opentofu-spike.md, S1 and S1b). The override_resource blocks stay so
+# the runs keep working once the blocks move back.
 
 mock_provider "github" {}
 

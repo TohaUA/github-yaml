@@ -3,16 +3,22 @@
     "allowed_actions": "all",
     "allowed_actions_config": [],
     "enabled": true,
-    "repository": "archived"
+    "id": "vLpOiUj0iXnDxcc",
+    "repository": "archived",
+    "sha_pinning_required": false
   },
   "archived/module.repository.github_branch_default.this[0]": {
     "branch": "master",
+    "etag": "2Vwk",
+    "id": "1AO1HRfoQQar",
     "rename": null,
     "repository": "archived",
+    "repository_id": 0,
     "wait_for_rename": null
   },
   "archived/module.repository.github_repository.this": {
     "allow_auto_merge": null,
+    "allow_forking": false,
     "allow_merge_commit": null,
     "allow_rebase_merge": null,
     "allow_squash_merge": null,
@@ -20,8 +26,13 @@
     "archive_on_destroy": true,
     "archived": true,
     "auto_init": true,
+    "default_branch": "aKKNAqg",
     "delete_branch_on_merge": null,
     "description": "Old project, kept read-only",
+    "etag": "fjwd6Es7LDh",
+    "fork": "UTpOBy3ILqnN",
+    "full_name": "ceP1D5HTGQ",
+    "git_clone_url": "B8diw",
     "gitignore_template": null,
     "has_discussions": false,
     "has_downloads": null,
@@ -29,66 +40,97 @@
     "has_projects": true,
     "has_wiki": false,
     "homepage_url": "https://example.test",
+    "html_url": "w5Wq",
+    "http_clone_url": "aSYUfAL",
+    "id": "Ps95cOcFJmNLeHQ",
     "ignore_vulnerability_alerts_during_read": null,
     "is_template": false,
     "license_template": null,
     "merge_commit_message": null,
     "merge_commit_title": null,
     "name": "archived",
+    "node_id": "EpuSZsSzMV",
     "pages": [],
+    "primary_language": "wIRaV59b5lSfv",
+    "private": false,
+    "repo_id": 0,
     "security_and_analysis": [],
+    "source_owner": "uZ1W",
+    "source_repo": "Sy7mwsdKb",
     "squash_merge_commit_message": null,
     "squash_merge_commit_title": null,
+    "ssh_clone_url": "CIVeyyl",
+    "svn_url": "q12L",
     "template": [],
     "topics": [],
     "visibility": "private",
-    "vulnerability_alerts": false
+    "vulnerability_alerts": false,
+    "web_commit_signoff_required": false
   },
   "archived/module.repository.github_repository_collaborators.this[0]": {
+    "id": "CKZ7PxN1jZvvVN3",
     "ignore_team": [],
+    "invitation_ids": {},
+    "owner_configured": false,
     "repository": "archived",
+    "repository_id": 0,
     "team": [],
     "user": []
   },
   "archived/module.repository.github_repository_dependabot_security_updates.this[0]": {
     "enabled": false,
+    "id": "z2uIND3Z",
     "repository": "archived"
   },
   "archived/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
     "default_workflow_permissions": "read",
+    "id": "eLfpCSvxd",
     "repository": "archived"
   },
   "archived/terraform_data.schema": {
     "input": null,
     "output": null,
-    "store": null,
     "triggers_replace": null
   },
   "envs/module.repository.github_actions_repository_permissions.this[0]": {
     "allowed_actions": "all",
     "allowed_actions_config": [],
     "enabled": true,
-    "repository": "envs"
+    "id": "vLpOiUj0iXnDxcc",
+    "repository": "envs",
+    "sha_pinning_required": false
   },
   "envs/module.repository.github_actions_variable.this[\"LOG_LEVEL\"]": {
+    "created_at": "Fof5es",
+    "id": "BExCjA1jsiA6",
     "repository": "envs",
+    "repository_id": 0,
+    "updated_at": "AWwSSqNtwoAba",
     "value": "info",
     "variable_name": "LOG_LEVEL"
   },
   "envs/module.repository.github_actions_variable.this[\"REGION\"]": {
+    "created_at": "Fof5es",
+    "id": "BExCjA1jsiA6",
     "repository": "envs",
+    "repository_id": 0,
+    "updated_at": "AWwSSqNtwoAba",
     "value": "eu-1",
     "variable_name": "REGION"
   },
   "envs/module.repository.github_branch_default.this[0]": {
     "branch": "main",
+    "etag": "2Vwk",
+    "id": "1AO1HRfoQQar",
     "rename": null,
     "repository": "envs",
+    "repository_id": 0,
     "wait_for_rename": null
   },
   "envs/module.repository.github_repository.this": {
     "allow_auto_merge": false,
+    "allow_forking": false,
     "allow_merge_commit": false,
     "allow_rebase_merge": false,
     "allow_squash_merge": true,
@@ -96,8 +138,13 @@
     "archive_on_destroy": true,
     "archived": false,
     "auto_init": true,
+    "default_branch": "aKKNAqg",
     "delete_branch_on_merge": true,
     "description": "App deployed through environments",
+    "etag": "fjwd6Es7LDh",
+    "fork": "UTpOBy3ILqnN",
+    "full_name": "ceP1D5HTGQ",
+    "git_clone_url": "B8diw",
     "gitignore_template": null,
     "has_discussions": false,
     "has_downloads": true,
@@ -105,16 +152,27 @@
     "has_projects": false,
     "has_wiki": false,
     "homepage_url": "https://app.example.test",
+    "html_url": "w5Wq",
+    "http_clone_url": "aSYUfAL",
+    "id": "Ps95cOcFJmNLeHQ",
     "ignore_vulnerability_alerts_during_read": null,
     "is_template": false,
     "license_template": null,
     "merge_commit_message": "PR_TITLE",
     "merge_commit_title": "MERGE_MESSAGE",
     "name": "envs",
+    "node_id": "EpuSZsSzMV",
     "pages": [],
+    "primary_language": "wIRaV59b5lSfv",
+    "private": false,
+    "repo_id": 0,
     "security_and_analysis": [],
+    "source_owner": "uZ1W",
+    "source_repo": "Sy7mwsdKb",
     "squash_merge_commit_message": "COMMIT_MESSAGES",
     "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+    "ssh_clone_url": "CIVeyyl",
+    "svn_url": "q12L",
     "template": [],
     "topics": [
       "app"
@@ -125,6 +183,7 @@
   },
   "envs/module.repository.github_repository_dependabot_security_updates.this[0]": {
     "enabled": true,
+    "id": "z2uIND3Z",
     "repository": "envs"
   },
   "envs/module.repository.github_repository_environment.this[\"production\"]": {
@@ -136,8 +195,10 @@
       }
     ],
     "environment": "production",
+    "id": "nfWf",
     "prevent_self_review": null,
     "repository": "envs",
+    "repository_id": 0,
     "reviewers": [],
     "wait_timer": 10
   },
@@ -150,32 +211,40 @@
       }
     ],
     "environment": "staging",
+    "id": "nfWf",
     "prevent_self_review": null,
     "repository": "envs",
+    "repository_id": 0,
     "reviewers": [],
     "wait_timer": 0
   },
   "envs/module.repository.github_repository_environment_deployment_policy.this[\"production/main\"]": {
     "branch_pattern": "main",
     "environment": "production",
+    "id": "x6mYsV3OD2Dc",
+    "policy_id": 0,
     "repository": "envs",
+    "repository_id": 0,
     "tag_pattern": null
   },
   "envs/module.repository.github_repository_environment_deployment_policy.this[\"production/release/*\"]": {
     "branch_pattern": "release/*",
     "environment": "production",
+    "id": "x6mYsV3OD2Dc",
+    "policy_id": 0,
     "repository": "envs",
+    "repository_id": 0,
     "tag_pattern": null
   },
   "envs/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
     "default_workflow_permissions": "read",
+    "id": "eLfpCSvxd",
     "repository": "envs"
   },
   "envs/terraform_data.schema": {
     "input": null,
     "output": null,
-    "store": null,
     "triggers_replace": null
   },
   "org/module.organization.github_actions_organization_permissions.this": {
@@ -190,12 +259,20 @@
       }
     ],
     "enabled_repositories": "all",
-    "enabled_repositories_config": []
+    "enabled_repositories_config": [],
+    "id": "zhV7N9PiM9",
+    "sha_pinning_required": false
   },
   "org/module.organization.github_actions_runner_group.this[\"ci\"]": {
     "allows_public_repositories": false,
+    "default": false,
+    "etag": "TQOgf",
+    "id": "ojSju",
+    "inherited": false,
     "name": "ci",
     "restricted_to_workflows": true,
+    "runners_url": "frLdvayO",
+    "selected_repositories_url": "euiNZIUBTdhU",
     "selected_repository_ids": [
       0
     ],
@@ -206,16 +283,22 @@
   },
   "org/module.organization.github_membership.this[\"admin-user\"]": {
     "downgrade_on_destroy": false,
+    "etag": "2JDo9YR0A4yxb",
+    "id": "oJVW",
     "role": "admin",
     "username": "admin-user"
   },
   "org/module.organization.github_membership.this[\"bot-user\"]": {
     "downgrade_on_destroy": false,
+    "etag": "2JDo9YR0A4yxb",
+    "id": "oJVW",
     "role": "member",
     "username": "bot-user"
   },
   "org/module.organization.github_membership.this[\"dev-user\"]": {
     "downgrade_on_destroy": false,
+    "etag": "2JDo9YR0A4yxb",
+    "id": "oJVW",
     "role": "member",
     "username": "dev-user"
   },
@@ -232,6 +315,7 @@
     "email": "org@example.test",
     "has_organization_projects": true,
     "has_repository_projects": true,
+    "id": "sBSINzeUpAcao",
     "location": "",
     "members_can_create_internal_repositories": false,
     "members_can_create_pages": true,
@@ -250,22 +334,37 @@
   "org/module.organization.github_team.this[\"core\"]": {
     "create_default_maintainer": null,
     "description": "Core team",
+    "etag": "hmNWAu2",
+    "id": "QWyB96vxqmDUgbK",
     "ldap_dn": null,
+    "members_count": 0,
     "name": "Core",
+    "node_id": "FLYS47bTExef",
     "notification_setting": "notifications_enabled",
     "parent_team_id": null,
-    "privacy": "closed"
+    "parent_team_read_id": "h0RT58cF",
+    "parent_team_read_slug": "UEwWakgB2S4g",
+    "privacy": "closed",
+    "slug": "99Hmaj"
   },
   "org/module.organization.github_team.this[\"core-bots\"]": {
     "create_default_maintainer": null,
     "description": null,
+    "etag": "hmNWAu2",
+    "id": "QWyB96vxqmDUgbK",
     "ldap_dn": null,
+    "members_count": 0,
     "name": "Core Bots",
+    "node_id": "FLYS47bTExef",
     "notification_setting": "notifications_disabled",
     "parent_team_id": "core",
-    "privacy": "closed"
+    "parent_team_read_id": "h0RT58cF",
+    "parent_team_read_slug": "UEwWakgB2S4g",
+    "privacy": "closed",
+    "slug": "99Hmaj"
   },
   "org/module.organization.github_team_members.this[\"core\"]": {
+    "id": "9VxqgsjTX9",
     "members": [
       {
         "role": "maintainer",
@@ -275,26 +374,29 @@
         "role": "member",
         "username": "dev-user"
       }
-    ]
+    ],
+    "team_id": "SUvxxo",
+    "team_slug": "99Hmaj"
   },
   "org/module.organization.github_team_members.this[\"core-bots\"]": {
+    "id": "9VxqgsjTX9",
     "members": [
       {
         "role": "member",
         "username": "bot-user"
       }
-    ]
+    ],
+    "team_id": "SUvxxo",
+    "team_slug": "99Hmaj"
   },
   "org/module.organization.terraform_data.guard": {
     "input": null,
     "output": null,
-    "store": null,
     "triggers_replace": null
   },
   "org/terraform_data.schema": {
     "input": null,
     "output": null,
-    "store": null,
     "triggers_replace": null
   },
   "protected/module.repository.github_actions_repository_permissions.this[0]": {
@@ -309,12 +411,17 @@
       }
     ],
     "enabled": true,
-    "repository": "protected"
+    "id": "vLpOiUj0iXnDxcc",
+    "repository": "protected",
+    "sha_pinning_required": false
   },
   "protected/module.repository.github_branch_default.this[0]": {
     "branch": "main",
+    "etag": "2Vwk",
+    "id": "1AO1HRfoQQar",
     "rename": null,
     "repository": "protected",
+    "repository_id": 0,
     "wait_for_rename": null
   },
   "protected/module.repository.github_branch_protection.this[\"release/1.x\"]": {
@@ -322,8 +429,10 @@
     "allows_force_pushes": false,
     "enforce_admins": true,
     "force_push_bypassers": null,
+    "id": "b4WwrOJKNKjKp",
     "lock_branch": null,
     "pattern": "release/1.x",
+    "repository_id": "EpuSZsSzMV",
     "require_conversation_resolution": null,
     "require_signed_commits": false,
     "required_linear_history": true,
@@ -350,6 +459,7 @@
   },
   "protected/module.repository.github_repository.this": {
     "allow_auto_merge": false,
+    "allow_forking": false,
     "allow_merge_commit": false,
     "allow_rebase_merge": false,
     "allow_squash_merge": true,
@@ -357,8 +467,13 @@
     "archive_on_destroy": true,
     "archived": false,
     "auto_init": true,
+    "default_branch": "aKKNAqg",
     "delete_branch_on_merge": true,
     "description": "Service with a ruleset and a classic protection",
+    "etag": "fjwd6Es7LDh",
+    "fork": "UTpOBy3ILqnN",
+    "full_name": "ceP1D5HTGQ",
+    "git_clone_url": "B8diw",
     "gitignore_template": null,
     "has_discussions": false,
     "has_downloads": true,
@@ -366,16 +481,27 @@
     "has_projects": false,
     "has_wiki": false,
     "homepage_url": null,
+    "html_url": "w5Wq",
+    "http_clone_url": "aSYUfAL",
+    "id": "Ps95cOcFJmNLeHQ",
     "ignore_vulnerability_alerts_during_read": null,
     "is_template": false,
     "license_template": null,
     "merge_commit_message": "PR_TITLE",
     "merge_commit_title": "MERGE_MESSAGE",
     "name": "protected",
+    "node_id": "EpuSZsSzMV",
     "pages": [],
+    "primary_language": "wIRaV59b5lSfv",
+    "private": false,
+    "repo_id": 0,
     "security_and_analysis": [],
+    "source_owner": "uZ1W",
+    "source_repo": "Sy7mwsdKb",
     "squash_merge_commit_message": "COMMIT_MESSAGES",
     "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+    "ssh_clone_url": "CIVeyyl",
+    "svn_url": "q12L",
     "template": [],
     "topics": [
       "protected",
@@ -386,8 +512,12 @@
     "web_commit_signoff_required": false
   },
   "protected/module.repository.github_repository_collaborators.this[0]": {
+    "id": "CKZ7PxN1jZvvVN3",
     "ignore_team": [],
+    "invitation_ids": {},
+    "owner_configured": false,
     "repository": "protected",
+    "repository_id": 0,
     "team": [
       {
         "permission": "maintain",
@@ -403,6 +533,7 @@
   },
   "protected/module.repository.github_repository_dependabot_security_updates.this[0]": {
     "enabled": true,
+    "id": "z2uIND3Z",
     "repository": "protected"
   },
   "protected/module.repository.github_repository_ruleset.this[\"main\"]": {
@@ -431,7 +562,10 @@
       }
     ],
     "enforcement": "active",
+    "etag": "upEoxzzxzAH",
+    "id": "RPmYMqdMF89T6tJ",
     "name": "main",
+    "node_id": "eIUM8NYmggax",
     "repository": "protected",
     "rules": [
       {
@@ -450,6 +584,7 @@
         "non_fast_forward": true,
         "pull_request": [
           {
+            "allowed_merge_methods": [],
             "dismiss_stale_reviews_on_push": true,
             "require_code_owner_review": false,
             "require_last_push_approval": false,
@@ -483,17 +618,18 @@
         "update_allows_fetch_and_merge": null
       }
     ],
+    "ruleset_id": 0,
     "target": "branch"
   },
   "protected/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": true,
     "default_workflow_permissions": "write",
+    "id": "eLfpCSvxd",
     "repository": "protected"
   },
   "protected/terraform_data.schema": {
     "input": null,
     "output": null,
-    "store": null,
     "triggers_replace": null
   }
 }

@@ -1,18 +1,20 @@
 # github-yaml
 
 A CLI that manages GitHub repositories and organisations from YAML files.
-It embeds its own Terraform modules and JSON Schemas, so the CLI, the
-Terraform code, the provider lock and the schemas are versioned together.
+It embeds its own Terraform-language (HCL) modules and JSON Schemas and runs
+them with OpenTofu, so the CLI, the module code, the provider lock and the
+schemas are versioned together.
 
 Your configuration lives in a separate repository of YAML files (your config
-repo). That repo contains no Terraform; this engine owns all of it.
+repo). That repo contains no `.tf` code; this engine owns all of it.
 
 ## Prerequisites
 
 - Go 1.27 or later (the engine's `go.mod` says `go 1.27`; `go tool` needs at
   least 1.24).
-- Terraform `>= 1.9` on `PATH` (the roots' `required_version`; CI uses the
-  version in `.terraform-version`).
+- OpenTofu (`tofu`) `>= 1.13` on `PATH` (the roots' `required_version`; CI
+  and the engine's checks use the version in `.opentofu-version`). The engine
+  runs `tofu`, never `terraform`.
 - The 1Password CLI `op`, the GitHub CLI `gh` (the scaffolded Taskfile runs
   `gh auth token`), [go-task](https://taskfile.dev) and git.
 - Optional: `afplay` (macOS), for `GITHUB_YAML_SOUND=1`.
@@ -205,26 +207,30 @@ It runs only from a release build (`go tool github-yaml upgrade` from the
 config repo). It refuses `(devel)` and pseudo-version builds, and headers that
 name `main` (pass `--from vX.Y.Z`).
 
-## Running Terraform
+## Running OpenTofu
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename` and `forget` run inside
 exactly one `op run --env-file=<env_file> --`: unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
-the same on every OS), and every Terraform child inherits that environment.
+the same on every OS), and every `tofu` child inherits that environment.
 With `GITHUB_YAML_SOUND=1` it plays `afplay /System/Library/Sounds/Glass.aiff`
 first, when `afplay` exists.
 
-The embedded Terraform is extracted to `$XDG_CACHE_HOME/github-yaml/<version>/`
+The embedded modules and roots are extracted to `$XDG_CACHE_HOME/github-yaml/<version>/`
 (`~/.cache` when unset); a `(devel)` build re-extracts on every run. Each
 extraction is written to a temporary directory beside the target and renamed
-into place, so concurrent runs never see or remove a half-written tree. The CLI
-fails early when `terraform version` does not satisfy the roots'
-`required_version`.
+into place, so concurrent runs never see or remove a half-written tree. The
+extraction also writes each root's import blocks, embedded as
+`terraform/root/<kind>/imports.blocks.hcl`, into the root as
+`imports_blocks.tf`: `tofu test` crashes on a root that contains an import
+block ([opentofu/opentofu#4776](https://github.com/opentofu/opentofu/issues/4776)),
+so the embedded roots hold none. The CLI fails early when `tofu version` does
+not satisfy the roots' `required_version`.
 
 Each stack gets its own `TF_DATA_DIR` (`.terraform-data/repos/<repo>` or
 `.terraform-data/org`); all stacks share `TF_PLUGIN_CACHE_DIR`
-(`$XDG_CACHE_HOME/github-yaml/plugins`). The environment of every Terraform
-child is also cleaned:
+(`$XDG_CACHE_HOME/github-yaml/plugins`). The environment of every `tofu`
+child is also cleaned (OpenTofu reads the same `TF_*` names):
 
 - `GITHUB_OWNER` and `GITHUB_ORGANIZATION` are removed (provider 6.13 prefers
   them over `owner`);
@@ -241,7 +247,7 @@ child is also cleaned:
   replaced by `TF_LOG_PROVIDER=WARN`, so the provider's own rate-limit waits
   reach stderr (see [Limits](#limits)).
 
-`terraform version` runs with none of those credentials or overrides.
+`tofu version` runs with none of those credentials or overrides.
 
 ### plan-all and apply-all
 
@@ -255,7 +261,7 @@ step, leaves no plan file.
 
 `apply-all` takes the stacks the summary lists, refuses when one line is an
 error or one of those stacks has no saved plan, and then decides from each
-plan file itself: it runs `terraform show` on every `.tfplan` with that
+plan file itself: it runs `tofu show` on every `.tfplan` with that
 stack's environment and applies, one at a time, those that are not
 `No changes.`, repo stacks first and the org stack last.
 
@@ -269,11 +275,11 @@ Turn it on only once locking is proven on the state store (it is not yet, see
 
 `plan`, `plan-all` and `refresh` validate the tree, then make read-only GitHub calls with
 `GH_TOKEN` or `GITHUB_TOKEN` (and `GITHUB_API_URL`) from the environment, before
-any Terraform call:
+any OpenTofu call:
 
 - org stack: warns when `members.yaml` adds members beyond the org's
   `plan.filled_seats` of `plan.seats` (a paid seat). A live member, team or
-  runner group that YAML does not list fails the org plan after Terraform
+  runner group that YAML does not list fails the org plan after OpenTofu
   planned it, unless the plan deletes it (it is still in state, so removing
   it from YAML removes it on GitHub).
 - repo stack: fails when the effective visibility is `public` and either the
@@ -290,13 +296,13 @@ running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
-token Terraform uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every Terraform
-child of an organization, so Terraform still authenticates only as the App.
+token OpenTofu uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
+child of an organization, so OpenTofu still authenticates only as the App.
 
 ### Import resolution
 
 Import IDs are generated by code at plan time, the same way on every run; no
-operator writes or commits an import file. Before `terraform init`, every `plan`,
+operator writes or commits an import file. Before `tofu init`, every `plan`,
 `plan-all` job and `refresh` resolves the stack's import map from live
 GitHub (`internal/imports`, the endpoint walk `export` also uses, with the
 same skip rules) on the invocation's one client, so every job shares its
@@ -308,7 +314,7 @@ only what the YAML declares and list every other live object of a keyed
 section in `output "unmanaged"` (`<section>[<key>]`, sorted).
 
 - A failed resolution (an API error, a spent retry budget) fails the stack
-  as `<stack>: imports: …` and starts no Terraform call for it; the other
+  as `<stack>: imports: …` and starts no OpenTofu call for it; the other
   stacks are planned. Only a definite 404 for the repository gives an empty
   map (the repository is then created).
 - A repository whose live owner or name differs from the file name (a
@@ -323,7 +329,7 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
   and re-created on GitHub) fails with `<section>[<key>] was recreated on
   GitHub (state <old>, live <new>); run: task refresh -- <stack flag>, then
   (owner go) task apply -- <stack flag>`. `refresh` plans
-  `terraform plan -refresh-only` into the stack's plan file and prints
+  `tofu plan -refresh-only` into the stack's plan file and prints
   `Refresh-only: <n> changed outside Terraform`; applying it drops the stale
   instance from state (never `state rm`), and the next plan imports the live
   ID. A re-created classic branch protection is not detected this way (its
@@ -332,7 +338,7 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
 ### Plan classification (`adopt-clean`)
 
 `plan` prints the summary line and either `adopt-clean` or the paths that are
-not state-only, from `terraform show -json`:
+not state-only, from `tofu show -json`:
 
 - imports (no-op or update) and data reads are fine;
 - a create, delete, replace or forget of any resource is reported as
@@ -352,14 +358,14 @@ not state-only, from `terraform show -json`:
 A visibility change of an existing repository is printed as a warning.
 A repo stack whose state holds a managed resource fails as `vanished: …`
 when the plan creates `github_repository.this`; its plan file is removed.
-That planned create is the only signal: a failed `terraform plan` is always
+That planned create is the only signal: a failed `tofu plan` is always
 reported as a plan error, whatever it says (provider 6.13.0's
 `data.github_repository` returns null attributes, not a 404 error, for a
-missing repository). Any failure after `terraform plan` (show, JSON parsing,
+missing repository). Any failure after `tofu plan` (show, JSON parsing,
 the guard) removes the plan file too, so `apply` refuses. A missing state, a
 state with no resources (as `forget` leaves it) and one with only data
 sources count as empty. Every stack error, `vanished` included, carries the
-full Terraform output of that stack.
+full OpenTofu output of that stack.
 
 ### Gates (`--require`)
 
@@ -367,7 +373,7 @@ The summary line gains ` CREATES REPOSITORY` when the plan creates the
 repository and ` live-not-in-yaml=<n>` when the root's `unmanaged` output
 lists live objects the YAML does not declare (each is printed as
 `  live, not in YAML: <section>[<key>]`). Gates read `resource_changes` of
-`terraform show -json`, never the summary text, and ignore output changes:
+`tofu show -json`, never the summary text, and ignore output changes:
 
 - `adopt-clean` fails on a repository create, on live objects not in YAML,
   or on a plan that is not adopt-clean;
@@ -384,7 +390,7 @@ within 30 days also adds `# warning: …` to `summary.txt`.
 
 ### State moves
 
-`rename` and `forget` move state only through Terraform: `terraform state
+`rename` and `forget` move state only through OpenTofu: `tofu state
 pull` / `state push` from a throwaway root that holds only the S3 backend.
 They refuse to push onto a key that holds managed resources and pull each
 write back to check it. After a verified copy, the source object is
@@ -455,13 +461,13 @@ A single wait longer than 65 min fails at once (`rate limited; would wait
 
 No token, header value or body other than the status line is ever logged.
 
-### Terraform children
+### OpenTofu children
 
 Both roots pin the provider's `legacy_client = true` (the provider default,
 and the client every proof ran on) and `max_retries = 3`. That client waits
 out primary and secondary limits itself; with `TF_LOG_PROVIDER=WARN` each of
 its waits is shown as `stack <name>: provider waiting on GitHub: <text>`.
-While a terraform child runs longer than 2 min, `stack <name>: terraform
+While a `tofu` child runs longer than 2 min, `stack <name>: tofu
 <op> still running after <d> (the provider may be waiting out a GitHub rate
 limit)` is printed every 2 min, so a long wait never looks like a hang.
 Every stack also prints `stack <name>: started` and `stack <name>: done
@@ -474,8 +480,8 @@ failed command is rerun:
 - a provider rate limit (`API rate limit exceeded`, `secondary rate limit`,
   `primary rate limit reached`): wait the stated reset (`[rate reset in …]` or
   `wait until …`) + 5 s, else 60 s doubling to 15 min, on a gate that holds
-  every job before its next `terraform plan` or `apply`. It is bounded only by
-  the budget and the 65 min single-wait cap. Line: `stack <name>: terraform
+  every job before its next `tofu plan` or `apply`. It is bounded only by
+  the budget and the 65 min single-wait cap. Line: `stack <name>: tofu
   <op> hit <marker>; waiting <d> then retrying (retry <k>)`.
 - a transient error (REST or GraphQL 5xx, network errors, S3 `5xx` or
   `SlowDown` from the state store, provider install errors in `init`): 10 s
@@ -492,7 +498,7 @@ apply carries `-lock-timeout=<--lock-timeout>`.
 - `--retry-budget` (default `2h`): the wall-clock time one invocation may
   spend blocked on limits, shared by every stack and by the CLI's requests;
   `0` fails fast (no wait, no retry of any kind);
-- `--max-attempts` (default `6`): attempts per terraform call on transient
+- `--max-attempts` (default `6`): attempts per tofu call on transient
   errors (rate-limit waits do not count);
 - `--lock-timeout` (default `5m`): passed to every plan and apply; it only
   has an effect with `backend.lock: true`.
@@ -516,7 +522,7 @@ apart by their stderr line (prefixed `github-yaml: `):
   `task apply -- --repo X`. Batch: `task plan-all`, then (owner go)
   `task apply-all`.
 - `state locked by another run`: `Error acquiring the state lock`, never
-  retried. If no other run is active, the owner runs `terraform force-unlock
+  retried. If no other run is active, the owner runs `tofu force-unlock
   <ID>` for that stack; the CLI never runs it.
 
 go-task reports 201 for any failing command: read the stderr line, or run

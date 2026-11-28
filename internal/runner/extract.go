@@ -1,4 +1,4 @@
-// Package runner drives Terraform for one config repository: it extracts the
+// Package runner drives OpenTofu for one config repository: it extracts the
 // embedded roots, re-executes the CLI inside a single `op run`, runs
 // init/plan/apply per stack, and holds the preflight checks, the adopt-clean
 // classifier and the state moves behind rename and forget.
@@ -156,8 +156,24 @@ func sameTree(a, b string) bool {
 	return true
 }
 
-// writeTree copies terraform/ and schema/ from githubyaml.FS into dst. A
-// local .terraform directory (left by a developer's init) is skipped.
+// importBlocksSource is the embedded file of each root that holds its import
+// blocks, and importBlocksFile the name Extract gives it in the extracted
+// root. `tofu test` crashes on a root that contains an import block
+// (opentofu/opentofu#4776), so the embedded roots hold none and the suites
+// test them without; every plan and apply runs on the extracted root, which
+// has them. Move the blocks back into imports.tf once a release at or above
+// .opentofu-version fixes #4776.
+const (
+	importBlocksSource = "imports.blocks.hcl"
+	importBlocksFile   = "imports_blocks.tf"
+)
+
+// importBlockRoots are the roots whose import blocks Extract generates.
+var importBlockRoots = []string{"terraform/root/repo", "terraform/root/org"}
+
+// writeTree copies terraform/ and schema/ from githubyaml.FS into dst, then
+// writes each root's import blocks as importBlocksFile. A local .terraform
+// directory (left by a developer's init) is skipped.
 func writeTree(dst string) error {
 	for _, root := range []string{"terraform", "schema"} {
 		err := fs.WalkDir(githubyaml.FS, root, func(p string, d fs.DirEntry, err error) error {
@@ -179,6 +195,15 @@ func writeTree(dst string) error {
 		})
 		if err != nil {
 			return fmt.Errorf("runner: extract %s: %w", root, err)
+		}
+	}
+	for _, root := range importBlockRoots {
+		b, err := fs.ReadFile(githubyaml.FS, root+"/"+importBlocksSource)
+		if err != nil {
+			return fmt.Errorf("runner: extract import blocks: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, filepath.FromSlash(root), importBlocksFile), b, 0o644); err != nil {
+			return fmt.Errorf("runner: extract import blocks: %w", err)
 		}
 	}
 	return nil

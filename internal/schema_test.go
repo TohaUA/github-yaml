@@ -16,7 +16,9 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-const providerAddr = "registry.terraform.io/integrations/github"
+// providerAddr is the provider's address in the roots' lock files, which
+// `tofu init` writes against the OpenTofu registry.
+const providerAddr = "registry.opentofu.org/integrations/github"
 
 // Arguments of github_organization_settings that org.yaml settings does not
 // hold: billing_email comes from TF_VAR_billing_email, and id is the
@@ -28,9 +30,9 @@ var settingsExcluded = []string{"billing_email", "id"}
 // terraform/root/org (settings_cover_provider_schema), so an argument added
 // or removed by a provider bump fails here.
 func TestSettingsCoverProviderSchema(t *testing.T) {
-	tf, err := exec.LookPath("terraform")
+	tf, err := exec.LookPath("tofu")
 	if err != nil {
-		t.Skip("terraform not on PATH")
+		t.Skip("tofu not on PATH")
 	}
 
 	root, err := filepath.Abs("..")
@@ -61,7 +63,7 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("terraform %v: %v\n%s", args, err, stderr.String())
+			t.Fatalf("tofu %v: %v\n%s", args, err, stderr.String())
 		}
 		return stdout.Bytes()
 	}

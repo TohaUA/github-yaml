@@ -247,7 +247,7 @@ func planValues(t *testing.T, tf, dir string, want []string) map[string]json.Raw
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("terraform %v: %v\n%s\n%s", args, err, out.String(), errb.String())
+			t.Fatalf("tofu %v: %v\n%s\n%s", args, err, out.String(), errb.String())
 		}
 		return out.Bytes()
 	}
@@ -368,9 +368,9 @@ func diffValues(t *testing.T, want, got map[string]json.RawMessage) []string {
 }
 
 func TestCompat(t *testing.T) {
-	tf, err := exec.LookPath("terraform")
+	tf, err := exec.LookPath("tofu")
 	if err != nil {
-		t.Skip("terraform not on PATH")
+		t.Skip("tofu not on PATH")
 	}
 	root := repoRoot(t)
 	compatDir := filepath.Join(root, "compat")

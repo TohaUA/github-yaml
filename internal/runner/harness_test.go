@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// Self-tests for the test harness: the scriptable fake terraform, the ghFake
+// Self-tests for the test harness: the scriptable fake tofu, the ghFake
 // failure and redirect answers, and the shared GitHub-plus-terraform sequence.
 
 func runFake(t *testing.T, extraEnv []string, args ...string) (stdout, stderr string, rc int) {
 	t.Helper()
-	cmd := exec.Command("terraform", args...)
+	cmd := exec.Command(tofuBin, args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	var out, errb strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errb

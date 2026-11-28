@@ -19,7 +19,7 @@ import (
 type Options struct {
 	Ctx         context.Context
 	RetryBudget time.Duration // wall-clock time blocked on limits; 0 = fail fast
-	MaxAttempts int           // attempts per terraform call on transient errors
+	MaxAttempts int           // attempts per tofu call on transient errors
 	LockTimeout time.Duration // -lock-timeout of every plan and apply
 	Require     string        // Plan/PlanAll gate: "", RequireAdoptClean, RequireNoChanges, RequireCreatesRepo (plan only)
 }
@@ -59,7 +59,7 @@ var sleep = func(ctx context.Context, d time.Duration) error {
 // newClient builds the GitHub client of one invocation (tests count calls).
 var newClient = ghapi.NewFromEnv
 
-// heartbeatEvery is how often a long-running terraform child is reported.
+// heartbeatEvery is how often a long-running tofu child is reported.
 var heartbeatEvery = 2 * time.Minute
 
 // stackMaxWait is the longest single stack-level rate-limit wait; it mirrors
@@ -116,7 +116,7 @@ const (
 	lock
 )
 
-// marker is a retryable (or lock) error in terraform output.
+// marker is a retryable (or lock) error in tofu output.
 type marker struct {
 	name     string
 	re       *regexp.Regexp
@@ -135,7 +135,8 @@ func anyOf(texts ...string) *regexp.Regexp {
 // retryableMarkers are matched against each output line in the formats their
 // sources print: go-github errors `<METHOD> <URL>: <code> <msg> [...]`, the
 // GraphQL client's `non-200 OK status code`, Go network errors, the AWS SDK's
-// `operation error S3:` and Terraform's own messages.
+// `operation error S3:` and OpenTofu's own messages (same text as Terraform's,
+// checked in OpenTofu v1.13.9 source; docs/opentofu-spike.md "Error-marker wording").
 var retryableMarkers = []marker{
 	{name: "rate limit", re: anyOf("API rate limit exceeded"), kind: rateLimit},
 	{name: "secondary rate limit", re: regexp.MustCompile(`(?i)secondary rate limit`), kind: rateLimit},
@@ -233,7 +234,7 @@ type LockedError struct {
 }
 
 func (e *LockedError) Error() string {
-	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs terraform force-unlock %s for this stack (config repo README "After exit 75")`,
+	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs tofu force-unlock %s for this stack (config repo README "After exit 75")`,
 		StackName(e.Stack), e.LockID, e.LockID)
 }
 
@@ -265,7 +266,7 @@ func stackFlag(s Stack) string {
 
 var writeStartedRe = regexp.MustCompile(`: (Creating|Modifying|Destroying|Importing)\.\.\.`)
 
-// retryStack runs one terraform call (op: init, plan, apply or state) of
+// retryStack runs one tofu call (op: init, plan, apply or state) of
 // stack s, retrying it on rate-limit and transient markers in its output.
 // run returns that call's own stdout+stderr. Only the failed call is rerun.
 func (e *engine) retryStack(s Stack, op string, run func() (string, error)) error {
@@ -304,7 +305,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			_ = os.Remove(e.planFile(s))
 			return &ApplyInterruptedError{Stack: s, Marker: m.name}
 		}
-		hit := fmt.Sprintf("%s: terraform %s hit %s: %s", name, op, m.name, line)
+		hit := fmt.Sprintf("%s: tofu %s hit %s: %s", name, op, m.name, line)
 		switch m.kind {
 		case rateLimit:
 			if !rateResetRe.MatchString(out) && !waitUntilRe.MatchString(out) {
@@ -314,7 +315,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			if wait > stackMaxWait {
 				return fmt.Errorf("%s (rate limited; would wait %s, limit %s)", hit, wait.Round(time.Second), stackMaxWait)
 			}
-			if err := e.tfGate.Block(now().Add(wait), "terraform", "stack "+name); err != nil {
+			if err := e.tfGate.Block(now().Add(wait), tofuBin, "stack "+name); err != nil {
 				if errors.Is(err, ghapi.ErrBudgetSpent) {
 					r, w := e.budget.Stats()
 					return &ghapi.GiveUpError{Err: errors.New(hit), Retries: r, Waited: w}
@@ -322,20 +323,20 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 				return err
 			}
 			rateRetries++
-			logf("stack %s: terraform %s hit %s; waiting %s then retrying (retry %d)", name, op, m.name, wait.Round(time.Second), rateRetries)
+			logf("stack %s: tofu %s hit %s; waiting %s then retrying (retry %d)", name, op, m.name, wait.Round(time.Second), rateRetries)
 			if err := e.tfGate.Wait(ctx); err != nil {
 				return err
 			}
 		case transient:
 			failures++
 			if failures >= maxAttempts {
-				return fmt.Errorf("%s: terraform %s failed after %d attempts on %s: %s", name, op, maxAttempts, m.name, line)
+				return fmt.Errorf("%s: tofu %s failed after %d attempts on %s: %s", name, op, maxAttempts, m.name, line)
 			}
 			if !e.budget.CountRetry() {
 				return fmt.Errorf("%s (not retried: --retry-budget 0)", hit)
 			}
 			d := transientWait(failures)
-			logf("stack %s: terraform %s hit %s; waiting %s then retrying (attempt %d/%d)", name, op, m.name, d.Round(time.Second), failures, maxAttempts)
+			logf("stack %s: tofu %s hit %s; waiting %s then retrying (attempt %d/%d)", name, op, m.name, d.Round(time.Second), failures, maxAttempts)
 			if err := sleep(ctx, d); err != nil {
 				return err
 			}
@@ -343,7 +344,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 	}
 }
 
-// callOut captures one terraform call's stdout and stderr together; its
+// callOut captures one tofu call's stdout and stderr together; its
 // sinks serialize the two copier goroutines exec starts.
 type callOut struct {
 	mu  sync.Mutex
@@ -414,7 +415,7 @@ func (p *providerWarnWriter) forward(line []byte) {
 }
 
 // heartbeat logs, every heartbeatEvery of real time until stop is closed,
-// that the stack's terraform op is still running.
+// that the stack's tofu op is still running.
 func heartbeat(stack, op string, stop <-chan struct{}) {
 	start := time.Now()
 	t := time.NewTicker(heartbeatEvery)
@@ -424,7 +425,7 @@ func heartbeat(stack, op string, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			logf("stack %s: terraform %s still running after %s (the provider may be waiting out a GitHub rate limit)",
+			logf("stack %s: tofu %s still running after %s (the provider may be waiting out a GitHub rate limit)",
 				stack, op, time.Since(start).Round(time.Second))
 		}
 	}

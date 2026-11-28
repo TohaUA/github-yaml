@@ -48,7 +48,7 @@ type Result struct {
 	AdoptClean bool     // Classify found only imports and allowlisted updates
 	Offending  []string // resource.attr paths (or "<address> (create)" …)
 	Warnings   []string // preflight and plan warnings
-	Text       string   // terraform show -no-color output
+	Text       string   // tofu show -no-color output
 
 	// Unmanaged is the root's `unmanaged` output (`<section>[<key>]`, sorted)
 	// minus the keys the plan deletes: live objects the YAML does not declare.
@@ -61,7 +61,7 @@ type Result struct {
 	Changes []string
 }
 
-// Stdout and Stderr receive streamed Terraform output (apply, state moves).
+// Stdout and Stderr receive streamed OpenTofu output (apply, state moves).
 var (
 	Stdout io.Writer = os.Stdout
 	Stderr io.Writer = os.Stderr
@@ -90,7 +90,7 @@ type engine struct {
 	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
 }
 
-// prepare checks the Terraform version and extracts the engine tree. gh is
+// prepare checks the OpenTofu version and extracts the engine tree. gh is
 // the invocation's client (nil when the command reads nothing from GitHub)
 // and budget the one budget its gates charge. With gh, ghGate is gh's gate;
 // tfGate is that same gate for a user (the provider and the CLI share one
@@ -101,7 +101,7 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
 	}
-	if err := CheckTerraformVersion(); err != nil {
+	if err := CheckTofuVersion(); err != nil {
 		return nil, err
 	}
 	root, err := Extract(EngineVersion)
@@ -131,7 +131,7 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 	return e, nil
 }
 
-// childEnv is the environment of every Terraform child for an owner of kind
+// childEnv is the environment of every OpenTofu child for an owner of kind
 // ownerKind, with the given TF_DATA_DIR:
 //
 //   - always: GITHUB_OWNER and GITHUB_ORGANIZATION removed (provider 6.13.0
@@ -175,15 +175,15 @@ func (e *engine) childEnv(dataDir string) []string {
 	return out
 }
 
-// tfOverride reports Terraform-wide environment overrides of argv or
-// workspace, dropped for every Terraform child.
+// tfOverride reports TF_* environment overrides of argv or workspace
+// (OpenTofu reads the same names), dropped for every OpenTofu child.
 func tfOverride(k string) bool {
 	return k == "TF_CLI_ARGS" || strings.HasPrefix(k, "TF_CLI_ARGS_") || k == "TF_WORKSPACE"
 }
 
 // credentialFreeEnv is the environment without any GitHub credential or
-// owner override, for the one Terraform call that is not tied to a stack
-// (`terraform version`).
+// owner override, for the one OpenTofu call that is not tied to a stack
+// (`tofu version`).
 func credentialFreeEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
@@ -201,14 +201,14 @@ func credentialFreeEnv() []string {
 	return out
 }
 
-// tf runs terraform -chdir=<chdir> args… with the stack environment.
+// tf runs tofu -chdir=<chdir> args… with the stack environment.
 // stdout goes to out; stderr to errw (both may be the same buffer).
 func (e *engine) tf(chdir, dataDir string, out, errw io.Writer, args ...string) error {
 	_, err := e.tfCall("", chdir, dataDir, out, errw, args...)
 	return err
 }
 
-// tfCall runs one terraform child for the stack named stack ("" for a state
+// tfCall runs one tofu child for the stack named stack ("" for a state
 // move). stdout goes to out and stderr, through a providerWarnWriter, to errw;
 // both are also captured and returned, so retryStack sees this call's own
 // output. While the child runs, a heartbeat is logged every heartbeatEvery.
@@ -221,7 +221,7 @@ func (e *engine) tfCall(stack, chdir, dataDir string, out, errw io.Writer, args 
 	}
 	c := &callOut{}
 	pw := &providerWarnWriter{w: sink{c, errw}, stack: stack}
-	cmd := exec.Command("terraform", append([]string{"-chdir=" + chdir}, args...)...)
+	cmd := exec.Command(tofuBin, append([]string{"-chdir=" + chdir}, args...)...)
 	cmd.Env = e.childEnv(dataDir)
 	cmd.Stdout, cmd.Stderr = sink{c, out}, pw
 	if stack != "" {
@@ -233,12 +233,12 @@ func (e *engine) tfCall(stack, chdir, dataDir string, out, errw io.Writer, args 
 	err := cmd.Run()
 	_ = pw.Close()
 	if err != nil {
-		return c.String(), fmt.Errorf("terraform %s: %w", args[0], err)
+		return c.String(), fmt.Errorf("tofu %s: %w", args[0], err)
 	}
 	return c.String(), nil
 }
 
-// tfOut runs terraform and returns stdout; stderr is appended to log.
+// tfOut runs tofu and returns stdout; stderr is appended to log.
 func (e *engine) tfOut(chdir, dataDir string, log io.Writer, args ...string) ([]byte, error) {
 	var out bytes.Buffer
 	err := e.tf(chdir, dataDir, &out, log, args...)
@@ -508,7 +508,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	pc, err := parsePlan(js)
 	if err != nil {
-		return res, fmt.Errorf("terraform show -json: %w", err)
+		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
 	res.AdoptClean, res.Offending = Classify(js, StateOnly)
 	res.Changes = planChanges(js)
@@ -576,7 +576,7 @@ func stackErr(s Stack, err error) error {
 	return fmt.Errorf("%s: %w", StackName(s), err)
 }
 
-// stateHasResources pulls the stack's state (`terraform state pull`, same
+// stateHasResources pulls the stack's state (`tofu state pull`, same
 // env) and reports whether it holds any managed resource. A missing state,
 // and one emptied by forget (no resources) or holding only data sources,
 // count as empty.
@@ -637,20 +637,20 @@ func (e *engine) pullState(chdir, dataDir string, log io.Writer) (*tfState, erro
 	return parseState(out)
 }
 
-// parseState reads `terraform state pull` output; empty output is no state.
+// parseState reads `tofu state pull` output; empty output is no state.
 func parseState(out []byte) (*tfState, error) {
 	if len(bytes.TrimSpace(out)) == 0 {
 		return nil, nil
 	}
 	var st tfState
 	if err := json.Unmarshal(out, &st); err != nil || st.Lineage == "" {
-		return nil, errors.New("runner: `terraform state pull` did not return a Terraform state")
+		return nil, errors.New("runner: `tofu state pull` did not return a state")
 	}
 	st.raw = out
 	return &st, nil
 }
 
-// summaryLine is the "Plan: …" or "No changes." line of `terraform show`.
+// summaryLine is the "Plan: …" or "No changes." line of `tofu show`.
 func summaryLine(text string) string {
 	for _, l := range strings.Split(text, "\n") {
 		l = strings.TrimSpace(l)
@@ -739,10 +739,15 @@ func requiredVersion() (string, error) {
 	return found, nil
 }
 
-// CheckTerraformVersion fails unless `terraform version -json` satisfies the
-// roots' required_version. Only ">= X.Y[.Z]" constraints are supported, the
-// form the roots use.
-func CheckTerraformVersion() error {
+// tofuBin is the IaC child binary the engine runs: OpenTofu, pinned in
+// .opentofu-version.
+const tofuBin = "tofu"
+
+// CheckTofuVersion fails unless `tofu version -json` satisfies the roots'
+// required_version. Only ">= X.Y[.Z]" constraints are supported, the form the
+// roots use. OpenTofu reports its version in the `terraform_version` field
+// (docs/opentofu-spike.md, "Version").
+func CheckTofuVersion() error {
 	constraint, err := requiredVersion()
 	if err != nil {
 		return err
@@ -755,26 +760,26 @@ func CheckTerraformVersion() error {
 	if err != nil {
 		return fmt.Errorf("runner: required_version %q: %w", constraint, err)
 	}
-	cmd := exec.Command("terraform", "version", "-json")
+	cmd := exec.Command(tofuBin, "version", "-json")
 	cmd.Env = credentialFreeEnv()
 	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("runner: terraform version: %w", err)
+		return fmt.Errorf("runner: tofu version: %w", err)
 	}
 	var v struct {
 		Version string `json:"terraform_version"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return fmt.Errorf("runner: terraform version -json: %w", err)
+		return fmt.Errorf("runner: tofu version -json: %w", err)
 	}
 	have, err := parseVersion(v.Version)
 	if err != nil {
-		return fmt.Errorf("runner: terraform version %q: %w", v.Version, err)
+		return fmt.Errorf("runner: tofu version %q: %w", v.Version, err)
 	}
 	for i := range 3 {
 		if have[i] != want[i] {
 			if have[i] < want[i] {
-				return fmt.Errorf("terraform %s does not satisfy the engine's required_version %q", v.Version, constraint)
+				return fmt.Errorf("tofu %s does not satisfy the engine's required_version %q", v.Version, constraint)
 			}
 			return nil
 		}
@@ -956,7 +961,7 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
 
 // Refresh plans a refresh-only run of one stack into its plan file: the same
 // validation, budget, client, gates and preflight as Plan, the same import
-// resolution, then init and `terraform plan -refresh-only`. Applying that
+// resolution, then init and `tofu plan -refresh-only`. Applying that
 // plan (the normal owner-go apply) drops a stale instance from state without
 // `state rm`, so the next plan imports the live ID. It skips the
 // recreated-object guard and never writes summary.txt. Summary is
@@ -1032,7 +1037,7 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		ResourceDrift []json.RawMessage `json:"resource_drift"`
 	}
 	if err := json.Unmarshal(js, &drift); err != nil {
-		return res, fmt.Errorf("terraform show -json: %w", err)
+		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
 	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside Terraform", len(drift.ResourceDrift))
 	return res, nil

@@ -123,9 +123,9 @@ func copyTree(t *testing.T, src, dst string) {
 }
 
 func TestExportGoldensSeamTerraform(t *testing.T) {
-	tf, err := exec.LookPath("terraform")
+	tf, err := exec.LookPath("tofu")
 	if err != nil {
-		t.Skip("terraform not on PATH")
+		t.Skip("tofu not on PATH")
 	}
 	root := repoRoot(t)
 	work := t.TempDir()
@@ -225,7 +225,7 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 				var out bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &out, &out
 				if err := cmd.Run(); err != nil {
-					t.Fatalf("terraform %v: %v\n%s", args, err, out.String())
+					t.Fatalf("tofu %v: %v\n%s", args, err, out.String())
 				}
 				if args[0] == "test" {
 					t.Logf("%s", lastLine(out.String()))

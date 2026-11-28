@@ -11,7 +11,7 @@ import (
 )
 
 // unmanagedAddresses pairs each keyed section of the roots' `unmanaged`
-// output with its resource address prefix (terraform/root/*/imports.tf).
+// output with its resource address prefix (the import blocks in terraform/root/*/imports.blocks.hcl).
 var unmanagedAddresses = [][2]string{
 	{"rulesets", "module.repository.github_repository_ruleset.this"},
 	{"branch_protections", "module.repository.github_branch_protection.this"},
@@ -42,7 +42,7 @@ func splitEntry(e string) (section, key string, ok bool) {
 	return e[:i], e[i+1 : len(e)-1], true
 }
 
-// Unmanaged reads the root's `unmanaged` output from `terraform show -json`
+// Unmanaged reads the root's `unmanaged` output from `tofu show -json`
 // (planned_values.outputs.unmanaged.value) and removes every entry whose
 // address the plan deletes: an object in state that the YAML dropped is
 // managed, its delete is the change. Org keys compare case-insensitively (the
@@ -58,15 +58,15 @@ func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
 		} `json:"planned_values"`
 	}
 	if err := json.Unmarshal(showJSON, &p); err != nil {
-		return nil, fmt.Errorf("terraform show -json: %w", err)
+		return nil, fmt.Errorf("tofu show -json: %w", err)
 	}
 	out, ok := p.PlannedValues.Outputs["unmanaged"]
 	if !ok {
-		return nil, errors.New(`terraform show -json: the plan has no output "unmanaged" (the engine roots publish it; is the extracted engine tree stale?)`)
+		return nil, errors.New(`tofu show -json: the plan has no output "unmanaged" (the engine roots publish it; is the extracted engine tree stale?)`)
 	}
 	var entries []string
 	if err := json.Unmarshal(out.Value, &entries); err != nil || entries == nil {
-		return nil, fmt.Errorf(`terraform show -json: output "unmanaged" is not a list of strings: %s`, out.Value)
+		return nil, fmt.Errorf(`tofu show -json: output "unmanaged" is not a list of strings: %s`, out.Value)
 	}
 	fold := s.Kind == "org"
 	deleted := func(section, key string) bool {

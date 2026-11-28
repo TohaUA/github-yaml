@@ -78,38 +78,7 @@ output "unmanaged" {
   value       = local.unmanaged
 }
 
-import {
-  for_each = local.import_one.settings
-  to       = module.organization.github_organization_settings.this
-  id       = each.value
-}
-
-import {
-  for_each = local.import_one.actions_permissions
-  to       = module.organization.github_actions_organization_permissions.this
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "memberships", {})
-  to       = module.organization.github_membership.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "teams", {})
-  to       = module.organization.github_team.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "team_members", {})
-  to       = module.organization.github_team_members.this[each.key]
-  id       = each.value
-}
-
-import {
-  for_each = lookup(local.import_keys, "runner_groups", {})
-  to       = module.organization.github_actions_runner_group.this[each.key]
-  id       = each.value
-}
+# The import blocks that use these locals live in imports.blocks.hcl, which
+# the engine writes into the extracted root as imports_blocks.tf (Extract,
+# internal/runner). `tofu test` crashes on a root with import blocks
+# (opentofu/opentofu#4776), so the embedded root holds none.
