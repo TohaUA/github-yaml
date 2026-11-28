@@ -104,13 +104,11 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 	var sum strings.Builder
 	var all []error
 	for _, s := range stacks {
-		if err, ok := errs[s]; ok {
-			first, _, _ := strings.Cut(err.Error(), "\n")
-			fmt.Fprintf(&sum, "%s: error: %s\n", StackName(s), first)
+		err := errs[s]
+		sum.WriteString(summaryEntry(s, results[s], err) + "\n")
+		if err != nil {
 			all = append(all, err)
-			continue
 		}
-		fmt.Fprintf(&sum, "%s: %s\n", StackName(s), results[s].Summary)
 	}
 	if err := os.MkdirAll(filepath.Join(e.dir, ".plans"), 0o755); err != nil {
 		return results, err
@@ -121,9 +119,52 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 	return results, errors.Join(all...)
 }
 
-// ApplyAll applies, one at a time, every saved plan that plan-all's summary
-// does not mark `No changes.`: repo stacks first, the org stack last. It
-// refuses when the summary is missing or records an error.
+// summaryEntry is a stack's line in summary.txt: `<stack>: <summary line>`
+// or `<stack>: error: <first line of err>`.
+func summaryEntry(s Stack, res Result, err error) string {
+	if err != nil {
+		first, _, _ := strings.Cut(err.Error(), "\n")
+		return fmt.Sprintf("%s: error: %s", StackName(s), first)
+	}
+	return fmt.Sprintf("%s: %s", StackName(s), res.Summary)
+}
+
+// updateSummary replaces s's line in the config dir's summary.txt with
+// entry, or appends it when plan-all did not list s. Without a summary (no
+// plan-all yet) it does nothing.
+func updateSummary(dir string, s Stack, entry string) error {
+	path := filepath.Join(dir, SummaryFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	prefix := StackName(s) + ": "
+	var out strings.Builder
+	found := false
+	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if strings.HasPrefix(l, prefix) {
+			l, found = entry, true
+		}
+		if l != "" {
+			out.WriteString(l + "\n")
+		}
+	}
+	if !found {
+		out.WriteString(entry + "\n")
+	}
+	return os.WriteFile(path, []byte(out.String()), 0o644)
+}
+
+// ApplyAll applies, one at a time, every stack plan-all attempted whose saved
+// plan has changes: repo stacks first, the org stack last. The summary only
+// says which stacks were attempted and whether one failed; whether a stack
+// has changes is read from its plan file (`terraform show` under the stack's
+// own environment), so a later single-stack plan is never missed. It refuses
+// when the summary is missing or records an error, or when an attempted
+// stack has no saved plan.
 func ApplyAll(cfg config.Config) error {
 	b, err := os.ReadFile(filepath.Join(cfg.Dir, SummaryFile))
 	if err != nil {
@@ -137,10 +178,7 @@ func ApplyAll(cfg config.Config) error {
 			continue
 		}
 		if strings.HasPrefix(line, "error:") {
-			return fmt.Errorf("apply-all: plan-all failed for %s; fix it and run plan-all again", name)
-		}
-		if line == "No changes." {
-			continue
+			return fmt.Errorf("apply-all: the last plan of %s failed; fix it and plan it again", name)
 		}
 		if r, ok := strings.CutPrefix(name, "repos/"); ok {
 			repos = append(repos, RepoStack(r))
@@ -150,11 +188,11 @@ func ApplyAll(cfg config.Config) error {
 			return fmt.Errorf("apply-all: unknown stack %q in %s", name, SummaryFile)
 		}
 	}
-	todo := append(repos, org...)
-	if len(todo) == 0 {
+	attempted := append(repos, org...)
+	if len(attempted) == 0 {
 		return nil
 	}
-	for _, s := range todo {
+	for _, s := range attempted {
 		if err := checkStack(cfg, s); err != nil {
 			return err
 		}
@@ -166,6 +204,17 @@ func ApplyAll(cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	// Decide every stack before applying any.
+	var todo []Stack
+	for _, s := range attempted {
+		changed, err := e.planHasChanges(s)
+		if err != nil {
+			return fmt.Errorf("apply-all: %w", err)
+		}
+		if changed {
+			todo = append(todo, s)
+		}
+	}
 	for _, s := range todo {
 		fmt.Fprintf(Stdout, "== apply %s\n", StackName(s))
 		if err := e.apply(s); err != nil {
@@ -173,4 +222,19 @@ func ApplyAll(cfg config.Config) error {
 		}
 	}
 	return nil
+}
+
+// planHasChanges inits the stack and reads its saved plan with `terraform
+// show`: false only for "No changes.".
+func (e *engine) planHasChanges(s Stack) (bool, error) {
+	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
+	var log bytes.Buffer
+	if err := e.tf(chdir, dd, &log, &log, e.initArgs(e.key(s))...); err != nil {
+		return false, wrapStackErr(s, err, &log)
+	}
+	text, err := e.tfOut(chdir, dd, &log, "show", "-no-color", pf)
+	if err != nil {
+		return false, wrapStackErr(s, err, &log)
+	}
+	return summaryLine(string(text)) != "No changes.", nil
 }

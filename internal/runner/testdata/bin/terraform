@@ -63,7 +63,12 @@ plan)
   name=$(stackname "$@")
   echo "fake plan output for $name"
   for a in "$@"; do
-    case "$a" in -out=*) printf 'fakeplan %s\n' "$name" >"${a#-out=}" ;; esac
+    case "$a" in -out=*)
+      # The plan file carries the text `show` prints for it, taken from
+      # $FAKE_TF_DIR/<name>.txt at plan time (none: "No changes.").
+      printf 'fakeplan %s\n' "$name" >"${a#-out=}"
+      if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.txt" ]; then cat "$FAKE_TF_DIR/$name.txt" >>"${a#-out=}"; fi ;;
+    esac
   done
   ;;
 show)
@@ -80,7 +85,7 @@ show)
     elif [ -n "$FAKE_TF_SHOW_JSON" ]; then cat "$FAKE_TF_SHOW_JSON"
     else echo '{"format_version":"1.2","resource_changes":[]}'; fi
   else
-    if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.txt" ]; then cat "$FAKE_TF_DIR/$name.txt"
+    if [ "$(wc -l <"$file" | tr -d ' ')" -gt 1 ]; then tail -n +2 "$file"
     else printf '\nNo changes. Your infrastructure matches the configuration.\n'; fi
   fi
   ;;

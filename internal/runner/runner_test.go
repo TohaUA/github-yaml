@@ -915,3 +915,140 @@ func TestPreflightTokenExpiry(t *testing.T) {
 		t.Fatalf("warnings %q err %v", warns, err)
 	}
 }
+
+// applied lists the plan files terraform apply ran on, in order.
+func applied(t *testing.T, e *env) []string {
+	t.Helper()
+	var out []string
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "apply" {
+			out = append(out, filepath.Base(c.args[len(c.args)-1]))
+		}
+	}
+	return out
+}
+
+// A single `plan --repo a` after plan-all rewrites a's summary line, and
+// apply-all decides from the plan files themselves, so a stack plan-all saw
+// as "No changes." but re-planned with changes is applied.
+func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	dir := filepath.Join(e.tmp, "shows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_DIR", dir)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	if _, err := PlanAll(cfg, 2); err != nil {
+		t.Fatal(err)
+	}
+	sumPath := filepath.Join(cfg.Dir, ".plans", "summary.txt")
+	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n" {
+		t.Fatalf("summary after plan-all:\n%s", got)
+	}
+
+	// a changes after plan-all; only a is planned again.
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("Plan: 0 to add, 1 to change, 0 to destroy.\n"), 0o644)
+	if _, err := Plan(cfg, RepoStack("a")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(mustRead(t, sumPath)), "repos/a: Plan: 0 to add, 1 to change, 0 to destroy.\nrepos/b: No changes.\norg: No changes.\n"; got != want {
+		t.Fatalf("summary after plan --repo a:\n%s\nwant\n%s", got, want)
+	}
+	// Even a summary that still says "No changes." for a cannot hide a's
+	// saved plan: apply-all reads the plan files.
+	os.WriteFile(sumPath, []byte("repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n"), 0o644)
+	if err := ApplyAll(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := applied(t, e); !slices.Equal(got, []string{"a.tfplan"}) {
+		t.Fatalf("applied %q, want only a.tfplan", got)
+	}
+	// apply-all showed every attempted stack's plan file, with its own env.
+	shown := map[string]string{}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "show" && !slices.Contains(c.args, "-json") {
+			shown[filepath.Base(c.args[len(c.args)-1])] = c.env["TF_DATA_DIR"]
+		}
+	}
+	for _, s := range []Stack{RepoStack("a"), RepoStack("b"), OrgStack()} {
+		dd := filepath.Join(cfg.Dir, ".terraform-data", "org")
+		if s.Kind == "repo" {
+			dd = filepath.Join(cfg.Dir, ".terraform-data", "repos", s.Repo)
+		}
+		if got := shown[filepath.Base(PlanFile(s))]; got != dd {
+			t.Errorf("show of %s: TF_DATA_DIR %q, want %q", PlanFile(s), got, dd)
+		}
+	}
+}
+
+// A failed single plan marks its line as an error (apply-all refuses); a
+// later successful one clears it.
+func TestPlanRewritesSummaryLine(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/a.yaml": "@repo description: a\n",
+		"repos/b.yaml": "@repo description: b\n",
+	})
+	sumPath := filepath.Join(cfg.Dir, ".plans", "summary.txt")
+	// No summary yet: a single plan does not invent one.
+	if _, err := Plan(cfg, RepoStack("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sumPath); !os.IsNotExist(err) {
+		t.Fatalf("plan --repo wrote a summary without plan-all: %v", err)
+	}
+	if _, err := PlanAll(cfg, 1); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: boom")
+	if _, err := Plan(cfg, RepoStack("b")); err == nil {
+		t.Fatal("plan error swallowed")
+	}
+	if got := string(mustRead(t, sumPath)); !strings.HasPrefix(got, "repos/a: No changes.\nrepos/b: error: ") || strings.Count(got, "\n") != 2 {
+		t.Fatalf("summary after failed plan --repo b:\n%s", got)
+	}
+	if err := ApplyAll(cfg); err == nil {
+		t.Fatal("apply-all ran over a failed plan")
+	}
+	t.Setenv("FAKE_TF_PLAN_FAIL", "")
+	os.Unsetenv("FAKE_TF_PLAN_FAIL")
+	if _, err := Plan(cfg, RepoStack("b")); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\n" {
+		t.Fatalf("summary after plan --repo b:\n%s", got)
+	}
+	if err := ApplyAll(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := applied(t, e); len(got) != 0 {
+		t.Fatalf("applied %q with no changes", got)
+	}
+}
+
+// A stack plan-all attempted whose plan file is gone makes apply-all refuse.
+func TestApplyAllRefusesMissingPlanFile(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/a.yaml": "@repo description: a\n",
+		"repos/b.yaml": "@repo description: b\n",
+	})
+	if _, err := PlanAll(cfg, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(cfg.Dir, PlanFile(RepoStack("b")))); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyAll(cfg); err == nil || !strings.Contains(err.Error(), "repos/b") {
+		t.Fatalf("apply-all: %v", err)
+	}
+	if got := applied(t, e); len(got) != 0 {
+		t.Fatalf("applied %q", got)
+	}
+}

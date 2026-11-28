@@ -288,10 +288,25 @@ func preflightEnv(cfg config.Config, stacks []Stack) ([]string, error) {
 // Plan validates the tree, runs the preflight checks, then init + plan for
 // one stack into .plans/…tfplan, and classifies the plan. Nothing reaches
 // Terraform when validation or preflight fails.
+//
+// The stack's line in .plans/summary.txt (when plan-all wrote one) is
+// rewritten with the outcome, an error included. Any failure leaves no plan
+// file for the stack, also when it stops before Terraform.
 func Plan(cfg config.Config, s Stack) (Result, error) {
 	if err := checkStack(cfg, s); err != nil {
 		return Result{}, err
 	}
+	res, err := plan(cfg, s)
+	if err != nil {
+		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
+	}
+	if uerr := updateSummary(cfg.Dir, s, summaryEntry(s, res, err)); uerr != nil && err == nil {
+		err = fmt.Errorf("%s: %w", SummaryFile, uerr)
+	}
+	return res, err
+}
+
+func plan(cfg config.Config, s Stack) (Result, error) {
 	if err := validateTree(cfg); err != nil {
 		return Result{}, err
 	}

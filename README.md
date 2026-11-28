@@ -136,6 +136,21 @@ child is also cleaned:
 
 `terraform version` runs with none of those credentials or overrides.
 
+### plan-all and apply-all
+
+`plan-all` plans every repo stack (`--jobs` at a time), then the org stack,
+and writes `.plans/summary.txt`: one `<stack>: <summary line>` or
+`<stack>: error: …` line per stack it attempted. A single `plan --repo R` /
+`plan --org` rewrites that stack's line (appending it when plan-all did not
+list the stack; with no summary yet it writes none). A failed plan, at any
+step, leaves no plan file.
+
+`apply-all` takes the stacks the summary lists, refuses when one line is an
+error or one of those stacks has no saved plan, and then decides from each
+plan file itself: it runs `terraform show` on every `.tfplan` with that
+stack's environment and applies, one at a time, those that are not
+`No changes.`, repo stacks first and the org stack last.
+
 **State locking** with `use_lockfile` on the S3 backend is unverified; until
 verified, run one operator at a time. The CLI does not pass `use_lockfile`.
 
