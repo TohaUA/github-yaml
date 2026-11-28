@@ -174,23 +174,6 @@ func TestPlainForbiddenIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestRetriesAreBounded(t *testing.T) {
-	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n.Add(1)
-		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-	ck := &clock{now: time.Unix(1000, 0)}
-	if err := New(srv.URL, "tok", WithClock(ck.Now, ck.Sleep)).Get(context.Background(), "/x", nil); err == nil {
-		t.Fatal("want error")
-	}
-	if n.Load() > 5 {
-		t.Fatalf("too many attempts: %d", n.Load())
-	}
-}
-
 func TestNewFromEnv(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")

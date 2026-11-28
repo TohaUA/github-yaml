@@ -1,6 +1,7 @@
 // Package ghapi is a small read-only GitHub client: REST GET with
-// pagination and bounded rate-limit waits, and GraphQL queries (POST
-// /graphql, mutations refused). It never writes.
+// pagination, and GraphQL queries (POST /graphql, mutations refused). Rate
+// limits, 5xx and network errors are logged, waited out and retried under
+// one shared budget (retry.go, gate.go). It never writes.
 package ghapi
 
 import (
@@ -8,12 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,8 +23,7 @@ const (
 	DefaultBaseURL = "https://api.github.com"
 
 	apiVersion     = "2022-11-28"
-	maxAttempts    = 4 // one request plus three rate-limit retries
-	defaultMaxWait = 2 * time.Minute
+	defaultMaxWait = 65 * time.Minute // a primary reset can be up to 1 h away
 	expiryHeader   = "GitHub-Authentication-Token-Expiration"
 )
 
@@ -37,6 +35,8 @@ type Client struct {
 	now     func() time.Time
 	sleep   func(context.Context, time.Duration) error
 	maxWait time.Duration
+	log     Logger
+	gate    *Gate
 
 	mu     sync.Mutex
 	expiry time.Time
@@ -49,7 +49,8 @@ type Option func(*Client)
 // WithHTTPClient replaces the default http.Client.
 func WithHTTPClient(hc *http.Client) Option { return func(c *Client) { c.hc = hc } }
 
-// WithMaxWait bounds a single rate-limit wait; a longer one is an error.
+// WithMaxWait bounds a single rate-limit wait (default 65 min); a longer one
+// is an error at once, without sleeping.
 func WithMaxWait(d time.Duration) Option { return func(c *Client) { c.maxWait = d } }
 
 // WithClock injects the time source and the sleep used for rate-limit waits,
@@ -57,6 +58,17 @@ func WithMaxWait(d time.Duration) Option { return func(c *Client) { c.maxWait = 
 func WithClock(now func() time.Time, sleep func(context.Context, time.Duration) error) Option {
 	return func(c *Client) { c.now, c.sleep = now, sleep }
 }
+
+// WithLogger sets where wait and retry lines go (default: one line to
+// os.Stderr, prefixed "github-yaml: ").
+func WithLogger(l Logger) Option { return func(c *Client) { c.log = l } }
+
+// WithGate makes the client wait on, and charge, a gate shared with other
+// clients or goroutines.
+func WithGate(g *Gate) Option { return func(c *Client) { c.gate = g } }
+
+// Gate is the gate the client waits on.
+func (c *Client) Gate() *Gate { return c.gate }
 
 // New builds a client for baseURL (no trailing slash needed) and token.
 func New(baseURL, token string, opts ...Option) *Client {
@@ -67,9 +79,13 @@ func New(baseURL, token string, opts ...Option) *Client {
 		now:     time.Now,
 		sleep:   realSleep,
 		maxWait: defaultMaxWait,
+		log:     defaultLogger,
 	}
 	for _, o := range opts {
 		o(c)
+	}
+	if c.gate == nil {
+		c.gate = NewGate(NewBudget(DefaultRetryBudget), c.now, c.sleep, c.log)
 	}
 	return c
 }
@@ -172,70 +188,16 @@ func (c *Client) sameHost(u string) error {
 }
 
 func (c *Client) get(ctx context.Context, u string, out any) (http.Header, error) {
-	for attempt := 1; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", apiVersion)
-		if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
-		}
-		resp, err := c.hc.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		resp.Body.Close()
-		if rerr != nil {
-			return nil, rerr
-		}
-		c.recordExpiry(resp.Header)
-
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			if out != nil {
-				if err := json.Unmarshal(body, out); err != nil {
-					return nil, fmt.Errorf("ghapi: GET %s: decode: %w", u, err)
-				}
-			}
-			return resp.Header, nil
-		}
-
-		apiErr := &APIError{Status: resp.StatusCode, URL: u, Message: message(body)}
-		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
-			return nil, apiErr
-		}
-		wait, limited := c.waitFor(resp.Header)
-		if !limited || attempt >= maxAttempts {
-			return nil, apiErr
-		}
-		if wait > c.maxWait {
-			return nil, fmt.Errorf("%w (rate limited; would wait %s, limit %s)", apiErr, wait.Round(time.Second), c.maxWait)
-		}
-		if err := c.sleep(ctx, wait); err != nil {
-			return nil, err
+	h, body, err := c.do(ctx, http.MethodGet, u, nil, c.classifyREST)
+	if err != nil {
+		return nil, err
+	}
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return nil, fmt.Errorf("ghapi: GET %s: decode: %w", u, err)
 		}
 	}
-}
-
-// waitFor says how long a 403/429 asks us to wait; limited is false for a
-// plain permission error, which is not retried.
-func (c *Client) waitFor(h http.Header) (time.Duration, bool) {
-	if v := h.Get("Retry-After"); v != "" {
-		if s, err := strconv.Atoi(v); err == nil && s >= 0 {
-			return time.Duration(s) * time.Second, true
-		}
-		if t, err := http.ParseTime(v); err == nil {
-			return max(t.Sub(c.now()), 0), true
-		}
-	}
-	if h.Get("X-RateLimit-Remaining") == "0" {
-		if s, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-			return max(time.Unix(s, 0).Sub(c.now()), 0) + time.Second, true
-		}
-	}
-	return 0, false
+	return h, nil
 }
 
 func (c *Client) recordExpiry(h http.Header) {
@@ -377,41 +339,18 @@ func (c *Client) GraphQL(ctx context.Context, query string, variables map[string
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/graphql", strings.NewReader(string(body)))
+	_, raw, err := c.do(ctx, http.MethodPost, c.base+"/graphql", body, c.classifyGraphQL)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return fmt.Errorf("github: POST /graphql: %w", redact(err, c.token))
-	}
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	resp.Body.Close()
-	if rerr != nil {
-		return rerr
-	}
-	c.recordExpiry(resp.Header)
 	var r struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
+		Data json.RawMessage `json:"data"`
 	}
 	_ = json.Unmarshal(raw, &r)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || len(r.Errors) > 0 {
-		ge := &GraphQLError{Status: resp.StatusCode}
-		for _, e := range r.Errors {
-			ge.Messages = append(ge.Messages, c.scrub(e.Message))
-		}
-		if len(r.Errors) == 0 {
-			ge.Messages = []string{c.scrub(message(raw))}
-		}
-		return ge
+	if len(graphQLErrors(raw)) > 0 {
+		// A 2xx with "errors" that the classifier did not retry. do returns
+		// only 2xx responses, and GitHub answers GraphQL with 200.
+		return c.statusError(http.MethodPost, c.base+"/graphql", http.StatusOK, raw)
 	}
 	if out == nil {
 		return nil
