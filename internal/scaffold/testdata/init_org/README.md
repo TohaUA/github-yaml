@@ -15,8 +15,35 @@ Terraform plans; the repository itself holds no `.tf` files.
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
-editors complete and check keys. Import IDs are never written by hand: every
-plan resolves them from GitHub into `.plans/imports/`.
+editors complete and check keys once they can fetch the schema (see
+"Install"); `task validate` checks the same schemas offline. Import IDs are
+never written by hand: every plan resolves them from GitHub into
+`.plans/imports/`.
+
+## Install
+
+The engine is a private Go module. Once per machine, add it to the Go
+settings that skip the public proxy and checksum database, and let `git`
+clone it with your `gh` login:
+
+```sh
+go env GOPRIVATE GONOPROXY GONOSUMDB   # note the patterns already set
+go env -w GOPRIVATE=<existing>,github.com/TohaUA/github-yaml \
+  GONOPROXY=<existing>,github.com/TohaUA/github-yaml \
+  GONOSUMDB=<existing>,github.com/TohaUA/github-yaml
+gh auth login                          # an account that can read github.com/TohaUA/github-yaml
+gh auth setup-git
+```
+
+Keep every pattern that is already set (drop `<existing>,` when a variable is
+empty). All three are set because an explicitly set `GONOPROXY` or `GONOSUMDB`
+no longer follows `GOPRIVATE`, and the public checksum database answers 404
+for a private module. The Taskfile does not set them: its environment would
+replace the patterns you set with `go env -w`.
+
+Dependabot needs its own read access to the engine: see the commented
+`registries:` block in `.github/dependabot.yml`, and store the token it names
+as a Dependabot secret of this repository.
 
 ## Tasks
 
@@ -44,8 +71,9 @@ and stops at the first one that fails, so its exit status is the result.
 | `task accept -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
 | `task accept-org` | `export --org` → `plan --org --require adopt-clean` | 1 |
 
-`export`, `unmanaged` and `new` read GitHub with your own `gh auth token`
-(never a `GITHUB_TOKEN` from the environment). So do `plan`, `plan-all`, `refresh` and `forget`
+`export`, `unmanaged` and `new` read GitHub with your own `gh auth token`,
+never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
+for the command and fails when `gh auth token` fails. So do `plan`, `plan-all`, `refresh` and `forget`
 for the CLI's own reads (preflight, import resolution, forget's checks), so
 the token needs `read:org` (and `admin:org_hook` for `export --org`); Terraform itself authenticates only as the
 organization's GitHub App from `op.env`. Each prompting task plays a sound before
@@ -65,10 +93,12 @@ command's own code through.
 - `--require no-changes`: the plan changes no resource (output-only changes
   pass), no live object is missing from the YAML, and the token the CLI
   checks does not expire within 14 days (`token expires <YYYY-MM-DD>; rotate it`).
-- `--require creates-repo`: the plan creates the repository.
+- `--require creates-repo`: the plan creates the repository, imports
+  nothing, deletes nothing, and finds no live object missing from the YAML.
 
 A stack that fails its gate has its saved plan deleted, so `apply` and
-`apply-all` cannot apply anything from that run. Never edit YAML to make a
+`apply-all` cannot apply anything from that run; only a failure of the token
+expiry check alone keeps the plan. Never edit YAML to make a
 gate pass, and never rerun a step to see whether it passes: follow the
 matching runbook entry below.
 
@@ -78,15 +108,53 @@ matching runbook entry below.
 decides; nothing is applied without it. Commit a file written by `export`,
 `new` or `accept` only after its apply has exited 0.
 
+### Org check
+
+The org stack reads `runner_group` and `archived` from every
+`repos/<repo>.yaml` and `runner_group` from `defaults.yaml`. Every procedure
+that changes a repository file runs, after the repository's apply:
+
+```sh
+task plan -- --org --require no-changes
+```
+
+If it fails on resource changes:
+
+```sh
+task plan -- --org
+# owner go
+task -x apply -- --org
+```
+
+### First adoption
+
+Run once, after `init` and after the `op://` references are in `op.env`.
+
+```sh
+task validate
+task export -- --org --protected-admins <login>[,<login>]   # admins that may never be removed
+task adopt                           # writes every missing repos/<repo>.yaml, then plans every stack adopt-clean
+# settle every `unsupported:` line it printed; owner go
+task -x apply-all
+task adopt-roundtrip                 # must exit 0 before any edit
+git add -A && git commit -m "adopt"
+task verify
+```
+
 ### Add a repository
 
 ```sh
 task new-repo -- web                 # refuses if web exists on GitHub
 # owner go
-task apply -- --repo web
+task -x apply -- --repo web
+task plan -- --org --require no-changes   # Org check
 git add repos/web.yaml && git commit -m "repos: add web"
 task verify
 ```
+
+If `new-repo` fails at its plan, `repos/web.yaml` is already written and
+`new-repo` refuses to run again. Fix the cause, then continue with
+`task plan -- --repo web --require creates-repo`.
 
 ### Change a setting
 
@@ -94,7 +162,8 @@ task verify
 # edit repos/web.yaml
 task plan -- --repo web
 # owner go
-task apply -- --repo web
+task -x apply -- --repo web
+task plan -- --org --require no-changes   # Org check
 git commit -am "repos/web: <what changed>"
 task verify
 ```
@@ -105,7 +174,8 @@ task verify
 # set `archived: true` in repos/web.yaml
 task plan -- --repo web
 # owner go
-task apply -- --repo web
+task -x apply -- --repo web
+task plan -- --org --require no-changes   # Org check
 git commit -am "repos/web: archive"
 task verify
 ```
@@ -113,22 +183,33 @@ task verify
 ### Rename a repository
 
 ```sh
-task rename -- --from web --to site  # moves repos/web.yaml and its unsupported.txt lines
+task rename -- --from web --to site  # moves the state, repos/web.yaml and its unsupported.txt lines
 task plan -- --repo site
 # owner go
-task apply -- --repo site
+task -x apply -- --repo site
 git commit -m "repos: rename web to site"
 task verify
 ```
 
 `rename` also moves the repository's `unsupported.txt` lines, so `verify`
-sees no stale baseline.
+sees no stale baseline. It moves the state before the plan; if the owner says
+no, undo it before committing:
+
+```sh
+task rename -- --from site --to web
+git rm -f renamed/web.yaml renamed/site.yaml
+```
 
 ### Retire a repository
 
+The repository must have left this owner first: transfer or delete it on
+GitHub (owner go). `forget` refuses while it still resolves under `acme-org`.
+
 ```sh
-task forget -- --repo web --reason transferred   # or --reason other
-git add -A repos forgotten unsupported.txt && git commit -m "repos: forget web"
+task forget -- --repo web --reason transferred   # or --reason other; --new-location owner/repo is optional
+task plan -- --org --require no-changes          # Org check
+git add -A repos forgotten && { test ! -e unsupported.txt || git add unsupported.txt; }
+git commit -m "repos: forget web"
 task verify
 ```
 
@@ -137,14 +218,32 @@ task verify
 ### Upgrade the engine
 
 The `tool` line in `go.mod` is the only version pin: the CLI, the Terraform
-modules, the provider lock and the schemas move together. Dependabot opens a
-`gomod` pull request for each engine release; by hand:
+modules, the provider lock and the schemas move together. By hand:
 
 ```sh
 task upgrade -- v0.2.0               # go get, go mod tidy, YAML migrations, validate
 task verify
 git commit -am "engine: v0.2.0"
 ```
+
+Dependabot opens a `gomod` pull request for each engine release; it changes
+only `go.mod` and `go.sum`. Check out its branch and run the same three
+steps with the version it names, so the YAML migrations and `$schema`
+headers move too, then merge it.
+
+If `task verify` fails at `plan-all` after an upgrade, the new release plans
+changes:
+
+```sh
+task plan-all
+# owner go
+task -x apply-all
+task verify
+```
+
+If `upgrade` stops with `the $schema headers name main`, the files were
+written by a development build: run `go tool github-yaml upgrade --from vX.Y.Z`
+with the release they match, then `task validate`.
 
 Rolling back means pinning the previous version again, which is safe until
 something has been applied with the newer one.
@@ -173,6 +272,9 @@ git add repos/web.yaml unsupported.txt && git commit -m "repos: adopt web"
 task verify
 ```
 
+If it fails earlier, at its repository plan, continue with
+`task plan -- --repo web --require adopt-clean` once the cause is fixed.
+
 ### Drift: revert
 
 GitHub was changed by hand; put it back to the YAML.
@@ -184,6 +286,10 @@ task -x apply-all
 task verify
 ```
 
+An object added on GitHub that the YAML does not name is not removed by
+this; `verify` then prints `live, not in YAML:` and "Keep or remove an object
+added in the UI" applies.
+
 ### Drift: accept live state
 
 GitHub was changed by hand; take the change into the YAML.
@@ -193,6 +299,7 @@ task accept -- web
 git diff                             # the owner reads it
 # owner go
 task -x apply -- --repo web
+task plan -- --org --require no-changes   # Org check: accept may change runner_group or archived
 git commit -am "repos/web: accept live state"
 task verify
 ```
@@ -202,16 +309,6 @@ yet in state, the accept plan imports it, and `verify` fails until that
 import is applied; a plan with no changes applies nothing. `accept` rewrites
 the whole file, so hand edits and keys inherited from `defaults.yaml` in
 that file are replaced; read `git diff` before committing.
-
-After `task accept -- web`, also run `task plan -- --org --require no-changes`:
-it fails when the accepted file changed `archived` or `runner_group`, which
-the org stack reads. On that failure:
-
-```sh
-task plan -- --org
-# owner go
-task -x apply -- --org
-```
 
 For the org files:
 
@@ -230,14 +327,21 @@ task verify
 
 ```sh
 task accept -- web
+git diff                             # the owner reads it
 # owner go
 task -x apply -- --repo web
+task plan -- --org --require no-changes   # Org check
 git commit -am "repos/web: keep ruleset hotfix"
+task verify
 ```
 
-To remove it, delete the key from `repos/web.yaml`, then:
+To remove it, first take it into the YAML and the state, then delete it:
 
 ```sh
+task accept -- web
+# owner go
+task -x apply -- --repo web
+# delete rulesets.hotfix from repos/web.yaml
 task plan -- --repo web              # shows exactly one destroy
 # owner go
 task -x apply -- --repo web
@@ -249,12 +353,26 @@ A member, team or runner group: keep it with
 
 ```sh
 task accept-org
+git diff                             # the owner reads it
 # owner go
 task -x apply -- --org
 git commit -am "org: keep <login>"
+task verify
 ```
 
-or remove it through "Remove a member, team or runner group".
+or remove it: run `task accept-org`, owner go, `task -x apply -- --org`, then
+follow "Remove a member, team or runner group".
+
+### Add a member, team or runner group
+
+```sh
+# add the login to org/members.yaml (or the team, or the runner group)
+task plan -- --org                   # a warning names any login that adds a paid seat
+# owner go
+task -x apply -- --org
+git commit -am "org: add <login>"
+task verify
+```
 
 ### Remove a member, team or runner group
 
@@ -262,7 +380,7 @@ or remove it through "Remove a member, team or runner group".
 # delete the login from org/members.yaml (or the team, or the runner group)
 task plan -- --org                   # shows the delete
 # owner go
-task apply -- --org
+task -x apply -- --org
 git commit -am "org: remove <login>"
 task verify
 ```
@@ -279,6 +397,7 @@ tells the two cases apart.
   task plan -- --repo web
   # owner go
   task -x apply -- --repo web
+  task verify
   ```
 
   After `apply-all`:
@@ -287,14 +406,27 @@ tells the two cases apart.
   task plan-all
   # owner go
   task -x apply-all
+  task verify
   ```
 
-- `state locked by another run`: nothing was changed. The owner confirms
-  that no other github-yaml run is active (a co-admin's too), waits for it to
-  end if one is, and reruns the same command. If no run is active, the lock
-  is stale: the owner, and only the owner, runs the
-  `terraform force-unlock <ID>` that the message names, then reruns the
-  command. No task runs force-unlock.
+- `state locked by another run`: nothing was changed. Clearing a lock is the
+  one step in this runbook that needs the owner's judgment beyond reading a
+  plan: the owner confirms that no other github-yaml run is active (a
+  co-admin's too). If one is, wait for it to end and rerun the same command.
+  If none is, the lock is stale, and the owner, and only the owner, runs the
+  `terraform force-unlock <ID>` that the message names, from this
+  repository's root, in the stack's own Terraform data directory (the failed
+  run left it initialised on the stack's state key). For repository `web`:
+
+  ```sh
+  op run --env-file=op.env -- env TF_DATA_DIR="$PWD/.terraform-data/repos/web" \
+    terraform -chdir="${XDG_CACHE_HOME:-$HOME/.cache}/github-yaml/$(go tool github-yaml version)/terraform/root/repo" \
+    force-unlock <ID>
+  ```
+
+  For the org stack, use `.terraform-data/org` and `terraform/root/org`.
+
+  Then rerun the command that failed. No task runs force-unlock.
 
 ### An object was recreated in the UI
 
@@ -317,6 +449,17 @@ task verify
 The adopt-clean plan imports the live object under its new ID, so `task
 verify` fails until that apply runs. Never remove the object from state by hand.
 
+### PAT rotation
+
+The expiry gate checks your own `gh` token; the organization's GitHub App
+does not expire. Renew the token with `gh auth login` (or regenerate the PAT
+`gh` uses, with `read:org` and `admin:org_hook`). `op.env` does not change.
+Then:
+
+```sh
+task verify                          # must exit 0 with no expiry warning
+```
+
 ### Unsupported baseline changed
 
 `task verify` failed at `export --check-unsupported`, which printed
@@ -337,8 +480,5 @@ task adopt-roundtrip                 # export --check: re-export equals the comm
 ```
 
 It is valid only between the adoption apply and the first edit; never after
-an edit, `new-repo`, archive, slimming into `defaults.yaml` or an ordinary
-upgrade. The one exception is a patch upgrade made during the adoption
-window by the engine's Procedure P, after its header-only diff gate passed:
-it changes only `$schema` headers, which the export output carries too. The
-day-2 gate is `task verify`.
+an edit, `new-repo`, archive, slimming into `defaults.yaml` or an
+upgrade. The day-2 gate is `task verify`.

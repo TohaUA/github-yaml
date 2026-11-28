@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -255,17 +256,19 @@ func scaffolded(t *testing.T, kind string) map[string][]byte {
 }
 
 const (
-	ghP  = "GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)"
+	ghP  = "t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN"
+	noGH = "env -u GH_TOKEN"
 	cli  = "go tool github-yaml"
 	args = "{{.CLI_ARGS}}"
 )
 
 // wantTasks is the plan's Task 7 table with the token rule applied: P on
 // every export, unmanaged and new line in both kinds, on plan, plan-all,
-// refresh and forget lines in org kind only, never elsewhere.
+// refresh and forget lines in org kind only, never elsewhere. In user kind
+// those four lines drop GH_TOKEN instead, so the CLI reads with the PAT.
 func wantTasks(kind string) map[string][]string {
 	p := ghP + " "
-	o := ""
+	o := noGH + " "
 	if kind == "org" {
 		o = p
 	}
@@ -359,13 +362,15 @@ func TestTaskfileTokens(t *testing.T) {
 		for name, task := range tf.Tasks {
 			for _, line := range task.Cmds {
 				rest, has := strings.CutPrefix(line, ghP+" ")
-				var want bool
+				rest, hasNo := strings.CutPrefix(rest, noGH+" ")
+				var want, wantNo bool
 				if sub, ok := strings.CutPrefix(rest, cli+" "); ok {
 					switch strings.Fields(sub)[0] {
 					case "export", "unmanaged", "new":
 						want = true
 					case "plan", "plan-all", "refresh", "forget":
 						want = kind == "org"
+						wantNo = kind == "user"
 					case "validate", "apply", "apply-all", "rename", "upgrade":
 						want = false
 					default:
@@ -379,6 +384,9 @@ func TestTaskfileTokens(t *testing.T) {
 				if has != want {
 					t.Errorf("%s task %s: line %q: gh token prefix = %v, want %v", kind, name, line, has, want)
 				}
+				if hasNo != wantNo {
+					t.Errorf("%s task %s: line %q: GH_TOKEN removal = %v, want %v", kind, name, line, hasNo, wantNo)
+				}
 				if strings.Contains(rest, "GH_TOKEN") {
 					t.Errorf("%s task %s: line %q has a stray GH_TOKEN", kind, name, line)
 				}
@@ -388,7 +396,7 @@ func TestTaskfileTokens(t *testing.T) {
 	// The plan's examples, spelled out.
 	user := parseTaskfile(t, scaffolded(t, "user")["Taskfile.yml"])
 	org := parseTaskfile(t, scaffolded(t, "org")["Taskfile.yml"])
-	if c := user.Tasks["adopt"].Cmds; len(c) != 3 || !strings.HasPrefix(c[1], ghP) || strings.Contains(c[2], "GH_TOKEN") {
+	if c := user.Tasks["adopt"].Cmds; len(c) != 3 || !strings.HasPrefix(c[1], ghP) || !strings.HasPrefix(c[2], noGH+" "+cli) {
 		t.Errorf("user adopt: %q", c)
 	}
 	if c := org.Tasks["adopt"].Cmds; len(c) != 3 || !strings.HasPrefix(c[1], ghP) || !strings.HasPrefix(c[2], ghP) {
@@ -540,6 +548,8 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 		"Retire a repository",
 		"Upgrade the engine",
 		"Adopt a repository created in the UI",
+		"First adoption",
+		"PAT rotation",
 		"Drift: revert",
 		"Drift: accept live state",
 		"Keep or remove an object added in the UI",
@@ -555,19 +565,19 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 				t.Errorf("%s README lacks ### %s", kind, h)
 			}
 		}
-		_, member := section(readme, "Remove a member, team or runner group")
-		_, pat := section(readme, "PAT rotation")
-		if member != (kind == "org") {
-			t.Errorf("%s README: Remove a member, team or runner group present = %v", kind, member)
+		for _, h := range []string{"Org check", "Add a member, team or runner group", "Remove a member, team or runner group"} {
+			if _, ok := section(readme, h); ok != (kind == "org") {
+				t.Errorf("%s README: %s present = %v", kind, h, ok)
+			}
 		}
-		if pat != (kind == "user") {
-			t.Errorf("%s README: PAT rotation present = %v", kind, pat)
+		if strings.Contains(readme, "Procedure P") {
+			t.Errorf("%s README names the undefined Procedure P", kind)
 		}
 		if strings.Contains(readme, "accept-org") != (kind == "org") {
 			t.Errorf("%s README: mentions accept-org = %v", kind, strings.Contains(readme, "accept-org"))
 		}
 		s75, _ := section(readme, "After exit 75")
-		for _, w := range []string{"stopped mid-way", "state locked by another run", "task -x", "201", "terraform force-unlock <ID>"} {
+		for _, w := range []string{"stopped mid-way", "state locked by another run", "task -x", "201", "terraform force-unlock <ID>", "TF_DATA_DIR=", "owner's judgment"} {
 			if !strings.Contains(s75, w) {
 				t.Errorf("%s README After exit 75 lacks %q:\n%s", kind, w, s75)
 			}
@@ -578,5 +588,28 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 		if want := "task plan -- --repo web --require adopt-clean\n# owner go\ntask -x apply -- --repo web\ntask verify\n```"; !strings.Contains(rec, want) {
 			t.Errorf("%s README An object was recreated in the UI does not end with %q:\n%s", kind, want, rec)
 		}
+	}
+}
+
+// The gh token prefix fails closed: when `gh auth token` fails, the command
+// does not run, so it can never fall back to a GITHUB_TOKEN from the
+// environment; when it succeeds, the command sees only GH_TOKEN.
+func TestTokenPrefixFailsClosed(t *testing.T) {
+	bin := t.TempDir()
+	gh := filepath.Join(bin, "gh")
+	run := func(ghBody string) (string, error) {
+		if err := os.WriteFile(gh, []byte("#!/bin/sh\n"+ghBody+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", ghP+` sh -c 'echo "GH_TOKEN=[$GH_TOKEN] GITHUB_TOKEN=[$GITHUB_TOKEN]"'`)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GITHUB_TOKEN=from-env")
+		out, err := cmd.Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	if out, err := run("exit 1"); err == nil || out != "" {
+		t.Errorf("failing gh: out %q, err %v; want no output and an error", out, err)
+	}
+	if out, err := run("echo gho_operator"); err != nil || out != "GH_TOKEN=[gho_operator] GITHUB_TOKEN=[]" {
+		t.Errorf("working gh: out %q, err %v", out, err)
 	}
 }

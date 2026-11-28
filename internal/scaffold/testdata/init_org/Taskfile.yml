@@ -6,7 +6,9 @@ env:
   GITHUB_YAML_SOUND: "1"
 
 # Token rule: export, unmanaged and new run outside op run and use the
-# operator's gh token, never a GITHUB_TOKEN from the environment.
+# operator's gh token, never a GITHUB_TOKEN from the environment; the line
+# fails when `gh auth token` fails, and GITHUB_TOKEN is removed for the
+# command, so nothing falls back to another token.
 # plan, plan-all, refresh and forget use it too: op.env holds only the
 # GitHub App, which only Terraform uses, so the CLI's own GitHub reads
 # (preflight, import resolution, forget's checks) need the gh token.
@@ -24,7 +26,7 @@ tasks:
   plan:
     desc: "Plan one stack: task plan -- --repo R | --org [--require adopt-clean|no-changes|creates-repo]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan {{.CLI_ARGS}}
   apply:
     desc: "Apply the saved plan of one stack: task apply -- --repo R | --org"
     cmds:
@@ -32,7 +34,7 @@ tasks:
   plan-all:
     desc: "Plan every repository, then the organization: task plan-all [-- --require adopt-clean|no-changes]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan-all {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan-all {{.CLI_ARGS}}
   apply-all:
     desc: Apply every saved plan that has changes
     cmds:
@@ -40,19 +42,19 @@ tasks:
   forget:
     desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other [--new-location owner/repo]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml forget {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml forget {{.CLI_ARGS}}
   export:
-    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org | --missing | --check | --check-unsupported [--update]]"
+    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org [--protected-admins a,b] | --missing | --overwrite | --check | --check-unsupported [--update]]"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export {{.CLI_ARGS}}
   unmanaged:
     desc: List repositories on GitHub without a repos/<repo>.yaml
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml unmanaged
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml unmanaged
   refresh:
     desc: "Plan a refresh-only update of one stack after an object was recreated on GitHub: task refresh -- --repo R | --org"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml refresh {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml refresh {{.CLI_ARGS}}
   rename:
     desc: "Follow a repository rename: task rename -- --from A --to B"
     cmds:
@@ -71,8 +73,8 @@ tasks:
     desc: Export every repository without a YAML file, then plan every stack; every plan must be adopt-clean
     cmds:
       - go tool github-yaml validate
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --missing
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan-all --require adopt-clean {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --missing
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan-all --require adopt-clean {{.CLI_ARGS}}
   adopt-repo:
     desc: "Adopt one repository created in the UI: task adopt-repo -- R"
     preconditions:
@@ -81,38 +83,38 @@ tasks:
       - sh: test ! -e "repos/{{.CLI_ARGS}}.yaml"
         msg: "repos/{{.CLI_ARGS}}.yaml exists; use task plan -- --repo {{.CLI_ARGS}}"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --repo {{.CLI_ARGS}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --repo {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
       # The org stack reads runner_group and archived from every repo file.
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan --org --require no-changes
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan --org --require no-changes
   new-repo:
     desc: "Start a repository that does not exist on GitHub yet: task new-repo -- R"
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: "usage: task new-repo -- R"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml new --repo {{.CLI_ARGS}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan --repo {{.CLI_ARGS}} --require creates-repo
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml new --repo {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan --repo {{.CLI_ARGS}} --require creates-repo
   verify:
     desc: "The day-2 gate: no unmanaged repositories, no changes in any stack, unsupported.txt matches GitHub"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml unmanaged
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan-all --require no-changes {{.CLI_ARGS}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --check-unsupported
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml unmanaged
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan-all --require no-changes {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --check-unsupported
   adopt-roundtrip:
     desc: "Re-export and compare with the committed YAML; valid only between the adoption apply and the first edit"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --check
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --check
   accept:
     desc: "Take live GitHub state into repos/R.yaml (rewrites the whole file): task accept -- R"
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: "usage: task accept -- R"
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --repo {{.CLI_ARGS}}
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --repo {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
   accept-org:
     desc: Take live GitHub state into org/ (rewrites every org file)
     cmds:
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml export --org
-      - GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) go tool github-yaml plan --org --require adopt-clean
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml export --org
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml plan --org --require adopt-clean

@@ -1,7 +1,8 @@
 {{- $a := "{{.CLI_ARGS}}" -}}
-{{- $p := "GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token) " -}}
-{{- $o := "" -}}
-{{- if eq .Kind "org"}}{{$o = $p}}{{end -}}
+{{- $p := "t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN " -}}
+{{- $o := "env -u GH_TOKEN " -}}
+{{- $org := eq .Kind "org" -}}
+{{- if $org}}{{$o = $p}}{{end -}}
 version: "3"
 
 # GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
@@ -10,14 +11,17 @@ env:
   GITHUB_YAML_SOUND: "1"
 
 # Token rule: export, unmanaged and new run outside op run and use the
-# operator's gh token, never a GITHUB_TOKEN from the environment.
-{{- if eq .Kind "org"}}
+# operator's gh token, never a GITHUB_TOKEN from the environment; the line
+# fails when `gh auth token` fails, and GITHUB_TOKEN is removed for the
+# command, so nothing falls back to another token.
+{{- if $org}}
 # plan, plan-all, refresh and forget use it too: op.env holds only the
 # GitHub App, which only Terraform uses, so the CLI's own GitHub reads
 # (preflight, import resolution, forget's checks) need the gh token.
 {{- else}}
 # plan, plan-all, refresh and forget keep the PAT from op.env, so preflight
-# and import resolution use the token Terraform uses.
+# and import resolution use the token Terraform uses; GH_TOKEN is removed
+# for them, since the CLI would prefer it over GITHUB_TOKEN.
 {{- end}}
 # validate, apply, apply-all, rename and upgrade never take it.
 #
@@ -31,15 +35,15 @@ tasks:
     cmds:
       - go tool github-yaml validate
   plan:
-    desc: "Plan one stack: task plan -- --repo R | --org [--require adopt-clean|no-changes|creates-repo]"
+    desc: "Plan one stack: task plan -- --repo R{{if $org}} | --org{{end}} [--require adopt-clean|no-changes|creates-repo]"
     cmds:
       - {{$o}}go tool github-yaml plan {{$a}}
   apply:
-    desc: "Apply the saved plan of one stack: task apply -- --repo R | --org"
+    desc: "Apply the saved plan of one stack: task apply -- --repo R{{if $org}} | --org{{end}}"
     cmds:
       - go tool github-yaml apply {{$a}}
   plan-all:
-    desc: "Plan every repository, then the organization: task plan-all [-- --require adopt-clean|no-changes]"
+    desc: "Plan every repository{{if $org}}, then the organization{{end}}: task plan-all [-- --require adopt-clean|no-changes]"
     cmds:
       - {{$o}}go tool github-yaml plan-all {{$a}}
   apply-all:
@@ -51,7 +55,7 @@ tasks:
     cmds:
       - {{$o}}go tool github-yaml forget {{$a}}
   export:
-    desc: "Write live GitHub state as YAML: task export [-- --repo R | --org | --missing | --check | --check-unsupported [--update]]"
+    desc: "Write live GitHub state as YAML: task export [-- --repo R{{if $org}} | --org [--protected-admins a,b]{{end}} | --missing | --overwrite | --check | --check-unsupported [--update]]"
     cmds:
       - {{$p}}go tool github-yaml export {{$a}}
   unmanaged:
@@ -59,7 +63,7 @@ tasks:
     cmds:
       - {{$p}}go tool github-yaml unmanaged
   refresh:
-    desc: "Plan a refresh-only update of one stack after an object was recreated on GitHub: task refresh -- --repo R | --org"
+    desc: "Plan a refresh-only update of one stack after an object was recreated on GitHub: task refresh -- --repo R{{if $org}} | --org{{end}}"
     cmds:
       - {{$o}}go tool github-yaml refresh {{$a}}
   rename:
@@ -92,7 +96,7 @@ tasks:
     cmds:
       - {{$p}}go tool github-yaml export --repo {{$a}}
       - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
-{{- if eq .Kind "org"}}
+{{- if $org}}
       # The org stack reads runner_group and archived from every repo file.
       - {{$p}}go tool github-yaml plan --org --require no-changes
 {{- end}}
@@ -122,7 +126,7 @@ tasks:
     cmds:
       - {{$p}}go tool github-yaml export --repo {{$a}}
       - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
-{{- if eq .Kind "org"}}
+{{- if $org}}
   accept-org:
     desc: Take live GitHub state into org/ (rewrites every org file)
     cmds:
