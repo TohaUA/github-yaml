@@ -1,0 +1,25 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository_ruleset.this[\"main\"]",
+      "mode": "managed", "type": "github_repository_ruleset", "name": "this", "index": "main",
+      "change": {"actions": ["create"], "before": null, "after": {"name": "main"}, "after_unknown": {"id": true}}
+    },
+    {
+      "address": "module.repository.github_actions_variable.this[\"OLD\"]",
+      "mode": "managed", "type": "github_actions_variable", "name": "this", "index": "OLD",
+      "change": {"actions": ["delete"], "before": {"variable_name": "OLD"}, "after": null, "after_unknown": {}}
+    },
+    {
+      "address": "module.repository.github_repository_deploy_key.this[\"ci\"]",
+      "mode": "managed", "type": "github_repository_deploy_key", "name": "this", "index": "ci",
+      "change": {"actions": ["delete", "create"], "before": {"title": "ci"}, "after": {"title": "ci"}, "after_unknown": {"id": true}}
+    },
+    {
+      "address": "module.organization.terraform_data.guard",
+      "mode": "managed", "type": "terraform_data", "name": "guard",
+      "change": {"actions": ["delete", "create"], "before": {}, "after": {}, "after_unknown": {"id": true}}
+    }
+  ]
+}

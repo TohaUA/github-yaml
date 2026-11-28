@@ -1,0 +1,209 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/runner"
+)
+
+// inOp loads the config and makes sure this process runs inside the single
+// `op run`. done is true when this process only re-executed itself; code is
+// then the child's exit code.
+func inOp(name, dir string, stderr io.Writer) (cfg config.Config, done bool, code int) {
+	cfg, err := config.Load(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return cfg, true, exitError
+	}
+	runner.EngineVersion = version()
+	re, err := runner.EnsureInOp(cfg)
+	if re {
+		return cfg, true, runner.ExitCode(err)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return cfg, true, exitError
+	}
+	return cfg, false, 0
+}
+
+// stackFlags adds --repo R / --org and returns a parser for them.
+func stackFlags(fl *flag.FlagSet) func() (runner.Stack, error) {
+	repo := fl.String("repo", "", "repository stack")
+	org := fl.Bool("org", false, "organization stack")
+	return func() (runner.Stack, error) {
+		switch {
+		case *repo != "" && *org:
+			return runner.Stack{}, errors.New("pass --repo R or --org, not both")
+		case *repo != "":
+			return runner.RepoStack(*repo), nil
+		case *org:
+			return runner.OrgStack(), nil
+		}
+		return runner.Stack{}, errors.New("pass --repo R or --org")
+	}
+}
+
+func cmdPlan(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("plan", stderr)
+	stack := stackFlags(fl)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan:", err)
+		return exitError
+	}
+	cfg, done, code := inOp("plan", *dir, stderr)
+	if done {
+		return code
+	}
+	res, err := runner.Plan(cfg, s)
+	for _, w := range res.Warnings {
+		fmt.Fprintln(stderr, "warning:", w)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	fmt.Fprint(stdout, res.Text)
+	printResult(stdout, runner.StackName(s), res)
+	return 0
+}
+
+func printResult(w io.Writer, name string, res runner.Result) {
+	fmt.Fprintf(w, "%s: %s\n", name, res.Summary)
+	if res.AdoptClean {
+		fmt.Fprintln(w, "adopt-clean")
+		return
+	}
+	for _, o := range res.Offending {
+		fmt.Fprintln(w, "  not state-only:", o)
+	}
+}
+
+func cmdApply(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("apply", stderr)
+	stack := stackFlags(fl)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	s, err := stack()
+	if err != nil {
+		fmt.Fprintln(stderr, "apply:", err)
+		return exitError
+	}
+	cfg, done, code := inOp("apply", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	if err := runner.Apply(cfg, s); err != nil {
+		fmt.Fprintln(stderr, "apply:", err)
+		return exitError
+	}
+	return 0
+}
+
+func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("plan-all", stderr)
+	jobs := fl.Int("jobs", 4, "repo stacks planned at once")
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if *jobs < 1 {
+		fmt.Fprintln(stderr, "plan-all: --jobs must be at least 1")
+		return exitError
+	}
+	cfg, done, code := inOp("plan-all", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	results, err := runner.PlanAll(cfg, *jobs)
+	if stacks, serr := runner.Stacks(cfg); serr == nil {
+		for _, s := range stacks {
+			if res, ok := results[s]; ok {
+				for _, w := range res.Warnings {
+					fmt.Fprintf(stderr, "warning: %s: %s\n", runner.StackName(s), w)
+				}
+				printResult(stdout, runner.StackName(s), res)
+			}
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
+}
+
+func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("apply-all", stderr)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	cfg, done, code := inOp("apply-all", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	if err := runner.ApplyAll(cfg); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
+}
+
+func cmdRename(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("rename", stderr)
+	from := fl.String("from", "", "current repository name")
+	to := fl.String("to", "", "new repository name")
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if *from == "" || *to == "" {
+		fmt.Fprintln(stderr, "rename: --from A and --to B are required")
+		return exitError
+	}
+	cfg, done, code := inOp("rename", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	if err := runner.Rename(cfg, *from, *to); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
+}
+
+func cmdForget(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("forget", stderr)
+	repo := fl.String("repo", "", "repository that left this owner")
+	reason := fl.String("reason", "", "transferred | other")
+	loc := fl.String("new-location", "", "owner/repo it moved to")
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if *repo == "" || (*reason != "transferred" && *reason != "other") {
+		fmt.Fprintln(stderr, "forget: --repo R and --reason "+strings.Join([]string{"transferred", "other"}, "|")+" are required")
+		return exitError
+	}
+	cfg, done, code := inOp("forget", *dir, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	if err := runner.Forget(cfg, *repo, *reason, *loc); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	return 0
+}

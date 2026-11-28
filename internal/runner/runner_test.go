@@ -1,0 +1,827 @@
+package runner
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// orgFiles is a valid org config whose YAML matches orgRoutes.
+func orgFiles(extra map[string]string) map[string]string {
+	f := map[string]string{
+		"org/org.yaml":           "@org protected_admins: [admin1]\n",
+		"org/members.yaml":       "@members admin1: admin\njdoe: member\n",
+		"org/teams.yaml":         "@teams core:\n  name: Core\n",
+		"org/runner-groups.yaml": "@runner-groups ci:\n  visibility: all\n",
+	}
+	for k, v := range extra {
+		f[k] = v
+	}
+	return f
+}
+
+func orgRoutes(e *env) {
+	e.gh.routes["/orgs/acme-org/members"] = `[{"login":"Admin1"},{"login":"jdoe"}]`
+	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"Core","name":"Core"}]`
+	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":2,"runner_groups":[{"name":"Default","default":true},{"name":"CI"}]}`
+	e.gh.routes["/orgs/acme-org"] = `{"login":"acme-org","plan":{"name":"team","seats":10,"filled_seats":2}}`
+}
+
+func TestPlanRepoArgs(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	res, err := Plan(cfg, RepoStack("demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary != "No changes." || !res.AdoptClean {
+		t.Fatalf("result %+v", res)
+	}
+	calls := readCalls(t, e.tfLog)
+	extract := filepath.Join(e.tmp, "cache", "github-yaml", "(devel)")
+	chdir := "-chdir=" + filepath.Join(extract, "terraform", "root", "repo")
+	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
+	wantInit := []string{chdir, "init", "-input=false", "-reconfigure",
+		"-backend-config=bucket=tf-state",
+		"-backend-config=key=github/jdoe/repos/demo.tfstate",
+		"-backend-config=region=main",
+		`-backend-config=endpoints={s3="https://s3.example.test"}`,
+		"-backend-config=use_path_style=true",
+		"-backend-config=skip_region_validation=true",
+		"-backend-config=skip_credentials_validation=true",
+		"-backend-config=skip_requesting_account_id=true",
+		"-backend-config=skip_metadata_api_check=true",
+	}
+	wantPlan := []string{chdir, "plan", "-input=false", "-out=" + planFile,
+		"-var", "owner=jdoe", "-var", "owner_kind=user", "-var", "repo=demo", "-var", "config_dir=" + cfg.Dir}
+	var gotInit, gotPlan *call
+	for i := range calls {
+		switch calls[i].sub() {
+		case "init":
+			gotInit = &calls[i]
+		case "plan":
+			gotPlan = &calls[i]
+		}
+	}
+	if gotInit == nil || !slices.Equal(gotInit.args, wantInit) {
+		t.Fatalf("init argv\n got %q\nwant %q", gotInit, wantInit)
+	}
+	if gotPlan == nil || !slices.Equal(gotPlan.args, wantPlan) {
+		t.Fatalf("plan argv\n got %q\nwant %q", gotPlan, wantPlan)
+	}
+	for _, c := range []*call{gotInit, gotPlan} {
+		if got, want := c.env["TF_DATA_DIR"], filepath.Join(cfg.Dir, ".terraform-data", "repos", "demo"); got != want {
+			t.Errorf("TF_DATA_DIR %q want %q", got, want)
+		}
+		if got, want := c.env["TF_PLUGIN_CACHE_DIR"], filepath.Join(e.tmp, "cache", "github-yaml", "plugins"); got != want {
+			t.Errorf("TF_PLUGIN_CACHE_DIR %q want %q", got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.tmp, "cache", "github-yaml", "plugins")); err != nil {
+		t.Errorf("plugin cache dir not created: %v", err)
+	}
+	if _, err := os.Stat(planFile); err != nil {
+		t.Errorf("plan file: %v", err)
+	}
+	// show text and show -json of the same plan file
+	var shows []string
+	for _, c := range calls {
+		if c.sub() == "show" {
+			shows = append(shows, strings.Join(c.args[2:], " "))
+		}
+	}
+	if !slices.Equal(shows, []string{"-no-color " + planFile, "-json " + planFile}) {
+		t.Errorf("show calls %q", shows)
+	}
+}
+
+func TestUserStackEnvHasNoAppVars(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, e.tfLog)
+	if len(calls) == 0 {
+		t.Fatal("no terraform calls")
+	}
+	for _, c := range calls {
+		if c.sub() == "version" {
+			assertNoCredentials(t, c)
+			continue
+		}
+		for _, k := range []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE", "GITHUB_OWNER", "GITHUB_ORGANIZATION"} {
+			if v, ok := c.env[k]; ok {
+				t.Errorf("%s: %s=%q leaked into a user stack", c.sub(), k, v)
+			}
+		}
+		if c.env["GITHUB_TOKEN"] != "user-token" {
+			t.Errorf("%s: GITHUB_TOKEN %q, want the user's token", c.sub(), c.env["GITHUB_TOKEN"])
+		}
+		if _, ok := c.env["GH_PATH"]; ok {
+			t.Errorf("%s: GH_PATH set for a user stack", c.sub())
+		}
+	}
+}
+
+func TestOrgStackEnvHasNoUserToken(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
+	if _, err := Plan(cfg, OrgStack()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, e.tfLog)
+	sawOrgPlan := false
+	for _, c := range calls {
+		if c.sub() == "version" {
+			assertNoCredentials(t, c)
+			continue
+		}
+		if c.sub() == "plan" && slices.Contains(c.args, "org=acme-org") {
+			sawOrgPlan = true
+			if !strings.HasSuffix(c.args[0], filepath.Join("terraform", "root", "org")) {
+				t.Errorf("org plan chdir %q", c.args[0])
+			}
+			if !slices.Contains(c.args, "config_dir="+cfg.Dir) || !slices.Contains(c.args, "-out="+filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+				t.Errorf("org plan argv %q", c.args)
+			}
+		}
+		if c.sub() == "init" && slices.Contains(c.args, "-backend-config=key=github/acme-org/org.tfstate") &&
+			c.env["TF_DATA_DIR"] != filepath.Join(cfg.Dir, ".terraform-data", "org") {
+			t.Errorf("org TF_DATA_DIR %q", c.env["TF_DATA_DIR"])
+		}
+		for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OWNER", "GITHUB_ORGANIZATION"} {
+			if v, ok := c.env[k]; ok {
+				t.Errorf("%s: %s=%q present in an org-owned stack", c.sub(), k, v)
+			}
+		}
+		if c.env["GH_PATH"] != "/nonexistent" {
+			t.Errorf("%s: GH_PATH %q", c.sub(), c.env["GH_PATH"])
+		}
+		if c.env["GITHUB_APP_ID"] != "1" {
+			t.Errorf("%s: App env must pass through for org stacks", c.sub())
+		}
+	}
+	if !sawOrgPlan {
+		t.Fatal("no org plan call")
+	}
+}
+
+// assertNoCredentials: the version gate runs with no GitHub credentials.
+func assertNoCredentials(t *testing.T, c call) {
+	t.Helper()
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OWNER", "GITHUB_ORGANIZATION", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"} {
+		if _, ok := c.env[k]; ok {
+			t.Errorf("terraform version: %s present", k)
+		}
+	}
+}
+
+func TestClassify(t *testing.T) {
+	base := StateOnly
+	cases := []struct {
+		fixture   string
+		clean     bool
+		offending []string
+	}{
+		{"import_clean.json", true, nil},
+		{"has_wiki.json", false, []string{"module.repository.github_repository.this.has_wiki"}},
+		{"create_delete.json", false, []string{
+			`module.repository.github_actions_variable.this["OLD"] (delete)`,
+			`module.repository.github_repository_deploy_key.this["ci"] (replace)`,
+			`module.repository.github_repository_ruleset.this["main"] (create)`,
+		}},
+		{"archived.json", true, nil},
+		{"vanished.json", false, []string{"module.repository.github_repository.this (create)"}},
+	}
+	for _, c := range cases {
+		t.Run(c.fixture, func(t *testing.T) {
+			clean, off := Classify(mustRead(t, filepath.Join("testdata", "plans", c.fixture)), base)
+			if clean != c.clean || !slices.Equal(off, c.offending) {
+				t.Fatalf("clean %v offending %q; want %v %q", clean, off, c.clean, c.offending)
+			}
+		})
+	}
+
+	t.Run("archived rule needs archived before and after", func(t *testing.T) {
+		b := strings.Replace(string(mustRead(t, "testdata/plans/archived.json")), `"before": {"name": "old", "visibility": "private", "archived": true`, `"before": {"name": "old", "visibility": "private", "archived": false`, 1)
+		clean, off := Classify([]byte(b), base)
+		if clean || !slices.Contains(off, "module.repository.github_repository.this.allow_merge_commit") || !slices.Contains(off, "module.repository.github_repository.this.archived") {
+			t.Fatalf("clean %v off %q", clean, off)
+		}
+	})
+	t.Run("archived rule only on the repository resource", func(t *testing.T) {
+		b := strings.Replace(string(mustRead(t, "testdata/plans/archived.json")), `"module.repository.github_repository.this"`, `"module.other.github_repository.this"`, 1)
+		if clean, _ := Classify([]byte(b), base); clean {
+			t.Fatal("archived allowlist applied outside module.repository.github_repository.this")
+		}
+	})
+	t.Run("allowlist is the caller's", func(t *testing.T) {
+		if clean, _ := Classify(mustRead(t, "testdata/plans/import_clean.json"), nil); clean {
+			t.Fatal("archive_on_destroy must be offending with an empty allowlist")
+		}
+	})
+	t.Run("after_unknown counts as differing", func(t *testing.T) {
+		b := `{"resource_changes":[{"address":"github_x.y","type":"github_x","name":"y","change":{"actions":["update"],"before":{"etag":"a","id":"1"},"after":{"id":"1"},"after_unknown":{"etag":true}}}]}`
+		clean, off := Classify([]byte(b), base)
+		if clean || !slices.Equal(off, []string{"github_x.y.etag"}) {
+			t.Fatalf("clean %v off %q", clean, off)
+		}
+	})
+	t.Run("invalid json is not clean", func(t *testing.T) {
+		if clean, off := Classify([]byte("{"), base); clean || len(off) == 0 {
+			t.Fatalf("clean %v off %q", clean, off)
+		}
+	})
+}
+
+func TestPlanReportsClassification(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/repos/jdoe/demo/actions/runners"] = `{"total_count":0,"runners":[]}`
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo visibility: public\n"})
+	t.Setenv("FAKE_TF_SHOW_JSON", filepath.Join(mustAbs(t, "testdata/plans"), "visibility.json"))
+	res, err := Plan(cfg, RepoStack("demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AdoptClean || !slices.Equal(res.Offending, []string{"module.repository.github_repository.this.visibility"}) {
+		t.Fatalf("result %+v", res)
+	}
+	if !slices.Contains(res.Warnings, "visibility of jdoe/demo changes from private to public") {
+		t.Fatalf("warnings %q", res.Warnings)
+	}
+}
+
+func mustAbs(t *testing.T, p string) string {
+	t.Helper()
+	a, err := filepath.Abs(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestPlanOrgFailsOnUnlistedMembers(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/members"] = `[{"login":"admin1"},{"login":"jdoe"},{"login":"x"}]`
+	cfg := tree(t, "org", "", orgFiles(nil))
+	_, err := Plan(cfg, OrgStack())
+	if err == nil || !strings.Contains(err.Error(), "x") || !strings.Contains(err.Error(), "members") {
+		t.Fatalf("err %v", err)
+	}
+	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
+		t.Fatalf("terraform ran: %d calls", len(calls))
+	}
+}
+
+func TestTerraformVersionGate(t *testing.T) {
+	setup(t)
+	for v, ok := range map[string]bool{"1.8.5": false, "1.9.0": true, "1.17.2": true, "1.10.0-beta1": true, "0.15.0": false} {
+		t.Setenv("FAKE_TF_VERSION", v)
+		err := CheckTerraformVersion()
+		if (err == nil) != ok {
+			t.Errorf("version %s: err %v", v, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), ">= 1.9") {
+			t.Errorf("version %s: error does not name the constraint: %v", v, err)
+		}
+	}
+}
+
+func TestPlanFailsEarlyOnOldTerraform(t *testing.T) {
+	e := setup(t)
+	t.Setenv("FAKE_TF_VERSION", "1.5.7")
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	if _, err := Plan(cfg, RepoStack("demo")); err == nil {
+		t.Fatal("plan ran with terraform 1.5.7")
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() != "version" {
+			t.Fatalf("terraform %s ran after a failed version gate", c.sub())
+		}
+	}
+}
+
+func TestApplyRefusesWithoutPlan(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	err := Apply(cfg, RepoStack("demo"))
+	if err == nil || !strings.Contains(err.Error(), "plan") {
+		t.Fatalf("err %v", err)
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "apply" {
+			t.Fatal("terraform apply ran without a saved plan")
+		}
+	}
+}
+
+func TestApplyUsesSavedPlanAndDeletesIt(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
+	if err := Apply(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+	var apply *call
+	calls := readCalls(t, e.tfLog)
+	for i := range calls {
+		if calls[i].sub() == "apply" {
+			apply = &calls[i]
+		}
+	}
+	if apply == nil || apply.args[len(apply.args)-1] != planFile || !slices.Contains(apply.args, "-input=false") {
+		t.Fatalf("apply call %+v", apply)
+	}
+	if apply.env["TF_DATA_DIR"] != filepath.Join(cfg.Dir, ".terraform-data", "repos", "demo") {
+		t.Errorf("apply TF_DATA_DIR %q", apply.env["TF_DATA_DIR"])
+	}
+	if _, err := os.Stat(planFile); !os.IsNotExist(err) {
+		t.Fatalf("plan file still there: %v", err)
+	}
+}
+
+func TestApplyKeepsPlanOnFailure(t *testing.T) {
+	setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TF_APPLY_FAIL", "1")
+	if err := Apply(cfg, RepoStack("demo")); err == nil {
+		t.Fatal("apply error swallowed")
+	}
+}
+
+func TestPlanAllRunsReposThenOrg(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	conc := filepath.Join(e.tmp, "conc")
+	t.Setenv("FAKE_TF_CONC_DIR", conc)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b", "c", "d", "e"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	res, err := PlanAll(cfg, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 6 {
+		t.Fatalf("results %v", res)
+	}
+	maxConc := 0
+	for _, l := range strings.Fields(string(mustRead(t, filepath.Join(conc, "counts")))) {
+		n, _ := strconv.Atoi(l)
+		maxConc = max(maxConc, n)
+	}
+	if maxConc > 2 || maxConc < 1 {
+		t.Fatalf("max concurrent plans %d, want 1..2", maxConc)
+	}
+	calls := readCalls(t, e.tfLog)
+	firstOrg, lastRepo := -1, -1
+	for i, c := range calls {
+		dd := c.env["TF_DATA_DIR"]
+		if strings.HasSuffix(dd, filepath.Join(".terraform-data", "org")) && firstOrg < 0 {
+			firstOrg = i
+		}
+		if strings.Contains(dd, filepath.Join(".terraform-data", "repos")) {
+			lastRepo = i
+		}
+	}
+	if firstOrg < 0 || firstOrg < lastRepo {
+		t.Fatalf("org ran at call %d, last repo call %d", firstOrg, lastRepo)
+	}
+	sum := string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt")))
+	want := "repos/a: No changes.\nrepos/b: No changes.\nrepos/c: No changes.\nrepos/d: No changes.\nrepos/e: No changes.\norg: No changes.\n"
+	if sum != want {
+		t.Fatalf("summary.txt\n%s\nwant\n%s", sum, want)
+	}
+}
+
+func TestApplyAllAppliesOnlyChangedStacks(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	dir := filepath.Join(e.tmp, "shows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("stuff\nPlan: 0 to add, 1 to change, 0 to destroy.\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "org.txt"), []byte("Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.\n"), 0o644)
+	t.Setenv("FAKE_TF_DIR", dir)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	if _, err := PlanAll(cfg, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyAll(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var applied []string
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "apply" {
+			applied = append(applied, filepath.Base(c.args[len(c.args)-1]))
+		}
+	}
+	if !slices.Equal(applied, []string{"b.tfplan", "org.tfplan"}) {
+		t.Fatalf("applied %q", applied)
+	}
+}
+
+func TestApplyAllRefusesAfterFailedPlanAll(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo description: a\n"})
+	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: boom")
+	if _, err := PlanAll(cfg, 1); err == nil {
+		t.Fatal("plan-all error swallowed")
+	}
+	if !strings.Contains(string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt"))), "repos/a: error:") {
+		t.Fatal("summary lacks the error line")
+	}
+	if err := ApplyAll(cfg); err == nil {
+		t.Fatal("apply-all ran after a failed plan-all")
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "apply" {
+			t.Fatal("terraform apply ran")
+		}
+	}
+}
+
+func TestPlanValidatesFirst(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo features: {wikii: false}\n"})
+	_, err := Plan(cfg, RepoStack("demo"))
+	if err == nil || !strings.Contains(err.Error(), "wikii") {
+		t.Fatalf("err %v", err)
+	}
+	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
+		t.Fatalf("terraform ran %d times on an invalid tree", len(calls))
+	}
+	if _, err := PlanAll(cfg, 1); err == nil {
+		t.Fatal("plan-all ran on an invalid tree")
+	}
+	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
+		t.Fatal("plan-all reached terraform")
+	}
+}
+
+func TestPlanUnknownRepo(t *testing.T) {
+	setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	if _, err := Plan(cfg, RepoStack("nope")); err == nil {
+		t.Fatal("planned a repo without a file")
+	}
+	if _, err := Plan(cfg, OrgStack()); err == nil {
+		t.Fatal("planned an org stack for a user config")
+	}
+}
+
+func TestExtractIsIdempotent(t *testing.T) {
+	setup(t)
+	dir, err := Extract("v1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"terraform/root/repo/main.tf", "terraform/root/org/versions.tf", "terraform/root/repo/.terraform.lock.hcl", "schema/repo.schema.json"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("missing %s: %v", f, err)
+		}
+	}
+	stray := filepath.Join(dir, "stray")
+	if err := os.WriteFile(stray, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir2, err := Extract("v1.2.3")
+	if err != nil || dir2 != dir {
+		t.Fatalf("second extract %q %v", dir2, err)
+	}
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatal("released version was re-extracted")
+	}
+
+	dev, err := Extract("(devel)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dev, "stray"), nil, 0o644)
+	if _, err := Extract("(devel)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dev, "stray")); !os.IsNotExist(err) {
+		t.Fatal("(devel) was not re-extracted")
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestRenameMovesFiles(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/old.yaml":   "@repo description: d\n",
+		"imports/old.json": `{"repository":"old"}`,
+	})
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	if err := Rename(cfg, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	var seq []string
+	for _, c := range readCalls(t, e.tfLog) {
+		switch c.sub() {
+		case "init":
+			for _, a := range c.args {
+				if k, ok := strings.CutPrefix(a, "-backend-config=key="); ok {
+					seq = append(seq, "init "+k)
+				}
+			}
+		case "state":
+			seq = append(seq, "state "+c.args[2])
+		}
+	}
+	want := []string{
+		"init github/jdoe/repos/old.tfstate", "state pull",
+		"init github/jdoe/repos/new.tfstate", "state list", "state push", "state pull",
+	}
+	if !slices.Equal(seq, want) {
+		t.Fatalf("sequence %q\nwant %q", seq, want)
+	}
+	for _, f := range []string{"repos/new.yaml", "imports/new.json"} {
+		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	for _, f := range []string{"repos/old.yaml", "imports/old.json"} {
+		if _, err := os.Stat(filepath.Join(cfg.Dir, f)); !os.IsNotExist(err) {
+			t.Errorf("%s still there", f)
+		}
+	}
+}
+
+func TestRenameRefuses(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/old.yaml": "@repo description: d\n",
+		"repos/new.yaml": "@repo description: d\n",
+	})
+	if err := Rename(cfg, "old", "new"); err == nil {
+		t.Fatal("rename onto an existing file")
+	}
+	if err := Rename(cfg, "missing", "other"); err == nil {
+		t.Fatal("rename of a missing repo")
+	}
+	if len(readCalls(t, e.tfLog)) != 0 {
+		t.Fatal("terraform ran")
+	}
+	// target key already holds state
+	cfg = tree(t, "user", "", map[string]string{"repos/old.yaml": "@repo description: d\n"})
+	t.Setenv("FAKE_TF_STATE", "module.repository.github_repository.this")
+	if err := Rename(cfg, "old", "new"); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("err %v", err)
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "state" && c.args[2] == "push" {
+			t.Fatal("pushed over existing state")
+		}
+	}
+}
+
+func TestSingleOpRun(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	opLog := filepath.Join(e.tmp, "op.log")
+	afLog := filepath.Join(e.tmp, "afplay.log")
+	t.Setenv("FAKE_OP_LOG", opLog)
+	t.Setenv("FAKE_AFPLAY_LOG", afLog)
+	t.Setenv("GITHUB_YAML_SOUND", "1")
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b", "c"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	t.Setenv("RUNNER_TEST_AS_CLI", "1")
+	oldArgs := reexecArgs
+	reexecArgs = func() []string { return []string{"plan-all", cfg.Dir} }
+	t.Cleanup(func() { reexecArgs = oldArgs })
+
+	re, err := EnsureInOp(cfg)
+	if err != nil || !re {
+		t.Fatalf("EnsureInOp %v %v; stderr %s", re, err, Stderr)
+	}
+	ops := readCalls(t, opLog)
+	if len(ops) != 1 {
+		t.Fatalf("op ran %d times", len(ops))
+	}
+	self, _ := os.Executable()
+	want := []string{"run", "--env-file=" + filepath.Join(cfg.Dir, "op.env"), "--", self, "plan-all", cfg.Dir}
+	if !slices.Equal(ops[0].args, want) {
+		t.Fatalf("op argv %q\nwant %q", ops[0].args, want)
+	}
+	plans := 0
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.env["GITHUB_YAML_IN_OP"] != "1" {
+			t.Errorf("terraform %s outside op", c.sub())
+		}
+		if c.sub() == "plan" {
+			plans++
+		}
+	}
+	if plans != 4 {
+		t.Fatalf("%d plans, want 4", plans)
+	}
+	if got := strings.TrimSpace(string(mustRead(t, afLog))); got != "/System/Library/Sounds/Glass.aiff" {
+		t.Fatalf("afplay args %q", got)
+	}
+
+	// Already inside op: no re-exec.
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	if re, err := EnsureInOp(cfg); re || err != nil {
+		t.Fatalf("re-exec inside op: %v %v", re, err)
+	}
+	if len(readCalls(t, opLog)) != 1 {
+		t.Fatal("op ran again")
+	}
+}
+
+func TestEnsureInOpPropagatesExit(t *testing.T) {
+	e := setup(t)
+	t.Setenv("FAKE_OP_LOG", filepath.Join(e.tmp, "op.log"))
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	oldArgs, oldExe := reexecArgs, reexecExe
+	reexecExe = func() (string, error) { return "/bin/sh", nil }
+	reexecArgs = func() []string { return []string{"-c", "exit 7"} }
+	t.Cleanup(func() { reexecArgs, reexecExe = oldArgs, oldExe })
+	re, err := EnsureInOp(cfg)
+	if !re || ExitCode(err) != 7 {
+		t.Fatalf("re %v err %v code %d", re, err, ExitCode(err))
+	}
+	if _, err := os.Stat(filepath.Join(e.tmp, "afplay.log")); !os.IsNotExist(err) {
+		t.Fatal("afplay ran without GITHUB_YAML_SOUND=1")
+	}
+	os.Remove(filepath.Join(cfg.Dir, "op.env"))
+	if _, err := EnsureInOp(cfg); err == nil || !strings.Contains(err.Error(), "op.env") {
+		t.Fatalf("missing env file: %v", err)
+	}
+}
+
+func TestVanishedRepoBlocked(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	t.Setenv("FAKE_TF_SHOW_JSON", filepath.Join(mustAbs(t, "testdata/plans"), "vanished.json"))
+	planFile := filepath.Join(cfg.Dir, ".plans", "repos", "demo.tfplan")
+
+	// A new repository: state is empty, the create is fine.
+	if _, err := Plan(cfg, RepoStack("demo")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("FAKE_TF_STATE", "module.repository.github_repository.this\nterraform_data.schema")
+	_, err := Plan(cfg, RepoStack("demo"))
+	want := "vanished: jdoe/demo exists in state but not on GitHub — investigate; use forget if it was transferred"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(planFile); !os.IsNotExist(err) {
+		t.Fatal("plan file kept for a vanished repo")
+	}
+	stateList := false
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "state" && c.args[2] == "list" {
+			stateList = true
+			if c.env["TF_DATA_DIR"] != filepath.Join(cfg.Dir, ".terraform-data", "repos", "demo") {
+				t.Errorf("state list TF_DATA_DIR %q", c.env["TF_DATA_DIR"])
+			}
+		}
+	}
+	if !stateList {
+		t.Fatal("state was not listed")
+	}
+
+	// The root-level visibility lookup fails first when the repo is gone.
+	t.Setenv("FAKE_TF_SHOW_JSON", "")
+	t.Setenv("FAKE_TF_PLAN_FAIL", "Error: GET https://api.github.com/repos/jdoe/demo: 404 Not Found []\n\n  with data.github_repository.live[0],\n  on checks.tf line 197")
+	if _, err := Plan(cfg, RepoStack("demo")); err == nil || err.Error() != want {
+		t.Fatalf("plan-failure path: %v", err)
+	}
+	// Same failure with empty state is an ordinary plan error.
+	t.Setenv("FAKE_TF_STATE", "")
+	if _, err := Plan(cfg, RepoStack("demo")); err == nil || strings.HasPrefix(err.Error(), "vanished:") {
+		t.Fatalf("empty state: %v", err)
+	}
+}
+
+func TestPublicRepoWithRunnersBlocked(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/repos/jdoe/demo/actions/runners"] = `{"total_count":1,"runners":[{"id":1}]}`
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo visibility: public\n"})
+	_, err := Plan(cfg, RepoStack("demo"))
+	if err == nil || !strings.Contains(err.Error(), "self-hosted runner") {
+		t.Fatalf("err %v", err)
+	}
+	if len(readCalls(t, e.tfLog)) != 0 {
+		t.Fatal("terraform ran")
+	}
+}
+
+func TestPublicRepoRunnerGroup(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	for _, r := range []string{"a", "b", "c", "d"} {
+		e.gh.routes["/repos/acme-org/"+r+"/actions/runners"] = `{"total_count":0,"runners":[]}`
+	}
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"defaults.yaml": "@repo runner_group: ci\nvisibility: public\n",
+		"repos/a.yaml":  "@repo description: inherits both\n",
+		"repos/b.yaml":  "@repo runner_group: null\n",
+		"repos/c.yaml":  "@repo visibility: private\n",
+		"repos/d.yaml":  "@repo archived: true\nvisibility: public\n",
+	}))
+	stacks := []Stack{RepoStack("a"), RepoStack("b"), RepoStack("c"), RepoStack("d")}
+	_, err := Preflight(newClient(e), cfg, stacks)
+	if err == nil {
+		t.Fatal("public repo a with runner_group passed")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "acme-org/a") || !strings.Contains(msg, "runner_group ci") {
+		t.Fatalf("err %v", err)
+	}
+	for _, r := range []string{"acme-org/b", "acme-org/c", "acme-org/d"} {
+		if strings.Contains(msg, r) {
+			t.Errorf("%s flagged: %v", r, err)
+		}
+	}
+}
+
+func TestPreflightUnlistedTeams(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"core"},{"slug":"ghost-team"}]`
+	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":3,"runner_groups":[{"name":"Default","default":true},{"name":"ci"},{"name":"stray-group"}]}`
+	cfg := tree(t, "org", "", orgFiles(nil))
+	_, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	if err == nil || !strings.Contains(err.Error(), "ghost-team") || !strings.Contains(err.Error(), "stray-group") {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), "Default") || strings.Contains(err.Error(), "core") {
+		t.Fatalf("listed a known name: %v", err)
+	}
+}
+
+func TestPreflightSeatWarning(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org"] = `{"plan":{"name":"team","seats":2,"filled_seats":2}}`
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/members.yaml": "@members admin1: admin\njdoe: member\nnewbie: member\n",
+	}))
+	warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "paid seat") || !strings.Contains(warns[0], "newbie") {
+		t.Fatalf("warnings %q", warns)
+	}
+	// Within the seats: no warning.
+	e.gh.routes["/orgs/acme-org"] = `{"plan":{"name":"team","seats":3,"filled_seats":2}}`
+	if warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
+		t.Fatalf("warnings %q err %v", warns, err)
+	}
+}
+
+func TestPreflightTokenExpiry(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-10 10:00:00 UTC"
+	cfg := tree(t, "org", "", orgFiles(nil))
+	warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()})
+	if err != nil || len(warns) != 1 || !strings.Contains(warns[0], "2026-12-10") {
+		t.Fatalf("warnings %q err %v", warns, err)
+	}
+	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2027-03-10 10:00:00 UTC"
+	if warns, err := Preflight(newClient(e), cfg, []Stack{OrgStack()}); err != nil || len(warns) != 0 {
+		t.Fatalf("warnings %q err %v", warns, err)
+	}
+}

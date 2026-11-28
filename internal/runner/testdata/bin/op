@@ -1,0 +1,12 @@
+#!/bin/sh
+# Fake 1Password CLI: logs its argv to $FAKE_OP_LOG, then runs the command
+# after `--` the way `op run` does.
+{
+  echo CALL
+  for a in "$@"; do printf '%s\n' "$a"; done
+  echo END
+} >>"${FAKE_OP_LOG:-/dev/null}"
+[ "$1" = run ] || exit 3
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+shift
+exec "$@"

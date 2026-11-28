@@ -1,0 +1,225 @@
+package runner
+
+import (
+	"bufio"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+)
+
+// TestMain lets the test binary stand in for the CLI when TestSingleOpRun
+// re-executes it through the fake `op`.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUNNER_TEST_AS_CLI") == "1" {
+		os.Exit(fakeCLI(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeCLI is the plan-all subcommand in miniature: load, EnsureInOp, PlanAll.
+func fakeCLI(args []string) int {
+	if len(args) != 2 || args[0] != "plan-all" {
+		fmt.Fprintln(os.Stderr, "fakeCLI: bad args", args)
+		return 2
+	}
+	cfg, err := config.Load(args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	re, err := EnsureInOp(cfg)
+	if err != nil || re {
+		fmt.Fprintln(os.Stderr, "fakeCLI: nested EnsureInOp:", re, err)
+		return 3
+	}
+	if _, err := PlanAll(cfg, 2); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+const hdr = "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/%s.schema.json\n"
+
+type env struct {
+	tmp   string
+	tfLog string
+	gh    *ghFake
+}
+
+// ghFake is a GitHub API stand-in: path (query stripped) -> JSON body.
+// Anything else is 404.
+type ghFake struct {
+	srv    *httptest.Server
+	routes map[string]string
+	header map[string]string
+	mu     sync.Mutex
+	hits   []string
+}
+
+func (g *ghFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	g.hits = append(g.hits, r.URL.Path)
+	g.mu.Unlock()
+	for k, v := range g.header {
+		w.Header().Set(k, v)
+	}
+	body, ok := g.routes[r.URL.Path]
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprint(w, body)
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	bin, err := filepath.Abs("testdata/bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	e := &env{tmp: tmp, tfLog: filepath.Join(tmp, "tf.log")}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
+	t.Setenv("FAKE_TF_LOG", e.tfLog)
+	for _, k := range []string{"FAKE_TF_VERSION", "FAKE_TF_PLAN_FAIL", "FAKE_TF_CONC_DIR", "FAKE_TF_DIR",
+		"FAKE_TF_SHOW_JSON", "FAKE_TF_STATE", "FAKE_TF_APPLY_FAIL", "FAKE_OP_LOG", "FAKE_AFPLAY_LOG",
+		"GITHUB_YAML_SOUND", "GITHUB_YAML_IN_OP", "RUNNER_TEST_AS_CLI", "TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	// Everything the child env must strip or keep, set on purpose.
+	t.Setenv("GH_TOKEN", "gh-token")
+	t.Setenv("GITHUB_TOKEN", "user-token")
+	t.Setenv("GITHUB_OWNER", "someone-else")
+	t.Setenv("GITHUB_ORGANIZATION", "someone-else")
+	t.Setenv("GITHUB_APP_ID", "1")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "2")
+	t.Setenv("GITHUB_APP_PEM_FILE", "/dev/null")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+
+	e.gh = &ghFake{routes: map[string]string{}, header: map[string]string{}}
+	e.gh.srv = httptest.NewServer(e.gh)
+	t.Cleanup(e.gh.srv.Close)
+	t.Setenv("GITHUB_API_URL", e.gh.srv.URL)
+
+	oldStdout, oldStderr := Stdout, Stderr
+	Stdout, Stderr = &strings.Builder{}, &strings.Builder{}
+	t.Cleanup(func() { Stdout, Stderr = oldStdout, oldStderr })
+	return e
+}
+
+// tree writes a config repo. kind is user or org; files maps relative paths to
+// bodies, and a body starting with "@schema " gets that schema's header.
+func tree(t *testing.T, kind string, endpoint string, files map[string]string) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	owner := "acme-org"
+	if kind == "user" {
+		owner = "jdoe"
+	}
+	if endpoint == "" {
+		endpoint = "https://s3.example.test"
+	}
+	files["github-yaml.yaml"] = fmt.Sprintf(hdr, "config") + fmt.Sprintf(`owner: %s
+kind: %s
+env_file: op.env
+backend: {bucket: tf-state, endpoint: "%s", region: main, key_prefix: github/%s}
+`, owner, kind, endpoint, owner)
+	if _, ok := files["op.env"]; !ok {
+		files["op.env"] = "GITHUB_TOKEN=op://Vault/item/field\n"
+	}
+	for p, c := range files {
+		if s, ok := strings.CutPrefix(c, "@"); ok {
+			name, body, _ := strings.Cut(s, " ")
+			c = fmt.Sprintf(hdr, name) + body
+		}
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+type call struct {
+	args []string
+	env  map[string]string
+}
+
+func (c call) sub() string {
+	for _, a := range c.args {
+		if !strings.HasPrefix(a, "-chdir=") {
+			return a
+		}
+	}
+	return ""
+}
+
+func readCalls(t *testing.T, path string) []call {
+	t.Helper()
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []call
+	var cur *call
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		l := sc.Text()
+		switch {
+		case l == "CALL":
+			out = append(out, call{env: map[string]string{}})
+			cur = &out[len(out)-1]
+		case l == "END":
+			cur = nil
+		case cur != nil && strings.HasPrefix(l, "ENV "):
+			k, v, _ := strings.Cut(strings.TrimPrefix(l, "ENV "), "=")
+			cur.env[k] = v
+		case cur != nil:
+			cur.args = append(cur.args, l)
+		}
+	}
+	return out
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func loadCfg(t *testing.T, dir string) config.Config {
+	t.Helper()
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}

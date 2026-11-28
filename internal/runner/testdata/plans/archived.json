@@ -1,0 +1,16 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository.this",
+      "mode": "managed", "type": "github_repository", "name": "this",
+      "change": {
+        "actions": ["update"],
+        "before": {"name": "old", "visibility": "private", "archived": true, "allow_merge_commit": null, "allow_squash_merge": null, "allow_rebase_merge": null, "allow_auto_merge": null, "delete_branch_on_merge": null, "squash_merge_commit_title": null, "squash_merge_commit_message": null, "merge_commit_title": null, "merge_commit_message": null, "archive_on_destroy": null},
+        "after": {"name": "old", "visibility": "private", "archived": true, "allow_merge_commit": true, "allow_squash_merge": true, "allow_rebase_merge": true, "allow_auto_merge": false, "delete_branch_on_merge": false, "squash_merge_commit_title": "COMMIT_OR_PR_TITLE", "squash_merge_commit_message": "COMMIT_MESSAGES", "merge_commit_title": "MERGE_MESSAGE", "merge_commit_message": "PR_TITLE", "archive_on_destroy": true},
+        "after_unknown": {},
+        "importing": {"id": "old"}
+      }
+    }
+  ]
+}

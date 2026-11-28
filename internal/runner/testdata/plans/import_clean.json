@@ -1,0 +1,34 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.2",
+  "resource_changes": [
+    {
+      "address": "terraform_data.schema",
+      "mode": "managed", "type": "terraform_data", "name": "schema",
+      "change": {"actions": ["create"], "before": null, "after": {"input": null}, "after_unknown": {"id": true}}
+    },
+    {
+      "address": "module.repository.github_repository.this",
+      "module_address": "module.repository",
+      "mode": "managed", "type": "github_repository", "name": "this",
+      "change": {
+        "actions": ["update"],
+        "before": {"name": "demo", "visibility": "private", "has_wiki": false, "archive_on_destroy": null, "ignore_vulnerability_alerts_during_read": null, "topics": ["a"]},
+        "after": {"name": "demo", "visibility": "private", "has_wiki": false, "archive_on_destroy": true, "ignore_vulnerability_alerts_during_read": true, "topics": ["a"]},
+        "after_unknown": {"topics": [false]},
+        "importing": {"id": "demo"}
+      }
+    },
+    {
+      "address": "module.repository.github_branch_default.this[0]",
+      "module_address": "module.repository",
+      "mode": "managed", "type": "github_branch_default", "name": "this", "index": 0,
+      "change": {"actions": ["no-op"], "before": {"branch": "main"}, "after": {"branch": "main"}, "after_unknown": {}, "importing": {"id": "demo"}}
+    },
+    {
+      "address": "data.github_repository.live[0]",
+      "mode": "data", "type": "github_repository", "name": "live", "index": 0,
+      "change": {"actions": ["read"], "before": null, "after": {}, "after_unknown": {}}
+    }
+  ]
+}

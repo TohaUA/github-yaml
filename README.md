@@ -34,7 +34,91 @@ go tool github-yaml <command>
 | `upgrade` | run YAML migrations to the running engine version |
 | `version` | engine version from Go build info |
 
-Only `version` exists in this skeleton; the rest land in later releases.
+`export`, `init` and `upgrade` land in later releases.
+
+## Running Terraform
+
+`plan`, `apply`, `plan-all`, `apply-all`, `rename` and `forget` run inside
+exactly one `op run --env-file=<env_file> --`: the CLI re-executes itself
+with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
+the same on every OS), and every Terraform child inherits that environment.
+With `GITHUB_YAML_SOUND=1` it plays `afplay /System/Library/Sounds/Glass.aiff`
+first, when `afplay` exists.
+
+The embedded Terraform is extracted to `$XDG_CACHE_HOME/github-yaml/<version>/`
+(`~/.cache` when unset); a `(devel)` build re-extracts on every run. The CLI
+fails early when `terraform version` does not satisfy the roots'
+`required_version`.
+
+Each stack gets its own `TF_DATA_DIR` (`.terraform-data/repos/<repo>` or
+`.terraform-data/org`); all stacks share `TF_PLUGIN_CACHE_DIR`
+(`$XDG_CACHE_HOME/github-yaml/plugins`). The environment of every Terraform
+child is also cleaned:
+
+- `GITHUB_OWNER` and `GITHUB_ORGANIZATION` are removed (provider 6.13 prefers
+  them over `owner`);
+- for an organization (its org stack and its repo stacks) `GITHUB_TOKEN` and
+  `GH_TOKEN` are removed and `GH_PATH=/nonexistent` is set, so only the org's
+  GitHub App can authenticate;
+- for a user, `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
+  `GITHUB_APP_PEM_FILE` are removed (provider 6.13 reads them even without
+  `app_auth`).
+
+`terraform version` runs with none of those credentials.
+
+**State locking** with `use_lockfile` on the S3 backend is unverified; until
+verified, run one operator at a time. The CLI does not pass `use_lockfile`.
+
+### Preflight
+
+`plan` and `plan-all` validate the tree, then make read-only GitHub calls with
+`GH_TOKEN` or `GITHUB_TOKEN` (and `GITHUB_API_URL`) from the environment, before
+any Terraform call:
+
+- org stack: fails on org members, teams or runner groups (other than the
+  built-in default group) that YAML does not list; names compare
+  case-insensitively. Warns when `members.yaml` adds members beyond the
+  org's `plan.filled_seats` of `plan.seats` (a paid seat).
+- repo stack: fails when the effective visibility is `public` and either the
+  effective `runner_group` is set or the repository has self-hosted runners.
+  Effective = repo file key (an explicit `null` opts out), else
+  `defaults.yaml` (ignored for archived repos), else `private` / none.
+- warns when the token expires within 30 days.
+
+### Plan classification (`adopt-clean`)
+
+`plan` prints the summary line and either `adopt-clean` or the paths that are
+not state-only, from `terraform show -json`:
+
+- imports (no-op or update) and data reads are fine;
+- a create, delete, replace or forget of any resource is reported as
+  `<address> (create)` and so on;
+- an update reports each top-level attribute whose value changes (unknown
+  after apply counts as a change) as `<address>.<attr>`, unless it is
+  state-only: `archive_on_destroy`, `ignore_vulnerability_alerts_during_read`
+  and `downgrade_on_destroy` on any resource, plus, on
+  `module.repository.github_repository.this` only when `archived` is true
+  before and after, the nine merge attributes the provider plans but never
+  sends for an archived repository (`allow_merge_commit`,
+  `allow_squash_merge`, `allow_rebase_merge`, `allow_auto_merge`,
+  `delete_branch_on_merge`, `squash_merge_commit_title`,
+  `squash_merge_commit_message`, `merge_commit_title`, `merge_commit_message`);
+- `terraform_data.schema` and `terraform_data.guard` are ignored.
+
+A visibility change of an existing repository is printed as a warning.
+A repo stack whose state is not empty fails as `vanished: …` when the plan
+creates `github_repository.this` or the plan's repository lookup returns 404;
+its plan file is removed.
+
+### State moves
+
+`rename` and `forget` copy state with `terraform state pull` / `state push`
+from a throwaway root that holds only the S3 backend, refuse to overwrite a
+key that already holds state, and pull the copy back to check it. `rename`
+leaves the old object in place. `forget` deletes the original object with
+one signed S3 `DELETE` (AWS SigV4, using `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and optional `AWS_SESSION_TOKEN`), since Terraform
+has no command for that.
 
 ## Releases
 

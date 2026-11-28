@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake afplay: records that it ran.
+printf '%s\n' "$*" >>"${FAKE_AFPLAY_LOG:-/dev/null}"

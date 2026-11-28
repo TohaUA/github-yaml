@@ -27,9 +27,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdChanged(args[1:], stdout, stderr)
 		case "unmanaged":
 			return cmdUnmanaged(args[1:], stdout, stderr)
+		case "plan":
+			return cmdPlan(args[1:], stdout, stderr)
+		case "apply":
+			return cmdApply(args[1:], stdout, stderr)
+		case "plan-all":
+			return cmdPlanAll(args[1:], stdout, stderr)
+		case "apply-all":
+			return cmdApplyAll(args[1:], stdout, stderr)
+		case "rename":
+			return cmdRename(args[1:], stdout, stderr)
+		case "forget":
+			return cmdForget(args[1:], stdout, stderr)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged  (each takes --dir, default .)")
+	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
+		"  plan --repo R|--org | apply --repo R|--org | plan-all [--jobs N] | apply-all |\n"+
+		"  rename --from A --to B | forget --repo R --reason transferred|other [--new-location O/R]\n"+
+		"  (each takes --dir, default .)")
 	return 2
 }
 

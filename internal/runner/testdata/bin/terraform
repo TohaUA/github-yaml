@@ -1,0 +1,89 @@
+#!/bin/sh
+# Fake terraform for internal/runner tests. Logs every call to $FAKE_TF_LOG:
+#   CALL / one argv element per line / ENV lines for the watched variables / END
+# Behaviour is steered by FAKE_TF_* variables (see runner_test.go).
+log=${FAKE_TF_LOG:-/dev/null}
+rec="CALL
+"
+for a in "$@"; do rec="$rec$a
+"; done
+for v in TF_DATA_DIR TF_PLUGIN_CACHE_DIR GITHUB_TOKEN GH_TOKEN GH_PATH GITHUB_OWNER GITHUB_ORGANIZATION GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PEM_FILE GITHUB_YAML_IN_OP; do
+  eval "set_=\${$v+x}"
+  if [ -n "$set_" ]; then eval "val=\$$v"; rec="${rec}ENV $v=$val
+"; fi
+done
+# Parallel plans append to the same log: serialise with a mkdir lock.
+while ! mkdir "$log.lock" 2>/dev/null; do sleep 0.01; done
+printf '%sEND\n' "$rec" >>"$log"
+rmdir "$log.lock"
+
+chdir=""
+case "$1" in -chdir=*) chdir=${1#-chdir=}; shift ;; esac
+cmd=$1
+shift
+
+# name of the stack being planned: repo var, or org
+stackname() {
+  name=org
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "-var" ]; then
+      case "$a" in repo=*) name=${a#repo=} ;; esac
+    fi
+    prev=$a
+  done
+  echo "$name"
+}
+
+case "$cmd" in
+version)
+  printf '{"terraform_version":"%s","platform":"fake"}\n' "${FAKE_TF_VERSION:-1.17.2}"
+  ;;
+init)
+  : ;;
+plan)
+  if [ -n "$FAKE_TF_PLAN_FAIL" ]; then
+    printf '%s\n' "$FAKE_TF_PLAN_FAIL" >&2
+    exit 1
+  fi
+  if [ -n "$FAKE_TF_CONC_DIR" ]; then
+    mkdir -p "$FAKE_TF_CONC_DIR/running"
+    touch "$FAKE_TF_CONC_DIR/running/$$"
+    sleep 0.3
+    ls "$FAKE_TF_CONC_DIR/running" | wc -l | tr -d ' ' >>"$FAKE_TF_CONC_DIR/counts"
+    rm -f "$FAKE_TF_CONC_DIR/running/$$"
+  fi
+  name=$(stackname "$@")
+  for a in "$@"; do
+    case "$a" in -out=*) printf 'fakeplan %s\n' "$name" >"${a#-out=}" ;; esac
+  done
+  ;;
+show)
+  json=""
+  file=""
+  for a in "$@"; do
+    case "$a" in -json) json=1 ;; -*) ;; *) file=$a ;; esac
+  done
+  name=$(basename "$file" .tfplan)
+  if [ -n "$json" ]; then
+    if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.json" ]; then cat "$FAKE_TF_DIR/$name.json"
+    elif [ -n "$FAKE_TF_SHOW_JSON" ]; then cat "$FAKE_TF_SHOW_JSON"
+    else echo '{"format_version":"1.2","resource_changes":[]}'; fi
+  else
+    if [ -n "$FAKE_TF_DIR" ] && [ -f "$FAKE_TF_DIR/$name.txt" ]; then cat "$FAKE_TF_DIR/$name.txt"
+    else printf '\nNo changes. Your infrastructure matches the configuration.\n'; fi
+  fi
+  ;;
+state)
+  sub=$1
+  case "$sub" in
+  list) [ -n "$FAKE_TF_STATE" ] && printf '%s\n' "$FAKE_TF_STATE" ;;
+  pull) echo '{"version":4,"serial":3,"lineage":"lin-1","resources":[{"type":"github_repository","name":"this"}]}' ;;
+  push) : ;;
+  esac
+  ;;
+apply)
+  [ -n "$FAKE_TF_APPLY_FAIL" ] && { echo "apply failed" >&2; exit 1; }
+  ;;
+esac
+exit 0
