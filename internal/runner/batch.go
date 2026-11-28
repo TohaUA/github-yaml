@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,8 +42,12 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 // stack, and writes .plans/summary.txt (`<stack>: <summary line>` or
 // `<stack>: error: …`). Validation and preflight run once, for all stacks,
 // before any Terraform call. Per-stack errors are joined; the other stacks
-// are still planned.
+// are still planned. It first removes the plans and the summary of any
+// earlier run, so a plan-all that fails leaves nothing for apply-all.
 func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
+	if err := removeStalePlans(cfg.Dir); err != nil {
+		return nil, err
+	}
 	if jobs < 1 {
 		jobs = 1
 	}
@@ -117,6 +122,27 @@ func PlanAll(cfg config.Config, jobs int) (map[Stack]Result, error) {
 		return results, err
 	}
 	return results, errors.Join(all...)
+}
+
+// removeStalePlans deletes .plans/summary.txt and every *.tfplan under
+// .plans/, and nothing else: .plans/imports/ must survive, because a saved
+// plan re-reads its imports file at apply. A missing .plans/ is not an error.
+func removeStalePlans(dir string) error {
+	plans := filepath.Join(dir, ".plans")
+	summary := filepath.Join(dir, SummaryFile)
+	err := filepath.WalkDir(plans, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || (p != summary && !strings.HasSuffix(p, ".tfplan")) {
+			return nil
+		}
+		return os.Remove(p)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // summaryEntry is a stack's line in summary.txt: `<stack>: <summary line>`
