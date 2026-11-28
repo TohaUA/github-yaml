@@ -1,0 +1,11 @@
+{"repository": "demo", "branch_default": "demo",
+ "rulesets": {"main": "demo:101"},
+ "branch_protections": {"main": "demo:main"},
+ "collaborators": "demo",
+ "dependabot_security_updates": "demo",
+ "actions_permissions": "demo",
+ "workflow_permissions": "demo",
+ "deploy_keys": {"gitops-bot": "demo:202"},
+ "variables": {"SOME_NAME": "demo:SOME_NAME"},
+ "environments": {"production": "demo:production", "staging": "demo:staging"},
+ "deployment_policies": {"production/main": "demo:production:303"}}

@@ -1,0 +1,1 @@
+{"repository": "demo", "rulesets": {"main": "demo:1", "old": "demo:2"}, "variables": {"A": "demo:A", "GONE": "demo:GONE"}, "collaborators": "demo"}

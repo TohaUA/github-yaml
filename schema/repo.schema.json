@@ -1,0 +1,641 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/repo.schema.json",
+  "title": "github-yaml repository file",
+  "description": "repos/<repo>.yaml and defaults.yaml. Every key is optional. Effective config = module defaults <- defaults.yaml <- repo file; archived repos skip defaults.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "homepage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "private",
+        "public"
+      ]
+    },
+    "archived": {
+      "type": "boolean"
+    },
+    "is_template": {
+      "type": "boolean"
+    },
+    "allow_forking": {
+      "description": "null = not managed (owner policy decides).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "template": {
+      "$ref": "#/$defs/template"
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "default_branch": {
+      "type": "string"
+    },
+    "features": {
+      "$ref": "#/$defs/features"
+    },
+    "merge": {
+      "$ref": "#/$defs/merge"
+    },
+    "security": {
+      "$ref": "#/$defs/security"
+    },
+    "actions": {
+      "$ref": "#/$defs/actions"
+    },
+    "pages": {
+      "$ref": "#/$defs/pages"
+    },
+    "rulesets": {
+      "description": "ruleset name -> definition.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ruleset"
+      }
+    },
+    "branch_protections": {
+      "description": "branch pattern -> definition.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/branch_protection"
+      }
+    },
+    "access": {
+      "$ref": "#/$defs/access"
+    },
+    "deploy_keys": {
+      "description": "key title -> definition.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/deploy_key"
+      }
+    },
+    "variables": {
+      "description": "Actions variable name -> value.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/variable"
+      }
+    },
+    "environments": {
+      "description": "environment name -> definition.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/environment"
+      }
+    },
+    "environment_branch_patterns": {
+      "description": "environment name -> branch patterns.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/branch_patterns"
+      }
+    },
+    "runner_group": {
+      "description": "Orgs only. null = not managed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "template": {
+      "description": "Create-only: the template the repository is generated from. null = none.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "include_all_branches": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "owner",
+        "repo"
+      ]
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issues": {
+          "type": "boolean"
+        },
+        "wiki": {
+          "type": "boolean"
+        },
+        "projects": {
+          "type": "boolean"
+        },
+        "discussions": {
+          "type": "boolean"
+        },
+        "downloads": {
+          "type": "boolean"
+        }
+      }
+    },
+    "merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "merge_commit": {
+          "type": "boolean"
+        },
+        "squash": {
+          "type": "boolean"
+        },
+        "rebase": {
+          "type": "boolean"
+        },
+        "auto_merge": {
+          "type": "boolean"
+        },
+        "delete_branch_on_merge": {
+          "type": "boolean"
+        },
+        "update_branch": {
+          "type": "boolean"
+        },
+        "squash_title": {
+          "enum": [
+            "PR_TITLE",
+            "COMMIT_OR_PR_TITLE"
+          ]
+        },
+        "squash_message": {
+          "enum": [
+            "PR_BODY",
+            "COMMIT_MESSAGES",
+            "BLANK"
+          ]
+        },
+        "merge_title": {
+          "enum": [
+            "PR_TITLE",
+            "MERGE_MESSAGE"
+          ]
+        },
+        "merge_message": {
+          "enum": [
+            "PR_BODY",
+            "PR_TITLE",
+            "BLANK"
+          ]
+        },
+        "web_commit_signoff_required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vulnerability_alerts": {
+          "type": "boolean"
+        },
+        "dependabot_security_updates": {
+          "type": "boolean"
+        },
+        "secret_scanning": {
+          "description": "null = not managed.",
+          "enum": [
+            "enabled",
+            "disabled",
+            null
+          ]
+        },
+        "secret_scanning_push_protection": {
+          "description": "null = not managed.",
+          "enum": [
+            "enabled",
+            "disabled",
+            null
+          ]
+        }
+      }
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowed": {
+          "enum": [
+            "all",
+            "local_only",
+            "selected"
+          ]
+        },
+        "default_token": {
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        "can_approve_prs": {
+          "type": "boolean"
+        },
+        "selected": {
+          "$ref": "#/$defs/actions_selected"
+        }
+      }
+    },
+    "actions_selected": {
+      "description": "Allow-list for allowed: selected (checked on the merged config, since allowed may come from defaults.yaml). null = no allow-list sent.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "github_owned_allowed": {
+          "type": "boolean"
+        },
+        "verified_allowed": {
+          "type": "boolean"
+        },
+        "patterns_allowed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "github_owned_allowed"
+      ]
+    },
+    "pages": {
+      "description": "null = no Pages.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "build_type": {
+          "enum": [
+            "legacy",
+            "workflow"
+          ]
+        },
+        "source_branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cname": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ruleset": {
+      "description": "null removes a defaults.yaml entry.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "enum": [
+            "branch",
+            "tag"
+          ]
+        },
+        "enforcement": {
+          "enum": [
+            "active",
+            "evaluate",
+            "disabled"
+          ]
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bypass": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bypass_actor"
+          }
+        },
+        "rules": {
+          "$ref": "#/$defs/ruleset_rules"
+        }
+      }
+    },
+    "bypass_actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actor_type": {
+          "enum": [
+            "RepositoryRole",
+            "Team",
+            "Integration",
+            "OrganizationAdmin",
+            "DeployKey",
+            "EnterpriseOwner",
+            "User"
+          ]
+        },
+        "actor_id": {
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "always",
+            "pull_request",
+            "exempt"
+          ]
+        }
+      },
+      "required": [
+        "actor_type",
+        "mode"
+      ]
+    },
+    "ruleset_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deletion": {
+          "type": "boolean"
+        },
+        "non_fast_forward": {
+          "type": "boolean"
+        },
+        "required_linear_history": {
+          "type": "boolean"
+        },
+        "required_signatures": {
+          "type": "boolean"
+        },
+        "pull_request": {
+          "$ref": "#/$defs/ruleset_pull_request"
+        },
+        "required_checks": {
+          "$ref": "#/$defs/ruleset_required_checks"
+        }
+      }
+    },
+    "ruleset_pull_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required_approvals": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dismiss_stale": {
+          "type": "boolean"
+        },
+        "code_owner_review": {
+          "type": "boolean"
+        },
+        "last_push_approval": {
+          "type": "boolean"
+        },
+        "resolve_threads": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ruleset_required_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strict": {
+          "type": "boolean"
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/status_check"
+          }
+        }
+      }
+    },
+    "status_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "type": "string"
+        },
+        "integration_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "context"
+      ]
+    },
+    "branch_protection": {
+      "description": "Classic branch protection (adoption only). null removes a defaults.yaml entry.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enforce_admins": {
+          "type": "boolean"
+        },
+        "require_signed_commits": {
+          "type": "boolean"
+        },
+        "required_linear_history": {
+          "type": "boolean"
+        },
+        "allows_deletions": {
+          "type": "boolean"
+        },
+        "allows_force_pushes": {
+          "type": "boolean"
+        },
+        "required_status_checks": {
+          "$ref": "#/$defs/branch_protection_status_checks"
+        },
+        "required_pull_request_reviews": {
+          "$ref": "#/$defs/branch_protection_reviews"
+        }
+      }
+    },
+    "branch_protection_status_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strict": {
+          "type": "boolean"
+        },
+        "contexts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "branch_protection_reviews": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required_approving_review_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dismiss_stale_reviews": {
+          "type": "boolean"
+        },
+        "require_code_owner_reviews": {
+          "type": "boolean"
+        },
+        "require_last_push_approval": {
+          "type": "boolean"
+        }
+      }
+    },
+    "access": {
+      "description": "null = not managed; {} sub-maps = authoritative empty.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "collaborators": {
+          "description": "login -> permission. User owners: GitHub only knows push.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/permission"
+          }
+        },
+        "teams": {
+          "description": "team slug -> permission. Orgs only.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/permission"
+          }
+        }
+      }
+    },
+    "permission": {
+      "description": "pull, triage, push, maintain, admin or a custom role name. null removes a defaults.yaml entry.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "deploy_key": {
+      "description": "null removes a defaults.yaml entry.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key"
+      ]
+    },
+    "variable": {
+      "description": "Non-secret value. null removes a defaults.yaml entry.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "environment": {
+      "description": "null removes a defaults.yaml entry.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "wait_timer": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "branch_policy": {
+          "enum": [
+            "protected",
+            "custom",
+            "none"
+          ]
+        }
+      }
+    },
+    "branch_patterns": {
+      "description": "Only for an environment with branch_policy: custom. null removes a defaults.yaml entry.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

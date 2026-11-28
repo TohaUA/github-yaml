@@ -1,0 +1,85 @@
+# Effective config = module defaults <- defaults.yaml <- repos/<repo>.yaml
+# (data contract "Merge rule"). Module defaults are applied by the module's
+# optional() attributes; this file merges the two YAML files.
+
+locals {
+  repo_path     = "${var.config_dir}/repos/${var.repo}.yaml"
+  defaults_path = "${var.config_dir}/defaults.yaml"
+
+  repo_text     = file(local.repo_path)
+  defaults_text = fileexists(local.defaults_path) ? file(local.defaults_path) : ""
+
+  # A file that is empty or holds only comment lines means {}. Anything else
+  # is decoded as is, without try(): a malformed file fails the run.
+  repo_yaml = trimspace(join("\n", [
+    for l in split("\n", local.repo_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.repo_text
+  defaults_yaml = trimspace(join("\n", [
+    for l in split("\n", local.defaults_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.defaults_text
+
+  repo_doc          = yamldecode(local.repo_yaml)
+  defaults_doc_full = yamldecode(local.defaults_yaml)
+
+  # Archived repos are frozen: defaults.yaml is not applied at all.
+  archived     = lookup(local.repo_doc, "archived", false) == true
+  defaults_doc = { for k, v in local.defaults_doc_full : k => v if !local.archived }
+
+  d = local.defaults_doc
+  r = local.repo_doc
+
+  # Merged one level deep.
+  object_sections = ["features", "merge", "security", "actions", "pages"]
+  # Merged by key; a repo entry replaces the defaults entry; null removes it.
+  keyed_sections = [
+    "rulesets", "branch_protections", "deploy_keys", "variables",
+    "environments", "environment_branch_patterns",
+  ]
+  # access: one level deep, its collaborators/teams maps merged by key.
+  structured = concat(local.object_sections, local.keyed_sections, ["access"])
+
+  # A section the repo file sets to null replaces the defaults section
+  # (null for an object section or access, {} for a keyed collection).
+  repo_nulls = [for k, v in local.r : k if v == null]
+
+  # Scalars and lists (topics, include, template ...): later wins, whole value.
+  plain = merge(
+    { for k, v in local.d : k => v if !contains(local.structured, k) },
+    { for k, v in local.r : k => v if !contains(local.structured, k) },
+  )
+
+  sections = {
+    for k in local.object_sections :
+    k => contains(local.repo_nulls, k) ? null : merge(lookup(local.d, k, null), lookup(local.r, k, null))
+    if contains(keys(local.d), k) || contains(keys(local.r), k)
+  }
+
+  keyed = {
+    for k in local.keyed_sections : k => {
+      for ek, ev in merge(lookup(local.d, k, null), lookup(local.r, k, null)) :
+      ek => ev if ev != null && !contains(local.repo_nulls, k)
+    }
+    if contains(keys(local.d), k) || contains(keys(local.r), k)
+  }
+
+  # merge(null) is {}, so absent and null access both read as {} here.
+  d_access = merge(lookup(local.d, "access", null))
+  r_access = merge(lookup(local.r, "access", null))
+  access_null = (
+    contains(keys(local.r), "access") ? lookup(local.r, "access", null) == null : lookup(local.d, "access", null) == null
+  )
+  access = {
+    for k in ["access"] : k => local.access_null ? null : {
+      for sk in setunion(keys(local.d_access), keys(local.r_access)) : sk => {
+        for ek, ev in merge(lookup(local.d_access, sk, null), lookup(local.r_access, sk, null)) :
+        ek => ev if ev != null && !(contains(keys(local.r_access), sk) && lookup(local.r_access, sk, null) == null)
+      }
+    }
+    if contains(keys(local.d), "access") || contains(keys(local.r), "access")
+  }
+
+  effective = merge(local.plain, local.sections, local.keyed, local.access)
+
+  # The module's default; used by the visibility check.
+  visibility = coalesce(lookup(local.effective, "visibility", null), "private")
+}

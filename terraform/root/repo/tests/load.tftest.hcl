@@ -1,0 +1,390 @@
+# Loading, merging, schema-derived key check and import filtering.
+#
+# Mock providers do execute import blocks: an import to a target without an
+# override_resource fails with "Cannot import resources from mock providers".
+# Runs that import therefore override every target they import; a run without
+# overrides proves that no import was attempted.
+#
+# expect_failures cannot match message text; the wording of the schema errors
+# is tested in Go (Task 6 validate).
+
+mock_provider "github" {}
+
+variables {
+  owner      = "acme-org"
+  owner_kind = "user"
+  repo       = "demo"
+}
+
+run "empty_repo_file_gives_defaults" {
+  command = plan
+
+  variables {
+    repo       = "empty"
+    config_dir = "tests/fixtures/empty"
+  }
+
+  assert {
+    condition     = length(keys(local.effective)) == 0
+    error_message = "an empty repo file with {} defaults must give an empty effective config"
+  }
+  assert {
+    condition     = local.visibility == "private"
+    error_message = "visibility must default to private"
+  }
+  assert {
+    condition     = module.repository.name == "empty"
+    error_message = "the repository must be named after var.repo"
+  }
+}
+
+run "comment_only_file_gives_defaults" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/comment_only"
+  }
+
+  assert {
+    condition     = length(keys(local.effective)) == 0
+    error_message = "a comment-only repo file (and defaults file) must mean {}"
+  }
+  assert {
+    condition     = local.visibility == "private"
+    error_message = "visibility must default to private"
+  }
+}
+
+# The decode itself has no try(): var.repo's validation fails first, and
+# Terraform skips everything downstream of a failed variable.
+run "malformed_file_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/malformed"
+  }
+
+  expect_failures = [var.repo]
+}
+
+run "missing_repo_file_fails" {
+  command = plan
+
+  variables {
+    repo       = "absent"
+    config_dir = "tests/fixtures/malformed"
+  }
+
+  expect_failures = [var.repo]
+}
+
+run "missing_defaults_file_ok" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/missing_defaults"
+  }
+
+  assert {
+    condition     = local.effective.description == "no defaults here"
+    error_message = "the repo file must load without a defaults.yaml"
+  }
+}
+
+run "defaults_merge_one_level" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/merge"
+  }
+
+  assert {
+    condition     = local.effective.features.wiki == true
+    error_message = "repo features.wiki must win over defaults"
+  }
+  assert {
+    condition     = local.effective.features.projects == false
+    error_message = "defaults features.projects must survive a repo features section"
+  }
+  assert {
+    condition     = local.effective.topics == ["from-defaults"]
+    error_message = "a list the repo does not set must come from defaults"
+  }
+}
+
+run "keyed_collection_null_removes" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/merge"
+  }
+
+  assert {
+    condition     = keys(local.effective.variables) == ["A"]
+    error_message = "variables.B: null must remove the defaults entry and keep A"
+  }
+}
+
+run "unknown_top_level_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_top"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_nested_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_nested"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_ruleset_rule_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_rule"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_key_in_array_item_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_bypass"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_key_in_defaults_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_defaults"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "schema_key_added_is_accepted" {
+  command = plan
+
+  variables {
+    config_dir  = "tests/fixtures/schema_added"
+    schema_path = "tests/fixtures/schema_added/schema.json"
+  }
+
+  assert {
+    condition     = local.effective.features.foo == true
+    error_message = "a key added to the schema must pass the check"
+  }
+}
+
+run "stale_import_entry_ignored" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/stale_import"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_ruleset.this
+  }
+  override_resource {
+    target = module.repository.github_actions_variable.this
+  }
+  # Unmocked, the data source returns a random visibility.
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = keys(output.import_keys.rulesets) == ["main"]
+    error_message = "the stale ruleset import entry old must be dropped"
+  }
+  assert {
+    condition     = keys(output.import_keys.variables) == ["A"]
+    error_message = "the stale variable import entry GONE must be dropped"
+  }
+  assert {
+    condition     = !contains(keys(output.import_keys), "collaborators")
+    error_message = "collaborators must not be imported while access is unmanaged"
+  }
+  assert {
+    condition     = output.import_keys.repository == "demo"
+    error_message = "the repository import must be kept"
+  }
+}
+
+# No override_resource here: any import attempt would fail the run.
+run "imports_file_absent_means_create" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/no_imports"
+  }
+
+  assert {
+    condition     = output.import_keys == {}
+    error_message = "no imports file must mean no imports"
+  }
+  assert {
+    condition     = length(data.github_repository.live) == 0
+    error_message = "a new repository must not be looked up for the visibility check"
+  }
+}
+
+run "archived_ignores_defaults" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/archived"
+  }
+
+  assert {
+    condition     = length(lookup(local.effective, "rulesets", {})) == 0
+    error_message = "an archived repo must not get defaults rulesets"
+  }
+  assert {
+    condition     = length(lookup(local.effective, "variables", {})) == 0
+    error_message = "an archived repo must not get defaults variables"
+  }
+  assert {
+    condition     = !contains(keys(local.effective), "features")
+    error_message = "an archived repo must not get any defaults section"
+  }
+  assert {
+    condition     = module.repository.archived == true
+    error_message = "the repo must plan archived"
+  }
+}
+
+run "visibility_change_warns" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/visibility"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  expect_failures = [check.visibility_unchanged]
+}
+
+run "visibility_unchanged_passes" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/visibility"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "public" }
+  }
+
+  assert {
+    condition     = length(data.github_repository.live) == 1
+    error_message = "an imported repository must be looked up for the visibility check"
+  }
+}
+
+# Every key of the data contract, as an org, with every import key: the real
+# schema accepts it, the module accepts it, and every import target address
+# exists (a wrong address fails the plan).
+run "full_contract_org_imports_every_target" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/full"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_branch_default.this
+  }
+  override_resource {
+    target = module.repository.github_repository_ruleset.this
+  }
+  override_resource {
+    target = module.repository.github_branch_protection.this
+  }
+  override_resource {
+    target = module.repository.github_repository_collaborators.this
+  }
+  override_resource {
+    target = module.repository.github_repository_dependabot_security_updates.this
+  }
+  override_resource {
+    target = module.repository.github_actions_repository_permissions.this
+  }
+  override_resource {
+    target = module.repository.github_workflow_repository_permissions.this
+  }
+  override_resource {
+    target = module.repository.github_repository_deploy_key.this
+  }
+  override_resource {
+    target = module.repository.github_actions_variable.this
+  }
+  override_resource {
+    target = module.repository.github_repository_environment.this
+  }
+  override_resource {
+    target = module.repository.github_repository_environment_deployment_policy.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition = toset(keys(output.import_keys)) == toset([
+      "repository", "branch_default", "rulesets", "branch_protections", "collaborators",
+      "dependabot_security_updates", "actions_permissions", "workflow_permissions",
+      "deploy_keys", "variables", "environments", "deployment_policies",
+    ])
+    error_message = "every import key of the contract must be kept"
+  }
+  assert {
+    condition     = output.import_keys.deployment_policies == { "production/main" = "demo:production:303" }
+    error_message = "deployment policies must be keyed <env>/<pattern>"
+  }
+  assert {
+    condition     = keys(local.effective.variables) == ["FROM_DEFAULTS", "SOME_NAME"]
+    error_message = "defaults and repo variables must merge by key"
+  }
+  assert {
+    condition     = local.effective.merge.delete_branch_on_merge == false && local.effective.features.wiki == true
+    error_message = "repo values must win inside object sections"
+  }
+  assert {
+    condition     = local.effective.actions.selected.patterns_allowed == ["acme-org/*"]
+    error_message = "actions.selected must reach the effective config"
+  }
+}

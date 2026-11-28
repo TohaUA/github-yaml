@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "features": {"$ref": "#/$defs/features"}
+  },
+  "$defs": {
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"wiki": {"type": "boolean"}, "foo": {"type": "boolean"}}
+    }
+  }
+}

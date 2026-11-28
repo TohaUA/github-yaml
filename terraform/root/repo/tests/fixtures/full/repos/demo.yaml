@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/repo.schema.json
+description: "Every key of the data contract"
+homepage: "https://s3.example.test"
+visibility: private
+archived: false
+is_template: false
+allow_forking: null
+template: null
+topics: [a, b]
+default_branch: main
+features: {issues: true, wiki: true, projects: true, discussions: false, downloads: true}
+merge:
+  merge_commit: true
+  squash: true
+  rebase: true
+  auto_merge: false
+  delete_branch_on_merge: false
+  update_branch: false
+  squash_title: COMMIT_OR_PR_TITLE
+  squash_message: COMMIT_MESSAGES
+  merge_title: MERGE_MESSAGE
+  merge_message: PR_TITLE
+  web_commit_signoff_required: false
+security: {vulnerability_alerts: false, dependabot_security_updates: false, secret_scanning: null, secret_scanning_push_protection: null}
+actions:
+  enabled: true
+  allowed: selected
+  default_token: read
+  can_approve_prs: false
+  selected: {github_owned_allowed: true, verified_allowed: false, patterns_allowed: ["acme-org/*"]}
+pages: {build_type: workflow, source_branch: null, source_path: null, cname: null}
+rulesets:
+  main:
+    target: branch
+    enforcement: active
+    include: ["~DEFAULT_BRANCH"]
+    exclude: []
+    bypass: [{actor_type: RepositoryRole, actor_id: 5, mode: always}]
+    rules:
+      deletion: true
+      non_fast_forward: true
+      required_linear_history: false
+      required_signatures: false
+      pull_request: {required_approvals: 0, dismiss_stale: false, code_owner_review: false, last_push_approval: false, resolve_threads: false}
+      required_checks: {strict: false, checks: [{context: ci, integration_id: 15368}]}
+branch_protections:
+  main:
+    enforce_admins: false
+    require_signed_commits: false
+    required_linear_history: false
+    allows_deletions: false
+    allows_force_pushes: false
+    required_status_checks: {strict: false, contexts: []}
+    required_pull_request_reviews: {required_approving_review_count: 0, dismiss_stale_reviews: false, require_code_owner_reviews: false, require_last_push_approval: false}
+access:
+  collaborators: {jdoe: push}
+  teams: {maintainers: push}
+deploy_keys: {"gitops-bot": {key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample", read_only: false}}
+variables: {SOME_NAME: "non-secret value"}
+environments:
+  production: {wait_timer: 0, branch_policy: custom}
+  staging: {wait_timer: 0, branch_policy: protected}
+environment_branch_patterns: {production: ["main"]}
+runner_group: default

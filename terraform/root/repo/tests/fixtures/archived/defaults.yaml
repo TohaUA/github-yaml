@@ -1,0 +1,5 @@
+rulesets:
+  main:
+    rules: {deletion: true}
+variables: {A: "1"}
+features: {wiki: false}
