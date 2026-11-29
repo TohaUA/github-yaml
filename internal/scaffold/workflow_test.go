@@ -340,6 +340,91 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	}
 }
 
+// needsOf is a job's needs, as a list (a bare string is one job).
+func needsOf(v any) []string {
+	switch n := v.(type) {
+	case string:
+		return []string{n}
+	case []any:
+		var out []string
+		for _, s := range n {
+			if str, ok := s.(string); ok {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// dependsOn reports whether job reaches want through needs, directly or not.
+func dependsOn(w workflow, job, want string) bool {
+	seen := map[string]bool{}
+	var walk func(string) bool
+	walk = func(j string) bool {
+		for _, n := range needsOf(w.Jobs[j].Needs) {
+			if n == want {
+				return true
+			}
+			if !seen[n] {
+				seen[n] = true
+				if walk(n) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(job)
+}
+
+// Every job that holds the write token runs after the collaborator
+// preflight (design section 6: every CI run starts with it), in both
+// workflows; the rotation's purge is the one force push.
+func TestInit_WriteTokenJobsNeedPreflight(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		got := scaffoldedWith(t, gitOpts(vis))
+		for _, p := range []string{ciWorkflow, rotateWorkflow} {
+			w := parseWorkflow(t, got[p])
+			if _, ok := w.Jobs["preflight"]; !ok {
+				t.Errorf("%s (%s) has no preflight job", p, vis)
+				continue
+			}
+			var collab bool
+			for _, s := range w.Jobs["preflight"].Steps {
+				if s.Name == "No collaborators besides the owner" {
+					collab = true
+				}
+			}
+			if !collab {
+				t.Errorf("%s (%s) preflight has no collaborator check", p, vis)
+			}
+			holders := 0
+			for jn, job := range w.Jobs {
+				holds := false
+				for _, v := range job.Env {
+					holds = holds || strings.Contains(v, "GHYAML_WRITE_TOKEN")
+				}
+				for _, s := range job.Steps {
+					for _, v := range s.Env {
+						holds = holds || strings.Contains(v, "GHYAML_WRITE_TOKEN")
+					}
+				}
+				if !holds {
+					continue
+				}
+				holders++
+				if !dependsOn(w, jn, "preflight") {
+					t.Errorf("%s (%s) job %s holds the write token without needing preflight", p, vis, jn)
+				}
+			}
+			if holders == 0 {
+				t.Errorf("%s (%s): no job holds the write token", p, vis)
+			}
+		}
+	}
+}
+
 // stepRun returns the run script of the step named name in job.
 func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]string) {
 	t.Helper()
@@ -360,7 +445,15 @@ func TestInit_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
 	}
-	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
+	got := scaffoldedWith(t, gitOpts("public"))
+	for _, p := range []string{ciWorkflow, rotateWorkflow} {
+		t.Run(filepath.Base(p), func(t *testing.T) {
+			testCollaboratorPreflight(t, parseWorkflow(t, got[p]))
+		})
+	}
+}
+
+func testCollaboratorPreflight(t *testing.T, w workflow) {
 	script, env := stepRun(t, w, "preflight", "No collaborators besides the owner")
 	if strings.Contains(script, "${{") {
 		t.Fatalf("preflight script interpolates an expression; it must read env only:\n%s", script)

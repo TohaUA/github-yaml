@@ -33,7 +33,27 @@ env:
   GONOSUMDB: github.com/TohaUA/github-yaml
 
 jobs:
+  # The same collaborator check as github-as-code.yml: rekey holds the write
+  # token and the purge force-pushes the state branch.
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: No collaborators besides the owner
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          others=$(gh api --paginate "repos/$REPO/collaborators?affiliation=direct" |
+            jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
+          if [ "$others" != 0 ]; then
+            echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
+            exit 1
+          fi
+
   rekey:
+    needs: preflight
     # A public repository gets a required reviewer; in a private one only a
     # write principal (the owner) can dispatch this workflow.
     environment: ${{ github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
