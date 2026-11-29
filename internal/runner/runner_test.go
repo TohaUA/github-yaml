@@ -723,6 +723,54 @@ func TestRename_GitMode_CommitsBothKeys(t *testing.T) {
 	}
 }
 
+// In git mode a case-only rename on a case-insensitive disk names one
+// state file twice: it is refused with that reason before any state is read
+// (sameStateFile stands in for such a disk), not with "already holds state".
+func TestRename_GitMode_CaseOnlyOnCaseInsensitiveDisk(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "old")
+	r := gitMode(t, e, &cfg)
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	r.push(t, map[string]string{"repos/old.tfstate": stateWithRepo})
+	old := sameStateFile
+	sameStateFile = func(a, b string) bool { return strings.EqualFold(a, b) }
+	t.Cleanup(func() { sameStateFile = old })
+	err := Rename(cfg, "old", "Old")
+	if err == nil || !strings.Contains(err.Error(), "case-only rename is not supported with state in git on this filesystem") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "init" || c.sub() == "state" {
+			t.Errorf("tofu %q ran before the refusal", c.args)
+		}
+	}
+	if got := r.show(t, "repos/old.tfstate"); got != stateWithRepo {
+		t.Errorf("remote repos/old.tfstate = %q, want it untouched", got)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "renamed", "old.yaml")); !os.IsNotExist(err) {
+		t.Errorf("rename marker written: %v", err)
+	}
+}
+
+// sameStateFile is true only for two paths of one existing file.
+func TestSameStateFile(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.tfstate")
+	if err := os.WriteFile(a, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !sameStateFile(a, filepath.Join(dir, ".", "a.tfstate")) {
+		t.Error("one file is not the same file")
+	}
+	if sameStateFile(a, filepath.Join(dir, "b.tfstate")) {
+		t.Error("a missing file is the same file")
+	}
+	if sameStateFile(filepath.Join(dir, "b.tfstate"), filepath.Join(dir, "c.tfstate")) {
+		t.Error("two missing files are the same file")
+	}
+}
+
 func TestRenameRefuses(t *testing.T) {
 	e := setup(t)
 	cfg := tree(t, "user", "", map[string]string{

@@ -430,6 +430,10 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`.
+- With `state.mode: git` on a case-insensitive disk (macOS by default), a
+  case-only rename (`--from demo --to Demo`) is refused before any state is
+  read: both keys are one file in `.state/`. Run it from a checkout on a
+  case-sensitive disk.
 - A rename is not entirely in place on GitHub: in provider 6.13.0
   `github_repository_deploy_key` and
   `github_repository_dependabot_security_updates` are ForceNew on the

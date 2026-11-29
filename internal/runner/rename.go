@@ -144,6 +144,12 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		return err
 	}
 	oldKey, newKey := e.key(RepoStack(from)), e.key(RepoStack(to))
+	// In state mode git a case-only rename on a case-insensitive disk names
+	// one state file twice; the copy would find its own source as the
+	// target. Moving the file with git mv is not done here.
+	if e.store != nil && strings.EqualFold(oldKey, newKey) && sameStateFile(e.store.File(oldKey), e.store.File(newKey)) {
+		return fmt.Errorf("rename: a case-only rename is not supported with state in git on this filesystem (%s and %s are one file on a case-insensitive disk); nothing was changed", oldKey, newKey)
+	}
 	defer e.commitKeys(&err, []string{oldKey, newKey})
 	root, err := stateRoot(cfg.StateMode())
 	if err != nil {
@@ -208,4 +214,15 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	removePlanFiles(e.dir, RepoStack(from))
 	_ = os.RemoveAll(e.dataDir(RepoStack(from)))
 	return nil
+}
+
+// sameStateFile reports whether paths a and b name one existing file (a
+// seam: tests stand in a case-insensitive disk).
+var sameStateFile = func(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
