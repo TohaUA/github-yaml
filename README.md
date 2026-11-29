@@ -102,15 +102,15 @@ engine, so it needs no network.
 
 | Command | Does |
 |---|---|
-| `validate` | schema-check every YAML file, plus the YAML restrictions |
+| `validate` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case) |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
 | `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack |
-| `new --repo R` | write `repos/R.yaml` for a repository GitHub does not have yet; refuses an existing one |
+| `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
-| `unmanaged` | repos on GitHub without a YAML file |
-| `export` | live GitHub to YAML |
+| `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
+| `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
@@ -163,7 +163,9 @@ reads a secret value.
   when GitHub returns both keys and no `advanced_security` (otherwise null
   and reported). A repository that now resolves under another owner
   or name (transferred, renamed, or a name that differs only in case) is an
-  error containing `resolves to`; an empty repository is reported. `internal/export/repo.go` and `org.go` list
+  error containing `resolves to`; an empty repository is skipped by
+  `export` (no file) and reported by `export --check` and
+  `--check-unsupported`. `internal/export/repo.go` and `org.go` list
   the endpoint behind every key.
 
 `org.yaml` `settings` is filled from `GET /orgs/{org}`; every argument of
@@ -317,11 +319,17 @@ any OpenTofu call:
 For an organization, preflight reads GitHub with the operator's own token,
 since the CLI does not mint a GitHub App token (future work). Export it before
 running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
-`read:org`. The scaffolded Taskfile always passes the operator's gh token to
+`read:org`. Exporting an organization's repositories also reads its runner
+groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
+login` issues), or the organization "Self-hosted runners" read permission on
+a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
-token OpenTofu uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
+token OpenTofu uses. For a user outside `repos.visibility: public`,
+`unmanaged` and a full or `--missing` export list the token holder's own
+repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
+/user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
 child of an organization, so OpenTofu still authenticates only as the App.
 
 ### Import resolution

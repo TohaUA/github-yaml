@@ -44,7 +44,8 @@ import (
 //	GET .../environments                       environments (+ .../deployment-branch-policies for custom)
 //	GET .../environments/{e}/secrets|variables counts only, reported as unsupported
 //	GET .../hooks                              count only, reported as unsupported
-//	GET /orgs/{o}/actions/runner-groups        runner_group (orgs only; selected groups listing the repo)
+//	GET /orgs/{o}/actions/runner-groups        runner_group (orgs only; selected groups listing the repo;
+//	                                           403/404 fails the export)
 //
 // Archived repos omit what the provider never reads back for them:
 // merge.*, features.downloads, allow_forking (and so
@@ -98,6 +99,27 @@ func mapPermission(p string) string {
 	return p
 }
 
+// EmptyRepository is the unsupported line Repo reports for a repository with
+// no commits; the export command skips such a repository (it cannot be
+// adopted until it has a first commit).
+const EmptyRepository = "empty repository: push a first commit before adopting"
+
+// Empty reports whether owner/repo has no commits, as Repo decides it. A
+// repository GitHub does not have is not empty; a rename, transfer or case
+// variant is imports.LookupRepo's error.
+func Empty(c *ghapi.Client, owner, repo string) (bool, error) {
+	e := &repoExport{
+		f:     fetcher{c: c, ctx: context.Background()},
+		owner: owner, repo: repo,
+		base: "/repos/" + seg(owner) + "/" + seg(repo),
+	}
+	r, found, err := imports.LookupRepo(e.f.ctx, c, owner, repo)
+	if err != nil || !found {
+		return false, err
+	}
+	return e.empty(r)
+}
+
 // empty reports whether the repository has no commits. A missing
 // default_branch is empty. GitHub's size is in KB, so a tiny repository with
 // commits reports 0; only then are the commits asked: HTTP 409 "Git
@@ -139,7 +161,7 @@ func (e *repoExport) build() (obj, error) {
 		return nil, err
 	}
 	if empty {
-		e.report("empty repository: push a first commit before adopting")
+		e.report("%s", EmptyRepository)
 	}
 
 	doc := obj{}
@@ -860,18 +882,19 @@ func (e *repoExport) environmentCounts(env string) error {
 // runnerGroup finds the org runner group with visibility selected that
 // lists this repo: the org stack derives each such group's repositories
 // from repos/*.yaml runner_group, so leaving it out would plan the repo's
-// removal from the group.
+// removal from the group. For the same reason a listing the token cannot
+// read (403/404) is an error, never an unsupported line: a file without the
+// group would remove the repo from it at the next org apply.
 func (e *repoExport) runnerGroup() (any, error) {
 	if e.kind != "org" {
 		return nil, nil
 	}
+	hard := func(err error) error {
+		return fmt.Errorf("runner_group: %w (the org stack derives each selected runner group's repositories from runner_group, so the export token must read the org's runner groups, which needs admin:org on a classic PAT or OAuth token, not just read:org, or the organization \"Self-hosted runners\" read permission on a fine-grained token or GitHub App)", err)
+	}
 	groups, err := wrapped[imports.RunnerGroup](e.f, "/orgs/"+seg(e.owner)+"/actions/runner-groups", "runner_groups")
 	if err != nil {
-		if optional(err) {
-			e.report("%s", unreadable("runner_group", err))
-			return nil, nil
-		}
-		return nil, err
+		return nil, hard(err)
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
 	var in []string
@@ -884,11 +907,7 @@ func (e *repoExport) runnerGroup() (any, error) {
 		}
 		repos, err := wrapped[repo](e.f, fmt.Sprintf("/orgs/%s/actions/runner-groups/%d/repositories", seg(e.owner), g.ID), "repositories")
 		if err != nil {
-			if optional(err) {
-				e.report("%s", unreadable("runner group "+g.Name+" repositories", err))
-				continue
-			}
-			return nil, err
+			return nil, hard(fmt.Errorf("runner group %s repositories: %w", g.Name, err))
 		}
 		for _, r := range repos {
 			if strings.EqualFold(r.Name, e.repo) {

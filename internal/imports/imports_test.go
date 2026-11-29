@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -321,6 +322,32 @@ func TestRepo_RedirectedRenameIsError(t *testing.T) {
 	}
 	if got := f.Requested("/repos/o/"); !slices.Equal(got, []string{"GET /repos/o/A", "GET /repos/o/B"}) {
 		t.Errorf("requests = %v, want only the repository lookup and its redirect target", got)
+	}
+}
+
+// HideNonPublic drops the resolved name only when GitHub does not report
+// that repository public (visibility, else the private flag).
+func TestHideNonPublic(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		hide bool
+	}{
+		{`{"name":"B","full_name":"o/B","owner":{"login":"o"},"visibility":"private","private":true}`, true},
+		{`{"name":"B","full_name":"o/B","owner":{"login":"o"},"private":true}`, true},
+		{`{"name":"B","full_name":"o/B","owner":{"login":"o"}}`, true},
+		{`{"name":"B","full_name":"o/B","owner":{"login":"o"},"visibility":"public","private":false}`, false},
+		{`{"name":"B","full_name":"o/B","owner":{"login":"o"},"private":false}`, false},
+	} {
+		_, c := newFake(t, map[string]json.RawMessage{
+			"/repos/o/A": json.RawMessage(`{"$redirect":"/repos/o/B"}`),
+			"/repos/o/B": json.RawMessage(tc.body),
+		})
+		_, _, err := LookupRepo(context.Background(), c, "o", "A")
+		msg := fmt.Errorf("wrapped: %w", err)
+		got := HideNonPublic(msg).Error()
+		if tc.hide != !strings.Contains(got, "o/B") || (tc.hide && !strings.Contains(got, "resolves to a repository that is not public; use task rename or task forget")) {
+			t.Errorf("%s: %q (hide=%v)", tc.body, got, tc.hide)
+		}
 	}
 }
 

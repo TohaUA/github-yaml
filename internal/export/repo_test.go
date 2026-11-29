@@ -415,6 +415,25 @@ func TestExportRepo_EmptyRepository(t *testing.T) {
 	}
 }
 
+// Empty decides as Repo does: no commits (HTTP 409) is empty, a size-0
+// repository with a commit is not, and a size above 0 sends no commits probe.
+func TestEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		want  bool
+		probe int
+	}{{"empty", true, 1}, {"tiny", false, 1}, {"plain", false, 0}} {
+		fake, c := newFake(t, loadRoutes(t, "repo_base", tc.name))
+		got, err := Empty(c, "acme-org", "demo")
+		if err != nil || got != tc.want {
+			t.Errorf("%s: Empty = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+		if n := len(fake.Requested("/repos/acme-org/demo/commits")); n != tc.probe {
+			t.Errorf("%s: %d commits requests, want %d", tc.name, n, tc.probe)
+		}
+	}
+}
+
 func TestExportRepo_TransferredRedirect(t *testing.T) {
 	_, c := newFake(t, loadRoutes(t, "repo_base", "transferred"))
 	_, _, err := Repo(c, "acme-org", "org", "demo")
@@ -573,5 +592,61 @@ func TestExportRepo_PrivateFork(t *testing.T) {
 	want := []string{"fork: the fork source of a non-public fork is not managed (fork applies to public repositories only)"}
 	if !slices.Equal(uns, want) {
 		t.Errorf("unsupported %q, want %q", uns, want)
+	}
+}
+
+// The org stack derives each selected runner group's repositories from
+// repos/*.yaml runner_group, so a runner group listing the token cannot
+// read (403/404) fails the export: writing no runner_group would plan the
+// repository's removal from its group.
+func TestExportRepo_RunnerGroupUnreadableFails(t *testing.T) {
+	for _, tc := range []struct{ path, status string }{
+		{"/orgs/acme-org/actions/runner-groups", "403"},
+		{"/orgs/acme-org/actions/runner-groups", "404"},
+		{"/orgs/acme-org/actions/runner-groups/7/repositories", "403"},
+		{"/orgs/acme-org/actions/runner-groups/7/repositories", "404"},
+	} {
+		routes := loadRoutes(t, "repo_base", "full")
+		routes[tc.path] = json.RawMessage(`{"$status":` + tc.status + `}`)
+		_, c := newFake(t, routes)
+		y, uns, err := Repo(c, "acme-org", "org", "demo")
+		if err == nil || !strings.Contains(err.Error(), "runner") || !strings.Contains(err.Error(), tc.status) {
+			t.Errorf("%s %s: err %v, want a hard error; file:\n%s\nunsupported %q", tc.path, tc.status, err, y, uns)
+			continue
+		}
+		// The endpoint needs admin:org on a classic PAT or OAuth token
+		// (read:org is not enough), or the "Self-hosted runners" org read
+		// permission on a fine-grained token or GitHub App.
+		for _, want := range []string{"admin:org", "Self-hosted runners"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s %s: err %q does not name %q", tc.path, tc.status, err, want)
+			}
+		}
+	}
+}
+
+// yaml.v3 leaves "<<" plain, and a plain "<<" key is a merge key, which
+// validate refuses. A label named "<<" (or a label description or a
+// variable value "<<") is exported quoted, so the file validates and reads
+// back as the string.
+func TestExportRepo_MergeKeyStringsQuoted(t *testing.T) {
+	routes := loadRoutes(t, "repo_base", "full")
+	routes["/repos/acme-org/demo/labels"] = json.RawMessage(`[{"id":1,"name":"<<","color":"ededed","description":"<<"}]`)
+	routes["/repos/acme-org/demo/actions/variables"] = json.RawMessage(`{"total_count":1,"variables":[{"name":"MERGE","value":"<<"}]}`)
+	_, c := newFake(t, routes)
+	y, _, err := Repo(c, "acme-org", "org", "demo")
+	if err != nil {
+		t.Fatalf("Repo: %v", err)
+	}
+	mustValidate(t, "acme-org", "org", map[string][]byte{"repos/demo.yaml": y})
+	var doc struct {
+		Labels    map[string]map[string]string `yaml:"labels"`
+		Variables map[string]string            `yaml:"variables"`
+	}
+	if err := yaml.Unmarshal(y, &doc); err != nil {
+		t.Fatalf("%v\n%s", err, y)
+	}
+	if doc.Labels["<<"]["description"] != "<<" || doc.Variables["MERGE"] != "<<" {
+		t.Errorf("labels %v variables %v; file:\n%s", doc.Labels, doc.Variables, y)
 	}
 }

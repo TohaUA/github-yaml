@@ -64,6 +64,65 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.3 to v0.2.4
 
+- `export` fails when a rate limit outlasts the wait cap or the retry
+  budget, instead of recording the endpoint as "not readable with this
+  token" in `unsupported.txt`. Rerun the export once the limit resets.
+- For a user config repo outside `repos.visibility: public`, `unmanaged`
+  and a full or `--missing` export check `GET /user` and exit 2 when the
+  token belongs to another account (before, they listed that account's
+  repositories, found none of the owner's and reported clean). Use the
+  owner's own token.
+- `new` writes `visibility: public` in a config repo with
+  `repos.visibility: public` (before, it wrote `private`, which that
+  config repo's `validate` refuses). Other scopes still get `private`.
+- An organization's repository export fails when the token cannot read
+  the org's runner groups (`/orgs/{o}/actions/runner-groups` or a selected
+  group's repositories answers 403/404). Before, it wrote no
+  `runner_group` and only reported it, so the next org apply removed the
+  repository from its runner group. Export with a token that reads runner
+  groups: `admin:org` on a classic PAT or OAuth token (`read:org` is not
+  enough; `gh auth refresh -s admin:org` adds it), or the organization
+  "Self-hosted runners" read permission on a fine-grained token or GitHub
+  App.
+- With `repos.visibility: public`, `export --check`, `export
+  --check-unsupported`, `export` and `new` no longer print the new name of
+  a managed repository that was renamed (or transferred) and is not public
+  any more: the error says it `resolves to a repository that is not
+  public`. `plan`, `plan-all` and `refresh` already stopped at preflight's
+  scope check, which names only the old name.
+- An empty repository (no first commit) is skipped by `export` and `export
+  --missing`: no `repos/R.yaml`, no unsupported line, and a `skipped R:
+  empty repository: push a first commit before adopting` note. `export
+  --repo R` (and so `task adopt-repo -- R`) fails with that message (exit
+  1) and writes nothing. `unmanaged` lists it as `empty (not adoptable yet): R` (summary
+  mode: ` empty=<n>`) and exits 0 when it is the only finding, so `task
+  verify` runs all three steps while one exists. A file already committed
+  for an empty repository stays managed as before; a full or `--overwrite`
+  export skips it and keeps its `unsupported.txt` lines as they were, and
+  `export --check`, `--check-unsupported` and `--check-unsupported
+  --update` take those same lines, so they report no difference for it.
+  `upgrade` does not
+  rewrite README.md: in its "Repositories excluded from adoption" section,
+  replace the text from "until it has a commit:" through the paragraph
+  ending "to check the rest." with:
+
+  ```markdown
+  until it has a commit. `export` skips it, writing no file and no
+  unsupported line, and prints `skipped R: empty repository: push a first
+  commit before adopting`; `task adopt` then plans the other repositories
+  only. `task unmanaged` lists it as `empty (not adoptable yet): R` and does
+  not fail on it, so `task verify` checks the rest.
+
+  Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
+  ```
+- GitHub repository names are case-insensitive, and `repos/` file names
+  are now compared that way. `new --repo R` exits 1 when a `repos/` file
+  name equals `R` ignoring case; `export` and `export --missing` exit 2,
+  writing nothing, when a listed repository has such a file under another
+  spelling (rename the file to GitHub's spelling); `validate` reports two
+  `repos/` files whose names are equal ignoring case (possible on a
+  case-sensitive filesystem only).
+
 - The scaffolded `github-as-code.yml` plan job could report `class=safe` or
   `changes=false` for a summary larger than a pipe buffer (about 64 KB):
   `grep -q` stopped at its first match, `printf` got SIGPIPE, and `pipefail`

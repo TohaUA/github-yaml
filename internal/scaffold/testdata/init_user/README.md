@@ -382,19 +382,13 @@ upgrade. The day-2 gate is `task verify`.
 ### Repositories excluded from adoption
 
 An empty repository (one with no first commit) stays out of this config repo
-until it has a commit: `export` reports it as `empty repository: push a
-first commit before adopting`. When `task adopt` prints that line for `R`,
-delete what it wrote for `R` before the owner go:
-
-```sh
-rm repos/R.yaml                      # and delete the `repos/R: ` lines from unsupported.txt
-task plan-all -- --require adopt-clean
-```
+until it has a commit. `export` skips it, writing no file and no
+unsupported line, and prints `skipped R: empty repository: push a first
+commit before adopting`; `task adopt` then plans the other repositories
+only. `task adopt-repo -- R` fails on it with the same message. `task unmanaged` lists it as `empty (not adoptable yet): R` and does
+not fail on it, so `task verify` checks the rest.
 
 Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
-Until then `task verify` fails at `unmanaged`, which lists `R`; run its
-other two steps (`task plan-all -- --require no-changes`, `task export --
---check-unsupported`) to check the rest.
 
 ### Flip a repository's visibility
 

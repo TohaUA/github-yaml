@@ -16,6 +16,7 @@ import (
 	githubyaml "github.com/TohaUA/github-yaml"
 	"github.com/TohaUA/github-yaml/internal/changes"
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
@@ -180,6 +181,7 @@ type repoInfo struct {
 	} `json:"owner"`
 	Visibility string `json:"visibility"`
 	Private    *bool  `json:"private"`
+	Size       *int64 `json:"size"` // KB: 0 for an empty repository (and a tiny one)
 }
 
 // listRepos returns the names of the owner's repositories in the config's
@@ -190,7 +192,8 @@ type repoInfo struct {
 //     public repositories only, so it lists /user/repos?affiliation=owner
 //     (the authenticated user's own repositories, private ones too) and
 //     keeps those whose owner is cfg.Owner; the token must therefore belong
-//     to that user.
+//     to that user, and GET /user is checked first (another account's
+//     token is an error, not an empty listing).
 //   - private: the same listings, without what GitHub reports as public.
 //   - public: /users/{u}/repos?type=owner for a user ("Lists public
 //     repositories for the specified user", GitHub REST docs) or
@@ -200,6 +203,16 @@ type repoInfo struct {
 // A repository's visibility is its visibility field, else the private flag
 // (validate.LiveVisibility); one reporting neither is unknown ("").
 func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]string, error) {
+	repos, err := listRepoInfo(ctx, c, cfg)
+	var names []string
+	for _, r := range repos {
+		names = append(names, r.Name)
+	}
+	return names, err
+}
+
+// listRepoInfo is listRepos with each repository's listing entry.
+func listRepoInfo(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]repoInfo, error) {
 	scope := cfg.Scope()
 	path := "/orgs/" + cfg.Owner + "/repos?type=all&per_page=100"
 	switch {
@@ -209,12 +222,23 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 		path = "/orgs/" + cfg.Owner + "/repos?type=public&per_page=100"
 	case cfg.Kind == "user":
 		path = "/user/repos?affiliation=owner&per_page=100"
+		// /user/repos lists the token holder's repositories: another
+		// account's token would list none of the owner's and read as clean.
+		var me struct {
+			Login string `json:"login"`
+		}
+		if err := c.Get(ctx, "/user", &me); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(me.Login, cfg.Owner) {
+			return nil, fmt.Errorf("the token belongs to %s, not %s: a user's repositories (private ones too) are listed through /user/repos, so the token must be %s's", me.Login, cfg.Owner, cfg.Owner)
+		}
 	}
 	repos, err := ghapi.GetAll[repoInfo](ctx, c, path)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var kept []repoInfo
 	for _, r := range repos {
 		if cfg.Kind == "user" && !strings.EqualFold(r.Owner.Login, cfg.Owner) {
 			continue
@@ -222,9 +246,9 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 		if scope != config.ScopeAll && !validate.InScope(scope, validate.LiveVisibility(r.Visibility, r.Private)) {
 			continue
 		}
-		names = append(names, r.Name)
+		kept = append(kept, r)
 	}
-	return names, nil
+	return kept, nil
 }
 
 func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
@@ -253,23 +277,56 @@ func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "unmanaged:", err)
 		return exitError
 	}
-	onGitHub, err := listRepos(context.Background(), client, cfg)
+	listed, err := listRepoInfo(context.Background(), client, cfg)
 	if err != nil {
 		fmt.Fprintln(stderr, "unmanaged:", err)
 		return exitError
 	}
-	missing, mismatch := unmanaged.Diff(onGitHub, inConfig)
+	var onGitHub []string
+	size := map[string]*int64{}
+	for _, r := range listed {
+		onGitHub = append(onGitHub, r.Name)
+		size[r.Name] = r.Size
+	}
+	all, mismatch := unmanaged.Diff(onGitHub, inConfig)
+	// An empty repository cannot be adopted until its first commit (export
+	// skips it): it is listed apart and does not fail. The listing's size is
+	// 0 for one; only those are probed (export.Empty).
+	var missing, empty []string
+	for _, m := range all {
+		if s := size[m]; s != nil && *s == 0 {
+			isEmpty, err := export.Empty(client, cfg.Owner, m)
+			if err != nil {
+				fmt.Fprintf(stderr, "unmanaged: %s: %v\n", m, scrubIdentity(cfg, err))
+				return exitError
+			}
+			if isEmpty {
+				empty = append(empty, m)
+				continue
+			}
+		}
+		missing = append(missing, m)
+	}
 	if runner.LogMode(cfg, logArg) == runner.LogSummary {
 		// Counts only: the listing may hold repositories this config repo
 		// must never name (a private one in a public config repo's CI log).
+		if len(missing)+len(mismatch)+len(empty) > 0 {
+			line := fmt.Sprintf("unmanaged: missing=%d case-mismatch=%d", len(missing), len(mismatch))
+			if len(empty) > 0 {
+				line += fmt.Sprintf(" empty=%d", len(empty))
+			}
+			fmt.Fprintln(stdout, line)
+		}
 		if len(missing)+len(mismatch) > 0 {
-			fmt.Fprintf(stdout, "unmanaged: missing=%d case-mismatch=%d\n", len(missing), len(mismatch))
 			return exitFindings
 		}
 		return 0
 	}
 	for _, m := range missing {
 		fmt.Fprintf(stdout, "missing: %s has no repos/%s.yaml\n", m, m)
+	}
+	for _, m := range empty {
+		fmt.Fprintf(stdout, "empty (not adoptable yet): %s\n", m)
 	}
 	for _, m := range mismatch {
 		fmt.Fprintf(stdout, "case mismatch: GitHub has %s but the file is repos/%s.yaml\n", m[0], m[1])
@@ -278,6 +335,23 @@ func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 		return exitFindings
 	}
 	return 0
+}
+
+// caseVariant returns the name of a repos/ file (without .yaml) that equals
+// repo ignoring case but not exactly. GitHub names are case-insensitive, so
+// that file already names repo; on a case-insensitive filesystem it is also
+// the file a repos/<repo>.yaml write would replace.
+func caseVariant(dir, repo string) (string, bool, error) {
+	names, err := repoNames(dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, n := range names {
+		if n != repo && strings.EqualFold(n, repo) {
+			return n, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // repoNames lists the repository names the config repo describes, from
