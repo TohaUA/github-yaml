@@ -66,6 +66,10 @@ jobs:
             echo "::group::$dir"
             tofu -chdir="$dir" init -backend=false -input=false
             tofu -chdir="$dir" test
+            # Teardown cannot destroy a prevent_destroy resource, so a passing
+            # suite can leave mock state here, inside //go:embed all:terraform
+            # (docs/opentofu-spike.md, S3 item 2).
+            rm -f "$dir/errored_test.tfstate"
             echo "::endgroup::"
           done
           if [ "$tested" -eq 0 ]; then

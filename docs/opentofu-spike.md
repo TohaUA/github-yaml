@@ -339,6 +339,23 @@ The suites need two edits besides S1. Both are in
    1.17.2 on the same suite prints no error and writes no file
    (`Success! 22 passed, 0 failed.`).
 
+   Handling: the file lies inside `//go:embed all:terraform` (`embed.go`),
+   so a later `go test ./...` fails `TestEmbedHasNoTerraformDirs` and a
+   local `go build` would embed the mock state. The suite is kept as it is:
+   the runs after `seed_member` plan against its state, and `tofu test`
+   keeps one state per configuration, so a seed run on a config without
+   `github_organization_settings` would leave them nothing to plan against;
+   `prevent_destroy` on the real resource stays. Instead, every `tofu test`
+   loop deletes the file after a suite exits 0: engine CI's `tofu test`
+   step and the full check, which becomes
+
+   ```bash
+   for d in terraform/modules/*/ terraform/root/*/; do export TF_DATA_DIR=$(mktemp -d); tofu -chdir="$d" init -backend=false -input=false >/dev/null && tofu -chdir="$d" test && rm -f "$d"/errored_test.tfstate || exit 1; done
+   ```
+
+   A failing suite keeps the file, to read what it left behind.
+   `TestEmbedHasNoTerraformDirs` is unchanged. The engine has no Taskfile.
+
 Full-check note: the plan's loop uses a separate `TF_DATA_DIR=$(mktemp -d)`
 for `init` and for `test`. That fails under both binaries: `test` finds no
 installed provider or modules.
