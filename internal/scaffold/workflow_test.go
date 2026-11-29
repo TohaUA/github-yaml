@@ -431,11 +431,18 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	if !purge {
 		t.Error("rotate-state-key.yml has no purge step")
 	}
-	// The purge replaces the branch the engine wrote (statestore
-	// EnvStateBranch, default tfstate), never a fixed one.
+	// The purge replaces the branch the rekey step just pushed: the one the
+	// .state/ clone has checked out, read before the orphan checkout. It
+	// never names a branch itself, so a GITHUB_YAML_STATE_BRANCH set only on
+	// the Rekey step cannot send the purge to another branch.
 	purgeRun, _ := stepRun(t, r, "rekey", "FORCE PUSH tfstate (purge the state branch history)")
-	if !strings.Contains(purgeRun, `push --quiet --force origin "HEAD:refs/heads/${GITHUB_YAML_STATE_BRANCH:-tfstate}"`+"\n") {
-		t.Errorf("purge does not push to ${GITHUB_YAML_STATE_BRANCH:-tfstate}:\n%s", purgeRun)
+	read := strings.Index(purgeRun, "b=$(git symbolic-ref --short HEAD)\n")
+	orphan := strings.Index(purgeRun, "git checkout --quiet --orphan")
+	if read < 0 || orphan < 0 || read > orphan {
+		t.Errorf("purge does not read the clone's branch before the orphan checkout:\n%s", purgeRun)
+	}
+	if !strings.Contains(purgeRun, `push --quiet --force origin "HEAD:refs/heads/$b"`+"\n") || strings.Contains(purgeRun, "GITHUB_YAML_STATE_BRANCH") || strings.Contains(purgeRun, "refs/heads/tfstate") {
+		t.Errorf("purge does not push to the clone's branch alone:\n%s", purgeRun)
 	}
 	for _, vis := range []struct{ v, env string }{{"public", "apply-review"}, {"private", "apply"}} {
 		env, err := evalExpr(r.Jobs["rekey"].Environment, runCtx("workflow_dispatch", vis.v, "refs/heads/main", nil, nil))

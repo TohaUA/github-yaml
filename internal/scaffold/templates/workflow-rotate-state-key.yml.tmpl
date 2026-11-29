@@ -109,6 +109,9 @@ jobs:
         run: |
           set -euo pipefail
           cd .state
+          # The branch the rekey step pushed: the one the clone has checked
+          # out, whatever state branch that step's env named.
+          b=$(git symbolic-ref --short HEAD)
           auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
@@ -121,5 +124,5 @@ jobs:
             if [ -e "$f" ]; then git add -- "$f"; fi
           done
           git -c user.name=github-yaml -c user.email=github-yaml@localhost commit --quiet -m "state: purge history"
-          git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/${GITHUB_YAML_STATE_BRANCH:-tfstate}"
+          git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/$b"
           echo "state branch replaced by one commit"
