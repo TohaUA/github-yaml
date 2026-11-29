@@ -78,9 +78,12 @@ or README; remove by hand:
   comment above them;
 - the Dependabot secret `ENGINE_READ_TOKEN`, and the engine repository from
   the read PAT's repository selection;
-- in `README.md`: the private-module steps of "Install", the
-  `ENGINE_READ_TOKEN` lines of "PAT rotation" and "CI"; compare with a fresh
-  `init`.
+- in `README.md`: every sentence about the engine being private or about
+  `ENGINE_READ_TOKEN`: the private-module steps of "Install" and the
+  pointer to it in the introduction, the read PAT's "fetch the engine"
+  clause and the Contents row's "the engine while it is private" in "PAT
+  rotation", the `ENGINE_READ_TOKEN` command there, and the paragraph in
+  "CI" on the read PAT reading the engine; compare with a fresh `init`.
 
 On each machine, remove `github.com/TohaUA/github-yaml` from `GOPRIVATE`,
 `GONOPROXY` and `GONOSUMDB` (`go env -w`), keeping every other pattern.

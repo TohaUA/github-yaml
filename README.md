@@ -541,7 +541,7 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml`, the engine while it is private |
+| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
 
@@ -734,7 +734,8 @@ fixtures use synthetic values only (`acme-org`, `jdoe`,
 and every commit. The terms it looks for are the Actions secret
 `OWNER_DATA_PATTERN` (an extended regular expression, matched
 case-insensitively), never a file here; without it the script exits 2. A pull
-request from a fork does not get the secret and skips the check; the push to
+request from a fork and a Dependabot run do not get the secret and skip the
+check; the push to
 `main` after its merge runs it. Locally:
 `OWNER_DATA_PATTERN='<regex>' scripts/check-no-owner-data.sh --history`.
 

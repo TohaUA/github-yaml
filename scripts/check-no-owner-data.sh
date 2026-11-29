@@ -23,12 +23,19 @@ if [ -z "$PATTERN" ]; then
   echo "OWNER_DATA_PATTERN is not set" >&2
   exit 2
 fi
+# A malformed regex makes grep exit 2 with no output, which would read as
+# clean: refuse it before any scan.
+printf '' | grep -qiE -e "$PATTERN" 2>/dev/null
+if [ $? -gt 1 ]; then
+  echo "OWNER_DATA_PATTERN is not a valid extended regular expression" >&2
+  exit 2
+fi
 
-filter() { grep -niE "$PATTERN" | grep -vE "$ALLOW"; }
+filter() { grep -niE -e "$PATTERN" | grep -vE "$ALLOW"; }
 
 case "${1:-}" in
 "")
-  hits=$(grep -rniE "$PATTERN" \
+  hits=$(grep -rniE -e "$PATTERN" \
     --exclude-dir=.git --exclude-dir=.superpowers --exclude=LICENSE --exclude=check-no-owner-data.sh . \
     | grep -vE "$ALLOW")
   ;;

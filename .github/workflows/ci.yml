@@ -29,10 +29,13 @@ jobs:
       - run: go test ./...
 
   # The term list is the secret OWNER_DATA_PATTERN, which a pull request from
-  # a fork does not get: such a pull request skips the guard, and the push to
-  # main after its merge runs it.
+  # a fork and a Dependabot run do not get: they skip the guard, and the push
+  # to main after the merge runs it.
   guard:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
