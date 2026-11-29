@@ -3,6 +3,7 @@ package statestore
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -305,6 +306,149 @@ func TestCommitAndPush_RemoteUnreachable_KeepsCommit(t *testing.T) {
 	if got := gitT(t, r.bare, "log", "-1", "--format=%s", r.loc.Branch); got != "state: repos/a (local@abc)" {
 		t.Errorf("pushed commit %q", got)
 	}
+}
+
+// snapshot is what a refused Open must leave alone in a .state/ directory:
+// every file's content outside .git, and, in a clone, HEAD's commit and
+// branch and the index-and-worktree status.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	snap := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() {
+			rel, _ := filepath.Rel(dir, p)
+			snap["file:"+filepath.ToSlash(rel)] = string(mustRead(t, p))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		snap["head"] = gitT(t, dir, "rev-parse", "HEAD")
+		snap["branch"] = gitT(t, dir, "rev-parse", "--abbrev-ref", "HEAD")
+		snap["status"] = gitT(t, dir, "status", "--porcelain", "--untracked-files=all")
+	}
+	return snap
+}
+
+// TestOpen_RefusesWrongOrDirtyState: Open must not reuse a .state/ that is
+// not a clean clone of the state location, so a local run never rebases over
+// or discards what a failed run left. Each case is refused with its own
+// message and leaves .state/ as it found it, even when the remote has moved
+// on (a reuse would rebase onto it).
+func TestOpen_RefusesWrongOrDirtyState(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, r remote, cfgDir string) Location
+		want  string
+	}{
+		{
+			name: "non-git directory",
+			setup: func(t *testing.T, r remote, cfgDir string) Location {
+				writeFile(t, filepath.Join(cfgDir, Dir, "repos", "a.tfstate"), "left behind")
+				return r.loc
+			},
+			want: "state: .state/ exists and is not a git clone; remove it",
+		},
+		{
+			name: "clone of another location",
+			setup: func(t *testing.T, r remote, cfgDir string) Location {
+				mustOpen(t, r.loc, cfgDir)
+				other := r.loc
+				other.Repo = "acme-org/other-state"
+				return other
+			},
+			want: "state: .state/ is a clone of another state location; push or remove it",
+		},
+		{
+			name: "clone on another branch",
+			setup: func(t *testing.T, r remote, cfgDir string) Location {
+				s := mustOpen(t, r.loc, cfgDir)
+				gitT(t, s.dir, "checkout", "--quiet", "-b", "elsewhere")
+				return r.loc
+			},
+			want: "state: .state/ is not on the state branch; push or remove it",
+		},
+		{
+			name: "modified tracked tfstate",
+			setup: func(t *testing.T, r remote, cfgDir string) Location {
+				s := mustOpen(t, r.loc, cfgDir)
+				writeFile(t, s.File("repos/a.tfstate"), "local, uncommitted")
+				return r.loc
+			},
+			want: "state: .state/ has uncommitted state changes; run github-yaml state push first",
+		},
+		{
+			name: "untracked new tfstate",
+			setup: func(t *testing.T, r remote, cfgDir string) Location {
+				s := mustOpen(t, r.loc, cfgDir)
+				writeFile(t, s.File("repos/new.tfstate"), "never committed")
+				return r.loc
+			},
+			want: "state: .state/ has uncommitted state changes; run github-yaml state push first",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRemote(t)
+			r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+			cfgDir := t.TempDir()
+			loc := tc.setup(t, r, cfgDir)
+			r.seed(t, map[string]string{"repos/a.tfstate": "a2"}) // the remote moves on
+			dir := filepath.Join(cfgDir, Dir)
+			before := snapshot(t, dir)
+
+			s, err := Open(context.Background(), loc, cfgDir, nil)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Open = %v, %v; want the error %q", s, err, tc.want)
+			}
+			if after := snapshot(t, dir); !maps.Equal(after, before) {
+				t.Errorf(".state/ changed under a refused Open:\nbefore %q\nafter  %q", before, after)
+			}
+		})
+	}
+}
+
+// A stray untracked file that is not a *.tfstate does not hold state, so it
+// does not block Open: the dirty-state refusal is about state only.
+func TestOpen_StrayUntrackedFileIsNotDirtyState(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	cfgDir := t.TempDir()
+	s := mustOpen(t, r.loc, cfgDir)
+	writeFile(t, filepath.Join(s.dir, "notes.txt"), "stray")
+	if _, err := Open(context.Background(), r.loc, cfgDir, nil); err != nil {
+		t.Fatalf("Open with only a stray notes.txt: %v", err)
+	}
+}
+
+func TestAttach_RefusesMissingClone(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	cfgDir := t.TempDir()
+	s, err := Attach(context.Background(), r.loc, cfgDir, nil)
+	if want := "state: no .state/ clone here; nothing to push"; err == nil || err.Error() != want {
+		t.Fatalf("Attach = %v, %v; want the error %q", s, err, want)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, Dir)); !os.IsNotExist(err) {
+		t.Errorf("Attach created .state/: %v", err)
+	}
+}
+
+func mustOpen(t *testing.T, loc Location, cfgDir string) *Store {
+	t.Helper()
+	s, err := Open(context.Background(), loc, cfgDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 // recorder wraps ExecGit and keeps every argv.
