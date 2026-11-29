@@ -77,6 +77,12 @@ the engine's `required_version`. It never runs `terraform`.
   `false` and deleted the live `no` label), so refusing it is the fix. The
   one exception is `fork.sync: off`, which plans nothing yet: a warning
   until v0.3.0, then an error. Files written by `export` are already quoted.
+- `validate` refuses `archived: true`, `fork` and `template` in
+  `defaults.yaml` (`archived: false` and `null` pass). The engine reads
+  `archived` from the repo file only, so a defaults `archived: true`
+  archived every repository while `defaults.yaml` still applied; a defaults
+  `fork` or `template` made every new repository a copy of one source. Move
+  such keys to `repos/<repo>.yaml`.
 
 ## v0.2.2 to v0.2.3
 

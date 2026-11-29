@@ -9,6 +9,7 @@ import (
 
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/repofile"
+	"gopkg.in/yaml.v3"
 )
 
 // Semantic reports the rules a schema cannot express, over every
@@ -32,12 +33,17 @@ import (
 //     visibility other than public is an error (a fork of a public
 //     repository is public); in an archived repo file it is a warning (fork
 //     is create-only and an archived repository is frozen).
+//   - archived, fork and template are per repository: a value in
+//     defaults.yaml other than null (or archived: false) is an error (the root reads archived from the repo file
+//     only, so a defaults archived: true archived every repository while
+//     defaults.yaml still applied).
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 func Semantic(dir string, opts Options) []Problem {
+	probs := defaultsProblems(dir)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
-		return nil
+		return probs
 	}
 	var repos []string
 	for _, e := range entries {
@@ -46,7 +52,6 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 	}
 	sort.Strings(repos)
-	var probs []Problem
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
 		if err != nil {
@@ -70,6 +75,30 @@ func Semantic(dir string, opts Options) []Problem {
 		if a, b, ok := caseClash(names); ok {
 			probs = append(probs, Problem{File: file, Path: "/labels",
 				Message: fmt.Sprintf("label names %s and %s differ only in case (GitHub treats label names case-insensitively); set the other spelling to null", a, b)})
+		}
+	}
+	return probs
+}
+
+// repoOnlyKeys are the repo schema keys defaults.yaml must not set.
+var repoOnlyKeys = []string{"archived", "fork", "template"}
+
+// defaultsProblems is Semantic's defaults.yaml rule. archived: false and
+// null change nothing, so they pass. An unreadable file is skipped.
+func defaultsProblems(dir string) []Problem {
+	b, err := os.ReadFile(filepath.Join(dir, "defaults.yaml"))
+	if err != nil {
+		return nil
+	}
+	var d map[string]any
+	if yaml.Unmarshal(b, &d) != nil {
+		return nil
+	}
+	var probs []Problem
+	for _, k := range repoOnlyKeys {
+		if v := d[k]; v != nil && v != false {
+			probs = append(probs, Problem{File: "defaults.yaml", Path: "/" + k,
+				Message: k + " is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml"})
 		}
 	}
 	return probs
