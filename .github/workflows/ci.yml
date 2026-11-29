@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   go:
-    runs-on: github-yaml-base
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,7 +33,7 @@ jobs:
   # main after its merge runs it.
   guard:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: github-yaml-base
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       OWNER_DATA_PATTERN: ${{ secrets.OWNER_DATA_PATTERN }}
@@ -45,7 +45,7 @@ jobs:
       - run: scripts/check-no-owner-data.sh --history
 
   terraform:
-    runs-on: github-yaml-base
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       # The dynamic "app_auth" block makes validate/test require these.
