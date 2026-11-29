@@ -72,7 +72,7 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 	var ie *imports.IdentityError
 	switch {
 	case errors.As(err, &ie):
-		fmt.Fprintln(stderr, "new:", err)
+		fmt.Fprintln(stderr, "new:", scrubIdentity(cfg, err))
 		return exitFindings
 	case err != nil:
 		fmt.Fprintln(stderr, "new:", err)

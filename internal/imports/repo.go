@@ -115,21 +115,49 @@ func LookupRepo(ctx context.Context, c *ghapi.Client, owner, repo string) (live 
 	}
 	name, _ := live["name"].(string)
 	full, _ := live["full_name"].(string)
+	vis, _ := live["visibility"].(string)
+	priv, hasPriv := live["private"].(bool)
+	public := vis == "public" || (vis == "" && hasPriv && !priv)
 	switch {
 	case !strings.EqualFold(login, owner) || !strings.EqualFold(name, repo):
-		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use task rename or task forget"}
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use task rename or task forget", Public: public}
 	case name != repo:
-		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use the exact name (it is also the file name)"}
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use the exact name (it is also the file name)", Public: public}
 	}
 	return live, true, nil
 }
 
 // IdentityError is a repository lookup that resolved to another repository
-// (a followed rename or transfer) or to a case variant of the name.
-type IdentityError struct{ Owner, Repo, FullName, Hint string }
+// (a followed rename or transfer) or to a case variant of the name. Public
+// is whether GitHub reports the resolved repository public; Hidden leaves
+// its name out of Error() (HideNonPublic).
+type IdentityError struct {
+	Owner, Repo, FullName, Hint string
+	Public, Hidden              bool
+}
 
 func (e *IdentityError) Error() string {
-	return fmt.Sprintf("imports: %s/%s resolves to %s; %s", e.Owner, e.Repo, e.FullName, e.Hint)
+	to := e.FullName
+	if e.Hidden {
+		to = "a repository that is not public"
+	}
+	return fmt.Sprintf("imports: %s/%s resolves to %s; %s", e.Owner, e.Repo, to, e.Hint)
+}
+
+// HideNonPublic leaves the resolved name out of an IdentityError in err's
+// chain when that repository is not public, so a public config repo never
+// prints a private repository's name (a public repo renamed and made
+// private). A wrapper's text already holds the name, so it returns a copy
+// of the IdentityError with Hidden set, without the wrapping; any other err
+// is returned unchanged.
+func HideNonPublic(err error) error {
+	var ie *IdentityError
+	if errors.As(err, &ie) && !ie.Public {
+		hidden := *ie
+		hidden.Hidden = true
+		return &hidden
+	}
+	return err
 }
 
 // Repo resolves the import map of owner/repo (kind user or org). A

@@ -470,3 +470,43 @@ func TestPublicScope_NoPrivateNamesInOutput(t *testing.T) {
 		}
 	}
 }
+
+// A managed public repository renamed and made private: GitHub answers its
+// old name with a 301 to the new one. In scope public no command prints the
+// new (private) name: plan-all stops at preflight's scope check, and the
+// commands that read the repository without it (export --check,
+// --check-unsupported, new) say only that it resolves to a repository that
+// is not public.
+func TestPublicScope_RenamedPrivateNameNotPrinted(t *testing.T) {
+	const marker = "zz-renamed-marker"
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"})
+	priv := `{"name":"` + marker + `","full_name":"jdoe/` + marker + `","owner":{"login":"jdoe"},"visibility":"private","private":true}`
+	publicDemo(t, map[string]string{
+		"/repos/jdoe/demo":      `{"$redirect":"/repos/jdoe/` + marker + `"}`,
+		"/repos/jdoe/" + marker: priv,
+		"/repos/jdoe/web":       `{"$redirect":"/repos/jdoe/` + marker + `"}`,
+		"/users/jdoe":           `{"login":"jdoe"}`,
+	})
+	var all strings.Builder
+	for _, args := range [][]string{{"plan-all"}, {"export", "--check-unsupported"}, {"export", "--check"}, {"new", "--repo", "web"}} {
+		code, out, errs := do(append(args, "--dir", dir)...)
+		fmt.Fprintf(&all, "%q: code %d\n%s%s", args, code, out, errs)
+		if code == 0 {
+			t.Errorf("%q: exit 0", args)
+		}
+	}
+	if strings.Contains(all.String(), marker) {
+		t.Fatalf("the private name in the output:\n%s", all.String())
+	}
+	for _, want := range []string{
+		"preflight: repo demo is private on GitHub",
+		"export: demo: imports: jdoe/demo resolves to a repository that is not public; use task rename or task forget",
+		"new: imports: jdoe/web resolves to a repository that is not public; use task rename or task forget",
+	} {
+		if !strings.Contains(all.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, all.String())
+		}
+	}
+}

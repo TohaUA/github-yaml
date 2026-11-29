@@ -81,6 +81,12 @@ the engine's `required_version`. It never runs `terraform`.
   `runner_group` and only reported it, so the next org apply removed the
   repository from its runner group. Export with a token that reads runner
   groups (an org owner's).
+- With `repos.visibility: public`, `export --check`, `export
+  --check-unsupported`, `export` and `new` no longer print the new name of
+  a managed repository that was renamed (or transferred) and is not public
+  any more: the error says it `resolves to a repository that is not
+  public`. `plan`, `plan-all` and `refresh` already stopped at preflight's
+  scope check, which names only the old name.
 
 ## v0.2.2 to v0.2.3
 

@@ -117,6 +117,17 @@ func serveRoutesSet(t *testing.T, routes map[string]json.RawMessage) (*httptest.
 			w.WriteHeader(st.S)
 			return
 		}
+		// {"$redirect": path}: a 301 to path on this server, as GitHub
+		// answers a renamed or transferred repository's old name.
+		if strings.Contains(string(body), `"$redirect"`) {
+			var rd struct {
+				To string `json:"$redirect"`
+			}
+			_ = json.Unmarshal(body, &rd)
+			w.Header().Set("Location", "http://"+r.Host+rd.To)
+			w.WriteHeader(http.StatusMovedPermanently)
+			return
+		}
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)

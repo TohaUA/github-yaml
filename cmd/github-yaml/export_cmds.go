@@ -16,6 +16,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 	"github.com/TohaUA/github-yaml/internal/migrate"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
@@ -200,6 +201,17 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	return x.pushBaseline(x.repos(todo, !*missing))
 }
 
+// scrubIdentity, in scope public, leaves the name of a non-public repository
+// a lookup resolved to (a rename or transfer) out of err: these commands
+// read a repo without preflight's scope check, and a public config repo
+// never prints a private name. Other scopes get err unchanged.
+func scrubIdentity(cfg config.Config, err error) error {
+	if cfg.Scope() == config.ScopePublic {
+		return imports.HideNonPublic(err)
+	}
+	return err
+}
+
 // pushBaseline, in scope public (x.st set), commits and pushes the baseline
 // an export wrote into the state clone (runner.PushBaseline) and returns
 // code, or exitError when the push fails (the commit then stays in .state/
@@ -293,7 +305,7 @@ func (x exporter) repos(names []string, full bool) int {
 			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
 		}
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
 			code = exitError
 			continue
 		}
@@ -354,7 +366,7 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	for _, r := range repos {
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
 			return nil, nil, exitError
 		}
 		files["repos/"+r+".yaml"] = y
