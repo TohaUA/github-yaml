@@ -272,6 +272,33 @@ func TestRequireFailureLeavesNothingToApply(t *testing.T) {
 	}
 }
 
+// A summary line longer than bufio.Scanner's 64 KiB token limit (a long
+// error) does not stop apply-all reading early: the error line after it is
+// seen, and nothing is applied.
+func TestApplyAll_LongSummaryLine(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"a.json": jsonCreateRepo, "a.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	sum := "repos/a: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n" +
+		"repos/b: error: " + strings.Repeat("x", 70*1024) + "\n# retries: 0, waited: 0s\n"
+	if err := os.WriteFile(filepath.Join(cfg.Dir, SummaryFile), []byte(sum), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := len(readCalls(t, e.tfLog))
+	err := ApplyAll(cfg, DefaultOptions())
+	if err == nil {
+		t.Fatal("apply-all passed a summary with an error line")
+	}
+	for _, c := range readCalls(t, e.tfLog)[n:] {
+		if c.sub() == "apply" {
+			t.Fatalf("applied %v", c.args)
+		}
+	}
+}
+
 func TestPlanAllRequire_OutputsOnlyPasses(t *testing.T) {
 	e := setup(t)
 	shows(t, e, map[string]string{"a.json": jsonOutputsOnly, "a.txt": txtOutputsOnly, "b.json": jsonOutputsOnly, "b.txt": txtOutputsOnly})

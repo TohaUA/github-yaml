@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -282,12 +281,14 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 		return fmt.Errorf("apply-all: %w; run plan-all first", err)
 	}
 	var repos, org []Stack
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		if t := sc.Text(); t == "" || strings.HasPrefix(t, "#") || strings.TrimLeft(t, " \t") != t {
+	// Split, not bufio.Scanner: a line over the scanner's 64 KiB limit (a
+	// long error) would end the scan early and hide the lines after it.
+	for _, t := range strings.Split(string(b), "\n") {
+		t = strings.TrimSuffix(t, "\r")
+		if t == "" || strings.HasPrefix(t, "#") || strings.TrimLeft(t, " \t") != t {
 			continue
 		}
-		name, line, ok := strings.Cut(sc.Text(), ": ")
+		name, line, ok := strings.Cut(t, ": ")
 		if !ok {
 			continue
 		}

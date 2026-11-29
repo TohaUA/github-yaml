@@ -128,6 +128,9 @@ the engine's `required_version`. It never runs `terraform`.
   stacks also failed it dropped the gate failure, and exited 75 when those
   failures were all temporary (a state lock), so CI read a failed gate as
   "retry later". No file changes.
+- `apply-all` reads every line of `.plans/summary.txt`. A line over 64 KiB
+  (a long error) stopped its reading silently, so an `error:` line after it
+  was missed and the stacks before it were applied. No file changes.
 
 ## v0.2.2 to v0.2.3
 
