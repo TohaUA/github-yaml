@@ -10,7 +10,7 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `op.env` | `op://` references for the credentials, never values; git-ignored here, so no vault or item name is ever committed |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
-| `.state/unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub. It names Actions secrets and webhooks, so it lives in the private state repository, never here |
+| `.state/<GITHUB_YAML_STATE_PATH>/unsupported.txt` (default `.state/unsupported.txt`) | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub. It names Actions secrets and webhooks, so it lives in the private state repository, never here |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
 | `.github/workflows/` | `github-as-code.yml` (plan and apply) and `rotate-state-key.yml` (see "CI") |
@@ -409,6 +409,32 @@ This config repo has two fine-grained PATs, never one token for both jobs:
   environment, and the 1Password field the `GITHUB_TOKEN` line of `op.env`
   references (local runs apply with it).
 
+While the engine is private, a third fine-grained PAT, the Dependabot secret
+`ENGINE_READ_TOKEN`, has Contents read (and the mandatory Metadata read)
+on `github.com/TohaUA/github-yaml` only: Dependabot runs execute just-bumped
+dependency versions, so they never get the read PAT, which reads the state
+repository.
+
+Repository permissions, from GitHub's "Permissions required for
+fine-grained personal access tokens"
+(<https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>,
+read 2026-11-29) for the REST endpoints the engine calls, and "Managing your
+personal access tokens" for git push (Contents write):
+
+| Permission | read PAT | write PAT | For |
+|---|---|---|---|
+| Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
+| Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
+| Actions | read | read | environments and their deployment branch policies |
+| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml`, the engine while it is private |
+| Issues (or Pull requests) | read | read and write | labels |
+| Variables | read | read and write | Actions variables |
+| Secrets | none | read | `export` lists Actions secret names |
+| Webhooks | none | read | `export` lists webhooks |
+
+A missing permission fails a call with 403, and GitHub names the permission
+it wanted in the response header `X-Accepted-GitHub-Permissions`.
+
 Each PAT's repository selection is set on GitHub, never in this repository.
 The owner regenerates each PAT with the same permissions and selection, then
 stores it (owner go):
@@ -418,7 +444,7 @@ gh secret set GHYAML_READ_TOKEN                     # prompts for the value
 gh secret set GHYAML_WRITE_TOKEN --env apply
 gh secret set GHYAML_WRITE_TOKEN --env apply-review
 # write PAT: also into the 1Password field op.env references; op.env does not change
-# read PAT, if Dependabot uses the same token: gh secret set ENGINE_READ_TOKEN --app dependabot
+gh secret set ENGINE_READ_TOKEN --app dependabot    # the engine-only PAT, while the engine is private
 ```
 
 GitHub reports each new expiry date itself. Then:
@@ -459,7 +485,7 @@ first commit before adopting`. When `task adopt` prints that line for `R`,
 delete what it wrote for `R` before the owner go:
 
 ```sh
-rm repos/R.yaml                      # and delete the `repos/R: ` lines from .state/unsupported.txt
+rm repos/R.yaml                      # and delete the `repos/R: ` lines from .state/<GITHUB_YAML_STATE_PATH>/unsupported.txt
 task plan-all -- --require adopt-clean
 ```
 
@@ -502,8 +528,9 @@ plaintext outside a temporary directory the engine removes.
   `GITHUB_YAML_STATE_REPO` (the `GHYAML_STATE_REPO` secret in CI, an `op://`
   reference in `op.env` locally), never by a file here; branch `tfstate`.
   The engine refuses a state repository that is this repository or is
-  public. The unsupported baseline lives there too (`.state/unsupported.txt`)
-  and is pushed with the state.
+  public. The unsupported baseline lives there too
+  (`.state/<GITHUB_YAML_STATE_PATH>/unsupported.txt`, default
+  `.state/unsupported.txt`) and is pushed with the state.
   `GITHUB_YAML_STATE_BRANCH` and `GITHUB_YAML_STATE_PATH` override the branch
   and the directory inside it, for the runs whose environment sets them:
   the workflows in `.github/workflows/` set neither, so CI keeps `tfstate`
@@ -540,8 +567,13 @@ plaintext outside a temporary directory the engine removes.
 
 ### Rotate the state key
 
-Yearly, or on suspicion of a leak. Reads try the next key, then the current
-one; every write uses the next key.
+Yearly, or on suspicion of a leak. `rekey` reads each state file with the
+next key, falling back to the current one, and writes it with the next key.
+Only `rekey` reads the next key: from the moment it pushes until step 3
+swaps the key, every other run, in CI and locally, fails with `state key:
+cannot decrypt state with key "<old-id>"` (push applies, pull request
+plans, the daily drift run, `task plan`). Do step 3 right after a
+successful rekey.
 
 1. The owner creates the next key, `<new-key-id>:<passphrase>` with a new
    id, in 1Password.
@@ -560,7 +592,9 @@ one; every write uses the next key.
    with the key): `gh secret set GHYAML_STATE_KEY` with the
    next value, `gh secret delete GHYAML_STATE_KEY_NEXT`, and the same in
    1Password for `op.env`. Keep the retired key.
-4. `task verify` reads every state file with the new key alone.
+4. `rekey` has already reopened every state file, `forgotten/` included,
+   with the new key alone; `task verify` now confirms the stacks plan with
+   it.
 5. Write the rotation date in the state repository's README.
 
 ### After a suspected key leak
@@ -581,6 +615,17 @@ After the rekey, its step `FORCE PUSH tfstate` pushes one commit of the
 state files, `unsupported.txt`, `README.md` and `.gitignore` over the
 state branch. Then finish the rotation (step 3).
 
+After the purge, delete `.state/` in every local checkout of this config
+repo: it holds the old history, encrypted with the leaked key, and the next
+command would try to rebase it onto the new branch and fail with `state
+moved: … changed on the remote too`. It holds nothing unpushed unless a
+`task state-push` was pending; check first:
+
+```sh
+git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+rm -rf .state
+```
+
 ### CI
 
 `.github/workflows/github-as-code.yml` plans every pull request and applies
@@ -588,8 +633,11 @@ state branch. Then finish the rotation (step 3).
 
 - **Preflight**, every run: a pull request must come from this repository,
   and the repository may have no collaborator besides its owner (the owner
-  is the only write principal). Dependabot runs get no Actions secrets, so
-  they only validate; their plan runs after the merge.
+  is the only write principal). The preflight does not see GitHub App
+  installations: no GitHub App with Contents or Workflows write may be
+  installed on this repository or the state repository. Dependabot runs
+  get no Actions secrets, so they only validate; their plan runs after the
+  merge.
 - **Plan** (read PAT): `validate`, then `plan-all --secrets env --log summary
   --classify`. The log shows stack names, counts, class and gate results
   only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
@@ -631,7 +679,12 @@ refuses secret names that start with `GITHUB_`, so each secret is mapped
 onto the variable the engine reads (`GITHUB_TOKEN`, `GITHUB_YAML_STATE_KEY`,
 `GITHUB_YAML_STATE_KEY_NEXT`, `GITHUB_YAML_STATE_REPO`).
 The read PAT must be able to list this repository's collaborators (the
-preflight fails closed otherwise). While the engine is private, it must also
-read `github.com/TohaUA/github-yaml`, and Dependabot runs fetch the engine
-with the Dependabot secret `ENGINE_READ_TOKEN` (see `.github/dependabot.yml`);
-delete the workflows' "Engine read access" steps once the engine is public.
+preflight fails closed otherwise). Whenever the owner checks collaborators,
+they also check the GitHub App installations (Settings, GitHub Apps) of this
+repository and the state repository: none may have Contents or Workflows
+write. While the engine is private, the read PAT must also read
+`github.com/TohaUA/github-yaml`, and Dependabot runs fetch the engine with
+the Dependabot secret `ENGINE_READ_TOKEN` (see `.github/dependabot.yml`), a
+separate PAT with Contents read on the engine repository only, rotated with
+the other two (see "PAT rotation"); delete the workflows' "Engine read
+access" steps and that secret once the engine is public.
