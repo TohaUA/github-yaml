@@ -52,8 +52,9 @@ func caseless(a, b string) bool {
 }
 
 // yaml11Words decode as booleans (or null) under YAML 1.1 resolvers; yaml.v3
-// would leave them plain, so they are quoted for any reader.
-var yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true, "~": true}
+// would leave them plain, so they are quoted for any reader. So is <<, which
+// yaml.v3 writes plain but OpenTofu reads as a merge key.
+var yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true, "~": true, "<<": true}
 
 // floatLike is YAML's float form. yaml.v3 leaves a match plain when the
 // number overflows float64 (a label color 1E1000), but other resolvers, such

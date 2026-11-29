@@ -301,6 +301,20 @@ rulesets:
 	}
 }
 
+// Strings that only look like a binary number (0b2, 0b1_2, 0b_) are strings
+// to yaml.v3 and to OpenTofu alike, and export writes them plain, so they are
+// accepted in every position.
+func TestYAML11BinaryLookalikesAccepted(t *testing.T) {
+	for _, s := range []string{"0b2", "0b9", "0b12", "0b1_2", "0b_", "0b3_"} {
+		t.Run(s, func(t *testing.T) {
+			body := "description: " + s + "\ntopics: [" + s + "]\nlabels:\n  " + s + ": {color: ffffff}\nvariables:\n  V: " + s + "\n"
+			if probs := tree(t, repo(body)); len(probs) != 0 {
+				t.Fatalf("unexpected: %+v", probs)
+			}
+		})
+	}
+}
+
 // fork.sync: off was accepted plain by v0.2.0 (compat/v0.2.0 holds it) and
 // nothing reads sync yet, so it stays valid with a warning until v0.3.0.
 func TestYAML11ForkSyncIsAWarning(t *testing.T) {

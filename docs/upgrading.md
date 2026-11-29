@@ -76,7 +76,9 @@ the engine's `required_version`. It never runs `terraform`.
   (`description: yes` planned `"true"`, a label key `no:` planned a label
   `false` and deleted the live `no` label), so refusing it is the fix. The
   one exception is `fork.sync: off`, which plans nothing yet: a warning
-  until v0.3.0, then an error. Files written by `export` are already quoted.
+  until v0.3.0, then an error. Files written by `export` are already
+  quoted, except a label named `<<`, which `export` before v0.2.4 wrote
+  plain (OpenTofu reads it as a merge key): quote it by hand.
 - `validate` refuses `archived: true`, `fork` and `template` in
   `defaults.yaml` (`archived: false` and `null` pass). The engine reads
   `archived` from the repo file only, so a defaults `archived: true`

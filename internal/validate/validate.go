@@ -382,7 +382,8 @@ var (
 	yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true}
 	floatLike   = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
 	// leadingZero is 017 (yaml.v3: octal 15; OpenTofu: 17) and 0b101 (yaml.v3:
-	// 5; OpenTofu: the string "0b101").
+	// 5; OpenTofu: the string "0b101"). It counts only when yaml.v3 reads a
+	// number: 0b2 or 0b1_2 is a string to both.
 	leadingZero = regexp.MustCompile(`^[-+]?0(b[0-9_]+|[0-9_]+)$`)
 	// canonicalInt is the only number form a key may take: OpenTofu turns a
 	// number key into its canonical decimal string (1.0 -> "1", +12 -> "12").
@@ -399,7 +400,7 @@ func yaml11Value(n *yaml.Node) string {
 		return "a YAML 1.1 boolean"
 	case tag == "!!timestamp":
 		return "a timestamp, which OpenTofu rewrites as RFC 3339"
-	case leadingZero.MatchString(n.Value):
+	case (tag == "!!int" || tag == "!!float") && leadingZero.MatchString(n.Value):
 		return "a number OpenTofu and yaml.v3 read differently"
 	case (tag == "!!int" || tag == "!!float") && strings.Contains(n.Value, "_"):
 		return "a number here but a string in OpenTofu"
