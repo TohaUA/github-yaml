@@ -308,7 +308,8 @@ var engineVersion = version
 // joined part (plan-all joins every stack's), each its runner.SummaryLine,
 // so an error that did not go through the runner's stack wrapping still
 // prints no OpenTofu output or quoted value. A temporary part (a held lock,
-// an interrupted apply) keeps its engine-built text.
+// an interrupted apply) keeps its engine-built text; a validate failure
+// prints its problem count and each problem's file:path.
 func reportRunErr(stderr io.Writer, prefix string, err error, logMode string) int {
 	code := exitCodeFor(err)
 	if code == exitTempFail {
@@ -329,6 +330,11 @@ func reportRunErr(stderr io.Writer, prefix string, err error, logMode string) in
 	for _, p := range parts {
 		if onlyTemp(p) { // engine-built text, its runbook pointer kept
 			fmt.Fprintln(stderr, prefix+p.Error())
+			continue
+		}
+		var ve *runner.ValidateError
+		if errors.As(p, &ve) { // count and file:path, no message
+			fmt.Fprintln(stderr, prefix+ve.Summary())
 			continue
 		}
 		fmt.Fprintln(stderr, prefix+runner.SummaryLine(p.Error()))

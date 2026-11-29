@@ -131,6 +131,11 @@ the engine's `required_version`. It never runs `terraform`.
 - `apply-all` reads every line of `.plans/summary.txt`. A line over 64 KiB
   (a long error) stopped its reading silently, so an `error:` line after it
   was missed and the stacks before it were applied. No file changes.
+- With `--log summary` (CI), a validate failure before `plan`, `plan-all`
+  or `refresh` printed only `validate failed; nothing planned:`. It now
+  prints `validate failed; nothing planned: <n> problems: <file>:<path>, …`,
+  still without the messages (they can quote a YAML value); run `validate`
+  locally for them. No file changes.
 
 ## v0.2.2 to v0.2.3
 

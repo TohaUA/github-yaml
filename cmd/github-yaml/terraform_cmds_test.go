@@ -499,6 +499,36 @@ func TestLogSummary_FailingStackPrintsNoPlanBody(t *testing.T) {
 	}
 }
 
+// A validate failure prints, in summary mode, the problem count and each
+// problem's file:path, never its message (a message can quote a YAML value).
+func TestLogSummary_ValidateFailureNamesFiles(t *testing.T) {
+	fakeTofu(t)
+	dir := userTree(t)
+	bad := fmt.Sprintf(hdr, "repo") + "visibility: VALUE-MARKER\nfeatures: {wikii: false}\n"
+	if err := os.WriteFile(filepath.Join(dir, "repos", "x.yaml"), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := do("validate", "--dir", dir)
+	if code != 1 {
+		t.Fatalf("validate: code %d stderr %q (the test cannot fail)", code, errs)
+	}
+	for _, args := range [][]string{
+		{"plan", "--dir", dir, "--repo", "x", "--log", "summary"},
+		{"plan-all", "--dir", dir, "--log", "summary"},
+	} {
+		code, out, errs := do(args...)
+		all := out + errs
+		if code != 2 || strings.Contains(all, "VALUE-MARKER") || strings.Contains(all, "wikii") {
+			t.Errorf("%q: code %d stdout %q stderr %q", args, code, out, errs)
+		}
+		for _, want := range []string{"validate failed; nothing planned: 2 problems: ", "repos/x.yaml:/visibility", "repos/x.yaml:/features"} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%q: stderr lacks %q: %q", args, want, errs)
+			}
+		}
+	}
+}
+
 // In a public-scope config repo under CI=true, plan and refresh never print
 // the show text, even with --log full.
 func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
