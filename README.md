@@ -102,15 +102,15 @@ engine, so it needs no network.
 
 | Command | Does |
 |---|---|
-| `validate` | schema-check every YAML file, plus the YAML restrictions |
+| `validate` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case) |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
 | `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack |
-| `new --repo R` | write `repos/R.yaml` for a repository GitHub does not have yet; refuses an existing one |
+| `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
-| `unmanaged` | repos on GitHub without a YAML file |
-| `export` | live GitHub to YAML |
+| `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
+| `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
@@ -163,7 +163,9 @@ reads a secret value.
   when GitHub returns both keys and no `advanced_security` (otherwise null
   and reported). A repository that now resolves under another owner
   or name (transferred, renamed, or a name that differs only in case) is an
-  error containing `resolves to`; an empty repository is reported. `internal/export/repo.go` and `org.go` list
+  error containing `resolves to`; an empty repository is skipped by
+  `export` (no file) and reported by `export --check` and
+  `--check-unsupported`. `internal/export/repo.go` and `org.go` list
   the endpoint behind every key.
 
 `org.yaml` `settings` is filled from `GET /orgs/{org}`; every argument of
@@ -301,7 +303,12 @@ any OpenTofu call:
   `plan.filled_seats` of `plan.seats` (a paid seat). A live member, team or
   runner group that YAML does not list fails the org plan after OpenTofu
   planned it, unless the plan deletes it (it is still in state, so removing
-  it from YAML removes it on GitHub).
+  it from YAML removes it on GitHub). A plan that would switch org Actions
+  (`actions.enabled_repositories`) to `selected`, or change them while they
+  are on `selected` with no repositories, also fails the org plan:
+  switching org Actions to selected repositories is not supported from
+  YAML; set it in GitHub, then re-export (an org already on `selected` with
+  repositories plans as usual).
 - repo stack: fails when the effective visibility is `public` and either the
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
@@ -312,11 +319,17 @@ any OpenTofu call:
 For an organization, preflight reads GitHub with the operator's own token,
 since the CLI does not mint a GitHub App token (future work). Export it before
 running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
-`read:org`. The scaffolded Taskfile always passes the operator's gh token to
+`read:org`. Exporting an organization's repositories also reads its runner
+groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
+login` issues), or the organization "Self-hosted runners" read permission on
+a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
-token OpenTofu uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
+token OpenTofu uses. For a user outside `repos.visibility: public`,
+`unmanaged` and a full or `--missing` export list the token holder's own
+repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
+/user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
 child of an organization, so OpenTofu still authenticates only as the App.
 
 ### Import resolution
@@ -586,7 +599,9 @@ header `X-Accepted-GitHub-Permissions`.
   `workflow_dispatch` with `apply_unsafe` (a private one). It plans again,
   refuses when the digest differs, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
-  state files as the artifact `encrypted-state` (7 days).
+  state files as the artifact `encrypted-state` (7 days), except in scope
+  `public`, where the repository's artifacts are public: there it uploads
+  nothing and points to the runbook entry "After exit 75".
 - A daily run plans with `--require no-changes` and never applies.
 - GitHub keeps one pending run or job per concurrency group and cancels the
   older pending one when a newer one queues (`cancel-in-progress: false`
@@ -598,9 +613,18 @@ header `X-Accepted-GitHub-Permissions`.
 
 `--classify` ends each stack's summary line in `class=safe` or
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
-label set; a ruleset removed or its enforcement lowered; `archived` turned
-on; a visibility change; a collaborator removed; a `community` value made
-looser; any change to the config repository or the state repository. Plans
+label set; a ruleset removed or its enforcement lowered, or, while it stays
+active, a rule removed or loosened, a condition narrowed or a bypass actor
+added (`ruleset-weakened`); a branch protection loosened in place: a
+required setting turned off, deletions or force pushes allowed, fewer
+required approvals, a status check or review block removed, any other
+protection field changed (`protection-weakened`); `archived` turned on; a
+visibility change; a collaborator removed; an organization member made
+admin, a team member made maintainer, or a collaborator or team raised to
+`maintain`, `admin` or a custom role, creates included, so a new
+repository whose access grants `admin` or `maintain` is held for review
+(`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
+renaming either included. Plans
 are never removed for being unsafe.
 
 Organization CI and organization state-repository auth are not built yet.
@@ -700,9 +724,11 @@ prints `retries: <n>, waited: <d>`.
 The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
 repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
 differences, a failed `--require` gate, `new` on an existing repo); 2 on a
-usage or runtime error; 75 on a temporary failure. A `plan-all` error is 75
-only when every failed stack is temporary. The two temporary failures are told
-apart by their stderr line (prefixed `github-yaml: `):
+usage or runtime error; 75 on a temporary failure. When `plan-all` hits
+several errors, the code is 1 if any `--require` gate failed (a gate failure
+wins over 2 and 75); else 75 if every error is temporary; else 2. The two
+temporary failures are told apart by their stderr line (prefixed
+`github-yaml: `):
 
 - `stopped mid-way`: a retryable error after the apply had begun writing
   (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub

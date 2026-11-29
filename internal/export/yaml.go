@@ -61,9 +61,12 @@ var yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true,
 // as OpenTofu's yamldecode, still read it as a number, so it is quoted.
 var floatLike = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
 
+// strNode is s as a string scalar, quoted where a plain scalar would read
+// as something else. "<<" is quoted too: yaml.v3 leaves it plain, and a
+// plain "<<" is a merge key, which validate refuses (and decodes as one).
 func strNode(s string) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
-	if yaml11Words[strings.ToLower(s)] || floatLike.MatchString(s) {
+	if s == "<<" || yaml11Words[strings.ToLower(s)] || floatLike.MatchString(s) {
 		n.Style = yaml.DoubleQuotedStyle
 	}
 	return n

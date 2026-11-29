@@ -98,6 +98,198 @@ the engine's `required_version`. It never runs `terraform`.
   `environment_branch_patterns` entry for an environment that is missing or
   not `custom`. Each failed every plan before, so no working config changes.
 
+- `export` fails when a rate limit outlasts the wait cap or the retry
+  budget, instead of recording the endpoint as "not readable with this
+  token" in `unsupported.txt`. Rerun the export once the limit resets.
+- For a user config repo outside `repos.visibility: public`, `unmanaged`
+  and a full or `--missing` export check `GET /user` and exit 2 when the
+  token belongs to another account (before, they listed that account's
+  repositories, found none of the owner's and reported clean). Use the
+  owner's own token.
+- `new` writes `visibility: public` in a config repo with
+  `repos.visibility: public` (before, it wrote `private`, which that
+  config repo's `validate` refuses). Other scopes still get `private`.
+- An organization's repository export fails when the token cannot read
+  the org's runner groups (`/orgs/{o}/actions/runner-groups` or a selected
+  group's repositories answers 403/404). Before, it wrote no
+  `runner_group` and only reported it, so the next org apply removed the
+  repository from its runner group. Export with a token that reads runner
+  groups: `admin:org` on a classic PAT or OAuth token (`read:org` is not
+  enough; `gh auth refresh -s admin:org` adds it), or the organization
+  "Self-hosted runners" read permission on a fine-grained token or GitHub
+  App.
+- With `repos.visibility: public`, `export --check`, `export
+  --check-unsupported`, `export` and `new` no longer print the new name of
+  a managed repository that was renamed (or transferred) and is not public
+  any more: the error says it `resolves to a repository that is not
+  public`. `plan`, `plan-all` and `refresh` already stopped at preflight's
+  scope check, which names only the old name.
+- An empty repository (no first commit) is skipped by `export` and `export
+  --missing`: no `repos/R.yaml`, no unsupported line, and a `skipped R:
+  empty repository: push a first commit before adopting` note. `export
+  --repo R` (and so `task adopt-repo -- R`) fails with that message (exit
+  1) and writes nothing. `unmanaged` lists it as `empty (not adoptable yet): R` (summary
+  mode: ` empty=<n>`) and exits 0 when it is the only finding, so `task
+  verify` runs all three steps while one exists. A file already committed
+  for an empty repository stays managed as before; a full or `--overwrite`
+  export skips it and keeps its `unsupported.txt` lines as they were, and
+  `export --check`, `--check-unsupported` and `--check-unsupported
+  --update` take those same lines, so they report no difference for it.
+  `upgrade` does not
+  rewrite README.md: in its "Repositories excluded from adoption" section,
+  replace the text from "until it has a commit:" through the paragraph
+  ending "to check the rest." with:
+
+  ```markdown
+  until it has a commit. `export` skips it, writing no file and no
+  unsupported line, and prints `skipped R: empty repository: push a first
+  commit before adopting`; `task adopt` then plans the other repositories
+  only. `task unmanaged` lists it as `empty (not adoptable yet): R` and does
+  not fail on it, so `task verify` checks the rest.
+
+  Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
+  ```
+- GitHub repository names are case-insensitive, and `repos/` file names
+  are now compared that way. `new --repo R` exits 1 when a `repos/` file
+  name equals `R` ignoring case; `export` and `export --missing` exit 2,
+  writing nothing, when a listed repository has such a file under another
+  spelling (rename the file to GitHub's spelling); `validate` reports two
+  `repos/` files whose names are equal ignoring case (possible on a
+  case-sensitive filesystem only).
+
+- The scaffolded `github-as-code.yml` plan job could report `class=safe` or
+  `changes=false` for a summary larger than a pipe buffer (about 64 KB):
+  `grep -q` stopped at its first match, `printf` got SIGPIPE, and `pipefail`
+  failed the `if`. `upgrade` does not rewrite workflows; in
+  `.github/workflows/github-as-code.yml`, step `Plan`, replace
+
+  ```sh
+  changes=false
+  if printf '%s\n' "$body" | grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' | grep -q .; then
+    changes=true
+  fi
+  class=safe
+  if printf '%s\n' "$body" | grep -q 'class=unsafe'; then class=unsafe; fi
+  ```
+
+  with
+
+  ```sh
+  changes=false
+  n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+  if [ "$n" -gt 0 ]; then changes=true; fi
+  class=safe
+  n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+  if [ "$n" -gt 0 ]; then class=unsafe; fi
+  ```
+- In scope `public`, the scaffolded `github-as-code.yml` apply job uploaded
+  the encrypted state as the artifact `encrypted-state` when `state push`
+  failed, and the public repository's artifacts are public. It now uploads
+  nothing and points to the runbook. Scopes `private` and `all` are
+  unchanged. `upgrade` does not rewrite workflows; in a scope `public` config
+  repo, in `.github/workflows/github-as-code.yml`, replace the step
+
+  ```yaml
+      # Encrypted state files only; nothing plaintext is ever uploaded.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        uses: actions/upload-artifact@<sha> # <version>
+        with:
+          name: encrypted-state
+          path: .state/**/*.tfstate
+          include-hidden-files: true
+          retention-days: 7
+  ```
+
+  with
+
+  ```yaml
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
+  ```
+
+  and delete any `encrypted-state` artifact the repository already has
+  (`gh api repos/<owner>/<repo>/actions/artifacts --jq '.artifacts[] | select(.name=="encrypted-state") | .id'`,
+  then `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`). The
+  new "After exit 75" text for `README.md` is in a fresh `init --visibility
+  public` render.
+- `--classify` marks a rename of the config repository or the state
+  repository (or of a `repos.self` repository) `class=unsafe(self)`; it was
+  `class=safe`, because only the new name was compared. No file changes.
+- `plan-all --require <gate>` exits 1 whenever a gate fails. When other
+  stacks also failed it dropped the gate failure, and exited 75 when those
+  failures were all temporary (a state lock), so CI read a failed gate as
+  "retry later". No file changes.
+- `apply-all` reads every line of `.plans/summary.txt`. A line over 64 KiB
+  (a long error) stopped its reading silently, so an `error:` line after it
+  was missed and the stacks before it were applied. No file changes.
+- With `--log summary` (CI), a validate failure before `plan`, `plan-all`
+  or `refresh` printed only `validate failed; nothing planned:`. It now
+  prints `validate failed; nothing planned: <n> problems: <file>:<path>, …`,
+  still without the messages (they can quote a YAML value); run `validate`
+  locally for them. No file changes.
+- `--classify` marks more loosening changes unsafe, so some plans that were
+  `class=safe` are now `class=unsafe(<reasons>)` and need review: new
+  reasons `protection-weakened` (a classic branch protection loosened in
+  place) and `permission-raised` (an organization admin, a team maintainer,
+  or a collaborator or team at `maintain`, `admin` or a custom role, new or
+  raised), and `ruleset-weakened` now also covers an active ruleset whose
+  rules loosen, whose conditions narrow or whose bypass list grows. Anything
+  that reads the reason tokens should accept the two new ones. The
+  scaffolded `README.md` lists them in its "CI" section; copy that sentence
+  from a fresh `init` render if wanted. No other file changes.
+
+v0.2.4 is a patch release: every v0.2.3 file stays valid. Several settings
+that are not modeled (export lists them in `unsupported.txt`) were not
+ignored by the modules either, so a plan reverted them on GitHub. A plan
+that showed such an update shows `No changes.` after the upgrade.
+
+- Environment required reviewers, `prevent_self_review` and
+  `can_admins_bypass` are in `ignore_changes`; GitHub's values stay (until
+  v0.2.4: reviewers removed, `can_admins_bypass` back to `true`).
+- Classic branch protection `require_conversation_resolution`,
+  `lock_branch`, `force_push_bypassers`, `restrict_pushes`, review
+  dismissal restrictions and pull request bypassers are in
+  `ignore_changes`; GitHub's values stay (until v0.2.4: a locked branch was
+  unlocked, push restrictions and bypassers removed).
+- Ruleset rules the contract has no keys for (merge queue, patterns, file
+  restrictions, Copilot review, required deployments, required code
+  scanning), `pull_request` required reviewers and `required_status_checks`
+  `do_not_enforce_on_create` are in `ignore_changes`; GitHub's values stay
+  (until v0.2.4: removed from the ruleset).
+- Export no longer writes a ruleset whose `required_status_checks` rule has
+  no checks; it reports it with `not exported`, and it is not imported, so
+  the plan does not count it in `live-not-in-yaml`. Until v0.2.4 export wrote
+  the ruleset without that rule, and the plan deleted the rule. A ruleset
+  that a v0.2.3 export wrote so still plans the rule away: before applying,
+  add the checks it should require under `rules.required_checks`.
+- org.yaml `actions.enabled_repositories` accepts `selected`; its repository
+  list is not modeled and stays as GitHub has it. Until v0.2.4 export left
+  the key out for a live `selected` and the default `all` applied over it.
+  If a v0.2.3 export wrote such an org.yaml, set
+  `enabled_repositories: selected` before applying. Switching to `selected`
+  from YAML is refused at plan time (the provider would set `selected` on
+  GitHub, then fail without a repository list): set it in GitHub, then
+  re-export.
+- With `actions.enabled_repositories: none` the org module no longer sends
+  `allowed_actions`; until v0.2.4 every plan showed `allowed_actions` going
+  from `""` to `"all"`. Switching an org to enabled_repositories none sends
+  an empty allowed_actions; not yet checked against the live API.
+- Org export fails when GitHub does not return a setting whose provider
+  default is `true` or `read` (`has_*_projects`,
+  `default_repository_permission`, `members_can_create_*` except internal
+  repositories), usually because the token is not an org owner's. Until
+  v0.2.4 it left the key out and the plan applied the default over the live
+  value. If an org.yaml from a v0.2.3 export lacks such a key and
+  `unsupported.txt` lists it as `not returned for this token`, export
+  again with an owner's token.
+- `plan` fails for an org stack when a member login, team slug or runner
+  group name in the YAML changed in case alone. The module keys them by the
+  YAML spelling, so until v0.2.4 such a plan revoked the membership or
+  deleted the team or runner group and created it again. Keep the spelling
+  the state has; state addresses are unchanged.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the

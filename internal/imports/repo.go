@@ -115,21 +115,49 @@ func LookupRepo(ctx context.Context, c *ghapi.Client, owner, repo string) (live 
 	}
 	name, _ := live["name"].(string)
 	full, _ := live["full_name"].(string)
+	vis, _ := live["visibility"].(string)
+	priv, hasPriv := live["private"].(bool)
+	public := vis == "public" || (vis == "" && hasPriv && !priv)
 	switch {
 	case !strings.EqualFold(login, owner) || !strings.EqualFold(name, repo):
-		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use task rename or task forget"}
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use task rename or task forget", Public: public}
 	case name != repo:
-		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use the exact name (it is also the file name)"}
+		return nil, false, &IdentityError{Owner: owner, Repo: repo, FullName: full, Hint: "use the exact name (it is also the file name)", Public: public}
 	}
 	return live, true, nil
 }
 
 // IdentityError is a repository lookup that resolved to another repository
-// (a followed rename or transfer) or to a case variant of the name.
-type IdentityError struct{ Owner, Repo, FullName, Hint string }
+// (a followed rename or transfer) or to a case variant of the name. Public
+// is whether GitHub reports the resolved repository public; Hidden leaves
+// its name out of Error() (HideNonPublic).
+type IdentityError struct {
+	Owner, Repo, FullName, Hint string
+	Public, Hidden              bool
+}
 
 func (e *IdentityError) Error() string {
-	return fmt.Sprintf("imports: %s/%s resolves to %s; %s", e.Owner, e.Repo, e.FullName, e.Hint)
+	to := e.FullName
+	if e.Hidden {
+		to = "a repository that is not public"
+	}
+	return fmt.Sprintf("imports: %s/%s resolves to %s; %s", e.Owner, e.Repo, to, e.Hint)
+}
+
+// HideNonPublic leaves the resolved name out of an IdentityError in err's
+// chain when that repository is not public, so a public config repo never
+// prints a private repository's name (a public repo renamed and made
+// private). A wrapper's text already holds the name, so it returns a copy
+// of the IdentityError with Hidden set, without the wrapping; any other err
+// is returned unchanged.
+func HideNonPublic(err error) error {
+	var ie *IdentityError
+	if errors.As(err, &ie) && !ie.Public {
+		hidden := *ie
+		hidden.Hidden = true
+		return &hidden
+	}
+	return err
 }
 
 // Repo resolves the import map of owner/repo (kind user or org). A
@@ -283,8 +311,11 @@ type Ruleset struct {
 // Rulesets lists the repository's own rulesets by name (GET
 // .../rulesets?includes_parents=false, then each one in full). Rulesets
 // inherited from the org are left out entirely (the org export reports
-// them); a ruleset whose target is neither branch nor tag is returned with
-// Skip set.
+// them); a ruleset whose target is neither branch nor tag, or whose
+// required_status_checks rule has no checks, is returned with Skip set.
+// The provider requires at least one required_check, and a ruleset
+// exported without that rule would plan it away, so such a ruleset stays
+// live and unmanaged: neither exported nor imported.
 func Rulesets(ctx context.Context, c *ghapi.Client, owner, repo string) ([]Ruleset, error) {
 	base := "/repos/" + seg(owner) + "/" + seg(repo)
 	all, err := List[Ruleset](ctx, c, base+"/rulesets?includes_parents=false")
@@ -304,10 +335,28 @@ func Rulesets(ctx context.Context, c *ghapi.Client, owner, repo string) ([]Rules
 		if rs.Target != "branch" && rs.Target != "tag" {
 			rs.Skip = true
 			rs.Unsupported = fmt.Sprintf("ruleset %s: target %s is not modeled; not exported", rs.Name, rs.Target)
+		} else if emptyRequiredChecks(rs) {
+			rs.Skip = true
+			rs.Unsupported = fmt.Sprintf("ruleset %s: required_status_checks without checks is not modeled; not exported", rs.Name)
 		}
 		out = append(out, rs)
 	}
 	return out, nil
+}
+
+// emptyRequiredChecks reports a required_status_checks rule with no checks.
+func emptyRequiredChecks(rs Ruleset) bool {
+	for _, r := range rs.Rules {
+		if r.Type != "required_status_checks" {
+			continue
+		}
+		var checks []json.RawMessage
+		_ = json.Unmarshal(r.Parameters["required_status_checks"], &checks)
+		if len(checks) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // branchProtectionQuery lists classic protection rules by pattern, with

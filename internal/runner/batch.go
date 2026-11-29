@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -58,7 +57,8 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 // the batch) and the same text goes to Stderr; the passing stacks keep their
 // plans. Under no-changes a token expiring within 14 days fails the run too
 // (Failed holds "token"), with no summary line or plan touched. When the only
-// failures are gates, the error is *GateError; otherwise the stack errors.
+// failures are gates, the error is *GateError; otherwise the stack errors,
+// joined with the *GateError when a gate failed too.
 // A token expiring within 30 days adds `# warning: …` above `# retries:`.
 func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error) {
 	if err := checkRequireValue(opt.Require, false); err != nil {
@@ -178,8 +178,13 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 		}
 	}
 	fmt.Fprintln(stdWriter{}, stats)
-	if len(all) == 0 && len(failed) > 0 {
-		return results, &GateError{Require: opt.Require, Failed: failed}
+	// A failed gate is joined with the stacks' errors, never dropped: the
+	// CLI exits 1 on it even when every stack error is temporary.
+	if len(failed) > 0 {
+		if len(all) == 0 {
+			return results, &GateError{Require: opt.Require, Failed: failed}
+		}
+		all = append(all, &GateError{Require: opt.Require, Failed: failed})
 	}
 	return results, errors.Join(all...)
 }
@@ -276,12 +281,14 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 		return fmt.Errorf("apply-all: %w; run plan-all first", err)
 	}
 	var repos, org []Stack
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	for sc.Scan() {
-		if t := sc.Text(); t == "" || strings.HasPrefix(t, "#") || strings.TrimLeft(t, " \t") != t {
+	// Split, not bufio.Scanner: a line over the scanner's 64 KiB limit (a
+	// long error) would end the scan early and hide the lines after it.
+	for _, t := range strings.Split(string(b), "\n") {
+		t = strings.TrimSuffix(t, "\r")
+		if t == "" || strings.HasPrefix(t, "#") || strings.TrimLeft(t, " \t") != t {
 			continue
 		}
-		name, line, ok := strings.Cut(sc.Text(), ": ")
+		name, line, ok := strings.Cut(t, ": ")
 		if !ok {
 			continue
 		}

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	githubyaml "github.com/TohaUA/github-yaml"
@@ -23,6 +24,43 @@ func writeDir(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
+}
+
+// GitHub repository names are case-insensitive: two repos/ files whose names
+// are equal ignoring case name one repository (possible on a case-sensitive
+// filesystem only).
+func TestCaseCollisions(t *testing.T) {
+	got := CaseCollisions([]string{"Web", "a", "b", "web", "WEB", "c"})
+	want := [][2]string{{"Web", "web"}, {"Web", "WEB"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CaseCollisions = %q, want %q", got, want)
+	}
+	if got := CaseCollisions([]string{"a", "b"}); len(got) != 0 {
+		t.Fatalf("CaseCollisions = %q, want none", got)
+	}
+}
+
+func TestSemantic_RepoFileNamesEqualIgnoringCase(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "a"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probe, "A")); err == nil {
+		t.Skip("case-insensitive filesystem: repos/Web.yaml and repos/web.yaml cannot both exist (TestCaseCollisions covers the rule)")
+	}
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/Web.yaml": header("repo") + "description: a\n",
+		"repos/web.yaml": header("repo") + "description: b\n",
+	}))
+	var hits []Problem
+	for _, p := range Semantic(dir, Options{}) {
+		if p.File == "repos/web.yaml" && strings.Contains(p.Message, "repos/Web.yaml") {
+			hits = append(hits, p)
+		}
+	}
+	if len(hits) != 1 || hits[0].Warning {
+		t.Fatalf("problems %v, want one error on repos/web.yaml naming repos/Web.yaml", Semantic(dir, Options{}))
+	}
 }
 
 // An effective visibility outside the scope is an error naming the file;

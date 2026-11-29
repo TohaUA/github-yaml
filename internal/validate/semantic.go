@@ -42,6 +42,9 @@ import (
 //     not fail at plan.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
+//
+// Two repos/ file names equal ignoring case (a case-sensitive filesystem)
+// are an error on the later one (CaseCollisions).
 func Semantic(dir string, opts Options) []Problem {
 	probs := defaultsProblems(dir)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
@@ -55,6 +58,10 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 	}
 	sort.Strings(repos)
+	for _, c := range CaseCollisions(repos) {
+		probs = append(probs, Problem{File: "repos/" + c[1] + ".yaml",
+			Message: fmt.Sprintf("file name equals repos/%s.yaml ignoring case; GitHub repository names are case-insensitive, so both files name one repository", c[0])})
+	}
 	kind := ownerKind(dir)
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
@@ -197,6 +204,22 @@ func LiveVisibility(visibility string, private *bool) string {
 		return "private"
 	}
 	return "public"
+}
+
+// CaseCollisions returns, in names order, each name that equals an earlier
+// one ignoring case, paired with the first such name: {first, later}.
+func CaseCollisions(names []string) [][2]string {
+	first := map[string]string{}
+	var out [][2]string
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if f, ok := first[k]; ok {
+			out = append(out, [2]string{f, n})
+			continue
+		}
+		first[k] = n
+	}
+	return out
 }
 
 // InScope reports whether a repository of visibility vis (public, private

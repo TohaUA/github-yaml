@@ -179,6 +179,10 @@ func TestUnmanagedCommand(t *testing.T) {
 func TestUnmanagedUserKind(t *testing.T) {
 	var path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/user" {
+			fmt.Fprint(w, `{"login":"jdoe"}`)
+			return
+		}
 		path = r.URL.Path + "?" + r.URL.RawQuery
 		fmt.Fprint(w, `[{"name":"demo","owner":{"login":"JDoe"}},{"name":"forked","owner":{"login":"someone-else"}}]`)
 	}))

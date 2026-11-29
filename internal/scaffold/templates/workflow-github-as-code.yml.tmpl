@@ -122,12 +122,15 @@ jobs:
           if [ "$EVENT" = schedule ]; then args+=(--require no-changes); fi
           go tool github-yaml plan-all "${args[@]}"
           body=$(grep -v '^#' .plans/summary.txt || true)
+          # grep -c reads all its input: grep -q stops at the first match, and
+          # on a summary larger than a pipe buffer the writer's SIGPIPE then
+          # fails the pipeline under pipefail, which would read as no match.
           changes=false
-          if printf '%s\n' "$body" | grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' | grep -q .; then
-            changes=true
-          fi
+          n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+          if [ "$n" -gt 0 ]; then changes=true; fi
           class=safe
-          if printf '%s\n' "$body" | grep -q 'class=unsafe'; then class=unsafe; fi
+          n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+          if [ "$n" -gt 0 ]; then class=unsafe; fi
           # grep exits 1 on a summary with no stack lines (a config repo that
           # manages nothing yet); that is an empty plan, not an error.
           digest=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
@@ -228,6 +231,14 @@ jobs:
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
 {%- end%}
         run: go tool github-yaml state push --secrets env
+{%- if eq .Visibility "public"%}
+      # This repository's artifacts are public: even encrypted state is never
+      # uploaded here. The state branch in the state repository keeps the
+      # state from before this run.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
+{%- else%}
       # Encrypted state files only; nothing plaintext is ever uploaded.
       - name: Keep the unpushed state
         if: always() && steps.push.outcome == 'failure'
@@ -237,3 +248,4 @@ jobs:
           path: .state/**/*.tfstate
           include-hidden-files: true
           retention-days: 7
+{%- end%}

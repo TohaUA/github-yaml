@@ -311,7 +311,7 @@ func TestRetry_BudgetExhausted(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	var gu *GiveUpError
-	if !errors.As(err, &gu) || !errors.Is(err, ErrBudgetSpent) {
+	if !errors.As(err, &gu) || !errors.Is(err, ErrBudgetSpent) || !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("err %v is not a *GiveUpError / ErrBudgetSpent", err)
 	}
 	var ae *APIError
@@ -327,6 +327,10 @@ func TestRetry_SingleWaitOverCap(t *testing.T) {
 	err := newTestClient(f, ck, lb, WithGate(g)).Get(context.Background(), "/x", nil)
 	if err == nil || !strings.Contains(err.Error(), "would wait") || !strings.Contains(err.Error(), "limit 1h5m0s") || strings.Contains(err.Error(), "gave up after") {
 		t.Fatalf("err %v", err)
+	}
+	var ae *APIError
+	if !errors.Is(err, ErrRateLimited) || errors.Is(err, ErrBudgetSpent) || !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("err %v: want ErrRateLimited (not ErrBudgetSpent) wrapping the 403", err)
 	}
 	if f.Calls() != 1 {
 		t.Fatalf("calls %d", f.Calls())

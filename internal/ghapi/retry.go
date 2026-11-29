@@ -105,7 +105,7 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 			wait = secondaryBackoff(secondaryHits)
 		}
 		if wait > c.maxWait {
-			return nil, nil, fmt.Errorf("%w (rate limited; would wait %s, limit %s)", lastErr, round(wait), c.maxWait)
+			return nil, nil, &WaitTooLongError{Err: lastErr, Wait: wait, Limit: c.maxWait}
 		}
 		markRetry()
 		if err := c.gate.Block(c.now().Add(wait), kind, what); err != nil {

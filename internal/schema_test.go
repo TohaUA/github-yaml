@@ -5,10 +5,12 @@ package internal
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2/hclparse"
@@ -25,80 +27,143 @@ const providerAddr = "registry.opentofu.org/integrations/github"
 // resource ID (Optional+Computed in the SDK schema, never configured).
 var settingsExcluded = []string{"billing_email", "id"}
 
-// org.schema.json settings must list every argument of
-// github_organization_settings for the provider version locked in
-// terraform/root/org (settings_cover_provider_schema), so an argument added
-// or removed by a provider bump fails here.
-func TestSettingsCoverProviderSchema(t *testing.T) {
+// schemaBlock is one block of a provider resource schema
+// (`tofu providers schema -json`).
+type schemaBlock struct {
+	Attributes map[string]struct {
+		Required bool `json:"required"`
+		Optional bool `json:"optional"`
+		Computed bool `json:"computed"`
+	} `json:"attributes"`
+	BlockTypes map[string]struct {
+		Block schemaBlock `json:"block"`
+	} `json:"block_types"`
+}
+
+var (
+	schemasOnce sync.Once
+	schemas     map[string]schemaBlock
+	schemasErr  error
+)
+
+// resourceSchema returns the schema of resource in the provider version
+// locked in terraform/root/org. The provider is fixed by versions.tf and the
+// lock file alone, so those two files are copied into a temporary directory
+// and the schema is read there, with nothing else of the root (`providers
+// schema` refuses to run on a root whose backend is not initialised, and the
+// extracted roots carry a generated backend.tf). The schema is read once per
+// test binary. It skips without tofu.
+func resourceSchema(t *testing.T, resource string) schemaBlock {
+	t.Helper()
 	tf, err := exec.LookPath("tofu")
 	if err != nil {
 		t.Skip("tofu not on PATH")
 	}
+	schemasOnce.Do(func() { schemas, schemasErr = readSchemas(tf) })
+	if schemasErr != nil {
+		t.Fatal(schemasErr)
+	}
+	res, ok := schemas[resource]
+	if !ok {
+		t.Fatalf("%s not in the %s schema", resource, providerAddr)
+	}
+	return res
+}
 
+func readSchemas(tf string) (map[string]schemaBlock, error) {
 	root, err := filepath.Abs("..")
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	// The provider is fixed by versions.tf and the lock file alone, so those
-	// two files are copied into a temporary directory and the schema is read
-	// there, with nothing else of the root (`providers schema` refuses to run
-	// on a root whose backend is not initialised, and the extracted roots
-	// carry a generated backend.tf).
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "provider-schema")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
 	for _, f := range []string{"versions.tf", ".terraform.lock.hcl"} {
 		b, err := os.ReadFile(filepath.Join(root, "terraform", "root", "org", f))
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(dir, f), b, 0o600); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 	}
 
 	// init and providers schema share one data dir, outside the source tree.
-	dataDir := t.TempDir()
-	runIn := func(args ...string) []byte {
-		t.Helper()
+	dataDir := filepath.Join(dir, "data")
+	runIn := func(args ...string) ([]byte, error) {
 		cmd := exec.Command(tf, append([]string{"-chdir=" + dir}, args...)...)
 		cmd.Env = append(os.Environ(), "TF_DATA_DIR="+dataDir, "TF_IN_AUTOMATION=1")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("tofu %v: %v\n%s", args, err, stderr.String())
+			return nil, fmt.Errorf("tofu %v: %w\n%s", args, err, stderr.String())
 		}
-		return stdout.Bytes()
+		return stdout.Bytes(), nil
 	}
 
-	runIn("init", "-backend=false", "-input=false", "-lockfile=readonly")
-	out := runIn("providers", "schema", "-json")
-
+	if _, err := runIn("init", "-backend=false", "-input=false", "-lockfile=readonly"); err != nil {
+		return nil, err
+	}
+	out, err := runIn("providers", "schema", "-json")
+	if err != nil {
+		return nil, err
+	}
 	var ps struct {
 		ProviderSchemas map[string]struct {
 			ResourceSchemas map[string]struct {
-				Block struct {
-					Attributes map[string]struct {
-						Required bool `json:"required"`
-						Optional bool `json:"optional"`
-					} `json:"attributes"`
-				} `json:"block"`
+				Block schemaBlock `json:"block"`
 			} `json:"resource_schemas"`
 		} `json:"provider_schemas"`
 	}
 	if err := json.Unmarshal(out, &ps); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	res, ok := ps.ProviderSchemas[providerAddr].ResourceSchemas["github_organization_settings"]
-	if !ok {
-		t.Fatalf("github_organization_settings not in the %s schema", providerAddr)
+	res := map[string]schemaBlock{}
+	for name, r := range ps.ProviderSchemas[providerAddr].ResourceSchemas {
+		res[name] = r.Block
 	}
+	return res, nil
+}
+
+// providerSchema returns the top-level arguments (attributes that are
+// required or optional, mapped to whether they are also computed) and the
+// nested block types of resource (resourceSchema).
+func providerSchema(t *testing.T, resource string) (args map[string]bool, blocks []string) {
+	t.Helper()
+	res := resourceSchema(t, resource)
+	args = map[string]bool{}
+	for name, a := range res.Attributes {
+		if a.Required || a.Optional {
+			args[name] = a.Computed
+		}
+	}
+	for name := range res.BlockTypes {
+		blocks = append(blocks, name)
+	}
+	slices.Sort(blocks)
+	return args, blocks
+}
+
+// org.schema.json settings must list every argument of
+// github_organization_settings for the provider version locked in
+// terraform/root/org (settings_cover_provider_schema), so an argument added
+// or removed by a provider bump fails here.
+func TestSettingsCoverProviderSchema(t *testing.T) {
+	args, _ := providerSchema(t, "github_organization_settings")
 	var want []string
-	for name, a := range res.Block.Attributes {
-		if (a.Required || a.Optional) && !slices.Contains(settingsExcluded, name) {
+	for name := range args {
+		if !slices.Contains(settingsExcluded, name) {
 			want = append(want, name)
 		}
 	}
 	slices.Sort(want)
 
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(filepath.Join(root, "schema", "org.schema.json"))
 	if err != nil {
 		t.Fatal(err)

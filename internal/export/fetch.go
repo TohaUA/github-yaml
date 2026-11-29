@@ -66,6 +66,11 @@ func unreadable(what string, err error) string {
 
 // optional maps a 403/404 on an endpoint that may be unavailable to the
 // token (or plan) into an unsupported entry instead of failing the export.
+// A rate limit that outlasted the wait cap or the retry budget also unwraps
+// to a 403, but says nothing about the token: it fails the export.
 func optional(err error) bool {
+	if errors.Is(err, ghapi.ErrRateLimited) {
+		return false
+	}
 	return status(err, http.StatusForbidden) || status(err, http.StatusNotFound)
 }
