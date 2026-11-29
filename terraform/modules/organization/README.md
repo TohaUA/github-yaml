@@ -171,7 +171,8 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 - `allowed_actions` is `all` (the default), `local_only` or `selected`. With
   `enabled_repositories: none` the module passes null: GitHub returns no
   `allowed_actions` then and Read stores `""`, so `all` would plan a change
-  on every run.
+  on every run. Switching an org to enabled_repositories none sends an
+  empty allowed_actions; not yet checked against the live API.
 - `selected` (`github_owned_allowed`, `verified_allowed`, `patterns_allowed`)
   maps to `allowed_actions_config`. It is allowed only with
   `allowed_actions: selected`, and `allowed_actions: selected` requires it.

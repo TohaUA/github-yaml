@@ -98,7 +98,8 @@ that showed such an update shows `No changes.` after the upgrade.
   re-export.
 - With `actions.enabled_repositories: none` the org module no longer sends
   `allowed_actions`; until v0.2.4 every plan showed `allowed_actions` going
-  from `""` to `"all"`.
+  from `""` to `"all"`. Switching an org to enabled_repositories none sends
+  an empty allowed_actions; not yet checked against the live API.
 - Org export fails when GitHub does not return a setting whose provider
   default is `true` or `read` (`has_*_projects`,
   `default_repository_permission`, `members_can_create_*` except internal
