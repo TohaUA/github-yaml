@@ -359,9 +359,12 @@ func TestInit_UnsafeApplyNeedsDispatchWhileRepoPrivate(t *testing.T) {
 	}
 }
 
-// The shape design section 6 fixes: triggers, read-only default token, a
-// per-ref workflow concurrency group, and one state group, for the jobs that
-// write state only, that never cancels a running job.
+// The CI shape: triggers, read-only default token, a per-ref workflow
+// concurrency group, and one state group, for the jobs that write state
+// only, that never cancels a running job. Design sections 6 and 8 put every
+// run in one workflow-level group `state`; commit 07878cf deviated from that
+// on purpose, since a pending plan run could cancel a pending apply or
+// rotation there.
 func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("private"))
 	w := parseWorkflow(t, got[ciWorkflow])
