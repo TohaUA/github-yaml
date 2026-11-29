@@ -1,0 +1,71 @@
+{
+  "/repos/acme-org/demo": {
+    "id": 900001,
+    "node_id": "R_kgDOdemo01",
+    "name": "demo",
+    "full_name": "acme-org/demo",
+    "owner": {
+      "login": "acme-org",
+      "type": "Organization"
+    },
+    "private": false,
+    "visibility": "public",
+    "description": "Fork of a demo upstream",
+    "homepage": null,
+    "fork": true,
+    "archived": false,
+    "is_template": false,
+    "allow_forking": true,
+    "topics": [
+      "demo",
+      "test"
+    ],
+    "default_branch": "main",
+    "has_issues": true,
+    "has_wiki": true,
+    "has_projects": true,
+    "has_discussions": false,
+    "has_downloads": true,
+    "has_pages": false,
+    "allow_merge_commit": true,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false,
+    "allow_auto_merge": false,
+    "delete_branch_on_merge": true,
+    "allow_update_branch": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
+    "merge_commit_title": "MERGE_MESSAGE",
+    "merge_commit_message": "PR_TITLE",
+    "web_commit_signoff_required": false,
+    "size": 42,
+    "pull_request_creation_policy": "all",
+    "parent": {
+      "id": 800001,
+      "name": "widget",
+      "full_name": "example-user/widget",
+      "owner": {
+        "login": "example-user",
+        "type": "User"
+      }
+    },
+    "source": {
+      "id": 800001,
+      "name": "widget",
+      "full_name": "example-user/widget",
+      "owner": {
+        "login": "example-user",
+        "type": "User"
+      }
+    }
+  },
+  "/repos/acme-org/demo/actions/permissions/fork-pr-contributor-approval": {
+    "approval_policy": "first_time_contributors"
+  },
+  "/repos/acme-org/demo/private-vulnerability-reporting": {
+    "enabled": false
+  },
+  "/repos/acme-org/demo/code-scanning/default-setup": {
+    "state": "not-configured"
+  }
+}

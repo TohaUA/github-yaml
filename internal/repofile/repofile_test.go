@@ -197,3 +197,37 @@ func TestCommunity(t *testing.T) {
 		t.Errorf("no community: %v %v %v", got, ok, err)
 	}
 }
+
+// CreateSources layers fork and template like load.tf's plain keys: the repo
+// file's key wins (null opts out), defaults.yaml fills an absent key, and an
+// archived repo ignores defaults.yaml.
+func TestCreateSources(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"defaults.yaml":       "fork: {owner: example-user, repo: widget}\n",
+		"repos/inherit.yaml":  "description: x\n",
+		"repos/optout.yaml":   "fork: null\ntemplate: {owner: example-user, repo: starter}\n",
+		"repos/both.yaml":     "template: {owner: example-user, repo: starter}\n",
+		"repos/archived.yaml": "archived: true\n",
+		"repos/frozen.yaml":   "archived: true\nfork: {owner: example-user, repo: widget}\n",
+	})
+	cases := map[string][2]bool{
+		"inherit":  {true, false},
+		"optout":   {false, true},
+		"both":     {true, true},
+		"archived": {false, false},
+		"frozen":   {true, false},
+	}
+	for repo, want := range cases {
+		fork, template, err := CreateSources(dir, repo)
+		if err != nil {
+			t.Fatalf("%s: %v", repo, err)
+		}
+		if got := [2]bool{fork, template}; got != want {
+			t.Errorf("%s: fork, template = %v, want %v", repo, got, want)
+		}
+	}
+	if _, _, err := CreateSources(dir, "missing"); err == nil {
+		t.Error("missing repo file accepted")
+	}
+}

@@ -187,6 +187,32 @@ func Community(dir, repo string) (map[string]any, bool, error) {
 	return merged, true, nil
 }
 
+// CreateSources reports whether the effective config of
+// dir/repos/<repo>.yaml sets a non-null fork and a non-null template, the
+// create-only sources of a repository's content. Both are plain keys: a key
+// the repo file sets (even to null) wins over defaults.yaml, and an archived
+// repo ignores defaults.yaml.
+func CreateSources(dir, repo string) (fork, template bool, err error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return false, false, err
+	}
+	d := map[string]any{}
+	if r["archived"] != true {
+		if d, err = load(filepath.Join(dir, "defaults.yaml"), false); err != nil {
+			return false, false, err
+		}
+	}
+	set := func(k string) bool {
+		v, ok := r[k]
+		if !ok {
+			v = d[k]
+		}
+		return v != nil
+	}
+	return set("fork"), set("template"), nil
+}
+
 // CommunityIgnored reports an archived repo file that sets a non-null
 // community, which the engine ignores.
 func CommunityIgnored(dir, repo string) (bool, error) {

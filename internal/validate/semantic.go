@@ -27,6 +27,11 @@ import (
 //     public are errors (they govern public repositories' outside
 //     contributors); an archived repo file that sets community is a warning
 //     (the engine ignores it).
+//   - fork (repofile.CreateSources, effective): with template is an error
+//     (both are create-only sources of the content); with an effective
+//     visibility other than public is an error (a fork of a public
+//     repository is public); in an archived repo file it is a warning (fork
+//     is create-only and an archived repository is frozen).
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 func Semantic(dir string, opts Options) []Problem {
@@ -53,6 +58,7 @@ func Semantic(dir string, opts Options) []Problem {
 				Message: fmt.Sprintf("effective visibility %s is outside this config repo's scope (repos.visibility: %s)", m.Visibility, opts.Scope)})
 		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
+		probs = append(probs, forkProblems(dir, r, file, m)...)
 		names, _, ignored, err := repofile.Labels(dir, r)
 		if err != nil {
 			continue
@@ -95,6 +101,28 @@ func communityProblems(dir, repo, file, visibility string) []Problem {
 					Message: fmt.Sprintf("community.%s applies to public repositories only; this repository's effective visibility is %s (set it to null here to opt out of defaults.yaml)", k, visibility)})
 			}
 		}
+	}
+	return probs
+}
+
+// forkProblems is Semantic's fork rules for one repo file.
+func forkProblems(dir, repo, file string, m repofile.Meta) []Problem {
+	fork, template, err := repofile.CreateSources(dir, repo)
+	if err != nil || !fork {
+		return nil
+	}
+	var probs []Problem
+	if template {
+		probs = append(probs, Problem{File: file, Path: "/fork",
+			Message: "fork and template are both create-only sources of a repository's content; set only one"})
+	}
+	if m.Visibility != "public" {
+		probs = append(probs, Problem{File: file, Path: "/fork",
+			Message: fmt.Sprintf("a fork of a public repository is public; this repository's effective visibility is %s", m.Visibility)})
+	}
+	if m.Archived {
+		probs = append(probs, Problem{File: file, Path: "/fork", Warning: true,
+			Message: "fork is create-only and has no effect on an archived repository"})
 	}
 	return probs
 }

@@ -87,10 +87,20 @@ locked version, where only `web_commit_signoff_required` differs.
 | `pages` | `pages` | null (not managed) | Pages is off until enabled. null sends no `pages` block, so a live site is left alone; the provider reads `pages` back only when it is already in state (v6.13.0 Read: `repo.GetHasPages() && isPagesConfigured`), so `export` writes null and reports a live site as unsupported (adopt later via `github_repository_pages`). The `pages` block is deprecated in v6.13.0 in favour of `github_repository_pages`; setting `pages` produces a provider deprecation warning |
 | `pages.build_type` | `pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
 | `template.include_all_branches` | `template.include_all_branches` | `false` | provider `Default: false` |
+| `fork` | `fork = "true"`, `source_owner`, `source_repo` | null (not a fork) | provider: Optional+Computed strings; Read sets `fork = "false"` and empty sources for a non-fork |
+| `fork.sync` | (none) | `off` | stored and validated; nothing reads it until the fork-sync command exists |
 
-`auto_init` is set to `true` when no `template` is given, so a new repository
-has a branch for `github_branch_default` to point at. It is create-only and in
-`ignore_changes` with `template`.
+`auto_init` is set to `true` when neither `template` nor `fork` is given, so
+a new repository has a branch for `github_branch_default` to point at. It is
+create-only and in `ignore_changes` with `template`.
+
+`fork` is create-only too. The provider (v6.13.0) replaces the repository when
+`fork`, `source_owner` or `source_repo` change from a non-empty value
+(`ForceNewIfChange(valueChangedButNotEmpty)`), so all three are in
+`ignore_changes`: a detached fork (live `fork = "false"`), a renamed parent or
+a `fork` removed from the YAML never plans a replace. Without `fork` the module
+sends null, never `"false"`. The provider creates a fork asynchronously
+(HTTP 202).
 
 ## Child resources
 

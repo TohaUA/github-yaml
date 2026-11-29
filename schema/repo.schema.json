@@ -40,6 +40,9 @@
     "template": {
       "$ref": "#/$defs/template"
     },
+    "fork": {
+      "$ref": "#/$defs/fork"
+    },
     "topics": {
       "type": "array",
       "items": {
@@ -195,6 +198,35 @@
         },
         "include_all_branches": {
           "type": "boolean"
+        }
+      },
+      "required": [
+        "owner",
+        "repo"
+      ]
+    },
+    "fork": {
+      "description": "Create-only: the public repository this one is forked from (a fork of a public repository is public). null = none; an existing fork stays a fork.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "sync": {
+          "description": "How the fork follows its parent: mirror (merge upstream into the default branch), pr (a pull request from upstream's default branch) or off. Stored and validated; nothing reads it until the fork-sync command exists.",
+          "enum": [
+            "mirror",
+            "pr",
+            "off"
+          ],
+          "default": "off"
         }
       },
       "required": [

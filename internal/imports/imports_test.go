@@ -101,6 +101,8 @@ var repoCases = map[string][3]string{
 	"community":           {"acme-org", "org", "repo_base"},
 	"deployment_policies": {"acme-org", "org", "repo_base"},
 	"empty":               {"acme-org", "org", "repo_base"},
+	"fork":                {"acme-org", "org", "repo_base"},
+	"fork_archived":       {"acme-org", "org", "repo_base"},
 	"full":                {"acme-org", "org", "repo_base"},
 	"labels":              {"acme-org", "org", "repo_base"},
 	"plain":               {"acme-org", "org", "repo_base"},
@@ -168,8 +170,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 18 {
-		t.Errorf("%d golden cases, want 18", len(got))
+	if len(got) != 20 {
+		t.Errorf("%d golden cases, want 20", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {

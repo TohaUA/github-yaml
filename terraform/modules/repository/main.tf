@@ -64,8 +64,17 @@ resource "github_repository" "this" {
   vulnerability_alerts = local.c.security.vulnerability_alerts
 
   # A new repo needs a commit before github_branch_default can point at a
-  # branch; a template supplies its own. Create-only, see ignore_changes.
-  auto_init = local.c.template == null ? true : null
+  # branch; a template or a fork supplies its own. Create-only, see
+  # ignore_changes.
+  auto_init = local.c.template == null && local.c.fork == null ? true : null
+
+  # Fork on create (provider 6.13.0: Create forks when fork == "true"; Read
+  # sets fork "false" and empty sources for a non-fork). Null when config has
+  # no fork, never "false": the attributes are Optional+Computed, so null
+  # keeps the state's values.
+  fork         = local.c.fork == null ? null : "true"
+  source_owner = local.c.fork == null ? null : local.c.fork.owner
+  source_repo  = local.c.fork == null ? null : local.c.fork.repo
 
   # Never delete a repository: destroy archives it instead.
   archive_on_destroy = true
@@ -114,9 +123,13 @@ resource "github_repository" "this" {
   }
 
   lifecycle {
-    # Both only matter when the repository is created; GitHub reports the
+    # All only matter when the repository is created; GitHub reports the
     # template back and never reports auto_init, so neither may plan a change.
-    ignore_changes = [template, auto_init]
+    # fork, source_owner and source_repo replace the repository when they
+    # change from a non-empty value (provider 6.13.0
+    # ForceNewIfChange(valueChangedButNotEmpty)), so a detach (live fork
+    # "false") or a renamed parent must never reach the plan.
+    ignore_changes = [template, auto_init, fork, source_owner, source_repo]
   }
 }
 

@@ -506,3 +506,33 @@ func TestExportRepo_Community(t *testing.T) {
 		t.Errorf("archived repo: community %v, requests %q", doc["community"], fake.Requested("/repos/acme-org/demo/code-scanning/"))
 	}
 }
+
+// A live fork exports fork: {owner, repo, sync: off} from the parent the
+// repository GET already returns (no further request); sync stays off until
+// the owner sets it. A non-fork and an archived fork export no fork key: an
+// archived repository is frozen, and fork is create-only.
+func TestExportRepo_Fork(t *testing.T) {
+	doc, uns, fake := exportRepo(t, "fork", orgRepo)
+	got, ok := doc["fork"].(map[string]any)
+	if !ok || len(got) != 3 || got["owner"] != "example-user" || got["repo"] != "widget" || got["sync"] != "off" {
+		t.Fatalf("fork = %v, want {owner: example-user, repo: widget, sync: off}", doc["fork"])
+	}
+	if doc["template"] != nil {
+		t.Errorf("template = %v, want null", doc["template"])
+	}
+	if len(uns) != 0 {
+		t.Errorf("unsupported %q, want none", uns)
+	}
+	if req := fake.Requested("/repos/example-user/"); len(req) != 0 {
+		t.Errorf("parent requests %q, want none", req)
+	}
+
+	doc, _, _ = exportRepo(t, "plain", orgRepo)
+	if has(doc, "fork") {
+		t.Errorf("non-fork exports fork = %v", doc["fork"])
+	}
+	doc, _, _ = exportRepo(t, "fork_archived", orgRepo)
+	if has(doc, "fork") {
+		t.Errorf("archived fork exports fork = %v", doc["fork"])
+	}
+}

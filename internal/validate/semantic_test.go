@@ -180,3 +180,68 @@ func TestSemantic_PublicOnlyKeysOnPrivateRepo(t *testing.T) {
 		}
 	}
 }
+
+// fork and template are both create-only sources of a new repository's
+// content: setting both is an error, wherever the effective value comes
+// from (a null opt-out passes). A fork without owner or repo is a schema
+// error.
+func TestSemantic_ForkWithTemplate(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml":   header("repo") + "visibility: public\n",
+		"repos/both.yaml": header("repo") + "fork: {owner: example-user, repo: widget}\ntemplate: {owner: example-user, repo: starter}\n",
+		"repos/fork.yaml": header("repo") + "fork: {owner: example-user, repo: widget, sync: mirror}\ntemplate: null\n",
+		"repos/tmpl.yaml": header("repo") + "template: {owner: example-user, repo: starter}\nfork: null\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{"repos/both.yaml:/fork: fork and template are both create-only sources of a repository's content; set only one"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	if probs[0].Warning {
+		t.Fatal("a warning, want an error")
+	}
+
+	// The schema requires owner and repo, and knows only mirror, pr and off.
+	for name, body := range map[string]string{
+		"no-repo":  "visibility: public\nfork: {owner: example-user}\n",
+		"no-owner": "visibility: public\nfork: {repo: widget}\n",
+		"bad-sync": "visibility: public\nfork: {owner: example-user, repo: widget, sync: weekly}\n",
+		"extra":    "visibility: public\nfork: {owner: example-user, repo: widget, branch: main}\n",
+	} {
+		d := writeDir(t, withCfg(map[string]string{"repos/" + name + ".yaml": header("repo") + body}))
+		probs, err := TreeOptions(d, githubyaml.FS, Options{RunningVersion: "v0.0.2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(probs) == 0 {
+			t.Errorf("%s: no problem for an invalid fork", name)
+		}
+	}
+}
+
+// A fork of a public repository is public: fork with an effective private
+// visibility (also the module default, and also through defaults.yaml) is an
+// error. An archived repo file that sets fork gets a warning: fork is
+// create-only and an archived repository is frozen.
+func TestSemantic_ForkPrivate(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/pub.yaml":     header("repo") + "visibility: public\nfork: {owner: example-user, repo: widget}\n",
+		"repos/priv.yaml":    header("repo") + "visibility: private\nfork: {owner: example-user, repo: widget}\n",
+		"repos/default.yaml": header("repo") + "fork: {owner: example-user, repo: widget, sync: pr}\n",
+		"repos/frozen.yaml":  header("repo") + "archived: true\nvisibility: public\nfork: {owner: example-user, repo: widget}\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{
+		"repos/default.yaml:/fork: a fork of a public repository is public; this repository's effective visibility is private",
+		"repos/frozen.yaml:/fork: fork is create-only and has no effect on an archived repository",
+		"repos/priv.yaml:/fork: a fork of a public repository is public; this repository's effective visibility is private",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	for _, p := range probs {
+		if p.Warning != (p.File == "repos/frozen.yaml") {
+			t.Errorf("%s: Warning = %v", p, p.Warning)
+		}
+	}
+}

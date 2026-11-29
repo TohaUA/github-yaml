@@ -45,6 +45,14 @@ variable "config" {
       include_all_branches = optional(bool, false)
     }))
 
+    # Create-only, like template. sync is stored and validated now; nothing
+    # reads it until the fork-sync command exists.
+    fork = optional(object({
+      owner = string
+      repo  = string
+      sync  = optional(string, "off")
+    }))
+
     features = optional(object({
       issues      = optional(bool, true)
       wiki        = optional(bool, true)

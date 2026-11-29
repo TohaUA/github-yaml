@@ -313,3 +313,96 @@ run "legacy_pages_needs_source_branch" {
 
   expect_failures = [var.config]
 }
+
+# Forks (design §4): fork = "true" with its source is sent only when config
+# sets fork, and a fork gets no auto_init (its content comes from the parent).
+run "fork_sets_source_on_create" {
+  command = plan
+
+  variables {
+    config = { visibility = "public", fork = { owner = "upstream-org", repo = "widget" } }
+  }
+
+  assert {
+    condition     = github_repository.this.fork == "true"
+    error_message = "fork must plan the string \"true\""
+  }
+  assert {
+    condition     = github_repository.this.source_owner == "upstream-org"
+    error_message = "source_owner must be fork.owner"
+  }
+  assert {
+    condition     = github_repository.this.source_repo == "widget"
+    error_message = "source_repo must be fork.repo"
+  }
+  assert {
+    condition     = github_repository.this.auto_init == null
+    error_message = "a fork must not set auto_init"
+  }
+  assert {
+    condition     = length(github_repository.this.template) == 0
+    error_message = "a fork sends no template block"
+  }
+  assert {
+    condition     = local.c.fork.sync == "off"
+    error_message = "fork.sync must default to off"
+  }
+}
+
+# The runs below plan against state. fork_seed applies a fork through the
+# mock provider, so the state holds fork = "true" and its source, as a real
+# fork's state does. Provider 6.13.0 replaces the repository when fork,
+# source_owner or source_repo change from a non-empty value
+# (ForceNewIfChange(valueChangedButNotEmpty)); the mock provider does not run
+# that CustomizeDiff, so the runs assert the cause instead: the planned values
+# equal the state's, which gives the provider nothing to replace on. The
+# real-provider replace check is a canary item (plan Task 21).
+run "fork_seed" {
+  command = apply
+
+  variables {
+    config = { visibility = "public", fork = { owner = "upstream-org", repo = "widget" } }
+  }
+}
+
+# Config without fork (the owner removed it, or the repository was detached):
+# the module sends null, never "false", and the state's values stay.
+run "fork_detached_no_replace" {
+  command = plan
+
+  variables {
+    config = { visibility = "public" }
+  }
+
+  assert {
+    condition     = github_repository.this.fork == "true"
+    error_message = "removing fork from config must keep the state's fork (no replace)"
+  }
+  assert {
+    condition     = github_repository.this.source_owner == "upstream-org" && github_repository.this.source_repo == "widget"
+    error_message = "removing fork from config must keep the state's source (no replace)"
+  }
+}
+
+# A different source (the parent was renamed or transferred): ignore_changes
+# keeps the state's source.
+run "fork_source_changed_no_replace" {
+  command = plan
+
+  variables {
+    config = { visibility = "public", fork = { owner = "renamed-org", repo = "gadget", sync = "mirror" } }
+  }
+
+  assert {
+    condition     = github_repository.this.source_owner == "upstream-org"
+    error_message = "a changed fork.owner must not reach the plan (no replace)"
+  }
+  assert {
+    condition     = github_repository.this.source_repo == "widget"
+    error_message = "a changed fork.repo must not reach the plan (no replace)"
+  }
+  assert {
+    condition     = github_repository.this.fork == "true"
+    error_message = "fork must stay \"true\""
+  }
+}
