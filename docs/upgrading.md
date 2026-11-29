@@ -87,10 +87,11 @@ the engine's `required_version`. It never runs `terraform`.
   any more: the error says it `resolves to a repository that is not
   public`. `plan`, `plan-all` and `refresh` already stopped at preflight's
   scope check, which names only the old name.
-- An empty repository (no first commit) is skipped by `export`, `export
-  --missing` and `export --repo`: no `repos/R.yaml`, no unsupported line,
-  and a `skipped R: empty repository: push a first commit before adopting`
-  note. `unmanaged` lists it as `empty (not adoptable yet): R` (summary
+- An empty repository (no first commit) is skipped by `export` and `export
+  --missing`: no `repos/R.yaml`, no unsupported line, and a `skipped R:
+  empty repository: push a first commit before adopting` note. `export
+  --repo R` (and so `task adopt-repo -- R`) fails with that message (exit
+  1) and writes nothing. `unmanaged` lists it as `empty (not adoptable yet): R` (summary
   mode: ` empty=<n>`) and exits 0 when it is the only finding, so `task
   verify` runs all three steps while one exists. A file already committed
   for an empty repository stays managed as before. `upgrade` does not

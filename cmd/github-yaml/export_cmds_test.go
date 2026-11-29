@@ -391,7 +391,7 @@ func TestExport_EmptyRepositorySkipped(t *testing.T) {
 	set := orgAndRepos(t, nil, "a", "e")
 	emptyRepo(t, set, "a", "e")
 	note := "skipped e: empty repository: push a first commit before adopting\n"
-	for _, args := range [][]string{{"--missing"}, {"--overwrite"}, {"--repo", "e"}} {
+	for _, args := range [][]string{{"--missing"}, {"--overwrite"}} {
 		dir := writeTree(t, map[string]string{"unsupported.txt": "repos/a: kept\n"})
 		out := mustExport(t, append(args, "--dir", dir)...)
 		if !strings.Contains(out, note) || strings.Contains(strings.Replace(out, note, "", 1), "repos/e") {
@@ -402,6 +402,21 @@ func TestExport_EmptyRepositorySkipped(t *testing.T) {
 		}
 		if got := readFile(t, filepath.Join(dir, "unsupported.txt")); strings.Contains(got, "repos/e") {
 			t.Errorf("%q: unsupported.txt %q names e", args, got)
+		}
+	}
+
+	// export --repo names the empty repository on purpose (task adopt-repo
+	// runs it, then plans the file): it fails, so the task stops before a
+	// plan of a file that was never written.
+	{
+		dir := writeTree(t, map[string]string{"unsupported.txt": "repos/a: kept\n"})
+		before := snapshot(t, dir)
+		code, out, errs := do("export", "--repo", "e", "--dir", dir)
+		if code != 1 || !strings.Contains(errs, "export: e: empty repository: push a first commit before adopting") {
+			t.Errorf("--repo e: code %d stdout %q stderr %q; want exit 1 and the empty-repository error", code, out, errs)
+		}
+		if after := snapshot(t, dir); !maps.Equal(before, after) {
+			t.Errorf("--repo e on an empty repository wrote files")
 		}
 	}
 

@@ -175,7 +175,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		if code := x.inScope(*repo); code != 0 {
 			return code
 		}
-		return x.pushBaseline(x.repos([]string{*repo}, false))
+		return x.pushBaseline(x.repos([]string{*repo}, false, true))
 	}
 
 	repos, err := listRepos(context.Background(), client, cfg)
@@ -213,7 +213,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "export: a full export would overwrite %s; pass --overwrite, --missing, or --repo R\n", strings.Join(exist, ", "))
 		return exitError
 	}
-	return x.pushBaseline(x.repos(todo, !*missing))
+	return x.pushBaseline(x.repos(todo, !*missing, false))
 }
 
 // scrubIdentity, in scope public, leaves the name of a non-public repository
@@ -305,8 +305,11 @@ func (x exporter) inScope(repo string) int {
 // lines. full: every repos/ line of a repo not exported here is dropped too
 // (a full export replaces the repos part of the baseline). A repo that fails
 // keeps its earlier lines, and so does an empty one (export.EmptyRepository),
-// which is skipped with a `skipped <r>: …` note and gets no file.
-func (x exporter) repos(names []string, full bool) int {
+// which is skipped with a `skipped <r>: …` note and gets no file. named: the
+// operator named the repository (--repo, as task adopt-repo does); an empty
+// one is then an error (exit 1), so nothing goes on to plan a file that was
+// never written.
+func (x exporter) repos(names []string, full, named bool) int {
 	code := 0
 	got := map[string][]string{}
 	for _, r := range names {
@@ -320,6 +323,11 @@ func (x exporter) repos(names []string, full bool) int {
 		if err == nil && slices.Contains(uns, export.EmptyRepository) {
 			// Nothing to adopt yet: no file, and its unsupported lines
 			// stay as they were.
+			if named {
+				fmt.Fprintf(x.stderr, "export: %s: %s\n", r, export.EmptyRepository)
+				code = exitFindings
+				continue
+			}
 			fmt.Fprintf(x.stdout, "skipped %s: %s\n", r, export.EmptyRepository)
 			continue
 		}
