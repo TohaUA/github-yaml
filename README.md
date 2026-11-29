@@ -1,5 +1,8 @@
 # github-yaml
 
+[![ci](https://github.com/TohaUA/github-yaml/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TohaUA/github-yaml/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/TohaUA/github-yaml.svg)](https://pkg.go.dev/github.com/TohaUA/github-yaml)
+
 A CLI that manages GitHub repositories and organisations from YAML files.
 It embeds its own Terraform-language (HCL) modules and JSON Schemas and runs
 them with OpenTofu, so the CLI, the module code, the provider lock and the
@@ -19,6 +22,24 @@ repo). That repo contains no `.tf` code; this engine owns all of it.
   `gh auth token`), [go-task](https://taskfile.dev) and git.
 - Optional: `afplay` (macOS), for `GITHUB_YAML_SOUND=1`.
 
+## Quick start
+
+For a GitHub user account whose repositories already exist:
+
+```sh
+go run github.com/TohaUA/github-yaml/cmd/github-yaml@latest init \
+  --owner <login> --kind user --dir my-github-config
+cd my-github-config && git init
+task validate
+```
+
+Then fill in `op.env` (`op://` references only), and follow the runbook in
+the `README.md` that `init` wrote: `task adopt` exports every repository
+into `repos/<repo>.yaml` and plans each one with `--require adopt-clean`, so
+every plan only imports; `task apply-all` then takes them under management.
+For an organization use `--kind org` (its CI is not built yet, see [CI](#ci));
+to keep the state in S3, see [Export, init and upgrade](#export-init-and-upgrade).
+
 ## Use
 
 Pin the engine as a Go tool in your config repo, then run it from the repo
@@ -30,8 +51,8 @@ go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>
 go tool github-yaml <command>
 ```
 
-`<version>` is a release tag, or a commit (`@<commit-sha>`) for work not yet
-tagged (see [Status](#status)).
+`<version>` is a [release](https://github.com/TohaUA/github-yaml/releases)
+tag, or a commit (`@<commit-sha>`) for work not yet tagged.
 
 The operator runbook (adding, renaming and retiring repositories, drift,
 "After exit 75", "PAT rotation", "Upgrade the engine", "CI", "State in git",
@@ -713,9 +734,11 @@ uses it.
 
 ## Status
 
-Tags `v0.1.0` and `v0.1.1` are released (Terraform, S3 state). The v0.2
-work on `main` (OpenTofu, encrypted git state, CI scaffold, visibility scope)
-has no tag yet; until it does, pin a commit to use it (see [Use](#use)). S3 state
+The latest release is on the [releases
+page](https://github.com/TohaUA/github-yaml/releases). v0.2 runs OpenTofu and
+adds encrypted git state, the CI scaffold and visibility scope; v0.1 ran
+Terraform with S3 state only. Before 1.0 a minor release may rename or remove
+keys and ships the migrations for it (see [Releases](#releases)). S3 state
 locking and the empty-state push behind `rename` and `forget` are proven on the
 local backend only, not on the S3 store. Keep `backend.lock` off and run one
 operator at a time.
