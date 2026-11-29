@@ -133,6 +133,25 @@ func optRequire(req string) Options {
 	return o
 }
 
+// A failed gate is never dropped when another stack fails: one stack's
+// state lock (temporary) and another's failed gate make an error that is
+// both, so the CLI exits 1, not 75.
+func TestPlanAll_GateFailureKeptWithStackErrors(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"b.json": jsonCreateRepo, "b.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	script(t, e, "plan", 1, "", lockOutputs()["plain"], 1)
+	_, err := PlanAll(cfg, 1, optRequire(RequireAdoptClean))
+	var ge *GateError
+	var le *LockedError
+	if !errors.As(err, &ge) || !errors.As(err, &le) {
+		t.Fatalf("err %T %v, want a *GateError and a *LockedError", err, err)
+	}
+	if !slices.Equal(ge.Failed, []string{"repos/b"}) {
+		t.Errorf("failed %q", ge.Failed)
+	}
+}
+
 func TestRequire_CreatesRepository(t *testing.T) {
 	e := setup(t)
 	shows(t, e, map[string]string{"x.json": jsonCreateRepo, "x.txt": txtCreateRepo})
@@ -253,6 +272,33 @@ func TestRequireFailureLeavesNothingToApply(t *testing.T) {
 	}
 }
 
+// A summary line longer than bufio.Scanner's 64 KiB token limit (a long
+// error) does not stop apply-all reading early: the error line after it is
+// seen, and nothing is applied.
+func TestApplyAll_LongSummaryLine(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"a.json": jsonCreateRepo, "a.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	sum := "repos/a: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n" +
+		"repos/b: error: " + strings.Repeat("x", 70*1024) + "\n# retries: 0, waited: 0s\n"
+	if err := os.WriteFile(filepath.Join(cfg.Dir, SummaryFile), []byte(sum), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := len(readCalls(t, e.tfLog))
+	err := ApplyAll(cfg, DefaultOptions())
+	if err == nil {
+		t.Fatal("apply-all passed a summary with an error line")
+	}
+	for _, c := range readCalls(t, e.tfLog)[n:] {
+		if c.sub() == "apply" {
+			t.Fatalf("applied %v", c.args)
+		}
+	}
+}
+
 func TestPlanAllRequire_OutputsOnlyPasses(t *testing.T) {
 	e := setup(t)
 	shows(t, e, map[string]string{"a.json": jsonOutputsOnly, "a.txt": txtOutputsOnly, "b.json": jsonOutputsOnly, "b.txt": txtOutputsOnly})
@@ -317,6 +363,40 @@ func TestPlanOrg_UnlistedLiveMemberFails(t *testing.T) {
 			_, err := Plan(cfg, OrgStack(), DefaultOptions())
 			if err == nil || !strings.Contains(err.Error(), "org: "+c.want) {
 				t.Fatalf("err %v", err)
+			}
+			if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+				t.Fatal("org plan kept")
+			}
+		})
+	}
+}
+
+// The org module keys members, teams, team members and runner groups by the
+// YAML spelling, so a key whose case alone changed plans a delete of the old
+// instance (a membership revoked, a team deleted) and a create or import of
+// the new one. The plan fails instead.
+func TestPlanOrg_CaseOnlyKeyChangeFails(t *testing.T) {
+	rc := func(typ, key, actions, importing string) string {
+		return `{"address":"module.organization.` + typ + `.this[\"` + key + `\"]","mode":"managed","type":"` + typ +
+			`","name":"this","change":{"actions":` + actions + `,"before":{},"after":{},"importing":` + importing + `}}`
+	}
+	for _, c := range []struct{ typ, file, newAction, importing string }{
+		{"github_membership", "members.yaml", `["no-op"]`, `{"id":"acme-org:Alice"}`},
+		{"github_team", "teams.yaml", `["create"]`, `null`},
+		{"github_team_members", "teams.yaml", `["create"]`, `null`},
+		{"github_actions_runner_group", "runner-groups.yaml", `["update"]`, `{"id":"7"}`},
+	} {
+		t.Run(c.typ, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			js := `{"format_version":"1.2","resource_changes":[` + rc(c.typ, "Alice", `["delete"]`, `null`) + `,` +
+				rc(c.typ, "alice", c.newAction, c.importing) + `],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+			shows(t, e, map[string]string{"org.json": js})
+			cfg := tree(t, "org", "", orgFiles(nil))
+			_, err := Plan(cfg, OrgStack(), DefaultOptions())
+			want := "org/" + c.file + " changes the case of Alice to alice only"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err %v, want it to contain %q", err, want)
 			}
 			if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
 				t.Fatal("org plan kept")
@@ -457,5 +537,81 @@ func TestPlanAll_StackErrorRemovesPlanFile(t *testing.T) {
 	}
 	if n := countSub(t, e, "apply"); n != before {
 		t.Errorf("terraform apply ran %d times", n-before)
+	}
+}
+
+// actionsPermsChange is a github_actions_organization_permissions resource
+// change as `tofu show -json` prints it: before and after are the provider's
+// full attribute objects (v6.13.0 Read stores enabled_repositories_config as
+// [] unless the live org is on selected with repositories).
+func actionsPermsChange(actions, before, after string) string {
+	return `{"address":"module.organization.github_actions_organization_permissions.this","mode":"managed",` +
+		`"type":"github_actions_organization_permissions","name":"this","change":{"actions":` + actions +
+		`,"before":` + before + `,"after":` + after + `,"importing":null}}`
+}
+
+func actionsPerms(enabled, config string) string {
+	return `{"allowed_actions":"all","allowed_actions_config":[],"enabled_repositories":"` + enabled +
+		`","enabled_repositories_config":` + config + `,"id":"acme-org","sha_pinning_required":false}`
+}
+
+// The provider's update PUTs enabled_repositories selected before it sends
+// the repository list, and fails when the list is empty: GitHub is left on
+// selected with whatever list it holds. The org plan refuses such a change.
+func TestOrgActionsSelectedSwitch(t *testing.T) {
+	const want = "switching org Actions to selected repositories is not supported from YAML; set it in GitHub, then re-export"
+	withRepos := `[{"repository_ids":[101,202]}]`
+	for _, c := range []struct {
+		name, change string
+		fail         bool
+	}{
+		{"all to selected", actionsPermsChange(`["update"]`, actionsPerms("all", `[]`), actionsPerms("selected", `[]`)), true},
+		{"none to selected", actionsPermsChange(`["update"]`, actionsPerms("none", `[]`), actionsPerms("selected", `[]`)), true},
+		{"create on selected", actionsPermsChange(`["create"]`, `null`, actionsPerms("selected", `[]`)), true},
+		{"selected with empty list, other change", actionsPermsChange(`["update"]`,
+			actionsPerms("selected", `[]`), strings.Replace(actionsPerms("selected", `[]`), `"allowed_actions":"all"`, `"allowed_actions":"local_only"`, 1)), true},
+		{"selected with no repository_ids", actionsPermsChange(`["update"]`,
+			actionsPerms("selected", `[{"repository_ids":[]}]`), strings.Replace(actionsPerms("selected", `[{"repository_ids":[]}]`), `"allowed_actions":"all"`, `"allowed_actions":"local_only"`, 1)), true},
+		{"adopted selected, no-op", actionsPermsChange(`["no-op"]`, actionsPerms("selected", withRepos), actionsPerms("selected", withRepos)), false},
+		{"adopted selected, other change", actionsPermsChange(`["update"]`,
+			actionsPerms("selected", withRepos), strings.Replace(actionsPerms("selected", withRepos), `"allowed_actions":"all"`, `"allowed_actions":"local_only"`, 1)), false},
+		{"selected to all", actionsPermsChange(`["update"]`, actionsPerms("selected", withRepos), actionsPerms("all", withRepos)), false},
+		{"all to none", actionsPermsChange(`["update"]`, actionsPerms("all", `[]`), actionsPerms("none", `[]`)), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := parsePlan([]byte(`{"format_version":"1.2","resource_changes":[` + c.change + `]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = orgActionsSelectedSwitch(p)
+			if c.fail != (err != nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+				t.Fatalf("err %v, want failure %v", err, c.fail)
+			}
+		})
+	}
+}
+
+// The refusal fails the org plan, so the stack's summary line carries it and
+// no plan file is kept for apply.
+func TestPlanOrg_ActionsSelectedSwitchFails(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	js := `{"format_version":"1.2","resource_changes":[` +
+		actionsPermsChange(`["update"]`, actionsPerms("all", `[]`), actionsPerms("selected", `[]`)) +
+		`],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+	shows(t, e, map[string]string{"org.json": js})
+	cfg := tree(t, "org", "", orgFiles(nil))
+	_, err := Plan(cfg, OrgStack(), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "switching org Actions to selected repositories is not supported from YAML") {
+		t.Fatalf("err %v", err)
+	}
+	if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+		t.Fatal("org plan kept")
+	}
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err == nil {
+		t.Fatal("plan-all: want an error")
+	}
+	if s := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))); !strings.Contains(s, "org: error: ") || !strings.Contains(s, "switching org Actions to selected") {
+		t.Errorf("summary %q", s)
 	}
 }

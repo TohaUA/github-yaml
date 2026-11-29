@@ -94,3 +94,29 @@ func TestExportOrg_ReportsUnmodeled(t *testing.T) {
 		}
 	}
 }
+
+// members_can_create_pages has the provider Default true. Read stores false
+// for a field GitHub does not return, and a missing key is null, so the
+// plan would send true over a value the token cannot see. Export fails.
+func TestExportOrg_DefaultedSettingMissingFails(t *testing.T) {
+	_, c := newFake(t, loadRoutes(t, "org_base", "org_setting_missing"))
+	_, _, err := Org(c, "acme-org", []string{"Admin1"})
+	if err == nil || !strings.Contains(err.Error(), "members_can_create_pages") {
+		t.Fatalf("Org err = %v, want an error naming members_can_create_pages", err)
+	}
+}
+
+// Without the key the module's default all would apply over a live selected.
+// The repository list is not modeled: GitHub's list stays (the module
+// ignores enabled_repositories_config) and export reports it.
+func TestExportOrg_ActionsSelectedRepositories(t *testing.T) {
+	files, uns := exportOrg(t, "org_actions_selected", []string{"Admin1"})
+	actions, _ := files["org/org.yaml"]["actions"].(map[string]any)
+	if actions["enabled_repositories"] != "selected" {
+		t.Errorf("actions.enabled_repositories = %v, want selected", actions["enabled_repositories"])
+	}
+	want := "org actions: enabled_repositories selected: the repository list is not modeled (kept as GitHub has it)"
+	if !contains(uns, want) {
+		t.Errorf("unsupported %q lacks %q", uns, want)
+	}
+}

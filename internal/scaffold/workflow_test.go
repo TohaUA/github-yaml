@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -639,6 +640,30 @@ func TestInit_WriteTokenJobsNeedPreflight(t *testing.T) {
 	}
 }
 
+// A public config repository's artifacts are public: in scope public the
+// apply job never uploads the encrypted state; it points to the runbook
+// instead. Private and all keep the encrypted-state artifact.
+func TestInit_PublicScopeUploadsNoState(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		w := parseWorkflow(t, scaffoldedWith(t, gitOpts(vis))[ciWorkflow])
+		var uploads, pointer bool
+		for _, s := range w.Jobs["apply"].Steps {
+			if strings.Contains(s.Uses, "upload-artifact") || strings.Contains(fmt.Sprint(s.With["path"]), ".state") {
+				uploads = true
+			}
+			if s.Name == "Keep the unpushed state" && strings.Contains(s.Run, "After exit 75") {
+				pointer = true
+			}
+		}
+		if uploads != (vis != "public") {
+			t.Errorf("%s: apply job uploads the state = %v", vis, uploads)
+		}
+		if pointer != (vis == "public") {
+			t.Errorf("%s: apply job points to \"After exit 75\" = %v", vis, pointer)
+		}
+	}
+}
+
 // stepRun returns the run script of the step named name in job.
 func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]string) {
 	t.Helper()
@@ -724,7 +749,9 @@ func TestInit_PlanStepsRunOnEmptySummary(t *testing.T) {
 	if err := os.Symlink(sha, filepath.Join(bin, "sha256sum")); err != nil {
 		t.Fatal(err)
 	}
-	fakeGo := "#!/bin/sh\nmkdir -p .plans\nprintf '%s' \"$SUMMARY\" > .plans/summary.txt\n"
+	// The summary comes from a file: a large one does not fit in one
+	// environment variable on every platform.
+	fakeGo := "#!/bin/sh\nmkdir -p .plans\ncat \"$SUMMARY_FILE\" > .plans/summary.txt\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +760,11 @@ func TestInit_PlanStepsRunOnEmptySummary(t *testing.T) {
 		out := filepath.Join(dir, "github_output")
 		cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
 		cmd.Dir = dir
-		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "SUMMARY=" + summary, "GITHUB_OUTPUT=" + out, "EVENT=push"}, env...)
+		sf := filepath.Join(dir, "summary")
+		if err := os.WriteFile(sf, []byte(summary), 0o600); err != nil {
+			return "", err
+		}
+		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "SUMMARY_FILE=" + sf, "GITHUB_OUTPUT=" + out, "EVENT=push"}, env...)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			return "", &exec.ExitError{ProcessState: cmd.ProcessState, Stderr: b}
 		}
@@ -773,6 +804,31 @@ func TestInit_PlanStepsRunOnEmptySummary(t *testing.T) {
 			}
 			if _, err := run(again, "repos/b: 1 to add. class=safe\n", "WANT="+d); err == nil {
 				t.Error("Plan again accepted a different summary")
+			}
+		})
+	}
+	// A summary larger than a pipe buffer: a reader that exits at its first
+	// match must not turn the writer's SIGPIPE into "no match" under
+	// pipefail.
+	var unsafeFirst, manyChanges strings.Builder
+	unsafeFirst.WriteString("repos/a: 1 to destroy. class=unsafe reasons=delete\n")
+	for i := range 3000 {
+		fmt.Fprintf(&unsafeFirst, "repos/s%04d: No changes. class=safe\n", i)
+	}
+	for i := range 2000 {
+		fmt.Fprintf(&manyChanges, "repos/c%04d: 1 to change. class=safe\n", i)
+	}
+	for name, tc := range map[string]struct{ summary, want string }{
+		"large unsafe first": {unsafeFirst.String(), "class=unsafe"},
+		"large changes":      {manyChanges.String(), "changes=true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outputs, err := run(plan, tc.summary)
+			if err != nil {
+				t.Fatalf("Plan step failed: %v\n%s", err, err.(*exec.ExitError).Stderr)
+			}
+			if !strings.Contains(outputs, tc.want+"\n") {
+				t.Errorf("outputs lack %s:\n%s", tc.want, outputs)
 			}
 		})
 	}

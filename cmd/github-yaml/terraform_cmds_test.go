@@ -77,6 +77,11 @@ func TestExitCodeFor(t *testing.T) {
 		{errors.Join(&runner.LockedError{}, &runner.ApplyInterruptedError{}), 75},
 		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, &runner.LockedError{})), 75},
 		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, errors.New("x"))), 2},
+		// plan-all joins a failed gate with the stacks' errors: the gate
+		// always makes it 1.
+		{errors.Join(&runner.LockedError{}, &runner.GateError{}), 1},
+		{errors.Join(&runner.ApplyInterruptedError{}, &runner.LockedError{}, &runner.GateError{}), 1},
+		{errors.Join(&runner.LockedError{}, errors.New("x"), &runner.GateError{}), 1},
 	} {
 		if got := exitCodeFor(tc.err); got != tc.want {
 			t.Errorf("exitCodeFor(%v) = %d, want %d", tc.err, got, tc.want)
@@ -490,6 +495,36 @@ func TestLogSummary_FailingStackPrintsNoPlanBody(t *testing.T) {
 		}
 		if !strings.Contains(errs, "repos/x: ") {
 			t.Errorf("%q: stack name missing from stderr %q", args, errs)
+		}
+	}
+}
+
+// A validate failure prints, in summary mode, the problem count and each
+// problem's file:path, never its message (a message can quote a YAML value).
+func TestLogSummary_ValidateFailureNamesFiles(t *testing.T) {
+	fakeTofu(t)
+	dir := userTree(t)
+	bad := fmt.Sprintf(hdr, "repo") + "visibility: VALUE-MARKER\nfeatures: {wikii: false}\n"
+	if err := os.WriteFile(filepath.Join(dir, "repos", "x.yaml"), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := do("validate", "--dir", dir)
+	if code != 1 {
+		t.Fatalf("validate: code %d stderr %q (the test cannot fail)", code, errs)
+	}
+	for _, args := range [][]string{
+		{"plan", "--dir", dir, "--repo", "x", "--log", "summary"},
+		{"plan-all", "--dir", dir, "--log", "summary"},
+	} {
+		code, out, errs := do(args...)
+		all := out + errs
+		if code != 2 || strings.Contains(all, "VALUE-MARKER") || strings.Contains(all, "wikii") {
+			t.Errorf("%q: code %d stdout %q stderr %q", args, code, out, errs)
+		}
+		for _, want := range []string{"validate failed; nothing planned: 2 problems: ", "repos/x.yaml:/visibility", "repos/x.yaml:/features"} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("%q: stderr lacks %q: %q", args, want, errs)
+			}
 		}
 	}
 }

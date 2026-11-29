@@ -16,7 +16,8 @@ import (
 )
 
 // cmdNew writes repos/R.yaml for a repository that does not exist yet
-// (visibility private; the first plan must say CREATES REPOSITORY). It runs
+// (visibility private, or public in scope public; the first plan must say
+// CREATES REPOSITORY). It runs
 // outside op run with the token from GH_TOKEN and only reads GitHub:
 //
 //  1. GET /users/<owner> (kind user) or /orgs/<owner> (kind org) must be 200,
@@ -27,7 +28,8 @@ import (
 //  2. imports.LookupRepo: a found repository exits 1 (use task adopt-repo),
 //     as does an identity error (a rename, transfer or case variant); any
 //     other error exits 2.
-//  3. An existing repos/R.yaml exits 1; otherwise the file is written.
+//  3. An existing repos/R.yaml, or a repos/ file whose name equals R
+//     ignoring case, exits 1; otherwise the file is written.
 func cmdNew(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("new", stderr)
 	repo := fl.String("repo", "", "repository to create: repos/R.yaml")
@@ -71,7 +73,7 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 	var ie *imports.IdentityError
 	switch {
 	case errors.As(err, &ie):
-		fmt.Fprintln(stderr, "new:", err)
+		fmt.Fprintln(stderr, "new:", scrubIdentity(cfg, err))
 		return exitFindings
 	case err != nil:
 		fmt.Fprintln(stderr, "new:", err)
@@ -82,6 +84,13 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 	}
 	rel := "repos/" + *repo + ".yaml"
 	path := filepath.Join(*dir, "repos", *repo+".yaml")
+	if other, ok, err := caseVariant(*dir, *repo); err != nil {
+		fmt.Fprintln(stderr, "new:", err)
+		return exitError
+	} else if ok {
+		fmt.Fprintf(stderr, "new: repos/%s.yaml exists; its name equals %s ignoring case\n", other, *repo)
+		return exitFindings
+	}
 	if _, err := os.Stat(path); err == nil {
 		fmt.Fprintf(stderr, "new: %s exists\n", rel)
 		return exitFindings
@@ -90,7 +99,13 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "new:", err)
 		return exitError
 	}
-	body := validate.Header("repo", engineVersion()) + "\nvisibility: private\n"
+	// A public config repo manages only public repositories (validate's
+	// scope rule); every other scope starts private.
+	vis := "private"
+	if cfg.Scope() == config.ScopePublic {
+		vis = "public"
+	}
+	body := validate.Header("repo", engineVersion()) + "\nvisibility: " + vis + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		fmt.Fprintln(stderr, "new:", err)
 		return exitError

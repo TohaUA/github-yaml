@@ -1,7 +1,8 @@
 // Package repofile computes the few effective repository settings the CLI
 // itself needs (visibility, runner_group, archived, the keys of the keyed
-// sections, the effective labels and community) from repos/<repo>.yaml
-// and defaults.yaml, with the same layering as terraform/root/repo:
+// sections, the effective labels and community, and the whole merged
+// document for validate) from repos/<repo>.yaml and defaults.yaml, with the
+// same layering as terraform/root/repo:
 //
 //   - a key the repo file sets (even to null) wins over defaults.yaml;
 //   - an archived repo (archived: true in its own file) ignores defaults.yaml;
@@ -99,6 +100,110 @@ func KeyedKeys(dir, repo string) (map[string][]string, error) {
 		if len(keys) > 0 {
 			sort.Strings(keys)
 			out[k] = keys
+		}
+	}
+	return out, nil
+}
+
+// objectSections are the sections merged one level deep (load.tf
+// object_sections).
+var objectSections = []string{"features", "merge", "security", "actions", "pages"}
+
+// Merged returns load.tf's effective document for dir/repos/<repo>.yaml
+// (the module's config before its optional() defaults): plain keys whole,
+// the later file winning; object sections merged one level deep, null when
+// the repo file sets them to null or neither file holds an object; keyed
+// sections merged by key with null entries dropped ({} when the repo file
+// sets the section to null; labels only while managed); access one level
+// deep with its maps merged by key (a repo-file null sub-map empties it).
+// defaults.yaml is ignored for an archived repo.
+func Merged(dir, repo string) (map[string]any, error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return nil, err
+	}
+	d := map[string]any{}
+	if r["archived"] != true {
+		if d, err = load(filepath.Join(dir, "defaults.yaml"), false); err != nil {
+			return nil, err
+		}
+	}
+	has := func(m map[string]any, k string) bool { _, ok := m[k]; return ok }
+	repoNull := func(k string) bool { return has(r, k) && r[k] == nil }
+	asMap := func(v any) map[string]any { m, _ := v.(map[string]any); return m }
+	merge := func(ms ...map[string]any) map[string]any {
+		out := map[string]any{}
+		for _, m := range ms {
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	structured := map[string]bool{"access": true}
+	for _, k := range objectSections {
+		structured[k] = true
+	}
+	for _, k := range keyedSections {
+		structured[k] = true
+	}
+
+	out := map[string]any{}
+	for _, src := range []map[string]any{d, r} {
+		for k, v := range src {
+			if !structured[k] {
+				out[k] = v
+			}
+		}
+	}
+	for _, k := range objectSections {
+		if !has(d, k) && !has(r, k) {
+			continue
+		}
+		if repoNull(k) || (d[k] == nil && r[k] == nil) {
+			out[k] = nil
+		} else {
+			out[k] = merge(asMap(d[k]), asMap(r[k]))
+		}
+	}
+	for _, k := range keyedSections {
+		if (!has(d, k) && !has(r, k)) || (k == "labels" && !labelsManaged(r, d)) {
+			continue
+		}
+		m := map[string]any{}
+		if !repoNull(k) {
+			for ek, ev := range merge(asMap(d[k]), asMap(r[k])) {
+				if ev != nil {
+					m[ek] = ev
+				}
+			}
+		}
+		out[k] = m
+	}
+	if has(d, "access") || has(r, "access") {
+		accessNull := d["access"] == nil
+		if has(r, "access") {
+			accessNull = r["access"] == nil
+		}
+		if accessNull {
+			out["access"] = nil
+		} else {
+			da, ra := asMap(d["access"]), asMap(r["access"])
+			acc := map[string]any{}
+			for _, src := range []map[string]any{da, ra} {
+				for sk := range src {
+					m := map[string]any{}
+					if !(has(ra, sk) && ra[sk] == nil) {
+						for ek, ev := range merge(asMap(da[sk]), asMap(ra[sk])) {
+							if ev != nil {
+								m[ek] = ev
+							}
+						}
+					}
+					acc[sk] = m
+				}
+			}
+			out["access"] = acc
 		}
 	}
 	return out, nil

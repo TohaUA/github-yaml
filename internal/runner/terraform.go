@@ -430,16 +430,45 @@ func validateTree(cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("runner: validate: %w", err)
 	}
-	var lines []string
+	var failed []validate.Problem
 	for _, p := range probs {
 		if !p.Warning {
-			lines = append(lines, p.String())
+			failed = append(failed, p)
 		}
 	}
-	if len(lines) > 0 {
-		return fmt.Errorf("validate failed; nothing planned:\n%s", strings.Join(lines, "\n"))
+	if len(failed) > 0 {
+		return &ValidateError{Problems: failed}
 	}
 	return nil
+}
+
+// ValidateError is a validate failure before any plan: Error is every
+// problem in full, one per line after `validate failed; nothing planned:`.
+type ValidateError struct {
+	Problems []validate.Problem
+}
+
+func (e *ValidateError) Error() string {
+	lines := []string{"validate failed; nothing planned:"}
+	for _, p := range e.Problems {
+		lines = append(lines, p.String())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Summary is the error as one --log summary line: the problem count and
+// each problem's `file:path`, never its message, which can quote a YAML
+// value.
+func (e *ValidateError) Summary() string {
+	where := make([]string, 0, len(e.Problems))
+	for _, p := range e.Problems {
+		where = append(where, p.File+":"+p.Path)
+	}
+	noun := "problems"
+	if len(where) == 1 {
+		noun = "problem"
+	}
+	return fmt.Sprintf("validate failed; nothing planned: %d %s: %s", len(where), noun, strings.Join(where, ", "))
 }
 
 // Plan validates the tree, runs the preflight checks, then init + plan for
@@ -637,6 +666,12 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	if s.Kind == "org" {
 		if err := orgUnlisted(res.Unmanaged); err != nil {
+			return res, err
+		}
+		if err := caseOnlyRekeys(pc); err != nil {
+			return res, err
+		}
+		if err := orgActionsSelectedSwitch(pc); err != nil {
 			return res, err
 		}
 	}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/repo.schema.json",
   "title": "github-yaml repository file",
-  "description": "repos/<repo>.yaml and defaults.yaml. Every key is optional. Effective config = module defaults <- defaults.yaml <- repo file; archived repos skip defaults.yaml.",
+  "description": "repos/<repo>.yaml and defaults.yaml. Every key is optional; archived, fork and template are per repository and validate refuses them in defaults.yaml. Effective config = module defaults <- defaults.yaml <- repo file; archived repos skip defaults.yaml.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -25,6 +25,7 @@
       ]
     },
     "archived": {
+      "description": "Per repository: not allowed in defaults.yaml. An archived repository skips defaults.yaml.",
       "type": "boolean"
     },
     "is_template": {
@@ -183,7 +184,7 @@
       }
     },
     "template": {
-      "description": "Create-only: the template the repository is generated from. null = none.",
+      "description": "Create-only: the template the repository is generated from. null = none. Per repository: not allowed in defaults.yaml.",
       "type": [
         "object",
         "null"
@@ -206,7 +207,7 @@
       ]
     },
     "fork": {
-      "description": "Create-only: the public repository this one is forked from (a fork of a public repository is public). null = none; an existing fork stays a fork.",
+      "description": "Create-only: the public repository this one is forked from (a fork of a public repository is public). null = none; an existing fork stays a fork. Per repository: not allowed in defaults.yaml.",
       "type": [
         "object",
         "null"

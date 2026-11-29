@@ -9,6 +9,7 @@ import (
 
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/repofile"
+	"gopkg.in/yaml.v3"
 )
 
 // Semantic reports the rules a schema cannot express, over every
@@ -32,12 +33,23 @@ import (
 //     visibility other than public is an error (a fork of a public
 //     repository is public); in an archived repo file it is a warning (fork
 //     is create-only and an archived repository is frozen).
+//   - archived, fork and template are per repository: a value in
+//     defaults.yaml other than null (or archived: false) is an error (the
+//     root reads archived from the repo file only, so a defaults archived:
+//     true archived every repository while defaults.yaml still applied).
+//   - the repository module's cross-field validations (moduleRuleProblems,
+//     on repofile.Merged) are errors, so a file that passes validate does
+//     not fail at plan.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
+//
+// Two repos/ file names equal ignoring case (a case-sensitive filesystem)
+// are an error on the later one (CaseCollisions).
 func Semantic(dir string, opts Options) []Problem {
+	probs := defaultsProblems(dir)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
-		return nil
+		return probs
 	}
 	var repos []string
 	for _, e := range entries {
@@ -46,7 +58,11 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 	}
 	sort.Strings(repos)
-	var probs []Problem
+	for _, c := range CaseCollisions(repos) {
+		probs = append(probs, Problem{File: "repos/" + c[1] + ".yaml",
+			Message: fmt.Sprintf("file name equals repos/%s.yaml ignoring case; GitHub repository names are case-insensitive, so both files name one repository", c[0])})
+	}
+	kind := ownerKind(dir)
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
 		if err != nil {
@@ -59,6 +75,7 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
 		probs = append(probs, forkProblems(dir, r, file, m)...)
+		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
 		names, _, ignored, err := repofile.Labels(dir, r)
 		if err != nil {
 			continue
@@ -70,6 +87,30 @@ func Semantic(dir string, opts Options) []Problem {
 		if a, b, ok := caseClash(names); ok {
 			probs = append(probs, Problem{File: file, Path: "/labels",
 				Message: fmt.Sprintf("label names %s and %s differ only in case (GitHub treats label names case-insensitively); set the other spelling to null", a, b)})
+		}
+	}
+	return probs
+}
+
+// repoOnlyKeys are the repo schema keys defaults.yaml must not set.
+var repoOnlyKeys = []string{"archived", "fork", "template"}
+
+// defaultsProblems is Semantic's defaults.yaml rule. archived: false and
+// null change nothing, so they pass. An unreadable file is skipped.
+func defaultsProblems(dir string) []Problem {
+	b, err := os.ReadFile(filepath.Join(dir, "defaults.yaml"))
+	if err != nil {
+		return nil
+	}
+	var d map[string]any
+	if yaml.Unmarshal(b, &d) != nil {
+		return nil
+	}
+	var probs []Problem
+	for _, k := range repoOnlyKeys {
+		if v := d[k]; v != nil && v != false {
+			probs = append(probs, Problem{File: "defaults.yaml", Path: "/" + k,
+				Message: k + " is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml"})
 		}
 	}
 	return probs
@@ -163,6 +204,22 @@ func LiveVisibility(visibility string, private *bool) string {
 		return "private"
 	}
 	return "public"
+}
+
+// CaseCollisions returns, in names order, each name that equals an earlier
+// one ignoring case, paired with the first such name: {first, later}.
+func CaseCollisions(names []string) [][2]string {
+	first := map[string]string{}
+	var out [][2]string
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if f, ok := first[k]; ok {
+			out = append(out, [2]string{f, n})
+			continue
+		}
+		first[k] = n
+	}
+	return out
 }
 
 // InScope reports whether a repository of visibility vis (public, private

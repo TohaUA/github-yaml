@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	githubyaml "github.com/TohaUA/github-yaml"
@@ -23,6 +24,43 @@ func writeDir(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
+}
+
+// GitHub repository names are case-insensitive: two repos/ files whose names
+// are equal ignoring case name one repository (possible on a case-sensitive
+// filesystem only).
+func TestCaseCollisions(t *testing.T) {
+	got := CaseCollisions([]string{"Web", "a", "b", "web", "WEB", "c"})
+	want := [][2]string{{"Web", "web"}, {"Web", "WEB"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CaseCollisions = %q, want %q", got, want)
+	}
+	if got := CaseCollisions([]string{"a", "b"}); len(got) != 0 {
+		t.Fatalf("CaseCollisions = %q, want none", got)
+	}
+}
+
+func TestSemantic_RepoFileNamesEqualIgnoringCase(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "a"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probe, "A")); err == nil {
+		t.Skip("case-insensitive filesystem: repos/Web.yaml and repos/web.yaml cannot both exist (TestCaseCollisions covers the rule)")
+	}
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/Web.yaml": header("repo") + "description: a\n",
+		"repos/web.yaml": header("repo") + "description: b\n",
+	}))
+	var hits []Problem
+	for _, p := range Semantic(dir, Options{}) {
+		if p.File == "repos/web.yaml" && strings.Contains(p.Message, "repos/Web.yaml") {
+			hits = append(hits, p)
+		}
+	}
+	if len(hits) != 1 || hits[0].Warning {
+		t.Fatalf("problems %v, want one error on repos/web.yaml naming repos/Web.yaml", Semantic(dir, Options{}))
+	}
 }
 
 // An effective visibility outside the scope is an error naming the file;
@@ -250,5 +288,40 @@ func TestSemantic_ForkPrivate(t *testing.T) {
 		if p.Warning != (p.File == "repos/frozen.yaml") {
 			t.Errorf("%s: Warning = %v", p, p.Warning)
 		}
+	}
+}
+
+// archived, fork and template belong to one repository: load.tf and
+// repofile read archived from the repo file only, so archived: true in
+// defaults.yaml archived every repository while defaults.yaml still applied,
+// and a defaults fork or template would make every new repository a copy of
+// one source. A non-null value in defaults.yaml is an error (archived: false
+// and null change nothing and pass).
+func TestSemantic_RepoOnlyKeysInDefaults(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml": header("repo") + "visibility: public\narchived: true\nfork: {owner: example-user, repo: widget}\ntemplate: {owner: example-user, repo: starter}\n",
+		"repos/a.yaml":  header("repo") + "description: a\nfork: null\ntemplate: null\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{
+		"defaults.yaml:/archived: archived is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+		"defaults.yaml:/fork: fork is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+		"defaults.yaml:/template: template is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	for _, p := range probs {
+		if p.Warning {
+			t.Errorf("%s: a warning, want an error", p)
+		}
+	}
+
+	ok := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml": header("repo") + "archived: false\nfork: null\ntemplate: null\n",
+		"repos/a.yaml":  header("repo") + "description: a\n",
+	}))
+	if got, _ := problemStrings(t, ok); len(got) != 0 {
+		t.Fatalf("unexpected: %q", got)
 	}
 }

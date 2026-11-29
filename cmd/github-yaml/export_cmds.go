@@ -16,6 +16,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 	"github.com/TohaUA/github-yaml/internal/migrate"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
@@ -174,7 +175,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		if code := x.inScope(*repo); code != 0 {
 			return code
 		}
-		return x.pushBaseline(x.repos([]string{*repo}, false))
+		return x.pushBaseline(x.repos([]string{*repo}, false, true))
 	}
 
 	repos, err := listRepos(context.Background(), client, cfg)
@@ -184,7 +185,19 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	}
 	slices.Sort(repos)
 	var todo, exist []string
+	refused := false
 	for _, r := range repos {
+		// A file differing only in case already names r: r is not missing,
+		// and writing repos/<r>.yaml would add a second file for it (or, on a
+		// case-insensitive filesystem, quietly skip or replace that one).
+		if other, ok, err := caseVariant(*dir, r); err != nil || ok {
+			if err == nil {
+				err = fmt.Errorf("repos/%s.yaml exists for %s; its name equals %s ignoring case: GitHub spells it %s, so the file must be repos/%s.yaml", other, r, r, r, r)
+			}
+			fmt.Fprintln(stderr, "export:", err)
+			refused = true
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(*dir, "repos", r+".yaml")); err == nil {
 			exist = append(exist, "repos/"+r+".yaml")
 			if *missing {
@@ -193,11 +206,25 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		}
 		todo = append(todo, r)
 	}
+	if refused {
+		return exitError
+	}
 	if !*missing && !*overwrite && len(exist) > 0 {
 		fmt.Fprintf(stderr, "export: a full export would overwrite %s; pass --overwrite, --missing, or --repo R\n", strings.Join(exist, ", "))
 		return exitError
 	}
-	return x.pushBaseline(x.repos(todo, !*missing))
+	return x.pushBaseline(x.repos(todo, !*missing, false))
+}
+
+// scrubIdentity, in scope public, leaves the name of a non-public repository
+// a lookup resolved to (a rename or transfer) out of err: these commands
+// read a repo without preflight's scope check, and a public config repo
+// never prints a private name. Other scopes get err unchanged.
+func scrubIdentity(cfg config.Config, err error) error {
+	if cfg.Scope() == config.ScopePublic {
+		return imports.HideNonPublic(err)
+	}
+	return err
 }
 
 // pushBaseline, in scope public (x.st set), commits and pushes the baseline
@@ -277,8 +304,12 @@ func (x exporter) inScope(repo string) int {
 // repos exports each repo to repos/<r>.yaml and merges its unsupported
 // lines. full: every repos/ line of a repo not exported here is dropped too
 // (a full export replaces the repos part of the baseline). A repo that fails
-// keeps its earlier lines.
-func (x exporter) repos(names []string, full bool) int {
+// keeps its earlier lines, and so does an empty one (export.EmptyRepository),
+// which is skipped with a `skipped <r>: …` note and gets no file. named: the
+// operator named the repository (--repo, as task adopt-repo does); an empty
+// one is then an error (exit 1), so nothing goes on to plan a file that was
+// never written.
+func (x exporter) repos(names []string, full, named bool) int {
 	code := 0
 	got := map[string][]string{}
 	for _, r := range names {
@@ -289,11 +320,22 @@ func (x exporter) repos(names []string, full bool) int {
 			continue
 		}
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		if err == nil && slices.Contains(uns, export.EmptyRepository) {
+			// Nothing to adopt yet: no file, and its unsupported lines
+			// stay as they were.
+			if named {
+				fmt.Fprintf(x.stderr, "export: %s: %s\n", r, export.EmptyRepository)
+				code = exitFindings
+				continue
+			}
+			fmt.Fprintf(x.stdout, "skipped %s: %s\n", r, export.EmptyRepository)
+			continue
+		}
 		if err == nil {
 			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
 		}
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
 			code = exitError
 			continue
 		}
@@ -343,7 +385,9 @@ func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack stri
 // path and the unsupported lines. With yamlToo (--check) the org files are
 // rendered with the protected admins of the committed org/org.yaml, which
 // must exist (exit 1); without it (--check-unsupported) no admins are passed,
-// since the unsupported list does not depend on them.
+// since the unsupported list does not depend on them. An empty repository
+// (export.EmptyRepository) takes its lines from the baseline as they are:
+// export skips it and keeps those lines, so the checks must not report them.
 func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string, code int) {
 	files = map[string][]byte{}
 	repos, err := repoNames(x.dir)
@@ -351,13 +395,30 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 		fmt.Fprintln(x.stderr, "export:", err)
 		return nil, nil, exitError
 	}
+	var base []string
+	baseRead := false
 	for _, r := range repos {
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, err)
+			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
 			return nil, nil, exitError
 		}
 		files["repos/"+r+".yaml"] = y
+		if slices.Contains(uns, export.EmptyRepository) {
+			if !baseRead {
+				if base, _, err = runner.ReadUnsupported(x.uns); err != nil {
+					fmt.Fprintln(x.stderr, "export:", err)
+					return nil, nil, exitError
+				}
+				baseRead = true
+			}
+			for _, l := range base {
+				if runner.UnsupportedStack(l) == "repos/"+r {
+					lines = append(lines, l)
+				}
+			}
+			continue
+		}
 		for _, u := range uns {
 			lines = append(lines, "repos/"+r+": "+u)
 		}

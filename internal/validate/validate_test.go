@@ -209,6 +209,196 @@ func TestYAMLRestrictions(t *testing.T) {
 	})
 }
 
+// OpenTofu's yamldecode (go-cty-yaml) resolves plain scalars by YAML 1.1
+// rules, yaml.v3 by YAML 1.2, so a plain scalar the two read differently
+// would be validated as one value and planned as another: `description: yes`
+// plans "true", a label key `no:` plans a label "false" (and labels are
+// authoritative, so the live `no` label is deleted). Such plain scalars,
+// keys and values, are refused; quoted they are accepted. Observed with
+// OpenTofu v1.13.10: yes/on/y -> true, no/off/n -> false, 2024-01-01 ->
+// "2024-01-01T00:00:00Z", 017 -> 17 (yaml.v3: 15), 0b101 and 1_000 stay
+// strings (yaml.v3: 5, 1000), 1E1000 is a number (yaml.v3: a string),
+// 0X1F, +0x1F, 0B1, 0O17 and +0o17 stay strings (yaml.v3: numbers; 0x1F and
+// 0o17 are numbers to both), keys 1.0 / +12 -> "1" / "12", keys True / FALSE -> "true" / "false", and
+// a null or ~ key fails yamldecode.
+func TestYAML11PlainScalarsRefused(t *testing.T) {
+	for _, tc := range []struct{ name, body, path string }{
+		{"bool word value", "description: yes\n", "/description"},
+		{"bool word value capitalised", "description: Off\n", "/description"},
+		{"bool words in a list", "topics: [on, off]\n", "/topics/0"},
+		{"bool word key", "labels:\n  no: {color: ffffff}\n", "/labels/no"},
+		{"capitalised true key", "labels:\n  True: {color: ffffff}\n", "/labels/True"},
+		{"upper true key", "labels:\n  TRUE: {color: ffffff}\n", "/labels/TRUE"},
+		{"capitalised false key", "labels:\n  False: {color: ffffff}\n", "/labels/False"},
+		{"upper false key", "labels:\n  FALSE: {color: ffffff}\n", "/labels/FALSE"},
+		{"float key", "labels:\n  1.0: {color: ffffff}\n", "/labels/1.0"},
+		{"signed int key", "labels:\n  +12: {color: ffffff}\n", "/labels/+12"},
+		{"leading zero key", "labels:\n  017: {color: ffffff}\n", "/labels/017"},
+		{"timestamp key", "labels:\n  2024-01-02: {color: ffffff}\n", "/labels/2024-01-02"},
+		{"null key", "labels:\n  null: {color: ffffff}\n", "/labels/null"},
+		{"tilde key", "labels:\n  ~: {color: ffffff}\n", "/labels/~0"},
+		{"bool word key and value", "variables:\n  ON: yes\n", "/variables/ON"},
+		{"timestamp value", "variables:\n  RELEASE_DATE: 2024-01-01\n", "/variables/RELEASE_DATE"},
+		{"leading zero value", "variables:\n  OCT: 017\n", "/variables/OCT"},
+		{"binary value", "variables:\n  BIN: 0b101\n", "/variables/BIN"},
+		{"underscore value", "variables:\n  US: 1_000\n", "/variables/US"},
+		{"overflowing float value", "variables:\n  BIG: 1E1000\n", "/variables/BIG"},
+		{"integer 0X1F", "environments:\n  prod: {wait_timer: 0X1F}\n", "/environments/prod/wait_timer"},
+		{"integer +0x1F", "environments:\n  prod: {wait_timer: +0x1F}\n", "/environments/prod/wait_timer"},
+		{"integer -0x1F", "environments:\n  prod: {wait_timer: -0x1F}\n", "/environments/prod/wait_timer"},
+		{"integer +0X1F", "environments:\n  prod: {wait_timer: +0X1F}\n", "/environments/prod/wait_timer"},
+		{"integer 0B1", "environments:\n  prod: {wait_timer: 0B1}\n", "/environments/prod/wait_timer"},
+		{"integer 0O17", "environments:\n  prod: {wait_timer: 0O17}\n", "/environments/prod/wait_timer"},
+		{"integer +0o17", "environments:\n  prod: {wait_timer: +0o17}\n", "/environments/prod/wait_timer"},
+		{"integer -0o17", "environments:\n  prod: {wait_timer: -0o17}\n", "/environments/prod/wait_timer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probs := tree(t, repo(tc.body))
+			found := false
+			for _, p := range probs {
+				if p.Warning {
+					t.Errorf("warning %+v, want an error", p)
+				}
+				if p.File == "repos/demo.yaml" && p.Path == tc.path && strings.Contains(p.Message, "quote it") {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no \"quote it\" problem at %s: %+v", tc.path, probs)
+			}
+		})
+	}
+	t.Run("defaults.yaml too", func(t *testing.T) {
+		files := repo("description: x\n")
+		files["defaults.yaml"] = header("repo") + "topics: [on]\n"
+		p := only(t, tree(t, files))
+		if p.File != "defaults.yaml" || p.Path != "/topics/0" || !strings.Contains(p.Message, "quote it") {
+			t.Fatalf("got %+v", p)
+		}
+	})
+}
+
+// The same scalars quoted, and the plain forms both decoders agree on, are
+// accepted.
+func TestYAML11QuotedScalarsAccepted(t *testing.T) {
+	body := `description: "yes"
+homepage: 'Off'
+topics: ["on", "off", "2024-01-01"]
+archived: false
+is_template: true
+labels:
+  "no": {color: ffffff}
+  "1.0": {color: ffffff}
+  "+12": {color: ffffff}
+  "017": {color: ffffff}
+  "2024-01-02": {color: ffffff}
+  "null": {color: ffffff}
+  "~": {color: ffffff}
+  "true": {color: ffffff}
+  "True": {color: ffffff}
+  'FALSE': {color: ffffff}
+  1: {color: ffffff}
+  bug: {color: "000000", description: "1E1000"}
+variables:
+  "ON": "yes"
+  RELEASE_DATE: "2024-01-01"
+  OCT: "017"
+  BIN: '0b101'
+  US: "1_000"
+  BIG: "1E1000"
+  EMPTY: null
+environments:
+  prod: {wait_timer: 10}
+  staging: {wait_timer: 0x1F}
+  dev: {wait_timer: 0o17}
+rulesets:
+  main: {rules: {pull_request: {required_approvals: 0}}}
+`
+	if probs := tree(t, repo(body)); len(probs) != 0 {
+		t.Fatalf("unexpected: %+v", probs)
+	}
+}
+
+// Strings that only look like a binary number (0b2, 0b1_2, 0b_) are strings
+// to yaml.v3 and to OpenTofu alike, and export writes them plain, so they are
+// accepted in every position.
+func TestYAML11BinaryLookalikesAccepted(t *testing.T) {
+	for _, s := range []string{"0b2", "0b9", "0b12", "0b1_2", "0b_", "0b3_"} {
+		t.Run(s, func(t *testing.T) {
+			body := "description: " + s + "\ntopics: [" + s + "]\nlabels:\n  " + s + ": {color: ffffff}\nvariables:\n  V: " + s + "\n"
+			if probs := tree(t, repo(body)); len(probs) != 0 {
+				t.Fatalf("unexpected: %+v", probs)
+			}
+		})
+	}
+}
+
+// fork.sync: off was accepted plain by v0.2.0 (compat/v0.2.0 holds it) and
+// nothing reads sync yet, so it stays valid with a warning until v0.3.0.
+func TestYAML11ForkSyncIsAWarning(t *testing.T) {
+	p := only(t, tree(t, repo("visibility: public\nfork: {owner: o, repo: r, sync: off}\n")))
+	if !p.Warning || p.Path != "/fork/sync" || !strings.Contains(p.Message, "quote it") || !strings.Contains(p.Message, "v0.3.0") {
+		t.Fatalf("got %+v", p)
+	}
+	// Elsewhere off is an error.
+	p = only(t, tree(t, repo("homepage: off\n")))
+	if p.Warning {
+		t.Fatalf("got %+v", p)
+	}
+}
+
+// No false positives: every YAML file the engine ships (export goldens,
+// compat fixtures, examples) has no error under checkFile with the schema
+// its location maps to.
+func TestShippedYAMLHasNoErrors(t *testing.T) {
+	sch, err := loadSchemas(githubyaml.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemaFor := func(p string) string {
+		base := strings.TrimSuffix(filepath.Base(p), ".yaml")
+		switch {
+		case base == "github-yaml":
+			return "config"
+		case base == "defaults" || filepath.Base(filepath.Dir(p)) == "repos":
+			return "repo"
+		case filepath.Base(filepath.Dir(p)) == "org":
+			return base
+		}
+		return ""
+	}
+	n := 0
+	for _, root := range []string{"../export/testdata", "../../compat", "../../examples"} {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".yaml") {
+				return err
+			}
+			name := schemaFor(p)
+			if sch[name] == nil {
+				t.Errorf("%s: no schema for this location", p)
+				return nil
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			n++
+			for _, pr := range checkFile(target{p, name}, b, sch[name], Options{}) {
+				if !pr.Warning {
+					t.Errorf("%s", pr)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 40 {
+		t.Fatalf("only %d files checked; testdata moved?", n)
+	}
+}
+
 func TestMissingConfigFile(t *testing.T) {
 	probs := tree(t, map[string]string{"repos/demo.yaml": header("repo") + "description: x\n"})
 	p := only(t, probs)
@@ -257,7 +447,7 @@ func TestVariableNamesUppercase(t *testing.T) {
 	if p.File != "repos/demo.yaml" || !strings.Contains(p.String(), "foo") {
 		t.Errorf("problem %q does not name foo", p.String())
 	}
-	if probs := tree(t, repo("variables: {FOO: x, _B2: y}\n")); len(probs) != 0 {
+	if probs := tree(t, repo("variables: {FOO: x, _B2: z}\n")); len(probs) != 0 {
 		t.Errorf("uppercase names rejected: %+v", probs)
 	}
 }

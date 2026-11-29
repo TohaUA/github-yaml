@@ -24,6 +24,12 @@ const DefaultRetryBudget = 2 * time.Hour
 // ErrBudgetSpent is returned when a wait would push a Budget over its limit.
 var ErrBudgetSpent = errors.New("ghapi: retry budget spent")
 
+// ErrRateLimited matches every error returned because a rate limit outlasted
+// what the client may wait (the wait cap or the retry budget). Such an error
+// also unwraps to the 403/429 that asked for the wait, so a caller that maps
+// a 403 to "not readable with this token" checks this first.
+var ErrRateLimited = errors.New("ghapi: rate limited")
+
 // Budget bounds the waits and retries of one invocation. waited is the
 // wall-clock time charged by the gates for their blocks; retries counts every
 // retry of every kind. A limit of 0 means fail fast: no wait and no retry.
@@ -92,8 +98,27 @@ func (e *GiveUpError) Error() string {
 
 func (e *GiveUpError) Unwrap() error { return e.Err }
 
-// Is makes errors.Is(err, ErrBudgetSpent) true.
-func (e *GiveUpError) Is(target error) bool { return target == ErrBudgetSpent }
+// Is makes errors.Is(err, ErrBudgetSpent) and errors.Is(err, ErrRateLimited)
+// true: the budget only refuses rate-limit waits.
+func (e *GiveUpError) Is(target error) bool {
+	return target == ErrBudgetSpent || target == ErrRateLimited
+}
+
+// WaitTooLongError is a rate limit whose single wait exceeds the client's
+// wait cap. It wraps the error that asked for the wait.
+type WaitTooLongError struct {
+	Err         error
+	Wait, Limit time.Duration
+}
+
+func (e *WaitTooLongError) Error() string {
+	return fmt.Sprintf("%v (rate limited; would wait %s, limit %s)", e.Err, round(e.Wait), e.Limit)
+}
+
+func (e *WaitTooLongError) Unwrap() error { return e.Err }
+
+// Is makes errors.Is(err, ErrRateLimited) true.
+func (e *WaitTooLongError) Is(target error) bool { return target == ErrRateLimited }
 
 // Gate is a shared block: while it is in force, every request through a
 // client on this gate waits before it is sent.
