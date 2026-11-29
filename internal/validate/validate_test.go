@@ -218,13 +218,18 @@ func TestYAMLRestrictions(t *testing.T) {
 // OpenTofu v1.13.10: yes/on/y -> true, no/off/n -> false, 2024-01-01 ->
 // "2024-01-01T00:00:00Z", 017 -> 17 (yaml.v3: 15), 0b101 and 1_000 stay
 // strings (yaml.v3: 5, 1000), 1E1000 is a number (yaml.v3: a string),
-// keys 1.0 / +12 -> "1" / "12", and a null or ~ key fails yamldecode.
+// keys 1.0 / +12 -> "1" / "12", keys True / FALSE -> "true" / "false", and
+// a null or ~ key fails yamldecode.
 func TestYAML11PlainScalarsRefused(t *testing.T) {
 	for _, tc := range []struct{ name, body, path string }{
 		{"bool word value", "description: yes\n", "/description"},
 		{"bool word value capitalised", "description: Off\n", "/description"},
 		{"bool words in a list", "topics: [on, off]\n", "/topics/0"},
 		{"bool word key", "labels:\n  no: {color: ffffff}\n", "/labels/no"},
+		{"capitalised true key", "labels:\n  True: {color: ffffff}\n", "/labels/True"},
+		{"upper true key", "labels:\n  TRUE: {color: ffffff}\n", "/labels/TRUE"},
+		{"capitalised false key", "labels:\n  False: {color: ffffff}\n", "/labels/False"},
+		{"upper false key", "labels:\n  FALSE: {color: ffffff}\n", "/labels/FALSE"},
 		{"float key", "labels:\n  1.0: {color: ffffff}\n", "/labels/1.0"},
 		{"signed int key", "labels:\n  +12: {color: ffffff}\n", "/labels/+12"},
 		{"leading zero key", "labels:\n  017: {color: ffffff}\n", "/labels/017"},
@@ -281,6 +286,8 @@ labels:
   "null": {color: ffffff}
   "~": {color: ffffff}
   "true": {color: ffffff}
+  "True": {color: ffffff}
+  'FALSE': {color: ffffff}
   1: {color: ffffff}
   bug: {color: "000000", description: "1E1000"}
 variables:

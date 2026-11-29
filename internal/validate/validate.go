@@ -5,7 +5,8 @@
 // merge keys, explicit tags and duplicate keys, so those are refused outright.
 // So are plain (unquoted) scalars that OpenTofu's YAML 1.1 resolver reads
 // differently from yaml.v3: yes/no/on/off words, timestamps, numbers with a
-// leading 0 or an underscore, and (as keys) null and non-canonical numbers.
+// leading 0 or an underscore, and (as keys) null, True/FALSE and
+// non-canonical numbers.
 package validate
 
 import (
@@ -419,6 +420,8 @@ func yaml11Key(n *yaml.Node) string {
 	switch tag := n.ShortTag(); {
 	case tag == "!!null":
 		return "null, which OpenTofu refuses as a mapping key"
+	case tag == "!!bool" && n.Value != "true" && n.Value != "false":
+		return "a boolean OpenTofu rewrites as the key " + strconv.Quote(strings.ToLower(n.Value))
 	case (tag == "!!int" || tag == "!!float") && !canonicalInt.MatchString(n.Value):
 		return "a number OpenTofu rewrites as a different key"
 	}
