@@ -1,0 +1,16 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_issue_labels.this[0]",
+      "mode": "managed", "type": "github_issue_labels", "name": "this", "index": 0,
+      "change": {
+        "actions": ["update"],
+        "before": {"repository": "demo", "label": [{"name": "bug", "color": "d73a4a", "description": "", "url": "u1"}, {"name": "wontfix", "color": "ffffff", "description": "", "url": "u2"}]},
+        "after": {"repository": "demo", "label": [{"name": "bug", "color": "d73a4a", "description": "Something is wrong"}, {"name": "help wanted", "color": "008672", "description": ""}]},
+        "after_unknown": {"label": [{"url": false}, {"url": true}]}
+      }
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

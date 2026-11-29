@@ -24,6 +24,10 @@ type Options struct {
 	LockTimeout time.Duration // -lock-timeout of every plan and apply
 	Require     string        // Plan/PlanAll gate: "", RequireAdoptClean, RequireNoChanges, RequireCreatesRepo (plan only)
 	Log         string        // LogFull (default; "" too) or LogSummary
+	// Classify (--classify on plan and plan-all) ends each stack's summary
+	// in its class (ClassifyStack). It never removes a plan; ApplyAll never
+	// reads it.
+	Classify bool
 }
 
 // The --log modes. Summary mode is for CI logs, public ones included

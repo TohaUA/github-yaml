@@ -1,0 +1,16 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository_collaborators.this[0]",
+      "mode": "managed", "type": "github_repository_collaborators", "name": "this", "index": 0,
+      "change": {
+        "actions": ["update"],
+        "before": {"repository": "demo", "user": [{"username": "example-user", "permission": "push"}, {"username": "other-user", "permission": "admin"}], "team": []},
+        "after": {"repository": "demo", "user": [{"username": "example-user", "permission": "pull"}, {"username": "new-user", "permission": "push"}], "team": []},
+        "after_unknown": {}
+      }
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

@@ -1,0 +1,16 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_actions_variable.this[\"OLD\"]",
+      "mode": "managed", "type": "github_actions_variable", "name": "this", "index": "OLD",
+      "change": {"actions": ["delete"], "before": {"variable_name": "OLD"}, "after": null, "after_unknown": {}}
+    },
+    {
+      "address": "data.github_repository.live[0]",
+      "mode": "data", "type": "github_repository", "name": "live", "index": 0,
+      "change": {"actions": ["delete"], "before": {}, "after": null, "after_unknown": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

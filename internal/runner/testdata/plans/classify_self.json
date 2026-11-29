@@ -1,0 +1,11 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository.this",
+      "mode": "managed", "type": "github_repository", "name": "this",
+      "change": {"actions": ["update"], "before": {"name": "cfg", "visibility": "private", "has_wiki": true}, "after": {"name": "cfg", "visibility": "private", "has_wiki": false}, "after_unknown": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

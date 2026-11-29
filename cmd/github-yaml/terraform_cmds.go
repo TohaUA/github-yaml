@@ -52,6 +52,7 @@ var (
 	runApplyAll  = runner.ApplyAll
 	runRefresh   = runner.Refresh
 	runPlanAll   = runner.PlanAll
+	runPlan      = runner.Plan
 	runStatePush = runner.StatePush
 	runRekey     = runner.Rekey
 )
@@ -106,6 +107,13 @@ func logFlag(fl *flag.FlagSet) func() (string, error) {
 	return func() (string, error) { return *l, runner.CheckLogFlag(*l) }
 }
 
+// classifyFlag adds --classify: each stack's summary ends in
+// class=safe or class=unsafe(<reasons>) (runner.ClassifyStack). Plans are
+// never removed for being unsafe.
+func classifyFlag(fl *flag.FlagSet) *bool {
+	return fl.Bool("classify", false, "end each stack's summary in class=safe or class=unsafe(<reasons>); keeps every plan")
+}
+
 // requireFlag adds --require and returns a parser that accepts only allowed.
 func requireFlag(fl *flag.FlagSet, allowed ...string) func() (string, error) {
 	req := fl.String("require", "", "gate the plan: "+strings.Join(allowed, "|"))
@@ -124,6 +132,7 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges, runner.RequireCreatesRepo)
 	logMode := logFlag(fl)
+	classify := classifyFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -146,13 +155,14 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan:", err)
 		return exitError
 	}
+	opt.Classify = *classify
 	cfg, done, code := inOp("plan", *dir, *secrets, stderr)
 	if done {
 		return code
 	}
 	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stderr = stderr
-	res, err := runner.Plan(cfg, s, opt)
+	res, err := runPlan(cfg, s, opt)
 	for _, w := range res.Warnings {
 		fmt.Fprintln(stderr, "warning:", w)
 	}
@@ -289,6 +299,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	retry := retryFlags(fl)
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
 	logMode := logFlag(fl)
+	classify := classifyFlag(fl)
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -310,6 +321,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
 	}
+	opt.Classify = *classify
 	cfg, done, code := inOp("plan-all", *dir, *secrets, stderr)
 	if done {
 		return code

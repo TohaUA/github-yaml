@@ -568,3 +568,37 @@ func TestLogFlagValues(t *testing.T) {
 		}
 	}
 }
+
+// --classify on plan and plan-all sets Options.Classify; its absence leaves
+// it off. The class is part of the summary, so printResult shows it.
+func TestClassifyFlag(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	oldAll, oldPlan := runPlanAll, runPlan
+	t.Cleanup(func() { runPlanAll, runPlan = oldAll, oldPlan })
+	var got []bool
+	runPlanAll = func(_ config.Config, _ int, opt runner.Options) (map[runner.Stack]runner.Result, error) {
+		got = append(got, opt.Classify)
+		return nil, nil
+	}
+	runPlan = func(_ config.Config, _ runner.Stack, opt runner.Options) (runner.Result, error) {
+		got = append(got, opt.Classify)
+		return runner.Result{Summary: "No changes. class=safe"}, nil
+	}
+	for _, args := range [][]string{
+		{"plan-all", "--dir", dir, "--classify"},
+		{"plan-all", "--dir", dir},
+		{"plan", "--dir", dir, "--repo", "x", "--classify"},
+		{"plan", "--dir", dir, "--repo", "x"},
+	} {
+		if code, _, errs := do(args...); code != 0 {
+			t.Fatalf("%q: code %d stderr %q", args, code, errs)
+		}
+	}
+	if want := []bool{true, false, true, false}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("Classify per call %v, want %v", got, want)
+	}
+	if _, out, _ := do("plan", "--dir", dir, "--repo", "x", "--classify"); !strings.Contains(out, "class=safe") {
+		t.Fatalf("stdout %q", out)
+	}
+}

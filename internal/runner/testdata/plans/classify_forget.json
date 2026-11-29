@@ -1,0 +1,11 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_issue_labels.this[0]",
+      "mode": "managed", "type": "github_issue_labels", "name": "this", "index": 0,
+      "change": {"actions": ["forget"], "before": {"repository": "demo", "label": [{"name": "bug", "color": "d73a4a", "description": ""}]}, "after": null, "after_unknown": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

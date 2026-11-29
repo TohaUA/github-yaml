@@ -1,0 +1,46 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "terraform_data.schema",
+      "mode": "managed", "type": "terraform_data", "name": "schema",
+      "change": {"actions": ["create"], "before": null, "after": {"input": null}, "after_unknown": {"id": true}}
+    },
+    {
+      "address": "module.repository.github_repository.this",
+      "mode": "managed", "type": "github_repository", "name": "this",
+      "change": {"actions": ["no-op"], "before": {"name": "demo", "visibility": "public", "archived": false}, "after": {"name": "demo", "visibility": "public", "archived": false}, "after_unknown": {}, "importing": {"id": "demo"}}
+    },
+    {
+      "address": "module.repository.github_issue_labels.this[0]",
+      "mode": "managed", "type": "github_issue_labels", "name": "this", "index": 0,
+      "change": {
+        "actions": ["update"],
+        "before": {"repository": "demo", "label": [{"name": "bug", "color": "d73a4a", "description": ""}]},
+        "after": {"repository": "demo", "label": [{"name": "bug", "color": "d73a4a", "description": ""}, {"name": "help wanted", "color": "008672", "description": ""}]},
+        "after_unknown": {}
+      }
+    },
+    {
+      "address": "module.repository.github_repository_ruleset.this[\"main\"]",
+      "mode": "managed", "type": "github_repository_ruleset", "name": "this", "index": "main",
+      "change": {"actions": ["update"], "before": {"name": "main", "enforcement": "evaluate"}, "after": {"name": "main", "enforcement": "active"}, "after_unknown": {}}
+    },
+    {
+      "address": "module.repository.github_repository_ruleset.this[\"release\"]",
+      "mode": "managed", "type": "github_repository_ruleset", "name": "this", "index": "release",
+      "change": {"actions": ["create"], "before": null, "after": {"name": "release", "enforcement": "active"}, "after_unknown": {"id": true}}
+    },
+    {
+      "address": "module.repository.github_repository_collaborators.this[0]",
+      "mode": "managed", "type": "github_repository_collaborators", "name": "this", "index": 0,
+      "change": {"actions": ["no-op"], "before": {"repository": "demo", "user": [], "team": []}, "after": {"repository": "demo", "user": [], "team": []}, "after_unknown": {}, "importing": {"id": "demo"}}
+    },
+    {
+      "address": "data.github_repository.live[0]",
+      "mode": "data", "type": "github_repository", "name": "live", "index": 0,
+      "change": {"actions": ["read"], "before": null, "after": {}, "after_unknown": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

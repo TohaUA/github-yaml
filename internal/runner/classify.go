@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/TohaUA/github-yaml/internal/apistep"
 )
 
 // repositoryAddress is the repository resource in terraform/root/repo.
@@ -182,4 +185,202 @@ func planChanges(planJSON []byte) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// The --classify reasons (design §6 "Engine --classify"), in the order
+// ClassifyStack reports them. Each is a fixed token: a reason never names a
+// repository, a resource or a value.
+const (
+	ReasonDelete              = "delete"
+	ReasonReplace             = "replace"
+	ReasonForget              = "forget"
+	ReasonLabelsShrink        = "labels-shrink"
+	ReasonRulesetWeakened     = "ruleset-weakened"
+	ReasonArchive             = "archive"
+	ReasonVisibility          = "visibility"
+	ReasonCollaboratorRemoved = "collaborator-removed"
+	ReasonCommunityLoosened   = "community-loosened"
+	ReasonSelf                = "self"
+	// ReasonUnreadable is plan JSON that does not parse: never safe.
+	ReasonUnreadable = "unreadable"
+)
+
+var reasonOrder = []string{
+	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonArchive,
+	ReasonVisibility, ReasonCollaboratorRemoved, ReasonCommunityLoosened, ReasonSelf,
+}
+
+// forkPRApprovalStrictness ranks the fork_pr_approval values, the REST enum
+// of approval_policy (apistep package comment), from least to most strict:
+// approval for first-time contributors new to GitHub, for every first-time
+// contributor, for every external contributor. A move to a lower rank, or
+// from or to a value missing here, loosens.
+var forkPRApprovalStrictness = map[string]int{
+	"first_time_contributors_new_to_github": 0,
+	"first_time_contributors":               1,
+	"all_external_contributors":             2,
+}
+
+// ClassifyStack decides whether a stack's plan (`tofu show -json`) and its
+// API diff may be applied without review (--classify). safe is true when
+// reasons is empty; reasons are fixed tokens in reasonOrder:
+//
+//   - delete, replace, forget: a managed resource planned ["delete"], a
+//     delete+create pair (either order), or any action list with "forget";
+//   - labels-shrink: github_issue_labels whose label names after the change
+//     lack one it held before (an update, a delete or a replace; a forget
+//     deletes none);
+//   - ruleset-weakened: a github_repository_ruleset deleted or replaced, or
+//     its enforcement going from active to evaluate or disabled;
+//   - archive: github_repository archived turned on in an existing repository;
+//   - visibility: github_repository visibility changing in an existing
+//     repository;
+//   - collaborator-removed: github_repository_collaborators losing a user
+//     or team (by username or team_id; permission changes are not removals);
+//   - community-loosened: an API change to pull_request_creation all,
+//     fork_pr_approval less strict (forkPRApprovalStrictness),
+//     private_vulnerability_reporting false or code_scanning_default_setup
+//     not-configured, from a live value (a repository the plan creates has
+//     none, so nothing loosens);
+//   - self: anything at all planned (a resource change, an import or an API
+//     change) for a repository whose name is in self, compared
+//     case-insensitively. The stack's repository is api.Repo, or else the
+//     name of the plan's github_repository. self holds repository names of
+//     the config's owner, without the owner.
+//
+// terraform_data.schema and terraform_data.guard and data sources never
+// count. Creates, imports and in-place updates not listed are safe.
+// Unparseable plan JSON is unsafe with ReasonUnreadable.
+func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool, reasons []string) {
+	p, err := parsePlan(planJSON)
+	if err != nil {
+		return false, []string{ReasonUnreadable}
+	}
+	found := map[string]bool{}
+	changed := false
+	repo := api.Repo
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode == "data" || (rc.Type == "terraform_data" && ignoredResources[rc.Name]) {
+			continue
+		}
+		ch := rc.Change
+		acts := ch.Actions
+		if rc.Type == "github_repository" && repo == "" {
+			for _, v := range []map[string]any{ch.After, ch.Before} {
+				if n, ok := v["name"].(string); ok && n != "" {
+					repo = n
+					break
+				}
+			}
+		}
+		if imp := ch.Importing; len(imp) > 0 && string(imp) != "null" {
+			changed = true
+		}
+		if len(acts) == 0 || slices.Equal(acts, []string{"no-op"}) || slices.Equal(acts, []string{"read"}) {
+			continue
+		}
+		changed = true
+		deletes := slices.Contains(acts, "delete")
+		switch {
+		case slices.Contains(acts, "forget"):
+			found[ReasonForget] = true
+		case deletes && len(acts) == 1:
+			found[ReasonDelete] = true
+		case deletes:
+			found[ReasonReplace] = true
+		}
+		updates := slices.Equal(acts, []string{"update"})
+		switch rc.Type {
+		case "github_issue_labels":
+			if (deletes || updates) && lost(ch.Before, ch.After, ch.AfterUnknown, "label", "name") {
+				found[ReasonLabelsShrink] = true
+			}
+		case "github_repository_ruleset":
+			if deletes || (updates && ch.Before["enforcement"] == "active" &&
+				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
+				found[ReasonRulesetWeakened] = true
+			}
+		case "github_repository":
+			if rc.Address != repositoryAddress || ch.Before == nil || ch.After == nil {
+				break
+			}
+			if ch.Before["archived"] != true && ch.After["archived"] == true {
+				found[ReasonArchive] = true
+			}
+			if !reflect.DeepEqual(ch.Before["visibility"], ch.After["visibility"]) || anyTrue(ch.AfterUnknown["visibility"]) {
+				found[ReasonVisibility] = true
+			}
+		case "github_repository_collaborators":
+			if (deletes || updates) && (lost(ch.Before, ch.After, ch.AfterUnknown, "user", "username") ||
+				lost(ch.Before, ch.After, ch.AfterUnknown, "team", "team_id")) {
+				found[ReasonCollaboratorRemoved] = true
+			}
+		}
+	}
+	for _, c := range api.Changes {
+		changed = true
+		if c.Live != nil && communityLoosened(c) {
+			found[ReasonCommunityLoosened] = true
+		}
+	}
+	if changed && repo != "" && slices.ContainsFunc(self, func(s string) bool { return strings.EqualFold(s, repo) }) {
+		found[ReasonSelf] = true
+	}
+	for _, r := range reasonOrder {
+		if found[r] {
+			reasons = append(reasons, r)
+		}
+	}
+	return len(reasons) == 0, reasons
+}
+
+// lost reports whether the set block attribute attr (a list of objects)
+// holds, before, an object whose key field is missing from it after. An
+// unknown after value of attr loses everything before held.
+func lost(before, after, afterUnknown map[string]any, attr, key string) bool {
+	keys := func(m map[string]any) map[string]bool {
+		out := map[string]bool{}
+		items, _ := m[attr].([]any)
+		for _, it := range items {
+			if o, ok := it.(map[string]any); ok {
+				out[fmt.Sprint(o[key])] = true
+			}
+		}
+		return out
+	}
+	was := keys(before)
+	if len(was) == 0 {
+		return false
+	}
+	if u, ok := afterUnknown[attr].(bool); ok && u {
+		return true
+	}
+	now := keys(after)
+	for k := range was {
+		if !now[k] {
+			return true
+		}
+	}
+	return false
+}
+
+// communityLoosened reports an API change that makes a community setting
+// looser than its live value.
+func communityLoosened(c apistep.Change) bool {
+	switch c.Key {
+	case apistep.KeyPullRequestCreation:
+		return c.Want == "all"
+	case apistep.KeyPrivateVulnerabilityReporting:
+		return c.Want == false
+	case apistep.KeyCodeScanningDefaultSetup:
+		return c.Want == "not-configured"
+	case apistep.KeyForkPRApproval:
+		live, lok := c.Live.(string)
+		want, wok := c.Want.(string)
+		lr, lin := forkPRApprovalStrictness[live]
+		wr, win := forkPRApprovalStrictness[want]
+		return !lok || !wok || !lin || !win || wr < lr
+	}
+	// A key the step may manage later: unknown, so not safe.
+	return true
 }

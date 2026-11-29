@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
 	"github.com/TohaUA/github-yaml/internal/repofile"
+	"github.com/TohaUA/github-yaml/internal/statestore"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
 
@@ -63,6 +65,12 @@ type Result struct {
 	// APIChanges is `community.<key>` for every write the API step planned
 	// (APIFile); the gates count them, and they never carry a value.
 	APIChanges []string
+	// Safe and Unsafe are ClassifyStack of the plan and its API diff, set
+	// only with Options.Classify: Unsafe holds the reasons (fixed tokens),
+	// empty when Safe. The summary then ends in ` class=safe` or
+	// ` class=unsafe(<reasons, comma-joined>)`.
+	Safe   bool
+	Unsafe []string
 
 	// stateBlob is the git blob ID of the stack's state file when it was
 	// planned ("" for none); git mode only (StateBlobsFile).
@@ -105,6 +113,9 @@ type engine struct {
 	// and keyID the id of its key (stateEncryption).
 	encryption []byte
 	keyID      string
+
+	// self is selfRepos, read once by prepare when opt.Classify is set.
+	self []string
 }
 
 // prepare reads the state key (stateEncryption: required in state mode
@@ -153,6 +164,9 @@ func prepare(cfg config.Config, opt Options, gh *ghapi.Client, budget *ghapi.Bud
 			return nil, err
 		}
 		e.store = st
+	}
+	if opt.Classify {
+		e.self = selfRepos(opt.ctx(), cfg, dir)
 	}
 	if gh != nil {
 		e.ghGate = gh.Gate()
@@ -628,12 +642,36 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if n := len(res.Unmanaged); n > 0 {
 		res.Summary += fmt.Sprintf(" live-not-in-yaml=%d", n)
 	}
+	var api apistep.Diff
 	if s.Kind == "repo" {
-		if err := e.planAPI(s, &res, pf); err != nil {
+		if api, err = e.planAPI(s, &res, pf); err != nil {
 			return res, err
 		}
 	}
+	if e.opt.Classify {
+		res.Safe, res.Unsafe = ClassifyStack(js, api, e.self)
+		if res.Safe {
+			res.Summary += " class=safe"
+		} else {
+			res.Summary += " class=unsafe(" + strings.Join(res.Unsafe, ",") + ")"
+		}
+	}
 	return res, nil
+}
+
+// selfRepos is ClassifyStack's self: the names of the config repository
+// (GITHUB_REPOSITORY, or the origin remote) and of the state repository
+// (GITHUB_YAML_STATE_REPO), each owner/name, kept only when its owner is the
+// config's owner (compared case-insensitively, as GitHub does).
+func selfRepos(ctx context.Context, cfg config.Config, dir string) []string {
+	var out []string
+	for _, r := range []string{statestore.SelfRepo(ctx, dir, gitRunner), os.Getenv(statestore.EnvStateRepo)} {
+		owner, name, ok := strings.Cut(r, "/")
+		if ok && name != "" && strings.EqualFold(owner, cfg.Owner) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // stateBlob is the blob ID of the stack's state file in git mode, before

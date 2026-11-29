@@ -42,35 +42,36 @@ func removePlanFiles(dir string, s Stack) {
 // when the plan creates the repository. It saves the diff with pf's hash,
 // sets res.APIChanges (`community.<key>`, never a value) and appends
 // ` api-changes=<n>` to the summary when n > 0 and one line per change to
-// the plan text (which --log summary never prints).
-func (e *engine) planAPI(s Stack, res *Result, pf string) error {
+// the plan text (which --log summary never prints). It returns the diff it
+// saved.
+func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) {
 	want, managed, err := repofile.Community(e.dir, s.Repo)
 	if err != nil {
-		return err
+		return apistep.Diff{}, err
 	}
 	d := apistep.Diff{Repo: s.Repo, Changes: []apistep.Change{}}
 	switch {
 	case !managed:
 	case res.CreatesRepo:
 		if d, err = apistep.PlanCreate(e.cfg.Owner, s.Repo, want); err != nil {
-			return err
+			return d, err
 		}
 	default:
 		if e.gh == nil {
-			return errors.New("runner: no GitHub client to plan the API step with")
+			return d, errors.New("runner: no GitHub client to plan the API step with")
 		}
 		if d, err = apistep.Plan(e.opt.ctx(), e.gh, e.cfg.Owner, s.Repo, want); err != nil {
-			return err
+			return d, err
 		}
 	}
 	if d.PlanSHA256, err = apistep.FileSHA256(pf); err != nil {
-		return err
+		return d, err
 	}
 	if err := apistep.Save(e.apiFile(s), d); err != nil {
-		return err
+		return d, err
 	}
 	if len(d.Changes) == 0 {
-		return nil
+		return d, nil
 	}
 	var text strings.Builder
 	text.WriteString("\nAPI step (applied after OpenTofu):\n")
@@ -85,7 +86,7 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) error {
 	res.Text += text.String()
 	res.Summary += fmt.Sprintf(" api-changes=%d", len(d.Changes))
 	res.AdoptClean = false
-	return nil
+	return d, nil
 }
 
 // loadAPIDiff reads a repo stack's saved API diff; a missing one is the
