@@ -826,7 +826,8 @@ moved: … changed on the remote too`. It holds nothing unpushed unless a
 `task state-push` was pending; check first:
 
 ```sh
-git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+git -C .state status --short
+git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
 rm -rf .state
 ```
 {{- end}}

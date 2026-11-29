@@ -130,6 +130,20 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
      it prints `failed=0`; it reads each file with the next key first and
      falls back to the current one, so the rekeyed files open too.
   ```
+- The scaffolded README's post-purge check used `@{u}..`, which fails
+  (`no upstream configured`) in a `.state/` clone the engine bootstrapped.
+  In README.md, "After a suspected key leak", replace
+
+  ```sh
+  git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+  ```
+
+  with
+
+  ```sh
+  git -C .state status --short
+  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
+  ```
 
 ## v0.2.2 to v0.2.3
 

@@ -904,6 +904,12 @@ func TestReadme_GitStateSections(t *testing.T) {
 			}
 		}
 	}
+	// The post-purge check works in a clone without an upstream (a
+	// bootstrapped one): it names the remote-tracking ref, not @{u}.
+	leak, _ := section(readme, "After a suspected key leak")
+	if strings.Contains(leak, "@{u}") || !strings.Contains(leak, "refs/remotes/origin/") {
+		t.Errorf("git README post-purge check needs an upstream:\n%s", leak)
+	}
 	ci, ok := section(org, "CI")
 	if !ok || !strings.Contains(ci, "not built yet") {
 		t.Errorf("org git README CI section does not say org CI is not built yet:\n%s", ci)
