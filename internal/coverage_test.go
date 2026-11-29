@@ -25,8 +25,8 @@ type moduleResource struct {
 
 var moduleResources = []moduleResource{
 	{file: "repository/main.tf", typ: "github_repository", left: map[string]string{
-		"gitignore_template": "create-time only: Create sends it, Read never sets it (v6.13.0 resource_github_repository.go)",
-		"license_template":   "create-time only: Create sends it, Read never sets it",
+		"gitignore_template":                      "create-time only: Create sends it, Read never sets it (v6.13.0 resource_github_repository.go)",
+		"license_template":                        "create-time only: Create sends it, Read never sets it",
 		"ignore_vulnerability_alerts_during_read": "a provider Read option, not a GitHub setting",
 		"security_and_analysis.advanced_security": "export writes no security_and_analysis when GitHub returns advanced_security " +
 			"(internal/export/repo.go security), so an exported config never sets the block over it",
