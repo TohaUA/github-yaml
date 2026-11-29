@@ -139,6 +139,24 @@ func TestOpenStore_PublicScopeRefusesSelfOrPublic(t *testing.T) {
 	if got := f.Requested("/repos/acme-org/cfg"); len(got) != 0 {
 		t.Errorf("the self check asked GitHub: %q", got)
 	}
+	// Without GITHUB_REPOSITORY and an origin remote the config repository is
+	// unknown, so the self check cannot pass: the run refuses (and still names
+	// no repository) instead of accepting the config repo as its own state.
+	t.Run("self unknown", func(t *testing.T) {
+		t.Setenv("GITHUB_REPOSITORY", "")
+		t.Setenv(statestore.EnvStateRepo, "acme-org/private-state")
+		cfg.Dir = t.TempDir()
+		_, err := openStore(context.Background(), cfg, cfg.Dir, c)
+		if err == nil || !strings.Contains(err.Error(), "cannot tell which repository this config repo is") {
+			t.Fatalf("err = %v", err)
+		}
+		if strings.Contains(err.Error(), "private-state") {
+			t.Errorf("error names the state repository: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, statestore.Dir)); !os.IsNotExist(err) {
+			t.Errorf("%s/ created before the refusal: %v", statestore.Dir, err)
+		}
+	})
 	loc := statestore.Location{Repo: "acme-org/private-state", Branch: "tfstate", Path: "."}
 	if err := checkStateRepo(c, cfg, loc, "acme-org/cfg"); err != nil {
 		t.Fatalf("private state repo refused: %v", err)

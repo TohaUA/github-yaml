@@ -57,13 +57,23 @@ func openStore(ctx context.Context, cfg config.Config, dir string, gh *ghapi.Cli
 	return statestore.Open(ctx, loc, dir, gitRunner)
 }
 
-// checkStateRepo refuses, in scope public, a state repository equal to the
-// config repository selfRepo (case-insensitive), and in every scope one
-// whose live visibility is public (GET /repos/<loc.Repo>) or that the token
-// cannot read. No error names loc.Repo.
+// errSelfUnknown refuses a public-scope run that cannot tell its own config
+// repository, so it cannot tell whether the state repository is that one.
+var errSelfUnknown = errors.New("state: cannot tell which repository this config repo is; set GITHUB_REPOSITORY or an origin remote")
+
+// checkStateRepo refuses, in scope public, an unknown config repository
+// (selfRepo "") and a state repository equal to the config repository
+// selfRepo (case-insensitive), and in every scope one whose live visibility
+// is public (GET /repos/<loc.Repo>) or that the token cannot read. No error
+// names loc.Repo.
 func checkStateRepo(c *ghapi.Client, cfg config.Config, loc statestore.Location, selfRepo string) error {
-	if cfg.Scope() == config.ScopePublic && selfRepo != "" && strings.EqualFold(loc.Repo, selfRepo) {
-		return errStateRepo
+	if cfg.Scope() == config.ScopePublic {
+		if selfRepo == "" {
+			return errSelfUnknown
+		}
+		if strings.EqualFold(loc.Repo, selfRepo) {
+			return errStateRepo
+		}
 	}
 	var r struct {
 		Visibility string `json:"visibility"`
