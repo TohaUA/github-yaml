@@ -201,3 +201,20 @@ func TestUsage(t *testing.T) {
 		t.Fatalf("code %d err %q", code, errs)
 	}
 }
+
+// The usage text shows the v0.2 init form (git state by default, the S3
+// flags optional) and --secrets on state push and rekey.
+func TestUsage_V02Forms(t *testing.T) {
+	_, _, errs := do("nope")
+	init := "init --owner O --kind user|org [--state git|s3] [--visibility public|private|all] " +
+		"[--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]"
+	if !strings.Contains(strings.Join(strings.Fields(errs), " "), init) {
+		t.Fatalf("top-level usage lacks %q:\n%s", init, errs)
+	}
+	if _, _, errs := do("state", "nope"); !strings.Contains(errs, "usage: github-yaml state push [--dir D] [--secrets op|env]") {
+		t.Fatalf("state usage %q", errs)
+	}
+	if _, _, errs := do("rekey", "extra"); !strings.Contains(errs, "usage: github-yaml rekey [--dir D] [--secrets op|env]") {
+		t.Fatalf("rekey usage %q", errs)
+	}
+}

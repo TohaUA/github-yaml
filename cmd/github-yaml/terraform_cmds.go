@@ -438,7 +438,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 // git state clone (.state/), without planning or applying.
 func cmdState(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "push" {
-		fmt.Fprintln(stderr, "usage: github-yaml state push [--dir D]")
+		fmt.Fprintln(stderr, "usage: github-yaml state push [--dir D] [--secrets op|env]")
 		return exitError
 	}
 	fl, dir := newFlags("state push", stderr)
@@ -469,7 +469,7 @@ func cmdRekey(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	if fl.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: github-yaml rekey [--dir D]")
+		fmt.Fprintln(stderr, "usage: github-yaml rekey [--dir D] [--secrets op|env]")
 		return exitError
 	}
 	cfg, done, code := inOp("rekey", *dir, *secrets, stderr)
