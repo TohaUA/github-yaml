@@ -610,6 +610,33 @@ func TestLogSummary_VisibilityWarningIsAToken(t *testing.T) {
 	}
 }
 
+// The forced summary mode (public scope under CI=true) hides the
+// repository a visibility change names, even with --log full. Without CI the
+// same plan prints the name, so the check can fail.
+func TestLogSummary_ForcedVisibilityWarningIsAToken(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir, _ := publicGitTree(t, map[string]string{
+		"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n",
+	})
+	old := runPlan
+	t.Cleanup(func() { runPlan = old })
+	runPlan = func(config.Config, runner.Stack, runner.Options) (runner.Result, error) {
+		return runner.Result{Summary: "Plan: 0 to add, 1 to change, 0 to destroy.",
+			VisibilityChanges: []string{"visibility of jdoe/demo changes from private to public"}}, nil
+	}
+	t.Setenv("CI", "")
+	code, _, errs := do("plan", "--dir", dir, "--repo", "demo", "--log", "full")
+	if code != 0 || !strings.Contains(errs, "warning: visibility of jdoe/demo changes from private to public\n") {
+		t.Fatalf("local: code %d stderr %q (the test cannot fail)", code, errs)
+	}
+	t.Setenv("CI", "true")
+	t.Setenv("GITHUB_TOKEN", "tok") // CI=true reads secrets from the environment
+	code, out, errs := do("plan", "--dir", dir, "--repo", "demo", "--log", "full")
+	if code != 0 || !strings.Contains(errs, "warning: visibility-change (1 stack(s))\n") || strings.Contains(out+errs, "jdoe/demo") {
+		t.Fatalf("public CI: code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
 // --log takes full or summary; anything else is a usage error before op.
 func TestLogFlagValues(t *testing.T) {
 	t.Setenv("GITHUB_YAML_IN_OP", "1")
