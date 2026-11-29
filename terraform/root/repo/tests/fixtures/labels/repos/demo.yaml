@@ -1,0 +1,5 @@
+# A repo entry replaces the defaults entry, null removes one.
+labels:
+  bug: {color: B60205}
+  wontfix: null
+  Feature: {color: A2EEEF, description: New feature}

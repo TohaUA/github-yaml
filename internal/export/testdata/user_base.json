@@ -92,6 +92,7 @@
     "total_count": 0,
     "variables": []
   },
+  "/repos/jdoe/demo/labels": [],
   "/repos/jdoe/demo/actions/secrets": {
     "total_count": 0,
     "secrets": []

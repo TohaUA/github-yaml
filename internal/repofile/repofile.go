@@ -1,6 +1,6 @@
 // Package repofile computes the few effective repository settings the CLI
 // itself needs (visibility, runner_group, archived, the keys of the keyed
-// sections) from repos/<repo>.yaml
+// sections, the effective labels) from repos/<repo>.yaml
 // and defaults.yaml, with the same layering as terraform/root/repo:
 //
 //   - a key the repo file sets (even to null) wins over defaults.yaml;
@@ -57,7 +57,7 @@ func Effective(dir, repo string) (Meta, error) {
 }
 
 // keyedSections are the sections merged by key (load.tf keyed_sections).
-var keyedSections = []string{"rulesets", "branch_protections", "deploy_keys", "variables", "environments", "environment_branch_patterns"}
+var keyedSections = []string{"rulesets", "branch_protections", "deploy_keys", "variables", "environments", "environment_branch_patterns", "labels"}
 
 // KeyedKeys returns, per keyed section, the sorted keys of the effective
 // config of dir/repos/<repo>.yaml: defaults.yaml and the repo file merged by
@@ -80,6 +80,9 @@ func KeyedKeys(dir, repo string) (map[string][]string, error) {
 		if v, set := r[k]; set && v == nil {
 			continue
 		}
+		if k == "labels" && !labelsManaged(r, d) {
+			continue
+		}
 		merged := map[string]any{}
 		for _, src := range []map[string]any{d, r} {
 			m, _ := src[k].(map[string]any)
@@ -99,6 +102,48 @@ func KeyedKeys(dir, repo string) (map[string][]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// labelsManaged is load.tf's labels_managed: a non-null labels map applies
+// (the repo file's when it has the key, else defaults.yaml's) and the repo
+// is not archived. d is the defaults document as layered (empty for an
+// archived repo).
+func labelsManaged(r, d map[string]any) bool {
+	if r["archived"] == true {
+		return false
+	}
+	if v, set := r["labels"]; set {
+		return v != nil
+	}
+	return d["labels"] != nil
+}
+
+// Labels returns the sorted names of the effective labels of
+// dir/repos/<repo>.yaml and whether labels are managed at all: merged by
+// key like the other keyed sections, but a labels: null (in either file)
+// and an archived repository leave labels unmanaged rather than empty.
+// ignored reports an archived repo file that sets a non-null labels, which
+// the root ignores.
+func Labels(dir, repo string) (names []string, managed, ignored bool, err error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if r["archived"] == true {
+		return nil, false, r["labels"] != nil, nil
+	}
+	d, err := load(filepath.Join(dir, "defaults.yaml"), false)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if !labelsManaged(r, d) {
+		return nil, false, false, nil
+	}
+	keys, err := KeyedKeys(dir, repo)
+	if err != nil {
+		return nil, false, false, err
+	}
+	return keys["labels"], true, false, nil
 }
 
 // load decodes a YAML mapping; an empty or comment-only file is {}.

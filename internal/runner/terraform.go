@@ -527,11 +527,13 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	_ = os.Remove(pf) // never leave an older plan behind a failed one
+	_ = os.Remove(e.unmanageLabelsFile(s))
 	// Fail closed: once plan may have written pf, any error removes it, so
 	// apply never finds a plan that was not fully checked.
 	defer func() {
 		if err != nil {
 			_ = os.Remove(pf)
+			_ = os.Remove(e.unmanageLabelsFile(s))
 		}
 	}()
 	ids, err := e.resolveImports(s)
@@ -547,8 +549,29 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	if s.Kind == "repo" {
-		if err := e.checkRecreated(s, ids, log); err != nil {
+		st, err := e.checkRecreated(s, ids, log)
+		if err != nil {
 			return res, err
+		}
+		// Leaving label management: plan in the stack root (stackRoot),
+		// initialised like the shared one, and record it for apply.
+		unmanage, err := e.unmanageLabels(s, st)
+		if err != nil {
+			return res, err
+		}
+		if unmanage {
+			if chdir, err = e.stackRoot(s, true); err != nil {
+				return res, err
+			}
+			if err := e.retryStack(s, "init", func() (string, error) {
+				return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
+			}); err != nil {
+				return res, err
+			}
+			if err := os.WriteFile(e.unmanageLabelsFile(s), nil, 0o644); err != nil {
+				return res, err
+			}
+			logf("stack %s: labels no longer managed; planned in a stack root that forgets them", name)
 		}
 	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
@@ -809,9 +832,14 @@ func Apply(cfg config.Config, s Stack, opt Options) (err error) {
 // prefixed with the stack name (and, in summary mode, cut to one line).
 func (e *engine) apply(s Stack) error {
 	name := StackName(s)
-	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
+	dd, pf := e.dataDir(s), e.planFile(s)
 	if _, err := os.Stat(pf); err != nil {
 		return fmt.Errorf("%s: no saved plan at %s; run plan first", name, PlanFile(s))
+	}
+	// The saved plan runs in the root it was made in (planRoot).
+	chdir, err := e.planRoot(s)
+	if err != nil {
+		return stackErr(s, err)
 	}
 	if e.store != nil {
 		blobs, err := readStateBlobs(e.dir)
@@ -836,6 +864,7 @@ func (e *engine) apply(s Stack) error {
 	}, true); err != nil {
 		return e.applyErr(s, err)
 	}
+	_ = os.Remove(e.unmanageLabelsFile(s))
 	return os.Remove(pf)
 }
 
@@ -1047,8 +1076,9 @@ func objectNum(id string) string { return id[strings.LastIndex(id, ":")+1:] }
 // checkRecreated pulls the stack's state (retried like init) and fails with
 // *RecreatedError on the first key, by section then key, present both in
 // state and in ids with different IDs. A state instance without a live
-// object is not an error: the plan re-creates it.
-func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
+// object is not an error: the plan re-creates it. It returns the pulled
+// state (nil when there is none).
+func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) (*tfState, error) {
 	name, chdir, dd := StackName(s), e.rootDir(s), e.dataDir(s)
 	var st *tfState
 	if err := e.retryStack(s, "state", func() (string, error) {
@@ -1060,7 +1090,7 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
 		st, err = parseState(out.Bytes())
 		return o, err
 	}); err != nil || st == nil {
-		return err
+		return nil, err
 	}
 	for _, sec := range recreatedSections {
 		live, _ := ids[sec.section].(map[string]any)
@@ -1086,10 +1116,10 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) error {
 		}
 		if len(found) > 0 {
 			slices.SortFunc(found, func(a, b *RecreatedError) int { return strings.Compare(a.Key, b.Key) })
-			return found[0]
+			return nil, found[0]
 		}
 	}
-	return nil
+	return st, nil
 }
 
 // Refresh plans a refresh-only run of one stack into its plan file: the same
@@ -1141,6 +1171,7 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, err
 	}
 	_ = os.Remove(pf)
+	_ = os.Remove(e.unmanageLabelsFile(s)) // a refresh-only plan uses the shared root
 	defer func() {
 		if err != nil {
 			_ = os.Remove(pf)

@@ -25,6 +25,7 @@ func liveRepo(e *env, owner, repo string) {
 	e.gh.routes[b+"/keys"] = `[]`
 	e.gh.routes[b+"/actions/variables"] = `{"total_count":0,"variables":[]}`
 	e.gh.routes[b+"/environments"] = `{"total_count":0,"environments":[]}`
+	e.gh.routes[b+"/labels"] = `[]`
 	e.gh.routes["/graphql"] = graphQLEmpty
 }
 

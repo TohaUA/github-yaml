@@ -26,6 +26,12 @@ import {
 }
 
 import {
+  for_each = local.import_one.labels
+  to       = module.repository.github_issue_labels.this[0]
+  id       = each.value
+}
+
+import {
   for_each = local.import_one.dependabot_security_updates
   to       = module.repository.github_repository_dependabot_security_updates.this[0]
   id       = each.value

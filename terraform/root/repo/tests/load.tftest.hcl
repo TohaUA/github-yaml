@@ -418,3 +418,97 @@ run "null_object_section_in_defaults_stays_null" {
     error_message = "defaults access: null with no repo access must give effective access = null"
   }
 }
+
+# labels is a keyed section: a repo entry replaces the defaults entry (bug),
+# a null entry removes one (wontfix), a new entry is added (Feature).
+run "labels_merge_by_key" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/labels"
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(local.effective.labels))) == jsonencode(["Feature", "bug"])
+    error_message = "labels must merge by key: ${jsonencode(local.effective.labels)}"
+  }
+  assert {
+    condition     = local.effective.labels.bug.color == "B60205" && lookup(local.effective.labels.bug, "description", null) == null
+    error_message = "the repo entry bug must replace the defaults entry whole"
+  }
+  assert {
+    condition     = local.effective.labels.Feature.description == "New feature"
+    error_message = "a repo-only entry must be kept"
+  }
+}
+
+run "labels_from_defaults" {
+  command = plan
+
+  variables {
+    repo       = "inherits"
+    config_dir = "tests/fixtures/labels"
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(local.effective.labels))) == jsonencode(["bug", "wontfix"])
+    error_message = "a repo file without labels must get the defaults labels"
+  }
+}
+
+# labels: null in the repo file leaves labels unmanaged (not an empty,
+# authoritative set), and so does defaults labels: null with the repo silent.
+run "labels_null_unmanaged" {
+  command = plan
+
+  variables {
+    repo       = "off"
+    config_dir = "tests/fixtures/labels"
+  }
+
+  assert {
+    condition     = !contains(keys(local.effective), "labels")
+    error_message = "labels: null in the repo file must leave labels unmanaged"
+  }
+}
+
+run "labels_null_defaults_unmanaged" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/labels_null_defaults"
+  }
+
+  assert {
+    condition     = !contains(keys(local.effective), "labels")
+    error_message = "defaults labels: null with a silent repo file must leave labels unmanaged"
+  }
+}
+
+# An archived repository is frozen: its own labels are ignored too.
+run "labels_archived_ignored" {
+  command = plan
+
+  variables {
+    repo       = "frozen"
+    config_dir = "tests/fixtures/labels"
+  }
+
+  assert {
+    condition     = !contains(keys(local.effective), "labels")
+    error_message = "an archived repo must not manage labels"
+  }
+}
+
+run "labels_absent_unmanaged" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/merge"
+  }
+
+  assert {
+    condition     = !contains(keys(local.effective), "labels")
+    error_message = "no labels key in either file must leave labels unmanaged"
+  }
+}

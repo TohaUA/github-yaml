@@ -101,6 +101,7 @@ var repoCases = map[string][3]string{
 	"deployment_policies": {"acme-org", "org", "repo_base"},
 	"empty":               {"acme-org", "org", "repo_base"},
 	"full":                {"acme-org", "org", "repo_base"},
+	"labels":              {"acme-org", "org", "repo_base"},
 	"plain":               {"acme-org", "org", "repo_base"},
 	"ruleset_classic":     {"acme-org", "org", "repo_base"},
 	"ruleset_tag":         {"acme-org", "org", "repo_base"},
@@ -131,14 +132,14 @@ func TestRepo_Goldens(t *testing.T) {
 	}
 	want := []string{"actions_permissions", "branch_default", "branch_protections", "collaborators",
 		"dependabot_security_updates", "deploy_keys", "deployment_policies", "environments",
-		"repository", "rulesets", "variables", "workflow_permissions"}
+		"labels", "repository", "rulesets", "variables", "workflow_permissions"}
 	var got []string
 	for k := range union {
 		got = append(got, k)
 	}
 	sort.Strings(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("top-level keys across the goldens = %v, want the 12 Import-map keys %v", got, want)
+		t.Errorf("top-level keys across the goldens = %v, want the 13 Import-map keys %v", got, want)
 	}
 }
 
@@ -166,8 +167,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 16 {
-		t.Errorf("%d golden cases, want 16", len(got))
+	if len(got) != 17 {
+		t.Errorf("%d golden cases, want 17", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {
@@ -216,6 +217,45 @@ func minimal(owner, repo string) map[string]json.RawMessage {
 		b + "/keys":              json.RawMessage(`[]`),
 		b + "/actions/variables": json.RawMessage(`{"total_count":0,"variables":[]}`),
 		b + "/environments":      json.RawMessage(`{"total_count":0,"environments":[]}`),
+		b + "/labels":            json.RawMessage(`[]`),
+	}
+}
+
+// TestImportsRepo_Labels: github_issue_labels is one object per repository,
+// imported under the repository name only when the repository has a label
+// (the root keeps it only while the effective config manages labels).
+func TestImportsRepo_Labels(t *testing.T) {
+	routes := minimal("o", "demo")
+	_, c := newFake(t, routes)
+	ids, _, err := Repo(context.Background(), c, "o", "user", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ids["labels"]; ok {
+		t.Errorf("labels = %v for a repository with no label, want absent", ids["labels"])
+	}
+	routes["/repos/o/demo/labels"] = json.RawMessage(`[{"name":"bug","color":"d73a4a","description":""}]`)
+	_, c = newFake(t, routes)
+	if ids, _, err = Repo(context.Background(), c, "o", "user", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if ids["labels"] != "demo" {
+		t.Errorf("labels = %v, want the repository name", ids["labels"])
+	}
+	routes["/repos/o/demo/labels"] = json.RawMessage(`{"$status":403}`)
+	_, c = newFake(t, routes)
+	if ids, _, err = Repo(context.Background(), c, "o", "user", "demo"); err == nil || !strings.Contains(err.Error(), "imports: labels:") || ids != nil {
+		t.Errorf("ids=%v err=%v, want nil ids and an error naming labels", ids, err)
+	}
+	// An archived repository's labels are never managed: not read, not
+	// imported.
+	routes["/repos/o/demo"] = json.RawMessage(`{"name":"demo","full_name":"o/demo","owner":{"login":"o"},"archived":true}`)
+	f, c := newFake(t, routes)
+	if ids, _, err = Repo(context.Background(), c, "o", "user", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ids["labels"]; ok || len(f.Requested("/repos/o/demo/labels")) != 0 {
+		t.Errorf("archived: labels = %v, requests %v; want neither", ids["labels"], f.Requested("/repos/o/demo/labels"))
 	}
 }
 

@@ -184,8 +184,9 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	return results, errors.Join(all...)
 }
 
-// removeStalePlans deletes .plans/summary.txt, .plans/state-blobs.json and
-// every *.tfplan under .plans/, and nothing else: .plans/imports/ must
+// removeStalePlans deletes .plans/summary.txt, .plans/state-blobs.json,
+// every *.tfplan under .plans/ and every UnmanageLabelsFile record, and
+// nothing else: .plans/imports/ must
 // survive, because a saved plan re-reads its imports file at apply. A missing
 // .plans/ is not an error.
 func removeStalePlans(dir string) error {
@@ -196,7 +197,7 @@ func removeStalePlans(dir string) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan")) {
+		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels")) {
 			return nil
 		}
 		return os.Remove(p)
@@ -351,8 +352,12 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 // planHasChanges inits the stack and reads its saved plan with `terraform
 // show`: false only for "No changes.".
 func (e *engine) planHasChanges(s Stack) (bool, error) {
-	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
+	dd, pf := e.dataDir(s), e.planFile(s)
 	var log bytes.Buffer
+	chdir, err := e.planRoot(s)
+	if err != nil {
+		return false, wrapStackErr(s, err, &log, e.opt.summary())
+	}
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(StackName(s), chdir, dd, &log, &log, e.initArgs(e.key(s))...)
 	}); err != nil {

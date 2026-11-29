@@ -27,6 +27,7 @@ module "repository" {
 | `github_actions_variable.this["<name>"]` | `variables` |
 | `github_repository_environment.this["<name>"]` | `environments` |
 | `github_repository_environment_deployment_policy.this["<env>/<pattern>"]` | `environment_branch_patterns` |
+| `github_issue_labels.this[0]` | `labels` (authoritative); absent when `labels` is null |
 
 Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
 
@@ -135,6 +136,16 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `github_repository_environment_deployment_policy`, keyed `<env>/<pattern>`.
   Patterns are allowed only for a `custom` environment, and a `custom`
   environment needs at least one.
+- **Labels.** One authoritative `github_issue_labels` per repository: a live
+  label the map does not declare is deleted at apply. The map key is the
+  label name, `color` six hex digits without `#`, `description` optional.
+  v6.13.0 compares name, color and description with GitHub's values exactly
+  (`resource_github_issue_labels.go`), so the color's case matters. `null`
+  (unset) means not managed; `{}` means managed and empty. Leaving label
+  management goes through a root copy without `labels.tf` and with a
+  `removed { lifecycle { destroy = false } }` block
+  (`internal/runner/stackroot.go`), because deleting the resource deletes
+  every label it holds.
 - **Dependabot alerts** stay on `github_repository.vulnerability_alerts`. It is
   deprecated in v6.13.0 in favour of `github_repository_vulnerability_alerts`;
   not switched yet.
@@ -145,7 +156,7 @@ Mapping from YAML to the provider (v6.13.0 schema):
 Import IDs (provider docs, v6.13.0): repository and default branch `<repo>`;
 ruleset `<repo>:<ruleset_id>`; classic
 protection `<repo>:<pattern>`; collaborators, Dependabot security updates,
-Actions permissions and workflow permissions `<repo>`; deploy key
+Actions permissions, workflow permissions and issue labels `<repo>`; deploy key
 `<repo>:<key_id>`; variable `<repo>:<name>`; environment `<repo>:<env>`;
 deployment policy `<repo>:<env>:<policy_id>` (a `:` in an environment name is
 escaped as `??`).

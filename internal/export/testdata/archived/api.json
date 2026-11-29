@@ -36,5 +36,14 @@
     "merge_commit_message": "PR_TITLE",
     "web_commit_signoff_required": false,
     "size": 17
-  }
+  },
+  "/repos/acme-org/demo/labels": [
+    {
+      "id": 1,
+      "name": "bug",
+      "color": "d73a4a",
+      "default": true,
+      "description": "Something isn't working"
+    }
+  ]
 }

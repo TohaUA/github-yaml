@@ -169,6 +169,12 @@ variable "config" {
 
     environment_branch_patterns = optional(map(list(string)), {})
 
+    # null = not managed (no resource); {} = managed and empty.
+    labels = optional(map(object({
+      color       = string
+      description = optional(string)
+    })))
+
     runner_group = optional(string)
   })
 
@@ -277,5 +283,12 @@ variable "config" {
       contains(keys(var.config.environments), name) ? var.config.environments[name].branch_policy == "custom" : false
     ])
     error_message = "environment_branch_patterns is only allowed for environments with branch_policy custom."
+  }
+
+  validation {
+    condition = var.config.labels == null ? true : alltrue([
+      for l in values(var.config.labels) : can(regex("^[0-9a-fA-F]{6}$", l.color))
+    ])
+    error_message = "labels.*.color must be six hex digits without the leading #."
   }
 }

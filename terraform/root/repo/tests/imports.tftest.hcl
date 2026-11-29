@@ -110,3 +110,56 @@ run "missing_imports_file_fails" {
 
   expect_failures = [var.imports_file]
 }
+
+# The live labels are imported (ID: the repository name) when the effective
+# config manages labels, and never when it does not: the target would not
+# exist.
+run "labels_import_when_live" {
+  command = plan
+
+  variables {
+    repo         = "demo"
+    config_dir   = "tests/fixtures/labels"
+    imports_file = "tests/fixtures/labels/imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = output.import_keys.labels == "demo"
+    error_message = "the live labels must be imported with the repository name: ${jsonencode(output.import_keys)}"
+  }
+  assert {
+    condition     = length(output.unmanaged) == 0
+    error_message = "labels are one object, never listed as unmanaged"
+  }
+}
+
+run "labels_not_imported_when_unmanaged" {
+  command = plan
+
+  variables {
+    repo         = "off"
+    config_dir   = "tests/fixtures/labels"
+    imports_file = "tests/fixtures/labels/imports_off.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "labels")
+    error_message = "labels must not be imported while labels: null"
+  }
+}

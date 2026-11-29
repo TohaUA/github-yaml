@@ -77,3 +77,42 @@ func TestSemantic_VisibilityOutsideScope(t *testing.T) {
 		t.Fatalf("TreeOptions problems %+v", probs)
 	}
 }
+
+// GitHub treats label names case-insensitively, so two effective labels that
+// differ only in case are an error: within one file, and across defaults.yaml
+// and a repo file (the repo must null the defaults spelling). A repo that
+// nulls it is fine. An archived repo file that sets labels is a warning:
+// the root ignores them.
+func TestSemantic_LabelNamesCaseInsensitiveUnique(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml":       header("repo") + "labels: {bug: {color: d73a4a}}\n",
+		"repos/ok.yaml":       header("repo") + "labels: {Bug: {color: d73a4a}, bug: null}\n",
+		"repos/clash.yaml":    header("repo") + "labels: {BUG: {color: d73a4a}}\n",
+		"repos/own.yaml":      header("repo") + "labels: {bug: null, Docs: {color: \"000000\"}, docs: {color: \"000000\"}}\n",
+		"repos/frozen.yaml":   header("repo") + "archived: true\nlabels: {x: {color: \"000000\"}}\n",
+		"repos/frozen0.yaml":  header("repo") + "archived: true\nlabels: null\n",
+		"repos/inherits.yaml": header("repo") + "description: x\n",
+	}))
+	probs, err := TreeOptions(dir, githubyaml.FS, Options{RunningVersion: "v0.0.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range probs {
+		got = append(got, p.String())
+	}
+	want := []string{
+		"repos/clash.yaml:/labels: label names BUG and bug differ only in case (GitHub treats label names case-insensitively); set the other spelling to null",
+		"repos/frozen.yaml:/labels: labels are ignored for an archived repository",
+		"repos/own.yaml:/labels: label names Docs and docs differ only in case (GitHub treats label names case-insensitively); set the other spelling to null",
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	for _, p := range probs {
+		if p.Warning != (p.File == "repos/frozen.yaml") {
+			t.Errorf("%s: Warning = %v", p, p.Warning)
+		}
+	}
+}

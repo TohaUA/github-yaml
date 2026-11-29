@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,6 +33,10 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // use self-hosted runners: it fails when the effective runner_group is set
 // (repofile.Effective) or GitHub reports total_count > 0 for its runners.
 //
+// Repo stack whose effective config manages labels: a label that the live
+// .github/dependabot.yml names and the effective labels lack warns
+// (dependabotLabels).
+//
 // Repo stack, scope public or private: the live repository (GET
 // /repos/{o}/{r}) must have a visibility inside the scope (preflightScope);
 // a 404 is a create and passes.
@@ -48,7 +53,7 @@ func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []s
 		if s.Kind == "org" {
 			w, e = preflightOrg(ctx, c, cfg)
 		} else {
-			e = preflightRepo(ctx, c, cfg, s.Repo)
+			w, e = preflightRepo(ctx, c, cfg, s.Repo)
 		}
 		warnings = append(warnings, w...)
 		if e != nil {
@@ -73,14 +78,24 @@ func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []s
 	return warnings, errors.Join(errs...)
 }
 
-func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) error {
+func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) ([]string, error) {
 	m, err := repofile.Effective(cfg.Dir, repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := preflightScope(ctx, c, cfg, repo); err != nil {
-		return err
+		return nil, err
 	}
+	warns, err := dependabotLabels(ctx, c, cfg, repo)
+	if err != nil {
+		return nil, err
+	}
+	return warns, preflightRunners(ctx, c, cfg, repo, m)
+}
+
+// preflightRunners refuses self-hosted runners for a repository whose
+// effective visibility is public.
+func preflightRunners(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string, m repofile.Meta) error {
 	if m.Visibility != "public" {
 		return nil
 	}
@@ -91,7 +106,7 @@ func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 	var runners struct {
 		TotalCount int `json:"total_count"`
 	}
-	err = c.Get(ctx, "/repos/"+full+"/actions/runners?per_page=1", &runners)
+	err := c.Get(ctx, "/repos/"+full+"/actions/runners?per_page=1", &runners)
 	var ae *ghapi.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
 		return nil // not created yet
@@ -103,6 +118,72 @@ func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 		return fmt.Errorf("preflight: %s is public and has %d self-hosted runner(s); remove them or keep it private", full, runners.TotalCount)
 	}
 	return nil
+}
+
+// dependabotLabels warns when the effective config manages labels and the
+// live .github/dependabot.yml (default branch, GET .../contents) names a
+// label the effective labels lack, compared case-insensitively as GitHub
+// compares label names: labels is authoritative, so apply deletes such a
+// live label, and Dependabot does not apply a label the repository lacks.
+// No file (404), or labels not managed, is no warning and, for the latter,
+// no request. A file that cannot be read or parsed is a warning that the
+// check was skipped, never a failure.
+func dependabotLabels(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) ([]string, error) {
+	names, managed, _, err := repofile.Labels(cfg.Dir, repo)
+	if err != nil || !managed {
+		return nil, err
+	}
+	file := "repos/" + repo + ".yaml"
+	skipped := func(err error) []string {
+		return []string{fmt.Sprintf("%s: dependabot label check skipped: %v", file, err)}
+	}
+	var f struct {
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	err = c.Get(ctx, "/repos/"+cfg.Owner+"/"+repo+"/contents/.github/dependabot.yml", &f)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return skipped(err), nil
+	}
+	if f.Encoding != "base64" {
+		return skipped(fmt.Errorf(".github/dependabot.yml: content encoding %q", f.Encoding)), nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	if err != nil {
+		return skipped(fmt.Errorf(".github/dependabot.yml: %w", err)), nil
+	}
+	var doc struct {
+		Updates []struct {
+			Labels []string `yaml:"labels"`
+		} `yaml:"updates"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return skipped(fmt.Errorf(".github/dependabot.yml: %w", err)), nil
+	}
+	have := map[string]bool{}
+	for _, n := range names {
+		have[strings.ToLower(n)] = true
+	}
+	missing := map[string]bool{}
+	for _, u := range doc.Updates {
+		for _, l := range u.Labels {
+			if !have[strings.ToLower(l)] {
+				missing[l] = true
+			}
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	list := make([]string, 0, len(missing))
+	for l := range missing {
+		list = append(list, l)
+	}
+	return []string{fmt.Sprintf("%s: .github/dependabot.yml names labels that labels does not declare: %s", file, strings.Join(sorted(list), ", "))}, nil
 }
 
 // preflightScope refuses, in scope public or private, a repository whose

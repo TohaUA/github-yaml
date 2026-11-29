@@ -33,7 +33,7 @@ locals {
   # Merged by key; a repo entry replaces the defaults entry; null removes it.
   keyed_sections = [
     "rulesets", "branch_protections", "deploy_keys", "variables",
-    "environments", "environment_branch_patterns",
+    "environments", "environment_branch_patterns", "labels",
   ]
   # access: one level deep, its collaborators/teams maps merged by key.
   structured = concat(local.object_sections, local.keyed_sections, ["access"])
@@ -60,12 +60,20 @@ locals {
     if contains(keys(local.d), k) || contains(keys(local.r), k)
   }
 
+  # labels, unlike the other keyed sections, is managed only while a non-null
+  # labels map applies: the repo file's when it has the key, else defaults'.
+  # labels: null (either file) leaves labels unmanaged rather than empty, and
+  # an archived repository ignores its own labels too (frozen).
+  labels_managed = !local.archived && (
+    contains(keys(local.r), "labels") ? local.r.labels != null : lookup(local.d, "labels", null) != null
+  )
+
   keyed = {
     for k in local.keyed_sections : k => {
       for ek, ev in merge(lookup(local.d, k, null), lookup(local.r, k, null)) :
       ek => ev if ev != null && !contains(local.repo_nulls, k)
     }
-    if contains(keys(local.d), k) || contains(keys(local.r), k)
+    if(contains(keys(local.d), k) || contains(keys(local.r), k)) && (k != "labels" || local.labels_managed)
   }
 
   # merge(null) is {}, so absent and null access both read as {} here.

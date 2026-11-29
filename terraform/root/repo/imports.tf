@@ -7,7 +7,8 @@
 # exactly (environment, ruleset and deploy key names are case-sensitive;
 # variable names are uppercase by schema). Every live object of a keyed
 # section the filter drops is listed in output.unmanaged; a dropped
-# collaborators entry (access: null) is not.
+# collaborators entry (access: null) or labels entry (labels unmanaged) is
+# not.
 
 locals {
   imports_raw = jsondecode(file(var.imports_file))
@@ -31,6 +32,8 @@ locals {
     { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
     # access = null leaves collaborators unmanaged (no instance).
     { for k in ["collaborators"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && lookup(local.effective, "access", null) != null },
+    # labels: imported only while the effective config manages labels.
+    { for k in ["labels"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && lookup(local.effective, "labels", null) != null },
     {
       for k, wanted in local.import_instance_keys : k => {
         for name, id in local.imports_raw[k] : name => id if contains(wanted, name)
@@ -39,7 +42,7 @@ locals {
   )
 
   # 0/1 maps for the singular targets.
-  import_one = { for k in concat(local.import_single, ["collaborators"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
+  import_one = { for k in concat(local.import_single, ["collaborators", "labels"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 
   # Live objects of the keyed sections that the YAML does not declare.
   unmanaged = sort(flatten([

@@ -95,3 +95,59 @@ func TestKeyedKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestLabels follows terraform/root/repo/load.tf: labels merge by key, but
+// unlike the other keyed sections a null labels (either file) and an
+// archived repo leave labels unmanaged rather than empty.
+func TestLabels(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"defaults.yaml":         "labels: {bug: {color: d73a4a}, wontfix: {color: ffffff}}\n",
+		"repos/merge.yaml":      "labels: {wontfix: null, Feature: {color: A2EEEF}}\n",
+		"repos/inherit.yaml":    "description: x\n",
+		"repos/off.yaml":        "labels: null\n",
+		"repos/empty.yaml":      "labels: {}\n",
+		"repos/archived.yaml":   "archived: true\nlabels: {bug: {color: d73a4a}}\n",
+		"repos/archived0.yaml":  "archived: true\n",
+		"repos/archivednl.yaml": "archived: true\nlabels: null\n",
+	})
+	type want struct {
+		names            string
+		managed, ignored bool
+	}
+	cases := map[string]want{
+		"merge":      {"Feature,bug", true, false},
+		"inherit":    {"bug,wontfix", true, false},
+		"off":        {"", false, false},
+		"empty":      {"bug,wontfix", true, false}, // {} merges like any keyed section
+		"archived":   {"", false, true},
+		"archived0":  {"", false, false},
+		"archivednl": {"", false, false},
+	}
+	for repo, w := range cases {
+		names, managed, ignored, err := Labels(dir, repo)
+		if err != nil {
+			t.Fatalf("%s: %v", repo, err)
+		}
+		if g := strings.Join(names, ","); g != w.names || managed != w.managed || ignored != w.ignored {
+			t.Errorf("%s: names %q managed %v ignored %v, want %+v", repo, g, managed, ignored, w)
+		}
+	}
+
+	dir2 := t.TempDir()
+	write(t, dir2, map[string]string{"defaults.yaml": "labels: null\n", "repos/a.yaml": "description: a\n", "repos/b.yaml": "labels: {}\n"})
+	if _, managed, _, err := Labels(dir2, "a"); err != nil || managed {
+		t.Errorf("defaults labels: null: managed %v err %v, want unmanaged", managed, err)
+	}
+	if names, managed, _, err := Labels(dir2, "b"); err != nil || !managed || len(names) != 0 {
+		t.Errorf("labels: {}: names %v managed %v err %v, want managed and empty", names, managed, err)
+	}
+	// KeyedKeys reports labels like the root: none for an archived repo.
+	got, err := KeyedKeys(dir, "archived")
+	if err != nil || got["labels"] != nil {
+		t.Errorf("KeyedKeys(archived) labels = %v (%v), want none", got["labels"], err)
+	}
+	if got, _ := KeyedKeys(dir, "merge"); strings.Join(got["labels"], ",") != "Feature,bug" {
+		t.Errorf("KeyedKeys(merge) labels = %v", got["labels"])
+	}
+}

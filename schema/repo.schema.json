@@ -112,6 +112,16 @@
         "$ref": "#/$defs/branch_patterns"
       }
     },
+    "labels": {
+      "description": "Issue and pull request labels: label name -> definition. Authoritative: apply deletes a live label this map does not declare. Absent = defaults.yaml's value, or not managed; null = not managed (overrides defaults.yaml). Ignored for an archived repository. Label names are unique case-insensitively.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/label"
+      }
+    },
     "runner_group": {
       "description": "Orgs only. Name of an org/runner-groups.yaml group; the org stack adds the repo to that group when its visibility is selected. Absent = defaults.yaml's value; null = no group (overrides defaults.yaml).",
       "type": [
@@ -637,6 +647,27 @@
           ]
         }
       }
+    },
+    "label": {
+      "description": "null removes a defaults.yaml entry.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "Six hex digits, without the leading #. The provider compares it with GitHub's value exactly, case included.",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{6}$"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "color"
+      ]
     },
     "branch_patterns": {
       "description": "Only for an environment with branch_policy: custom. null removes a defaults.yaml entry.",

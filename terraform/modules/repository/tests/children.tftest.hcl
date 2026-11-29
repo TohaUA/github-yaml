@@ -519,3 +519,77 @@ run "archiving_keeps_children" {
     error_message = "archiving must keep security and Actions settings"
   }
 }
+
+# labels absent (null): not managed, no resource.
+run "labels_absent_unmanaged" {
+  command = plan
+
+  variables {
+    config = {}
+  }
+
+  assert {
+    condition     = length(github_issue_labels.this) == 0
+    error_message = "labels must not be managed without a labels key"
+  }
+}
+
+# One authoritative github_issue_labels per repository, one label block per
+# map entry, the name taken from the key as written.
+run "labels_map_to_blocks" {
+  command = plan
+
+  variables {
+    config = {
+      labels = {
+        bug     = { color = "d73a4a", description = "Something is not working" }
+        Feature = { color = "A2EEEF" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(github_issue_labels.this) == 1
+    error_message = "labels must be one resource"
+  }
+  assert {
+    condition     = github_issue_labels.this[0].repository == "demo"
+    error_message = "labels must belong to the repository"
+  }
+  assert {
+    condition     = jsonencode(sort([for l in github_issue_labels.this[0].label : l.name])) == jsonencode(["Feature", "bug"])
+    error_message = "every map entry must be a label block named after its key"
+  }
+  assert {
+    condition     = one([for l in github_issue_labels.this[0].label : l.color if l.name == "Feature"]) == "A2EEEF"
+    error_message = "the color must pass through unchanged"
+  }
+  assert {
+    condition     = one([for l in github_issue_labels.this[0].label : l.description if l.name == "bug"]) == "Something is not working"
+    error_message = "the description must pass through"
+  }
+}
+
+# An empty map is managed and empty: apply deletes every live label.
+run "labels_empty_is_authoritative" {
+  command = plan
+
+  variables {
+    config = { labels = {} }
+  }
+
+  assert {
+    condition     = length(github_issue_labels.this) == 1 && length(github_issue_labels.this[0].label) == 0
+    error_message = "labels: {} must plan one resource with no label"
+  }
+}
+
+run "labels_bad_color_rejected" {
+  command = plan
+
+  variables {
+    config = { labels = { bug = { color = "#d73a4a" } } }
+  }
+
+  expect_failures = [var.config]
+}

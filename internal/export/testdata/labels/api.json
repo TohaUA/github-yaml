@@ -1,0 +1,58 @@
+{
+  "/repos/acme-org/demo/labels": [
+    {
+      "id": 11,
+      "node_id": "LA_1",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/bug",
+      "name": "bug",
+      "color": "D73A4A",
+      "default": true,
+      "description": "Something isn't working"
+    },
+    {
+      "id": 12,
+      "node_id": "LA_2",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/Good%20First%20Issue",
+      "name": "Good First Issue",
+      "color": "7057FF",
+      "default": true,
+      "description": ""
+    },
+    {
+      "id": 13,
+      "node_id": "LA_3",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/dependencies",
+      "name": "dependencies",
+      "color": "0366d6",
+      "default": false,
+      "description": null
+    },
+    {
+      "id": 14,
+      "node_id": "LA_4",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/CI",
+      "name": "CI",
+      "color": "eDeDeD",
+      "default": false,
+      "description": "Build and release"
+    },
+    {
+      "id": 15,
+      "node_id": "LA_5",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/black",
+      "name": "black",
+      "color": "000000",
+      "default": false,
+      "description": ""
+    },
+    {
+      "id": 16,
+      "node_id": "LA_6",
+      "url": "https://api.github.com/repos/acme-org/demo/labels/float-like",
+      "name": "float-like",
+      "color": "1E1000",
+      "default": false,
+      "description": ""
+    }
+  ]
+}

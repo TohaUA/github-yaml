@@ -6,7 +6,7 @@
 //
 // It owns the endpoint walk of the keyed sections (rulesets, classic branch
 // protections, deploy keys, variables, environments and their deployment
-// policies; org members, teams, team members and runner groups) together
+// policies, labels; org members, teams, team members and runner groups) together
 // with the skip rules for objects the contract cannot model. export builds
 // YAML from the same walk, so the two never disagree on what exists. It
 // only reads (REST GET, read-only GraphQL).
@@ -140,7 +140,8 @@ func Repo(ctx context.Context, c *ghapi.Client, owner, kind, repo string) (ids M
 	if kind != "user" && kind != "org" {
 		return nil, false, fmt.Errorf("imports: kind must be user or org, got %q", kind)
 	}
-	if _, found, err = LookupRepo(ctx, c, owner, repo); err != nil || !found {
+	live, found, err := LookupRepo(ctx, c, owner, repo)
+	if err != nil || !found {
 		if err != nil {
 			return nil, false, err
 		}
@@ -219,7 +220,40 @@ func Repo(ctx context.Context, c *ghapi.Client, owner, kind, repo string) (ids M
 	}
 	keyed("environments", m)
 	keyed("deployment_policies", pm)
+
+	// github_issue_labels is one object per repository (import ID: the
+	// repository name), imported only when the repository has a label. An
+	// archived repository's labels are never managed (the root ignores them),
+	// so they are not read.
+	if live["archived"] == true {
+		return ids, true, nil
+	}
+	labels, err := Labels(ctx, c, owner, repo)
+	if err != nil {
+		return fail("labels", err)
+	}
+	if len(labels) > 0 {
+		ids["labels"] = repo
+	}
 	return ids, true, nil
+}
+
+// Label is one issue/PR label.
+type Label struct {
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
+// Labels lists the repository's labels (GET .../labels, every page), by
+// name.
+func Labels(ctx context.Context, c *ghapi.Client, owner, repo string) ([]Label, error) {
+	all, err := List[Label](ctx, c, "/repos/"+seg(owner)+"/"+seg(repo)+"/labels")
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	return all, nil
 }
 
 // Ruleset is one repository ruleset as GET .../rulesets/{id} returns it.

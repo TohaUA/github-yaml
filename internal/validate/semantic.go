@@ -17,6 +17,10 @@ import (
 //   - an effective visibility outside opts.Scope (repos.visibility) is an
 //     error: private in a public config repo, public in a private one. Scope
 //     all, or none given, allows both.
+//   - two effective label names that differ only in case are an error
+//     (repofile.Labels): GitHub treats label names case-insensitively.
+//   - an archived repo file that sets labels is a warning: the root ignores
+//     them (an archived repository is frozen).
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 func Semantic(dir string, opts Options) []Problem {
@@ -37,12 +41,39 @@ func Semantic(dir string, opts Options) []Problem {
 		if err != nil {
 			continue
 		}
+		file := "repos/" + r + ".yaml"
 		if !InScope(opts.Scope, m.Visibility) {
-			probs = append(probs, Problem{File: "repos/" + r + ".yaml", Path: "/visibility",
+			probs = append(probs, Problem{File: file, Path: "/visibility",
 				Message: fmt.Sprintf("effective visibility %s is outside this config repo's scope (repos.visibility: %s)", m.Visibility, opts.Scope)})
+		}
+		names, _, ignored, err := repofile.Labels(dir, r)
+		if err != nil {
+			continue
+		}
+		if ignored {
+			probs = append(probs, Problem{File: file, Path: "/labels", Warning: true,
+				Message: "labels are ignored for an archived repository"})
+		}
+		if a, b, ok := caseClash(names); ok {
+			probs = append(probs, Problem{File: file, Path: "/labels",
+				Message: fmt.Sprintf("label names %s and %s differ only in case (GitHub treats label names case-insensitively); set the other spelling to null", a, b)})
 		}
 	}
 	return probs
+}
+
+// caseClash returns the first two of the sorted names that are equal when
+// case is ignored.
+func caseClash(names []string) (a, b string, ok bool) {
+	seen := map[string]string{}
+	for _, n := range names {
+		k := strings.ToLower(n)
+		if first, dup := seen[k]; dup {
+			return first, n, true
+		}
+		seen[k] = n
+	}
+	return "", "", false
 }
 
 // InScope reports whether a repository of visibility vis (public, private

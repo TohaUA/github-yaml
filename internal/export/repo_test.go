@@ -93,6 +93,9 @@ func TestExportRepo_Plain(t *testing.T) {
 			t.Errorf("top-level key %q not written", k)
 		}
 	}
+	if has(doc, "labels") {
+		t.Errorf("labels written for a repository with no live label: %v", doc["labels"])
+	}
 	for _, k := range []string{"issues", "wiki", "projects", "discussions", "downloads"} {
 		if !has(doc, "features", k) {
 			t.Errorf("features.%s not written", k)
@@ -124,6 +127,47 @@ func TestExportRepo_Archived(t *testing.T) {
 	for _, k := range []string{"description", "visibility", "topics", "default_branch", "features"} {
 		if !has(doc, k) {
 			t.Errorf("%s missing", k)
+		}
+	}
+	// The root ignores labels for an archived repository (frozen).
+	if has(doc, "labels") {
+		t.Errorf("archived repo writes labels: %v", doc["labels"])
+	}
+}
+
+// Every live label is written under its name as GitHub returns it. The
+// color is written as GitHub returns it too, case included: provider 6.13.0
+// compares color strings exactly (resource_github_issue_labels.go), so a
+// lowercased D73A4A would plan an in-place update on adoption. An empty
+// or null description is omitted.
+func TestExportRepo_Labels(t *testing.T) {
+	doc, _, _ := exportRepo(t, "labels", orgRepo)
+	labels, ok := doc["labels"].(map[string]any)
+	if !ok || len(labels) != 6 {
+		t.Fatalf("labels = %v, want the 6 live labels", doc["labels"])
+	}
+	want := map[string]map[string]any{
+		"bug":              {"color": "D73A4A", "description": "Something isn't working"},
+		"Good First Issue": {"color": "7057FF"},
+		"dependencies":     {"color": "0366d6"},
+		"CI":               {"color": "eDeDeD", "description": "Build and release"},
+		// YAML would read these unquoted as numbers.
+		"black":      {"color": "000000"},
+		"float-like": {"color": "1E1000"},
+	}
+	for name, w := range want {
+		got, ok := labels[name].(map[string]any)
+		if !ok {
+			t.Errorf("label %q missing: %v", name, labels)
+			continue
+		}
+		if len(got) != len(w) {
+			t.Errorf("label %q = %v, want %v", name, got, w)
+		}
+		for k, v := range w {
+			if got[k] != v {
+				t.Errorf("label %q %s = %v, want %v", name, k, got[k], v)
+			}
 		}
 	}
 }

@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -60,5 +62,86 @@ func TestPreflight_LiveVisibilityOutsideScope(t *testing.T) {
 	}
 	if slices.Contains(e.gh.hitsCopy()[before:], "/repos/jdoe/priv") {
 		t.Errorf("scope all asked GitHub for the repo's visibility: %q", e.gh.hitsCopy()[before:])
+	}
+}
+
+// dependabotContents is a GET .../contents response for body.
+func dependabotContents(body string) string {
+	enc := base64.StdEncoding.EncodeToString([]byte(body))
+	// GitHub wraps the base64 content at 60 characters.
+	var lines []string
+	for len(enc) > 60 {
+		lines = append(lines, enc[:60])
+		enc = enc[60:]
+	}
+	lines = append(lines, enc)
+	b, _ := json.Marshal(map[string]string{"type": "file", "encoding": "base64", "content": strings.Join(lines, "\n") + "\n"})
+	return string(b)
+}
+
+// A repo whose effective config manages labels warns when the live
+// .github/dependabot.yml names a label the effective labels lack (compared
+// case-insensitively, as GitHub does). A missing file, a file without
+// labels, and a repo whose labels are unmanaged give no warning; the last
+// sends no request. A file that cannot be read is a warning, not a failure.
+func TestPreflight_DependabotLabelWarning(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/rate_limit"] = `{"resources":{}}`
+	cfg := tree(t, "user", "", map[string]string{
+		"defaults.yaml":   "@repo labels: {dependencies: {color: \"0366d6\"}}\n",
+		"repos/a.yaml":    "@repo labels: {Go: {color: \"00ADD8\"}}\n",
+		"repos/off.yaml":  "@repo labels: null\n",
+		"repos/none.yaml": "@repo description: no dependabot.yml\n",
+	})
+	const path = "/repos/jdoe/a/contents/.github/dependabot.yml"
+	e.gh.routes[path] = dependabotContents(`version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+    labels: [dependencies, go, security]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    labels: [automerge, security]
+`)
+	warns, err := Preflight(testClient(e), cfg, []Stack{RepoStack("a")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "repos/a.yaml: .github/dependabot.yml names labels that labels does not declare: automerge, security"
+	if !slices.Contains(warns, want) {
+		t.Fatalf("warnings %q, want %q", warns, want)
+	}
+
+	e.gh.routes[path] = dependabotContents("version: 2\nupdates:\n  - package-ecosystem: gomod\n    directory: /\n    schedule: {interval: weekly}\n")
+	if warns, err = Preflight(testClient(e), cfg, []Stack{RepoStack("a")}); err != nil || slices.ContainsFunc(warns, func(w string) bool { return strings.Contains(w, "dependabot") }) {
+		t.Fatalf("no labels in dependabot.yml: warnings %q err %v", warns, err)
+	}
+
+	// none: 404 on the contents path (not routed).
+	if warns, err = Preflight(testClient(e), cfg, []Stack{RepoStack("none")}); err != nil || slices.ContainsFunc(warns, func(w string) bool { return strings.Contains(w, "dependabot") }) {
+		t.Fatalf("missing dependabot.yml: warnings %q err %v", warns, err)
+	}
+
+	before := len(e.gh.hitsCopy())
+	if _, err = Preflight(testClient(e), cfg, []Stack{RepoStack("off")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range e.gh.hitsCopy()[before:] {
+		if strings.Contains(h, "/contents/") {
+			t.Errorf("labels unmanaged, but preflight read %s", h)
+		}
+	}
+
+	e.gh.fail[path] = ghFail{Status: 403, Body: `{"message":"Resource not accessible by integration"}`}
+	warns, err = Preflight(testClient(e), cfg, []Stack{RepoStack("a")})
+	if err != nil {
+		t.Fatalf("unreadable dependabot.yml must not fail preflight: %v", err)
+	}
+	if !slices.ContainsFunc(warns, func(w string) bool {
+		return strings.HasPrefix(w, "repos/a.yaml: dependabot label check skipped: ")
+	}) {
+		t.Fatalf("warnings %q, want a skipped-check warning", warns)
 	}
 }

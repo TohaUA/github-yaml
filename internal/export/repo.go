@@ -31,6 +31,7 @@ import (
 //	GET .../teams                              access.teams (orgs only; permission)
 //	GET .../keys                               deploy_keys (public key only)
 //	GET .../actions/variables                  variables (non-secret by contract)
+//	GET .../labels                             labels (only when the repository has one; not for an archived repo)
 //	GET .../actions/secrets                    count only, reported as unsupported
 //	GET .../environments                       environments (+ .../deployment-branch-policies for custom)
 //	GET .../environments/{e}/secrets|variables counts only, reported as unsupported
@@ -227,6 +228,16 @@ func (e *repoExport) build() (obj, error) {
 	}
 	doc.set("environments", envs)
 	doc.set("environment_branch_patterns", patterns)
+
+	if !archived {
+		labels, err := e.labels()
+		if err != nil {
+			return nil, err
+		}
+		if len(labels) > 0 {
+			doc.set("labels", labels)
+		}
+	}
 
 	rg, err := e.runnerGroup()
 	if err != nil {
@@ -662,6 +673,29 @@ func (e *repoExport) variables() (obj, error) {
 		vals[v.Name] = v.Value
 	}
 	return sortedObj(vals, nil), nil
+}
+
+// labels is every live label under its name as GitHub returns it. The
+// color is written as GitHub returns it as well, case included, without a
+// leading '#': provider 6.13.0 compares colors exactly
+// (resource_github_issue_labels.go), so changing the case would plan an
+// update on adoption. An empty description is omitted. A repository with no
+// label gets no labels key: labels stay unmanaged and adoption stays
+// import-only.
+func (e *repoExport) labels() (obj, error) {
+	list, err := imports.Labels(e.f.ctx, e.f.c, e.owner, e.repo)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]obj{}
+	for _, l := range list {
+		o := obj{{"color", strings.TrimPrefix(l.Color, "#")}}
+		if l.Description != "" {
+			o.set("description", l.Description)
+		}
+		byName[l.Name] = o
+	}
+	return sortedObj(byName, caseless), nil
 }
 
 func (e *repoExport) environments() (envs, patterns obj, err error) {
