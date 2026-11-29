@@ -5,7 +5,7 @@
 {{- if $org}}{{$o = $p}}{{end -}}
 {{- $pubgit := and (eq .Visibility "public") (eq .State "git") -}}
 {{- $e := $p -}}
-{{- if $pubgit}}{{$e = "t=$(env -u GITHUB_TOKEN gh auth token) && if [ \"$GITHUB_YAML_SOUND\" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- "}}{{end -}}
+{{- if $pubgit}}{{$e = "t=$(env -u GITHUB_TOKEN gh auth token) && if [ \"$GITHUB_YAML_SOUND\" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT "}}{{end -}}
 version: "3"
 
 # GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
@@ -29,9 +29,12 @@ env:
 # with (from op.env only); its GitHub API reads still use the gh token, as
 # GH_TOKEN, which the CLI prefers.
 {{- end}}
+# op run still resolves every op.env reference, the state keys included, but
+# export never decrypts state: GITHUB_YAML_STATE_KEY and
+# GITHUB_YAML_STATE_KEY_NEXT are removed before it starts.
 {{- end}}
 {{- if $org}}
-# plan, plan-all, refresh and forget use it too: op.env holds only the
+# plan, plan-all, refresh and forget use the gh token too: op.env holds only the
 # GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
 # (preflight, import resolution, forget's checks) need the gh token.
 {{- else}}

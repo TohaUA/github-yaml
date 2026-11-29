@@ -80,7 +80,10 @@ for the command and fails when `gh auth token` fails. `export` also opens
 the private state repository before it reads anything, so its tasks run it
 inside `op run --env-file=op.env` (one 1Password prompt): `op.env` supplies
 `GITHUB_YAML_STATE_REPO` and the `GITHUB_TOKEN` git clones the
-state with, while the API reads keep the `gh` token. `plan`, `plan-all`, `refresh` and `forget` use
+state with, while the API reads keep the `gh` token. `op run` resolves
+the state keys in `op.env` too; `export` never decrypts state, so the task
+removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
+starts. `plan`, `plan-all`, `refresh` and `forget` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses. Each prompting task plays a sound before

@@ -745,7 +745,8 @@ func subcommandOf(line string) string {
 // In a public git-state config repo, export opens the private state
 // repository before it reads anything, so it needs GITHUB_YAML_STATE_REPO
 // (only in op.env) and a GITHUB_TOKEN for git (the op.env PAT), while its
-// API reads keep the gh token. Every export line runs, with a fake op that
+// API reads keep the gh token. It never decrypts state, so the state keys
+// op.env also holds never reach it. Every export line runs, with a fake op that
 // resolves op.env, a fake gh and a fake go that prints what it got. No other
 // line differs from the private-scope Taskfile.
 func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
@@ -780,7 +781,8 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 		// set to resolved:<reference>, then cmd runs.
 		"op": "#!/bin/sh\n[ \"$1\" = run ] || exit 9\nf=${2#--env-file=}\n[ \"$3\" = -- ] || exit 9\nshift 3\n" +
 			"while IFS='=' read -r k v; do case $k in ''|'#'*) ;; *) export \"$k=resolved:$v\" ;; esac; done < \"$f\"\nexec \"$@\"\n",
-		"go": "#!/bin/sh\necho \"args=$*\"\necho \"GH_TOKEN=$GH_TOKEN\"\necho \"GITHUB_TOKEN=$GITHUB_TOKEN\"\necho \"GITHUB_YAML_STATE_REPO=$GITHUB_YAML_STATE_REPO\"\n",
+		"go": "#!/bin/sh\necho \"args=$*\"\necho \"GH_TOKEN=$GH_TOKEN\"\necho \"GITHUB_TOKEN=$GITHUB_TOKEN\"\necho \"GITHUB_YAML_STATE_REPO=$GITHUB_YAML_STATE_REPO\"\n" +
+			"echo \"GITHUB_YAML_STATE_KEY=${GITHUB_YAML_STATE_KEY-unset}\"\necho \"GITHUB_YAML_STATE_KEY_NEXT=${GITHUB_YAML_STATE_KEY_NEXT-unset}\"\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -789,7 +791,8 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 	for _, tc := range []struct {
 		name, opEnv, token string
 	}{
-		{"op.env with the PAT", "# comment\nGITHUB_TOKEN=op://test-vault/pat/credential\nGITHUB_YAML_STATE_REPO=op://test-vault/state/repo\n", "resolved:op://test-vault/pat/credential"},
+		{"op.env with the PAT", "# comment\nGITHUB_TOKEN=op://test-vault/pat/credential\nGITHUB_YAML_STATE_REPO=op://test-vault/state/repo\n" +
+			"GITHUB_YAML_STATE_KEY=op://test-vault/key/current\nGITHUB_YAML_STATE_KEY_NEXT=op://test-vault/key/next\n", "resolved:op://test-vault/pat/credential"},
 		// No fallback to a GITHUB_TOKEN from the operator's shell.
 		{"op.env without a PAT", "GITHUB_YAML_STATE_REPO=op://test-vault/state/repo\n", ""},
 	} {
@@ -810,6 +813,8 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 				"GH_TOKEN=gh-token\n",
 				"GITHUB_TOKEN=" + tc.token + "\n",
 				"GITHUB_YAML_STATE_REPO=resolved:op://test-vault/state/repo\n",
+				"GITHUB_YAML_STATE_KEY=unset\n",
+				"GITHUB_YAML_STATE_KEY_NEXT=unset\n",
 			} {
 				if !strings.Contains(string(out), w) {
 					t.Errorf("%s: %q: output lacks %q:\n%s", tc.name, line, w, out)
@@ -819,5 +824,48 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 				t.Errorf("%s: %q did not run export:\n%s", tc.name, line, out)
 			}
 		}
+	}
+}
+
+// An org config repo in git mode with scope public: export runs inside op
+// run (with the state keys removed) while plan, plan-all, refresh and forget
+// keep the gh token outside it, and the README and Taskfile comment say so
+// with the gh token named as the subject of the plan sentence.
+func TestInit_OrgGitPublicExportAndTokens(t *testing.T) {
+	files := scaffoldedWith(t, InitOptions{Owner: "acme-org", Kind: "org", State: "git", Visibility: "public", EngineVersion: "v0.1.0"})
+	tf := parseTaskfile(t, files["Taskfile.yml"])
+	seen := map[string]bool{}
+	for name, task := range tf.Tasks {
+		for _, line := range task.Cmds {
+			seen[subcommandOf(line)] = true
+			inOp := strings.Contains(line, "op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT ")
+			switch sub := subcommandOf(line); sub {
+			case "export":
+				if !inOp || !strings.Contains(line, "GH_TOKEN=$t ") {
+					t.Errorf("task %s: export line %q is not op run with the gh token and without the state keys", name, line)
+				}
+			case "plan", "plan-all", "refresh", "forget":
+				if inOp || strings.Contains(line, "op run") || !strings.Contains(line, "GH_TOKEN=$t ") {
+					t.Errorf("task %s: %s line %q does not run with the gh token outside op run", name, sub, line)
+				}
+			}
+		}
+	}
+	for _, sub := range []string{"export", "plan", "plan-all", "refresh", "forget"} {
+		if !seen[sub] {
+			t.Errorf("no Taskfile line runs %s", sub)
+		}
+	}
+	readme := string(files["README.md"])
+	exp := strings.Index(readme, "`export` also opens\nthe private state repository")
+	plan := strings.Index(readme, "`plan`, `plan-all`, `refresh` and `forget` also use the `gh` token\nfor the CLI's own reads")
+	if exp < 0 || plan < exp {
+		t.Errorf("README: the export op-run sentence (%d) and the plan gh-token sentence (%d) are missing or out of order", exp, plan)
+	}
+	if strings.Contains(readme, "So do `plan`") {
+		t.Error("README still says \"So do `plan`\" after the export sentence")
+	}
+	if !strings.Contains(string(files["Taskfile.yml"]), "# plan, plan-all, refresh and forget use the gh token too:") {
+		t.Error("Taskfile comment does not name the gh token for plan, plan-all, refresh and forget")
 	}
 }

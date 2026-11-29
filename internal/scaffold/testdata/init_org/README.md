@@ -74,7 +74,7 @@ and stops at the first one that fails, so its exit status is the result.
 
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
-for the command and fails when `gh auth token` fails. So do `plan`, `plan-all`, `refresh` and `forget`
+for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
 for the CLI's own reads (preflight, import resolution, forget's checks), so
 the token needs `read:org` (and `admin:org_hook` for `export --org`); OpenTofu itself authenticates only as the
 organization's GitHub App from `op.env`. Each prompting task plays a sound before

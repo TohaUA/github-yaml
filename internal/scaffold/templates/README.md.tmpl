@@ -102,9 +102,12 @@ the private state repository before it reads anything, so its tasks run it
 inside `op run --env-file=op.env` (one 1Password prompt): `op.env` supplies
 `GITHUB_YAML_STATE_REPO`{{if $org}} (state-repository auth for organizations
 is not built yet; see "CI"){{else}} and the `GITHUB_TOKEN` git clones the
-state with{{end}}, while the API reads keep the `gh` token.
+state with{{end}}, while the API reads keep the `gh` token. `op run` resolves
+the state keys in `op.env` too; `export` never decrypts state, so the task
+removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
+starts.
 {{- end}}
-{{- if $org}} So do `plan`, `plan-all`, `refresh` and `forget`
+{{- if $org}} `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
 for the CLI's own reads (preflight, import resolution, forget's checks), so
 the token needs `read:org` (and `admin:org_hook` for `export --org`); OpenTofu itself authenticates only as the
 organization's GitHub App from `op.env`.

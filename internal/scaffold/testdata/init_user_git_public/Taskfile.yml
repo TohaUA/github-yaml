@@ -14,6 +14,9 @@ env:
 # supplies GITHUB_YAML_STATE_REPO and the GITHUB_TOKEN git clones the state
 # with (from op.env only); its GitHub API reads still use the gh token, as
 # GH_TOKEN, which the CLI prefers.
+# op run still resolves every op.env reference, the state keys included, but
+# export never decrypts state: GITHUB_YAML_STATE_KEY and
+# GITHUB_YAML_STATE_KEY_NEXT are removed before it starts.
 # plan, plan-all, refresh and forget keep the PAT from op.env, so preflight
 # and import resolution use the token OpenTofu uses; GH_TOKEN is removed
 # for them, since the CLI would prefer it over GITHUB_TOKEN.
@@ -54,7 +57,7 @@ tasks:
   export:
     desc: "Write live GitHub state as YAML: task export [-- --repo R | --missing | --overwrite | --check | --check-unsupported [--update]]"
     cmds:
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export {{.CLI_ARGS}}
   unmanaged:
     desc: List repositories on GitHub without a repos/<repo>.yaml
     cmds:
@@ -93,7 +96,7 @@ tasks:
     desc: Export every repository without a YAML file, then plan every stack; every plan must be adopt-clean
     cmds:
       - go tool github-yaml validate
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export --missing
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export --missing
       - env -u GH_TOKEN go tool github-yaml plan-all --require adopt-clean {{.CLI_ARGS}}
   adopt-repo:
     desc: "Adopt one repository created in the UI: task adopt-repo -- R"
@@ -103,7 +106,7 @@ tasks:
       - sh: test ! -e "repos/{{.CLI_ARGS}}.yaml"
         msg: "repos/{{.CLI_ARGS}}.yaml exists; use task plan -- --repo {{.CLI_ARGS}}"
     cmds:
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export --repo {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export --repo {{.CLI_ARGS}}
       - env -u GH_TOKEN go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
   new-repo:
     desc: "Start a repository that does not exist on GitHub yet: task new-repo -- R"
@@ -118,16 +121,16 @@ tasks:
     cmds:
       - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml unmanaged
       - env -u GH_TOKEN go tool github-yaml plan-all --require no-changes {{.CLI_ARGS}}
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export --check-unsupported
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export --check-unsupported
   adopt-roundtrip:
     desc: "Re-export and compare with the committed YAML; valid only between the adoption apply and the first edit"
     cmds:
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export --check
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export --check
   accept:
     desc: "Take live GitHub state into repos/R.yaml (rewrites the whole file): task accept -- R"
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: "usage: task accept -- R"
     cmds:
-      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- go tool github-yaml export --repo {{.CLI_ARGS}}
+      - t=$(env -u GITHUB_TOKEN gh auth token) && if [ "$GITHUB_YAML_SOUND" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT go tool github-yaml export --repo {{.CLI_ARGS}}
       - env -u GH_TOKEN go tool github-yaml plan --repo {{.CLI_ARGS}} --require adopt-clean
