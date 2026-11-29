@@ -53,6 +53,12 @@ type Result struct {
 	Warnings   []string // preflight and plan warnings
 	Text       string   // tofu show -no-color output
 
+	// VisibilityChanges is `visibility of <owner>/<repo> changes from <a> to
+	// <b>` for a planned visibility change of an existing repository (a
+	// warning). It names the repository, so --log summary prints only the
+	// visibility-change token and a stack count for it.
+	VisibilityChanges []string
+
 	// Unmanaged is the root's `unmanaged` output (`<section>[<key>]`, sorted)
 	// minus the keys the plan deletes: live objects the YAML does not declare.
 	Unmanaged []string
@@ -614,7 +620,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	res.AdoptClean, res.Offending = Classify(js, StateOnly)
 	res.Changes = planChanges(js)
 	if s.Kind == "repo" {
-		res.Warnings = append(res.Warnings, visibilityWarnings(pc, e.cfg.Owner, s.Repo)...)
+		res.VisibilityChanges = visibilityWarnings(pc, e.cfg.Owner, s.Repo)
 		if pc.createsRepository() {
 			has, err := e.stateHasResources(chdir, dd, log)
 			if err != nil {

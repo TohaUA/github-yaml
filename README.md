@@ -375,7 +375,10 @@ not state-only, from `tofu show -json`:
   `squash_merge_commit_message`, `merge_commit_title`, `merge_commit_message`);
 - `terraform_data.schema` and `terraform_data.guard` are ignored.
 
-A visibility change of an existing repository is printed as a warning.
+A visibility change of an existing repository is printed as a warning
+(`warning: visibility of <owner>/<repo> changes from <a> to <b>`); with
+`--log summary`, which names no repository there, as
+`warning: visibility-change (<n> stack(s))`.
 A repo stack whose state holds a managed resource fails as `vanished: …`
 when the plan creates `github_repository.this`; its plan file is removed.
 That planned create is the only signal: a failed `tofu plan` is always
@@ -681,8 +684,9 @@ pushed`.
   has an effect with `backend.lock: true` (S3 state);
 - `--log full|summary` (default `full`; also on `unmanaged`): `summary`
   prints stack names, counts, class and gate results only, never OpenTofu
-  output, plan text or attribute values. It is forced in a `public` config
-  repo when `CI=true`;
+  output, plan text or attribute values (a visibility change warns as
+  `visibility-change (<n> stack(s))`, without the repository). It is forced
+  in a `public` config repo when `CI=true`;
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,

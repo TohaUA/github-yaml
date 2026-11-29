@@ -555,6 +555,52 @@ func TestLogSummary_UnmanagedPrintsCounts(t *testing.T) {
 	}
 }
 
+// A visibility change names the repository: full mode prints it, summary
+// mode prints only the class token and how many stacks carry it (plan,
+// plan-all). Other warnings print as before in both modes.
+func TestLogSummary_VisibilityWarningIsAToken(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := writeTree(t, map[string]string{
+		"repos/x.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n",
+		"repos/y.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n",
+	})
+	cfg := fmt.Sprintf(hdr, "config") + "owner: jdoe\nkind: user\nbackend: {bucket: b, endpoint: \"https://s3.example.test\", region: main, key_prefix: github/jdoe}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldAll, oldPlan := runPlanAll, runPlan
+	t.Cleanup(func() { runPlanAll, runPlan = oldAll, oldPlan })
+	res := func(repo string) runner.Result {
+		return runner.Result{Summary: "Plan: 0 to add, 1 to change, 0 to destroy.",
+			Warnings:          []string{"the GitHub token expires on 2026-12-01 (within 30 days)"},
+			VisibilityChanges: []string{"visibility of jdoe/" + repo + " changes from private to public"}}
+	}
+	runPlan = func(config.Config, runner.Stack, runner.Options) (runner.Result, error) { return res("x"), nil }
+	runPlanAll = func(config.Config, int, runner.Options) (map[runner.Stack]runner.Result, error) {
+		return map[runner.Stack]runner.Result{runner.RepoStack("x"): res("x"), runner.RepoStack("y"): res("y")}, nil
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"plan", "--dir", dir, "--repo", "x"},
+			"warning: the GitHub token expires on 2026-12-01 (within 30 days)\nwarning: visibility of jdoe/x changes from private to public\n"},
+		{[]string{"plan", "--dir", dir, "--repo", "x", "--log", "summary"},
+			"warning: the GitHub token expires on 2026-12-01 (within 30 days)\nwarning: visibility-change (1 stack(s))\n"},
+		{[]string{"plan-all", "--dir", dir},
+			"warning: repos/x: the GitHub token expires on 2026-12-01 (within 30 days)\nwarning: repos/x: visibility of jdoe/x changes from private to public\n" +
+				"warning: repos/y: the GitHub token expires on 2026-12-01 (within 30 days)\nwarning: repos/y: visibility of jdoe/y changes from private to public\n"},
+		{[]string{"plan-all", "--dir", dir, "--log", "summary"},
+			"warning: repos/x: the GitHub token expires on 2026-12-01 (within 30 days)\nwarning: repos/y: the GitHub token expires on 2026-12-01 (within 30 days)\n" +
+				"warning: visibility-change (2 stack(s))\n"},
+	} {
+		code, _, errs := do(tc.args...)
+		if code != 0 || errs != tc.want {
+			t.Errorf("%q: code %d stderr\n%q\nwant\n%q", tc.args, code, errs, tc.want)
+		}
+	}
+}
+
 // --log takes full or summary; anything else is a usage error before op.
 func TestLogFlagValues(t *testing.T) {
 	t.Setenv("GITHUB_YAML_IN_OP", "1")

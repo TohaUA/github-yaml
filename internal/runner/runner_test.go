@@ -279,8 +279,9 @@ func TestPlanReportsClassification(t *testing.T) {
 	if res.AdoptClean || !slices.Equal(res.Offending, []string{"module.repository.github_repository.this.visibility"}) {
 		t.Fatalf("result %+v", res)
 	}
-	if !slices.Contains(res.Warnings, "visibility of jdoe/demo changes from private to public") {
-		t.Fatalf("warnings %q", res.Warnings)
+	if !slices.Equal(res.VisibilityChanges, []string{"visibility of jdoe/demo changes from private to public"}) ||
+		slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "visibility") }) {
+		t.Fatalf("visibility changes %q, warnings %q", res.VisibilityChanges, res.Warnings)
 	}
 }
 

@@ -163,8 +163,8 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stderr = stderr
 	res, err := runPlan(cfg, s, opt)
-	for _, w := range res.Warnings {
-		fmt.Fprintln(stderr, "warning:", w)
+	if printWarnings(stderr, "", res, opt.Log) {
+		printVisibilityToken(stderr, 1)
 	}
 	var ge *runner.GateError
 	if err != nil && !errors.As(err, &ge) {
@@ -226,6 +226,32 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "%s: %s\n", runner.StackName(s), res.Summary)
 	return 0
+}
+
+// printWarnings prints a stack's warnings to w as `warning: <prefix><text>`,
+// then its visibility changes the same way. A visibility change names the
+// repository, so in summary mode (logMode runner.LogSummary) it is not
+// printed: printWarnings reports whether it held one back, and the caller
+// prints printVisibilityToken with the number of such stacks instead.
+func printWarnings(w io.Writer, prefix string, res runner.Result, logMode string) (heldBack bool) {
+	for _, s := range res.Warnings {
+		fmt.Fprintf(w, "warning: %s%s\n", prefix, s)
+	}
+	if logMode == runner.LogSummary {
+		return len(res.VisibilityChanges) > 0
+	}
+	for _, s := range res.VisibilityChanges {
+		fmt.Fprintf(w, "warning: %s%s\n", prefix, s)
+	}
+	return false
+}
+
+// printVisibilityToken prints summary mode's `warning: visibility-change
+// (<n> stack(s))` when n stacks plan a visibility change, nothing for 0.
+func printVisibilityToken(w io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(w, "warning: visibility-change (%d stack(s))\n", n)
+	}
 }
 
 // printResult prints `<name>: <summary>` (with its CREATES REPOSITORY and
@@ -329,16 +355,18 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	opt.Log = runner.LogMode(cfg, logArg)
 	runner.Stdout, runner.Stderr = stdout, stderr
 	results, err := runPlanAll(cfg, *jobs, opt)
+	visibility := 0 // stacks with a visibility change held back in summary mode
 	if stacks, serr := runner.Stacks(cfg); serr == nil {
 		for _, s := range stacks {
 			if res, ok := results[s]; ok {
-				for _, w := range res.Warnings {
-					fmt.Fprintf(stderr, "warning: %s: %s\n", runner.StackName(s), w)
+				if printWarnings(stderr, runner.StackName(s)+": ", res, opt.Log) {
+					visibility++
 				}
 				printResult(stdout, runner.StackName(s), res, opt.Log)
 			}
 		}
 	}
+	printVisibilityToken(stderr, visibility)
 	if err != nil {
 		return reportRunErr(stderr, "", err, opt.Log)
 	}
