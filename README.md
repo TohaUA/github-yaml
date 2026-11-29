@@ -546,6 +546,27 @@ state-writing jobs, apply and rekey, share the job concurrency group
 `GITHUB_YAML_STATE_*` variables (GitHub refuses secret names that start with
 `GITHUB_`).
 
+Both tokens are fine-grained PATs. Repository permissions, from GitHub's
+"Permissions required for fine-grained personal access tokens"
+(<https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>,
+read 2026-11-29) for the REST endpoints the engine calls, and "Managing your
+personal access tokens" for git push (Contents write):
+
+| Permission | read PAT | write PAT | For |
+|---|---|---|---|
+| Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
+| Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
+| Actions | read | read | environments and their deployment branch policies |
+| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml`, the engine while it is private |
+| Issues (or Pull requests) | read | read and write | labels |
+| Variables | read | read and write | Actions variables |
+| Secrets | none | read | `export` lists Actions secret names |
+| Webhooks | none | read | `export` lists webhooks |
+
+A missing permission fails the call with 403, possibly after an apply has
+begun writing, and GitHub names the permission it wanted in the response
+header `X-Accepted-GitHub-Permissions`.
+
 - A preflight fails unless a pull request comes from the same repository and
   the repository has no collaborator besides its owner. Dependabot runs only
   validate.
