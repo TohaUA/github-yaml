@@ -160,9 +160,9 @@ func (e *repoExport) build() (obj, error) {
 	// the repository GET returns, sync off until the owner sets it. Not for
 	// an archived repository, which is frozen (validate warns on it), and
 	// only for a public one: validate refuses fork unless the effective
-	// visibility is public, so a private fork's source is reported instead.
+	// visibility is public, so a non-public fork's source is reported instead.
 	if r["fork"] == true && !archived && vis != "public" {
-		e.report("fork: the fork source of a private fork is not managed (fork applies to public repositories only)")
+		e.report("fork: the fork source of a non-public fork is not managed (fork applies to public repositories only)")
 	}
 	if r["fork"] == true && !archived && vis == "public" {
 		parent, _ := r["parent"].(map[string]any)

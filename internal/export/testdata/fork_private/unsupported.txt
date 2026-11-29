@@ -1,1 +1,1 @@
-fork: the fork source of a private fork is not managed (fork applies to public repositories only)
+fork: the fork source of a non-public fork is not managed (fork applies to public repositories only)
