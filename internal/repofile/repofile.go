@@ -1,6 +1,6 @@
 // Package repofile computes the few effective repository settings the CLI
 // itself needs (visibility, runner_group, archived, the keys of the keyed
-// sections, the effective labels) from repos/<repo>.yaml
+// sections, the effective labels and community) from repos/<repo>.yaml
 // and defaults.yaml, with the same layering as terraform/root/repo:
 //
 //   - a key the repo file sets (even to null) wins over defaults.yaml;
@@ -144,6 +144,57 @@ func Labels(dir, repo string) (names []string, managed, ignored bool, err error)
 		return nil, false, false, err
 	}
 	return keys["labels"], true, false, nil
+}
+
+// Community returns the effective community section of
+// dir/repos/<repo>.yaml (the API step's settings, design §3), merged one
+// level deep like load.tf's object sections: a key the repo file sets
+// replaces the defaults.yaml key, and a null key (in either file, the repo
+// file's winning) leaves that setting unmanaged and is dropped. community:
+// null in the repo file drops the defaults section whole. An archived
+// repository ignores community (frozen, as with defaults.yaml) and returns
+// nil, false; so does an effective section with no key.
+func Community(dir, repo string) (map[string]any, bool, error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return nil, false, err
+	}
+	if r["archived"] == true {
+		return nil, false, nil
+	}
+	if v, set := r["community"]; set && v == nil {
+		return nil, false, nil
+	}
+	d, err := load(filepath.Join(dir, "defaults.yaml"), false)
+	if err != nil {
+		return nil, false, err
+	}
+	merged := map[string]any{}
+	for _, src := range []map[string]any{d, r} {
+		m, _ := src["community"].(map[string]any)
+		for k, v := range m {
+			merged[k] = v
+		}
+	}
+	for k, v := range merged {
+		if v == nil {
+			delete(merged, k)
+		}
+	}
+	if len(merged) == 0 {
+		return nil, false, nil
+	}
+	return merged, true, nil
+}
+
+// CommunityIgnored reports an archived repo file that sets a non-null
+// community, which the engine ignores.
+func CommunityIgnored(dir, repo string) (bool, error) {
+	r, err := load(filepath.Join(dir, "repos", repo+".yaml"), true)
+	if err != nil {
+		return false, err
+	}
+	return r["archived"] == true && r["community"] != nil, nil
 }
 
 // load decodes a YAML mapping; an empty or comment-only file is {}.

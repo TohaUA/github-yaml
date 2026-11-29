@@ -205,7 +205,7 @@ func Rename(cfg config.Config, from, to string) (err error) {
 			return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", UnsupportedFile, err, out)
 		}
 	}
-	_ = os.Remove(e.planFile(RepoStack(from)))
+	removePlanFiles(e.dir, RepoStack(from))
 	_ = os.RemoveAll(e.dataDir(RepoStack(from)))
 	return nil
 }

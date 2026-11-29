@@ -350,7 +350,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			return &LockedError{Stack: s, LockID: id}
 		}
 		if isApply && writeStartedRe.MatchString(out) {
-			_ = os.Remove(e.planFile(s))
+			removePlanFiles(e.dir, s)
 			return &ApplyInterruptedError{Stack: s, Marker: m.name}
 		}
 		hit := fmt.Sprintf("%s: tofu %s hit %s: %s", name, op, m.name, line)

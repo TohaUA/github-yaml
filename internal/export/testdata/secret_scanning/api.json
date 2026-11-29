@@ -46,7 +46,8 @@
         "status": "enabled"
       }
     },
-    "size": 17
+    "size": 17,
+    "pull_request_creation_policy": "all"
   },
   "/repos/acme-org/demo/vulnerability-alerts": {
     "$status": 204
@@ -54,5 +55,11 @@
   "/repos/acme-org/demo/automated-security-fixes": {
     "enabled": true,
     "paused": false
+  },
+  "/repos/acme-org/demo/actions/permissions/fork-pr-contributor-approval": {
+    "approval_policy": "first_time_contributors"
+  },
+  "/repos/acme-org/demo/private-vulnerability-reporting": {
+    "enabled": false
   }
 }

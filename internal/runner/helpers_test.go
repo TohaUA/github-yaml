@@ -142,9 +142,22 @@ type ghFake struct {
 	log      string
 	mu       sync.Mutex
 	hits     []string
+	// handle, when set, answers a request first (it returns true when it
+	// did), for method-aware endpoints such as the API step's writes.
+	handle func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func (g *ghFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	h := g.handle
+	g.mu.Unlock()
+	if h != nil && h(w, r) {
+		g.mu.Lock()
+		g.hits = append(g.hits, r.Method+" "+r.URL.Path)
+		g.mu.Unlock()
+		g.appendLog("GH " + r.URL.Path + "\n")
+		return
+	}
 	g.mu.Lock()
 	g.hits = append(g.hits, r.URL.Path)
 	f, failed := g.fail[r.URL.Path]

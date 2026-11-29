@@ -54,4 +54,6 @@ environments:
     branch_policy: protected
 environment_branch_patterns:
   production: [main]
+community:
+  code_scanning_default_setup: not-configured
 runner_group: null

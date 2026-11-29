@@ -83,4 +83,6 @@ environments:
     wait_timer: 0
     branch_policy: none
 environment_branch_patterns: {}
+community:
+  code_scanning_default_setup: not-configured
 runner_group: ci

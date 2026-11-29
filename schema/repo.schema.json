@@ -122,6 +122,9 @@
         "$ref": "#/$defs/label"
       }
     },
+    "community": {
+      "$ref": "#/$defs/community"
+    },
     "runner_group": {
       "description": "Orgs only. Name of an org/runner-groups.yaml group; the org stack adds the repo to that group when its visibility is selected. Absent = defaults.yaml's value; null = no group (overrides defaults.yaml).",
       "type": [
@@ -131,6 +134,51 @@
     }
   },
   "$defs": {
+    "community": {
+      "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply (the API step). Merged one level deep with defaults.yaml. Absent or null key = not managed (a repo-file null opts out of defaults.yaml); community: null = none managed. Ignored for an archived repository.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fork_pr_approval": {
+          "description": "Public repositories only. Which fork pull requests need a maintainer's approval before their workflows run (REST approval_policy).",
+          "enum": [
+            "first_time_contributors_new_to_github",
+            "first_time_contributors",
+            "all_external_contributors",
+            null
+          ]
+        },
+        "private_vulnerability_reporting": {
+          "description": "Private vulnerability reporting on (true) or off (false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pull_request_creation": {
+          "description": "Public repositories only. Who can open pull requests (REST pull_request_creation_policy).",
+          "enum": [
+            "all",
+            "collaborators_only",
+            null
+          ]
+        },
+        "code_scanning_default_setup": {
+          "description": "Code scanning default setup state; only the state is managed, the languages stay GitHub's choice.",
+          "enum": [
+            "configured",
+            "not-configured",
+            null
+          ]
+        },
+        "interaction_limit": {
+          "description": "Reserved: not supported yet (validate rejects any non-null value)."
+        }
+      }
+    },
     "template": {
       "description": "Create-only: the template the repository is generated from. null = none.",
       "type": [

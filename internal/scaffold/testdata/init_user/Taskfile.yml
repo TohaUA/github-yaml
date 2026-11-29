@@ -5,8 +5,8 @@ version: "3"
 env:
   GITHUB_YAML_SOUND: "1"
 
-# Token rule: export, unmanaged and new run outside op run and use the
-# operator's gh token, never a GITHUB_TOKEN from the environment; the line
+# Token rule: export, unmanaged, new and label-rename run outside op run and
+# use the operator's gh token, never a GITHUB_TOKEN from the environment; the line
 # fails when `gh auth token` fails, and GITHUB_TOKEN is removed for the
 # command, so nothing falls back to another token.
 # plan, plan-all, refresh and forget keep the PAT from op.env, so preflight
@@ -59,6 +59,10 @@ tasks:
     desc: "Follow a repository rename: task rename -- --from A --to B"
     cmds:
       - go tool github-yaml rename {{.CLI_ARGS}}
+  label-rename:
+    desc: "Rename a label on GitHub (issues keep it), then its key in repos/R.yaml: task label-rename -- --repo R --from A --to B"
+    cmds:
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml label-rename {{.CLI_ARGS}}
   upgrade:
     desc: "Move to another engine release, then run task verify: task upgrade -- vX.Y.Z"
     preconditions:

@@ -47,4 +47,9 @@ deploy_keys: {}
 variables: {}
 environments: {}
 environment_branch_patterns: {}
+community:
+  fork_pr_approval: first_time_contributors
+  private_vulnerability_reporting: false
+  pull_request_creation: all
+  code_scanning_default_setup: not-configured
 runner_group: null

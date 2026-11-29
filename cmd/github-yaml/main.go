@@ -39,6 +39,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdApplyAll(args[1:], stdout, stderr)
 		case "rename":
 			return cmdRename(args[1:], stdout, stderr)
+		case "label-rename":
+			return cmdLabelRename(args[1:], stdout, stderr)
 		case "forget":
 			return cmdForget(args[1:], stdout, stderr)
 		case "state":
@@ -59,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] | apply --repo R|--org |\n"+
 		"  refresh --repo R|--org | plan-all [--jobs N] [--require adopt-clean|no-changes] | apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
-		"  state push | rekey |\n"+
+		"  label-rename --repo R --from A --to B | state push | rekey |\n"+
 		"  new --repo R |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+

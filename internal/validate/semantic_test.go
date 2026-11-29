@@ -116,3 +116,67 @@ func TestSemantic_LabelNamesCaseInsensitiveUnique(t *testing.T) {
 		}
 	}
 }
+
+func problemStrings(t *testing.T, dir string) ([]string, []Problem) {
+	t.Helper()
+	probs, err := TreeOptions(dir, githubyaml.FS, Options{RunningVersion: "v0.0.2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range probs {
+		got = append(got, p.String())
+	}
+	slices.Sort(got)
+	return got, probs
+}
+
+// community.interaction_limit is reserved: the schema knows the key, and
+// validate rejects it with "not supported yet" (design "Decisions after
+// builder check" 6), wherever the effective value comes from. A null value
+// is unmanaged and passes.
+func TestSemantic_InteractionLimitReserved(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/own.yaml":  header("repo") + "visibility: public\ncommunity: {interaction_limit: none}\n",
+		"repos/null.yaml": header("repo") + "visibility: public\ncommunity: {interaction_limit: null, private_vulnerability_reporting: true}\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{"repos/own.yaml:/community/interaction_limit: community.interaction_limit is not supported yet (reserved)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	if probs[0].Warning {
+		t.Fatal("a warning, want an error")
+	}
+}
+
+// fork_pr_approval and pull_request_creation govern public repositories'
+// outside contributors: an effective value on a private repository is an
+// error, also when it comes from defaults.yaml; a null opt-out passes, and
+// private_vulnerability_reporting and code_scanning_default_setup are not
+// limited. An archived repo file that sets community gets a warning.
+func TestSemantic_PublicOnlyKeysOnPrivateRepo(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml":      header("repo") + "community: {pull_request_creation: collaborators_only}\n",
+		"repos/pub.yaml":     header("repo") + "visibility: public\ncommunity: {fork_pr_approval: all_external_contributors}\n",
+		"repos/priv.yaml":    header("repo") + "visibility: private\ncommunity: {fork_pr_approval: first_time_contributors, code_scanning_default_setup: configured}\n",
+		"repos/optout.yaml":  header("repo") + "community: {pull_request_creation: null, private_vulnerability_reporting: false}\n",
+		"repos/frozen.yaml":  header("repo") + "archived: true\ncommunity: {private_vulnerability_reporting: true}\n",
+		"repos/inherit.yaml": header("repo") + "description: x\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{
+		"repos/frozen.yaml:/community: community is ignored for an archived repository",
+		"repos/inherit.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
+		"repos/priv.yaml:/community/fork_pr_approval: community.fork_pr_approval applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
+		"repos/priv.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	for _, p := range probs {
+		if p.Warning != (p.File == "repos/frozen.yaml") {
+			t.Errorf("%s: Warning = %v", p, p.Warning)
+		}
+	}
+}

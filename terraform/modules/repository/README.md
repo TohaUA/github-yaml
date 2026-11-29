@@ -31,6 +31,11 @@ module "repository" {
 
 Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
 
+`community` (fork-PR approval, private vulnerability reporting, pull request
+creation, code scanning default setup) has no provider 6.13.0 resource and is
+not part of `var.config`: the engine's API step (`internal/apistep`) sets it
+through the REST API after the apply.
+
 Provider `integrations/github ~> 6.11`; Terraform `>= 1.9` (a `var.config`
 validation reads `var.owner_kind`). The module has no
 lock file: the roots pin the provider.

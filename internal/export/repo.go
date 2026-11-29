@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/apistep"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
 )
@@ -32,6 +34,11 @@ import (
 //	GET .../keys                               deploy_keys (public key only)
 //	GET .../actions/variables                  variables (non-secret by contract)
 //	GET .../labels                             labels (only when the repository has one; not for an archived repo)
+//	GET .../actions/permissions/fork-pr-contributor-approval  community.fork_pr_approval (public repos only)
+//	GET .../private-vulnerability-reporting    community.private_vulnerability_reporting (public repos only)
+//	(pull_request_creation_policy)             community.pull_request_creation (public repos only)
+//	GET .../code-scanning/default-setup        community.code_scanning_default_setup (state)
+//	                                           (community: never for an archived repo; 403/404 = unsupported)
 //	GET .../actions/secrets                    count only, reported as unsupported
 //	GET .../environments                       environments (+ .../deployment-branch-policies for custom)
 //	GET .../environments/{e}/secrets|variables counts only, reported as unsupported
@@ -236,6 +243,13 @@ func (e *repoExport) build() (obj, error) {
 		}
 		if len(labels) > 0 {
 			doc.set("labels", labels)
+		}
+		comm, err := e.community(r, vis)
+		if err != nil {
+			return nil, err
+		}
+		if len(comm) > 0 {
+			doc.set("community", comm)
 		}
 	}
 
@@ -696,6 +710,58 @@ func (e *repoExport) labels() (obj, error) {
 		byName[l.Name] = o
 	}
 	return sortedObj(byName, caseless), nil
+}
+
+// community is the API step's settings (internal/apistep) as GitHub
+// reports them, in schema order. fork_pr_approval and pull_request_creation
+// govern public repositories' outside contributors (validate refuses them on
+// a private repository) and private vulnerability reporting exists for
+// public repositories only, so a private repository reads only the code
+// scanning default setup state. An endpoint that answers 403 or 404 (plan
+// or token) is reported as unsupported and its key is not written; so is a
+// value outside the contract's enum.
+func (e *repoExport) community(r map[string]any, vis string) (obj, error) {
+	o := obj{}
+	read := func(key, path, field string, valid func(any) bool) error {
+		var m map[string]any
+		if err := e.f.get(path, &m); err != nil {
+			if optional(err) {
+				e.report("%s", unreadable("community."+key, err))
+				return nil
+			}
+			return fmt.Errorf("export: community.%s: %w", key, err)
+		}
+		e.communityValue(&o, key, m[field], field, valid)
+		return nil
+	}
+	oneOf := func(values []string) func(any) bool {
+		return func(v any) bool { s, ok := v.(string); return ok && slices.Contains(values, s) }
+	}
+	if vis == "public" {
+		if err := read(apistep.KeyForkPRApproval, e.base+"/actions/permissions/fork-pr-contributor-approval", "approval_policy", oneOf(apistep.ForkPRApprovalValues)); err != nil {
+			return nil, err
+		}
+		if err := read(apistep.KeyPrivateVulnerabilityReporting, e.base+"/private-vulnerability-reporting", "enabled", func(v any) bool { _, ok := v.(bool); return ok }); err != nil {
+			return nil, err
+		}
+		e.communityValue(&o, apistep.KeyPullRequestCreation, r["pull_request_creation_policy"], "pull_request_creation_policy", oneOf(apistep.PullRequestCreationValues))
+	}
+	if err := read(apistep.KeyCodeScanningDefaultSetup, e.base+"/code-scanning/default-setup", "state", oneOf(apistep.CodeScanningValues)); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// communityValue sets community.<key> to v, or reports why it cannot.
+func (e *repoExport) communityValue(o *obj, key string, v any, field string, valid func(any) bool) {
+	switch {
+	case v == nil:
+		e.report("community.%s: not returned for this token (%s)", key, field)
+	case !valid(v):
+		e.report("community.%s: live value of %s is outside the contract", key, field)
+	default:
+		o.set(key, v)
+	}
 }
 
 func (e *repoExport) environments() (envs, patterns obj, err error) {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/apistep"
 	"github.com/TohaUA/github-yaml/internal/changes"
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
@@ -59,6 +60,9 @@ type Result struct {
 	// a no-op or read, and `<address> (import)` for every import (planChanges);
 	// output changes never count.
 	Changes []string
+	// APIChanges is `community.<key>` for every write the API step planned
+	// (APIFile); the gates count them, and they never carry a value.
+	APIChanges []string
 
 	// stateBlob is the git blob ID of the stack's state file when it was
 	// planned ("" for none); git mode only (StateBlobsFile).
@@ -94,6 +98,8 @@ type engine struct {
 	tfGate *ghapi.Gate // held by every job before a terraform plan or apply; never nil
 
 	store stateStore // git mode: the state clone; nil in s3 mode
+
+	apiGH *ghapi.Client // the API step's writer (apiClient); built on first use
 
 	// encryption is the TF_ENCRYPTION every OpenTofu child gets (nil: none)
 	// and keyID the id of its key (stateEncryption).
@@ -457,7 +463,7 @@ func Plan(cfg config.Config, s Stack, opt Options) (Result, error) {
 		}
 	}
 	if err != nil || (len(failed) > 0 && failed[0] != "token") {
-		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
+		removePlanFiles(cfg.Dir, s)
 	}
 	if uerr := updateSummary(cfg.Dir, s, entry); uerr != nil && err == nil {
 		err = fmt.Errorf("%s: %w", SummaryFile, uerr)
@@ -526,14 +532,12 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		return res, err
 	}
-	_ = os.Remove(pf) // never leave an older plan behind a failed one
-	_ = os.Remove(e.unmanageLabelsFile(s))
-	// Fail closed: once plan may have written pf, any error removes it, so
-	// apply never finds a plan that was not fully checked.
+	removePlanFiles(e.dir, s) // never leave an older plan behind a failed one
+	// Fail closed: once plan may have written pf, any error removes it (and
+	// the API diff), so apply never finds a plan that was not fully checked.
 	defer func() {
 		if err != nil {
-			_ = os.Remove(pf)
-			_ = os.Remove(e.unmanageLabelsFile(s))
+			removePlanFiles(e.dir, s)
 		}
 	}()
 	ids, err := e.resolveImports(s)
@@ -623,6 +627,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	if n := len(res.Unmanaged); n > 0 {
 		res.Summary += fmt.Sprintf(" live-not-in-yaml=%d", n)
+	}
+	if s.Kind == "repo" {
+		if err := e.planAPI(s, &res, pf); err != nil {
+			return res, err
+		}
 	}
 	return res, nil
 }
@@ -841,6 +850,22 @@ func (e *engine) apply(s Stack) error {
 	if err != nil {
 		return stackErr(s, err)
 	}
+	// A repo stack's API diff must be the one planned with this plan file,
+	// and its writer must exist, before OpenTofu writes anything.
+	var diff apistep.Diff
+	if s.Kind == "repo" {
+		if diff, err = e.loadAPIDiff(s); err != nil {
+			return err
+		}
+		if err := diff.Matches(pf); err != nil {
+			return stackErr(s, err)
+		}
+		if len(diff.Changes) > 0 {
+			if _, err := e.apiClient(); err != nil {
+				return stackErr(s, err)
+			}
+		}
+	}
 	if e.store != nil {
 		blobs, err := readStateBlobs(e.dir)
 		if err != nil {
@@ -864,8 +889,14 @@ func (e *engine) apply(s Stack) error {
 	}, true); err != nil {
 		return e.applyErr(s, err)
 	}
-	_ = os.Remove(e.unmanageLabelsFile(s))
-	return os.Remove(pf)
+	// The plan is spent once OpenTofu applied it: its files go whatever the
+	// API step does.
+	apiErr := e.applyAPI(s, diff, pf)
+	removePlanFiles(e.dir, s)
+	if apiErr != nil {
+		return e.applyErr(s, apiErr)
+	}
+	return nil
 }
 
 func (e *engine) applyErr(s Stack, err error) error {
@@ -1135,7 +1166,7 @@ func Refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
 	}
 	res, err := refresh(cfg, s, opt)
 	if err != nil {
-		_ = os.Remove(filepath.Join(cfg.Dir, PlanFile(s)))
+		removePlanFiles(cfg.Dir, s)
 	}
 	return res, err
 }
@@ -1170,11 +1201,11 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
 		return res, err
 	}
-	_ = os.Remove(pf)
-	_ = os.Remove(e.unmanageLabelsFile(s)) // a refresh-only plan uses the shared root
+	// A refresh-only plan uses the shared root and writes no API change.
+	removePlanFiles(e.dir, s)
 	defer func() {
 		if err != nil {
-			_ = os.Remove(pf)
+			removePlanFiles(e.dir, s)
 		}
 	}()
 	if _, err := e.resolveImports(s); err != nil {
@@ -1210,5 +1241,15 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
 	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside Terraform", len(drift.ResourceDrift))
+	if s.Kind == "repo" {
+		// apply needs a repo stack's API diff: an empty one, bound to this plan.
+		sum, err := apistep.FileSHA256(pf)
+		if err != nil {
+			return res, err
+		}
+		if err := apistep.Save(e.apiFile(s), apistep.Diff{Repo: s.Repo, PlanSHA256: sum}); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
 }

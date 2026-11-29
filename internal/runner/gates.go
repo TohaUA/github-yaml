@@ -169,9 +169,10 @@ func countExceptRepoCreate(res Result, list []string) int {
 // failed parts with "; " in a fixed order:
 //
 //   - adopt-clean: CREATES REPOSITORY; live-not-in-yaml=<n>; not adopt-clean
-//     (<n> offending);
+//     (<n> offending); <n> api changes;
 //   - no-changes: CREATES REPOSITORY; live-not-in-yaml=<n>; <n> resource
-//     changes (resource_changes only, so an outputs-only plan passes);
+//     changes (resource_changes only, so an outputs-only plan passes); <n>
+//     api changes (the API step's planned writes, APIChanges);
 //   - creates-repo: no repository create; imports <n>; deletes <n>;
 //     live-not-in-yaml=<n>.
 //
@@ -195,6 +196,7 @@ func CheckRequire(req string, res Result) (ok bool, reason string) {
 		if n := countExceptRepoCreate(res, res.Offending); !res.AdoptClean && n > 0 {
 			parts = append(parts, fmt.Sprintf("not adopt-clean (%d offending)", n))
 		}
+		apiChanges(res, &parts)
 	case RequireNoChanges:
 		if res.CreatesRepo {
 			parts = append(parts, "CREATES REPOSITORY")
@@ -203,6 +205,7 @@ func CheckRequire(req string, res Result) (ok bool, reason string) {
 		if n := countExceptRepoCreate(res, res.Changes); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d resource changes", n))
 		}
+		apiChanges(res, &parts)
 	case RequireCreatesRepo:
 		if !res.CreatesRepo {
 			parts = append(parts, "no repository create")
@@ -227,6 +230,13 @@ func CheckRequire(req string, res Result) (ok bool, reason string) {
 		return false, fmt.Sprintf("unknown gate %q", req)
 	}
 	return len(parts) == 0, strings.Join(parts, "; ")
+}
+
+// apiChanges adds the API step's change count to a gate's failed parts.
+func apiChanges(res Result, parts *[]string) {
+	if n := len(res.APIChanges); n > 0 {
+		*parts = append(*parts, fmt.Sprintf("%d api changes", n))
+	}
 }
 
 // tokenGateWithin is how close an expiry fails --require no-changes.

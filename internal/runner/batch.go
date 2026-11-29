@@ -149,7 +149,7 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 		} else if ok, reason := CheckRequire(opt.Require, results[s]); !ok {
 			ge := &stackGateError{require: opt.Require, reason: reason}
 			logStackGate(s, ge)
-			_ = os.Remove(e.planFile(s))
+			removePlanFiles(e.dir, s)
 			entry = StackName(s) + ": error: " + ge.Error()
 			failed = append(failed, StackName(s))
 		}
@@ -185,19 +185,20 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 }
 
 // removeStalePlans deletes .plans/summary.txt, .plans/state-blobs.json,
-// every *.tfplan under .plans/ and every UnmanageLabelsFile record, and
-// nothing else: .plans/imports/ must
+// every *.tfplan under .plans/, every UnmanageLabelsFile record and every
+// saved API diff (.plans/api/), and nothing else: .plans/imports/ must
 // survive, because a saved plan re-reads its imports file at apply. A missing
 // .plans/ is not an error.
 func removeStalePlans(dir string) error {
 	plans := filepath.Join(dir, ".plans")
 	summary := filepath.Join(dir, SummaryFile)
 	blobs := filepath.Join(dir, StateBlobsFile)
+	api := filepath.Join(plans, "api") + string(filepath.Separator)
 	err := filepath.WalkDir(plans, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels")) {
+		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
 			return nil
 		}
 		return os.Remove(p)
@@ -306,6 +307,11 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 		if _, err := os.Stat(filepath.Join(cfg.Dir, PlanFile(s))); err != nil {
 			return fmt.Errorf("apply-all: %s: no saved plan at %s; run plan-all again", StackName(s), PlanFile(s))
 		}
+		if s.Kind == "repo" {
+			if _, err := os.Stat(filepath.Join(cfg.Dir, APIFile(s))); err != nil {
+				return fmt.Errorf("apply-all: %s: no saved API diff at %s; run plan-all again", StackName(s), APIFile(s))
+			}
+		}
 	}
 	e, err := prepare(cfg, opt, nil, ghapi.NewBudget(opt.RetryBudget))
 	if err != nil {
@@ -313,15 +319,23 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 	}
 	var started []Stack
 	defer func() { e.commitState(&err, started) }()
-	// Decide every stack before applying any.
+	// Decide every stack before applying any; the API step's writer is
+	// built before the first apply when any diff has changes.
 	var todo []Stack
+	api := false
 	for _, s := range attempted {
-		changed, err := e.planHasChanges(s)
+		changed, apiChanged, err := e.planHasChanges(s)
 		if err != nil {
 			return fmt.Errorf("apply-all: %w", err)
 		}
 		if changed {
 			todo = append(todo, s)
+		}
+		api = api || apiChanged
+	}
+	if api {
+		if _, err := e.apiClient(); err != nil {
+			return fmt.Errorf("apply-all: %w", err)
 		}
 	}
 	if e.store != nil {
@@ -349,23 +363,34 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 	return nil
 }
 
-// planHasChanges inits the stack and reads its saved plan with `terraform
-// show`: false only for "No changes.".
-func (e *engine) planHasChanges(s Stack) (bool, error) {
+// planHasChanges reports whether the stack has anything to apply: a repo
+// stack whose saved API diff holds a change (api true) has, without asking
+// OpenTofu; otherwise it inits the stack and reads its saved plan with
+// `tofu show`: false only for "No changes.".
+func (e *engine) planHasChanges(s Stack) (changed, api bool, err error) {
+	if s.Kind == "repo" {
+		d, err := e.loadAPIDiff(s)
+		if err != nil {
+			return false, false, err
+		}
+		if len(d.Changes) > 0 {
+			return true, true, nil
+		}
+	}
 	dd, pf := e.dataDir(s), e.planFile(s)
 	var log bytes.Buffer
 	chdir, err := e.planRoot(s)
 	if err != nil {
-		return false, wrapStackErr(s, err, &log, e.opt.summary())
+		return false, false, wrapStackErr(s, err, &log, e.opt.summary())
 	}
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(StackName(s), chdir, dd, &log, &log, e.initArgs(e.key(s))...)
 	}); err != nil {
-		return false, wrapStackErr(s, err, &log, e.opt.summary())
+		return false, false, wrapStackErr(s, err, &log, e.opt.summary())
 	}
 	text, err := e.tfOut(chdir, dd, &log, "show", "-no-color", pf)
 	if err != nil {
-		return false, wrapStackErr(s, err, &log, e.opt.summary())
+		return false, false, wrapStackErr(s, err, &log, e.opt.summary())
 	}
-	return summaryLine(string(text)) != "No changes.", nil
+	return summaryLine(string(text)) != "No changes.", false, nil
 }

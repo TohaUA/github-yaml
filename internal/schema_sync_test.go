@@ -212,12 +212,32 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
+// apiStepSections are repo-file sections that the API step
+// (internal/apistep) applies through the REST API, not the module: the
+// schema has them and var.config must not.
+var apiStepSections = []string{"community"}
+
 func TestRepoSchemaMatchesModuleConfig(t *testing.T) {
 	root := repoRoot(t)
 	schema := schemaShape(t, filepath.Join(root, "schema", "repo.schema.json"))
 	module := tfShape(t, filepath.Join(root, "terraform", "modules", "repository", "variables.tf"), "config")
 	if len(schema) < 50 || len(module) < 50 {
 		t.Fatalf("suspiciously small shapes: schema %d paths, module %d", len(schema), len(module))
+	}
+	for _, sec := range apiStepSections {
+		if _, ok := schema[sec]; !ok {
+			t.Errorf("schema/repo.schema.json has no %s section (apiStepSections is stale)", sec)
+		}
+		for p := range schema {
+			if p == sec || strings.HasPrefix(p, sec+".") {
+				delete(schema, p)
+			}
+		}
+		for p := range module {
+			if p == sec || strings.HasPrefix(p, sec+".") {
+				t.Errorf("modules/repository var.config has %s, which the API step applies, not the module", p)
+			}
+		}
 	}
 	compareShapes(t, "schema/repo.schema.json", schema, module, "modules/repository var.config")
 }

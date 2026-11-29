@@ -62,4 +62,6 @@ labels:
     color: "1E1000"
   Good First Issue:
     color: 7057FF
+community:
+  code_scanning_default_setup: not-configured
 runner_group: null

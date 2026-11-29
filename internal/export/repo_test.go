@@ -10,6 +10,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +96,9 @@ func TestExportRepo_Plain(t *testing.T) {
 	}
 	if has(doc, "labels") {
 		t.Errorf("labels written for a repository with no live label: %v", doc["labels"])
+	}
+	if !has(doc, "community", "code_scanning_default_setup") {
+		t.Errorf("community.code_scanning_default_setup not written: %v", doc["community"])
 	}
 	for _, k := range []string{"issues", "wiki", "projects", "discussions", "downloads"} {
 		if !has(doc, "features", k) {
@@ -451,5 +455,54 @@ func TestExportRepo_CommitsProbeErrorIsSurfaced(t *testing.T) {
 	_, _, err := Repo(c, "acme-org", "org", "demo")
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v, want the HTTP 500 from the commits probe", err)
+	}
+}
+
+// community is written from live values. A public repository has all four
+// keys read: an endpoint answering 403 or 404 (plan or permission) becomes
+// an unsupported line and is not written. A private repository reads only
+// the keys that apply to it (fork_pr_approval and pull_request_creation
+// govern public repositories' outside contributors, and private
+// vulnerability reporting exists for public repositories only); with none
+// readable, no community key is written. An archived repository reads none.
+func TestExportRepo_Community(t *testing.T) {
+	doc, uns, fake := exportRepo(t, "community", orgRepo)
+	want := map[string]any{
+		"fork_pr_approval":                "all_external_contributors",
+		"private_vulnerability_reporting": true,
+		"pull_request_creation":           "collaborators_only",
+	}
+	got, ok := doc["community"].(map[string]any)
+	if !ok || len(got) != len(want) {
+		t.Fatalf("community = %v, want %v", doc["community"], want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("community.%s = %v, want %v", k, got[k], v)
+		}
+	}
+	line := "community.code_scanning_default_setup: not readable with this token (HTTP 404 Not Found)"
+	if !slices.Contains(uns, line) {
+		t.Errorf("unsupported %q lacks %q", uns, line)
+	}
+	if req := fake.Requested("/repos/acme-org/demo/code-scanning/"); len(req) != 1 {
+		t.Errorf("code scanning requests %q", req)
+	}
+
+	// A private repository: only the code scanning state is read.
+	doc, _, fake = exportRepo(t, "plain", orgRepo)
+	if c, ok := doc["community"].(map[string]any); !ok || len(c) != 1 || c["code_scanning_default_setup"] != "not-configured" {
+		t.Errorf("private repo community = %v, want only code_scanning_default_setup: not-configured", doc["community"])
+	}
+	for _, p := range []string{"/repos/acme-org/demo/actions/permissions/fork-pr-contributor-approval", "/repos/acme-org/demo/private-vulnerability-reporting"} {
+		if req := fake.Requested(p); len(req) != 0 {
+			t.Errorf("private repo read %q", req)
+		}
+	}
+
+	// An archived repository is frozen: nothing is read.
+	doc, _, fake = exportRepo(t, "archived", orgRepo)
+	if has(doc, "community") || len(fake.Requested("/repos/acme-org/demo/code-scanning/")) != 0 {
+		t.Errorf("archived repo: community %v, requests %q", doc["community"], fake.Requested("/repos/acme-org/demo/code-scanning/"))
 	}
 }

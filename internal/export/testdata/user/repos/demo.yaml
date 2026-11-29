@@ -49,4 +49,6 @@ deploy_keys: {}
 variables: {}
 environments: {}
 environment_branch_patterns: {}
+community:
+  code_scanning_default_setup: not-configured
 runner_group: null

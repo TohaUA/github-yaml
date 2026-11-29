@@ -66,6 +66,13 @@
     "variables": []
   },
   "/repos/acme-org/demo/labels": [],
+  "/repos/acme-org/demo/code-scanning/default-setup": {
+    "state": "not-configured",
+    "languages": [],
+    "query_suite": "default",
+    "updated_at": null,
+    "schedule": null
+  },
   "/repos/acme-org/demo/actions/secrets": {
     "total_count": 0,
     "secrets": []

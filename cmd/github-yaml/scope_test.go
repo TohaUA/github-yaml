@@ -150,13 +150,17 @@ func publicDemo(t *testing.T, extra map[string]string) func() []string {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(v) // compact, so the replacements below match
-	demo := strings.NewReplacer(`"private":true`, `"private":false`, `"visibility":"private"`, `"visibility":"public"`).
+	demo := strings.NewReplacer(`"private":true`, `"private":false`, `"visibility":"private"`, `"visibility":"public"`,
+		`"archived":false`, `"archived":false,"pull_request_creation_policy":"collaborators_only"`).
 		Replace(string(b))
-	if !strings.Contains(demo, `"visibility":"public"`) {
+	if !strings.Contains(demo, `"visibility":"public"`) || !strings.Contains(demo, `"pull_request_creation_policy"`) {
 		t.Fatalf("fixture not made public: %s", demo)
 	}
 	routes["/repos/jdoe/demo"] = json.RawMessage(demo)
 	routes["/repos/jdoe/demo/hooks"] = json.RawMessage(`[{"id":1}]`)
+	// A public repository's community settings (export reads all four).
+	routes["/repos/jdoe/demo/actions/permissions/fork-pr-contributor-approval"] = json.RawMessage(`{"approval_policy":"first_time_contributors"}`)
+	routes["/repos/jdoe/demo/private-vulnerability-reporting"] = json.RawMessage(`{"enabled":false}`)
 	routes["/repos/jdoe/state"] = json.RawMessage(`{"full_name":"jdoe/state","visibility":"private","private":true}`)
 	for k, v := range extra {
 		routes[k] = json.RawMessage(v)

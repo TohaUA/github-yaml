@@ -93,6 +93,13 @@
     "variables": []
   },
   "/repos/jdoe/demo/labels": [],
+  "/repos/jdoe/demo/code-scanning/default-setup": {
+    "state": "not-configured",
+    "languages": [],
+    "query_suite": "default",
+    "updated_at": null,
+    "schedule": null
+  },
   "/repos/jdoe/demo/actions/secrets": {
     "total_count": 0,
     "secrets": []

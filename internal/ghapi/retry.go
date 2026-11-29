@@ -65,7 +65,9 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 				return nil, nil, ctx.Err()
 			}
 			lastErr = fmt.Errorf("github: %s: %w", what, redact(err, c.token))
-			if !isNetworkError(err) {
+			// A write that failed on the network may have reached GitHub:
+			// only reads (GET, GraphQL queries) are sent again.
+			if !isNetworkError(err) || (method != http.MethodGet && !c.isGraphQL(u)) {
 				return nil, nil, lastErr
 			}
 			kind = "network"
@@ -126,12 +128,15 @@ func (c *Client) send(ctx context.Context, method, u string, body []byte) (int, 
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	if method == http.MethodPost {
+	if c.isGraphQL(u) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 	} else {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", apiVersion)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -153,7 +158,7 @@ func (c *Client) send(ctx context.Context, method, u string, body []byte) (int, 
 // *GraphQLError for POST /graphql, an *APIError otherwise. A 401 adds a hint.
 func (c *Client) statusError(method, u string, status int, raw []byte) error {
 	var err error
-	if method == http.MethodPost {
+	if method == http.MethodPost && c.isGraphQL(u) {
 		ge := &GraphQLError{Status: status}
 		for _, e := range graphQLErrors(raw) {
 			ge.Messages = append(ge.Messages, c.scrub(e.Message))
@@ -164,6 +169,9 @@ func (c *Client) statusError(method, u string, status int, raw []byte) error {
 		err = ge
 	} else {
 		err = &APIError{Status: status, URL: u, Message: c.scrub(message(raw))}
+		if method != http.MethodGet {
+			err.(*APIError).Method = method
+		}
 	}
 	if status == http.StatusUnauthorized {
 		return fmt.Errorf("%w (token rejected; it may be expired or revoked)", err)

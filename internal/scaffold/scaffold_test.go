@@ -274,16 +274,17 @@ func wantTasks(kind string) map[string][]string {
 		o = p
 	}
 	w := map[string][]string{
-		"validate":  {cli + " validate"},
-		"plan":      {o + cli + " plan " + args},
-		"apply":     {cli + " apply " + args},
-		"plan-all":  {o + cli + " plan-all " + args},
-		"apply-all": {cli + " apply-all " + args},
-		"forget":    {o + cli + " forget " + args},
-		"export":    {p + cli + " export " + args},
-		"unmanaged": {p + cli + " unmanaged"},
-		"refresh":   {o + cli + " refresh " + args},
-		"rename":    {cli + " rename " + args},
+		"validate":     {cli + " validate"},
+		"plan":         {o + cli + " plan " + args},
+		"apply":        {cli + " apply " + args},
+		"plan-all":     {o + cli + " plan-all " + args},
+		"apply-all":    {cli + " apply-all " + args},
+		"forget":       {o + cli + " forget " + args},
+		"export":       {p + cli + " export " + args},
+		"unmanaged":    {p + cli + " unmanaged"},
+		"refresh":      {o + cli + " refresh " + args},
+		"rename":       {cli + " rename " + args},
+		"label-rename": {p + cli + " label-rename " + args},
 		"upgrade": {
 			"go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@" + args,
 			"go mod tidy",
@@ -367,7 +368,7 @@ func TestTaskfileTokens(t *testing.T) {
 				var want, wantNo bool
 				if sub, ok := strings.CutPrefix(rest, cli+" "); ok {
 					switch strings.Fields(sub)[0] {
-					case "export", "unmanaged", "new":
+					case "export", "unmanaged", "new", "label-rename":
 						want = true
 					case "plan", "plan-all", "refresh", "forget":
 						want = kind == "org"

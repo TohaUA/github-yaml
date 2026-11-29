@@ -1,10 +1,12 @@
-// Package ghapi is a small read-only GitHub client: REST GET with
-// pagination, and GraphQL queries (POST /graphql, mutations refused). Rate
-// limits, 5xx and network errors are logged, waited out and retried under
-// one shared budget (retry.go, gate.go). It never writes.
+// Package ghapi is a small GitHub client: REST GET with pagination, and
+// GraphQL queries (POST /graphql, mutations refused). Rate limits, 5xx and
+// network errors are logged, waited out and retried under one shared budget
+// (retry.go, gate.go). Its one write path is Do (REST PUT, PATCH, POST and
+// DELETE), used only by the API step (internal/apistep) and label-rename.
 package ghapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,10 +126,15 @@ type APIError struct {
 	Status  int
 	URL     string
 	Message string
+	Method  string // "" is GET
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("github: GET %s: %d %s", e.URL, e.Status, e.Message)
+	m := e.Method
+	if m == "" {
+		m = http.MethodGet
+	}
+	return fmt.Sprintf("github: %s %s: %d %s", m, e.URL, e.Status, e.Message)
 }
 
 // TokenExpiry reports when the token expires, as sent by GitHub in the
@@ -167,6 +174,48 @@ func GetAll[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	}
 	return all, nil
 }
+
+// Do sends one REST write: method PUT, PATCH, POST or DELETE on path
+// (relative to the base URL), with body JSON-encoded when it is not nil, and
+// decodes a non-empty 2xx body into out (out may be nil). It waits on the
+// same gate and charges the same budget as Get, under the same wait policy:
+// rate limits (429, secondary limits, and primary limits, which GitHub
+// answers before doing anything) and 5xx responses are waited out and
+// retried. A network error is not retried, since the write may have reached
+// GitHub, and a 2xx is never sent again. GET and POST /graphql are refused
+// without a request (use Get and GraphQL).
+func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	switch method {
+	case http.MethodPut, http.MethodPatch, http.MethodPost, http.MethodDelete:
+	default:
+		return fmt.Errorf("ghapi: Do sends PUT, PATCH, POST or DELETE, not %q", method)
+	}
+	u := c.base + path
+	if c.isGraphQL(u) {
+		return errors.New("ghapi: Do does not send GraphQL; use GraphQL (queries only)")
+	}
+	var raw []byte
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("ghapi: %s %s: encode: %w", method, path, err)
+		}
+		raw = b
+	}
+	_, resp, err := c.do(ctx, method, u, raw, c.classifyREST)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(bytes.TrimSpace(resp)) > 0 {
+		if err := json.Unmarshal(resp, out); err != nil {
+			return fmt.Errorf("ghapi: %s %s: decode: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+// isGraphQL reports the GraphQL endpoint of the client's base URL.
+func (c *Client) isGraphQL(u string) bool { return u == c.base+"/graphql" }
 
 var nextRe = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
 

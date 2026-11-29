@@ -3,6 +3,7 @@ package repofile
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -149,5 +150,50 @@ func TestLabels(t *testing.T) {
 	}
 	if got, _ := KeyedKeys(dir, "merge"); strings.Join(got["labels"], ",") != "Feature,bug" {
 		t.Errorf("KeyedKeys(merge) labels = %v", got["labels"])
+	}
+}
+
+// community merges one level deep: a repo key replaces the defaults key, a
+// null key (either file) leaves that setting unmanaged, community: null in
+// the repo file drops the whole section, and an archived repository ignores
+// community (its own and defaults.yaml's).
+func TestCommunity(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"defaults.yaml":       "community:\n  pull_request_creation: collaborators_only\n  private_vulnerability_reporting: true\n",
+		"repos/inherit.yaml":  "description: x\n",
+		"repos/own.yaml":      "community:\n  private_vulnerability_reporting: false\n  fork_pr_approval: all_external_contributors\n",
+		"repos/optkey.yaml":   "community:\n  pull_request_creation: null\n",
+		"repos/optout.yaml":   "community: null\n",
+		"repos/archived.yaml": "archived: true\ncommunity:\n  private_vulnerability_reporting: true\n",
+	})
+	cases := map[string]map[string]any{
+		"inherit": {"pull_request_creation": "collaborators_only", "private_vulnerability_reporting": true},
+		"own":     {"pull_request_creation": "collaborators_only", "private_vulnerability_reporting": false, "fork_pr_approval": "all_external_contributors"},
+		"optkey":  {"private_vulnerability_reporting": true},
+	}
+	for repo, want := range cases {
+		got, ok, err := Community(dir, repo)
+		if err != nil || !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v %v %v, want %v", repo, got, ok, err, want)
+		}
+	}
+	for _, repo := range []string{"optout", "archived"} {
+		if got, ok, err := Community(dir, repo); err != nil || ok || got != nil {
+			t.Errorf("%s: got %v %v %v, want nil, false", repo, got, ok, err)
+		}
+	}
+	if ign, err := CommunityIgnored(dir, "archived"); err != nil || !ign {
+		t.Errorf("archived: ignored %v %v", ign, err)
+	}
+	if ign, err := CommunityIgnored(dir, "own"); err != nil || ign {
+		t.Errorf("own: ignored %v %v", ign, err)
+	}
+
+	// Without defaults.yaml or a community key: not managed.
+	dir2 := t.TempDir()
+	write(t, dir2, map[string]string{"repos/a.yaml": "description: a\n"})
+	if got, ok, err := Community(dir2, "a"); err != nil || ok || got != nil {
+		t.Errorf("no community: %v %v %v", got, ok, err)
 	}
 }
