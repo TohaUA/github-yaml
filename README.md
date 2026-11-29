@@ -314,7 +314,10 @@ any OpenTofu call:
 For an organization, preflight reads GitHub with the operator's own token,
 since the CLI does not mint a GitHub App token (future work). Export it before
 running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
-`read:org`. The scaffolded Taskfile always passes the operator's gh token to
+`read:org`. Exporting an organization's repositories also reads its runner
+groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
+login` issues), or the organization "Self-hosted runners" read permission on
+a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the

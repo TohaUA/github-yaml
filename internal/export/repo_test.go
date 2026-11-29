@@ -588,6 +588,15 @@ func TestExportRepo_RunnerGroupUnreadableFails(t *testing.T) {
 		y, uns, err := Repo(c, "acme-org", "org", "demo")
 		if err == nil || !strings.Contains(err.Error(), "runner") || !strings.Contains(err.Error(), tc.status) {
 			t.Errorf("%s %s: err %v, want a hard error; file:\n%s\nunsupported %q", tc.path, tc.status, err, y, uns)
+			continue
+		}
+		// The endpoint needs admin:org on a classic PAT or OAuth token
+		// (read:org is not enough), or the "Self-hosted runners" org read
+		// permission on a fine-grained token or GitHub App.
+		for _, want := range []string{"admin:org", "Self-hosted runners"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s %s: err %q does not name %q", tc.path, tc.status, err, want)
+			}
 		}
 	}
 }

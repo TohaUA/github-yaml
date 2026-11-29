@@ -57,7 +57,10 @@ and stops at the first one that fails, so its exit status is the result.
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
 for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
 for the CLI's own reads (preflight, import resolution, forget's checks), so
-the token needs `read:org` (and `admin:org_hook` for `export --org`); OpenTofu itself authenticates only as the
+the token needs `read:org` (and `admin:org_hook` for `export --org`). Exporting
+the organization's repositories also reads its runner groups, which needs
+`admin:org` on a classic PAT or OAuth token, or the organization "Self-hosted
+runners" read permission on a fine-grained token or GitHub App. OpenTofu itself authenticates only as the
 organization's GitHub App from `op.env`. Each prompting task plays a sound before
 its 1Password prompt; be at the machine to approve it.
 
@@ -436,7 +439,8 @@ verify` fails until that apply runs. Never remove the object from state by hand.
 
 The expiry gate checks your own `gh` token; the organization's GitHub App
 does not expire. Renew the token with `gh auth login` (or regenerate the PAT
-`gh` uses, with `read:org` and `admin:org_hook`). `op.env` does not change.
+`gh` uses, with `read:org` and `admin:org_hook`, plus `admin:org` to export
+repositories). `op.env` does not change.
 Then:
 
 ```sh

@@ -80,7 +80,10 @@ the engine's `required_version`. It never runs `terraform`.
   group's repositories answers 403/404). Before, it wrote no
   `runner_group` and only reported it, so the next org apply removed the
   repository from its runner group. Export with a token that reads runner
-  groups (an org owner's).
+  groups: `admin:org` on a classic PAT or OAuth token (`read:org` is not
+  enough; `gh auth refresh -s admin:org` adds it), or the organization
+  "Self-hosted runners" read permission on a fine-grained token or GitHub
+  App.
 - With `repos.visibility: public`, `export --check`, `export
   --check-unsupported`, `export` and `new` no longer print the new name of
   a managed repository that was renamed (or transferred) and is not public

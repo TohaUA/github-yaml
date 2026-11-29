@@ -891,7 +891,7 @@ func (e *repoExport) runnerGroup() (any, error) {
 		return nil, nil
 	}
 	hard := func(err error) error {
-		return fmt.Errorf("runner_group: %w (the org stack derives each selected runner group's repositories from runner_group, so the export token must read the org's runner groups)", err)
+		return fmt.Errorf("runner_group: %w (the org stack derives each selected runner group's repositories from runner_group, so the export token must read the org's runner groups, which needs admin:org on a classic PAT or OAuth token, not just read:org, or the organization \"Self-hosted runners\" read permission on a fine-grained token or GitHub App)", err)
 	}
 	groups, err := wrapped[imports.RunnerGroup](e.f, "/orgs/"+seg(e.owner)+"/actions/runner-groups", "runner_groups")
 	if err != nil {
