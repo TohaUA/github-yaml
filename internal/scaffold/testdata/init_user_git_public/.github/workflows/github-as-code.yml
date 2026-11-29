@@ -164,9 +164,6 @@ jobs:
       (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.apply_unsafe == true)
     environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ubuntu-latest
-    env:
-      GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-      GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,6 +194,8 @@ jobs:
       - name: Plan again
         env:
           GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           WANT: ${{ needs.plan.outputs.plan_digest }}
         run: |
           set -euo pipefail
@@ -209,12 +208,16 @@ jobs:
       - name: Apply
         env:
           GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
         run: go tool github-yaml apply-all --secrets env --log summary
       - name: Push state
         id: push
         if: always()
         env:
           GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
         run: go tool github-yaml state push --secrets env
       # Encrypted state files only; nothing plaintext is ever uploaded.
       - name: Keep the unpushed state

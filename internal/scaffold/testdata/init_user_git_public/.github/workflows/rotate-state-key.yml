@@ -58,10 +58,6 @@ jobs:
     # write principal (the owner) can dispatch this workflow.
     environment: ${{ github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ubuntu-latest
-    env:
-      GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-      GITHUB_YAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
-      GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +86,9 @@ jobs:
       - name: Rekey
         env:
           GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
         run: go tool github-yaml rekey --secrets env
       - name: FORCE PUSH tfstate (purge the state branch history)
         if: inputs.purge_history

@@ -178,6 +178,56 @@ func TestInit_WorkflowNeverSetsGHToken(t *testing.T) {
 	}
 }
 
+// The state secrets reach only the steps that run the engine on state, never
+// a job's env, which every step of the job (checkout, setup-go,
+// setup-opentofu, upload-artifact) would see.
+func TestInit_StateSecretsOnlyInStepEnv(t *testing.T) {
+	want := map[string]map[string][]string{
+		ciWorkflow: {
+			"plan":  {"Plan"},
+			"apply": {"Plan again", "Apply", "Push state"},
+		},
+		rotateWorkflow: {"rekey": {"Rekey"}},
+	}
+	for _, vis := range []string{"public", "private"} {
+		got := scaffoldedWith(t, gitOpts(vis))
+		for p, jobs := range want {
+			w := parseWorkflow(t, got[p])
+			for jn, job := range w.Jobs {
+				for k, v := range job.Env {
+					if strings.Contains(v, "secrets.GHYAML_STATE_") {
+						t.Errorf("%s (%s) job %s puts %s in job env", p, vis, jn, k)
+					}
+				}
+				steps := map[string]bool{}
+				for _, s := range jobs[jn] {
+					steps[s] = true
+				}
+				for _, s := range job.Steps {
+					var key, repo bool
+					for k, v := range s.Env {
+						if strings.Contains(v, "secrets.GHYAML_STATE_") {
+							if !steps[s.Name] {
+								t.Errorf("%s (%s) job %s step %q gets state secret %s", p, vis, jn, s.Name, k)
+							}
+							key = key || k == "GITHUB_YAML_STATE_KEY"
+							repo = repo || k == "GITHUB_YAML_STATE_REPO"
+						}
+					}
+					if steps[s.Name] && (!key || repo != (vis == "public")) {
+						t.Errorf("%s (%s) job %s step %q: state key %v, state repo %v", p, vis, jn, s.Name, key, repo)
+					}
+				}
+			}
+		}
+		r := parseWorkflow(t, got[rotateWorkflow])
+		_, env := stepRun(t, r, "rekey", "Rekey")
+		if env["GITHUB_YAML_STATE_KEY_NEXT"] != "${{ secrets.GHYAML_STATE_KEY_NEXT }}" {
+			t.Errorf("rotate (%s) Rekey step lacks GITHUB_YAML_STATE_KEY_NEXT", vis)
+		}
+	}
+}
+
 // pushCtx is the expression context of a run on main.
 func runCtx(event, visibility, ref string, inputs map[string]any, plan map[string]any) map[string]any {
 	return map[string]any{
