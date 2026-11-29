@@ -500,9 +500,9 @@ repository; there is no backend service.
 - `plan` records each stack's state blob in `.plans/state-blobs.json`;
   `apply` and `apply-all` refuse a stack whose state file changed since
   (`state moved since plan: repos/<r>`) before any write.
-- Locking is the CI concurrency group plus that check. OpenTofu's local lock
-  on a state file is held only while its process runs. `--lock-timeout` and
-  `backend.lock` matter for S3 only.
+- Locking is the CI concurrency group `state` plus that check. OpenTofu's
+  local lock on a state file is held only while its process runs.
+  `--lock-timeout` and `backend.lock` matter for S3 only.
 
 ## Encryption
 
@@ -533,8 +533,10 @@ one.
 For a user config repo in git mode, `init` writes
 `.github/workflows/github-as-code.yml` and `rotate-state-key.yml`. They run
 on GitHub-hosted runners with every action pinned by commit SHA, never use
-`pull_request_target`, never set `GH_TOKEN`, and serialize on one
-concurrency group `state`. Actions secrets `GHYAML_READ_TOKEN`,
+`pull_request_target`, and never set `GH_TOKEN`. Each workflow's runs wait
+for earlier runs on the same ref (group `<workflow>-<ref>`), and the two
+state-writing jobs, apply and rekey, share the job concurrency group
+`state`; plans stay out of it. Actions secrets `GHYAML_READ_TOKEN`,
 `GHYAML_WRITE_TOKEN` (an environment secret of the apply environments),
 `GHYAML_STATE_KEY`, `GHYAML_STATE_KEY_NEXT` and, in scope `public`,
 `GHYAML_STATE_REPO` are mapped onto `GITHUB_TOKEN` and the
@@ -554,6 +556,13 @@ concurrency group `state`. Actions secrets `GHYAML_READ_TOKEN`,
   and always runs `state push`; if that fails, it uploads the encrypted
   state files as the artifact `encrypted-state` (7 days).
 - A daily run plans with `--require no-changes` and never applies.
+- GitHub keeps one pending run or job per concurrency group and cancels the
+  older pending one when a newer one queues (`cancel-in-progress: false`
+  protects only the running one). A pending push-to-main run replaced by a
+  newer push is applied by it; one replaced by a scheduled run is not, so it
+  is re-run with `gh workflow run github-as-code.yml`, and the daily drift
+  run fails on the unapplied change until then. A cancelled pending apply
+  or rekey job is re-run the same way.
 
 `--classify` ends each stack's summary line in `class=safe` or
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking

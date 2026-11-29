@@ -29,8 +29,11 @@ on:
 permissions:
   contents: read
 
+# A run waits for an earlier run of this workflow on the same ref. GitHub
+# keeps one pending run per group and cancels the older pending one, so a
+# pending run on main can be replaced by a newer one (README "CI").
 concurrency:
-  group: state
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -168,6 +171,11 @@ jobs:
       (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.apply_unsafe == true)
     environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ubuntu-latest
+    # The jobs that write state (apply in github-as-code.yml, rekey in
+    # rotate-state-key.yml) run one at a time.
+    concurrency:
+      group: state
+      cancel-in-progress: false
     steps:
       - uses: {%.Uses "checkout"%}
         with:

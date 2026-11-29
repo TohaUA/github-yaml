@@ -512,8 +512,9 @@ tells the cases apart.
   only while the process that took it runs (a `.lock.info` file left behind
   by a killed run does not block). So another github-yaml run on this
   machine is active: wait for it to end and rerun the same command. Never
-  remove the lock by hand. In CI the `state` concurrency group runs one
-  workflow at a time, so CI never sees this.
+  remove the lock by hand. In CI each job runs on its own runner, and the
+  `state` concurrency group runs one state-writing job (an apply or a
+  rekey) at a time, so CI never sees this.
 {{- else}} Clearing a lock is the
   one step in this runbook that needs the owner's judgment beyond reading a
   plan: the owner confirms that no other github-yaml run is active (a
@@ -713,10 +714,21 @@ plaintext outside a temporary directory the engine removes.
   1Password. The engine builds OpenTofu's encryption settings from it at
   run time; no key material is in any file. Keep every retired key: old
   state commits need it.
-- **Locking.** There is no state lock to clear: CI runs one workflow at a
-  time (concurrency group `state`), and `apply` refuses a stack whose state
-  file changed since its plan (`state moved since plan: repos/<r>`; plan
-  again). `--lock-timeout` and `backend.lock` are for S3 state only.
+- **Locking.** There is no state lock to clear: CI runs one state-writing
+  job at a time (the apply job and the rekey job share the concurrency
+  group `state`; plans stay out of it), and `apply` refuses a stack whose
+  state file changed since its plan (`state moved since plan: repos/<r>`;
+  plan again). GitHub keeps one pending run or job per concurrency group and
+  cancels the older pending one when a newer one queues; it never cancels
+  the one that is running. So a pending run on `main` is replaced by a newer
+  one (a newer push applies both changes, a scheduled run only plans), and a
+  pending apply or rekey job is replaced by the next one. A cancelled
+  push-to-main run is re-run with `gh workflow run github-as-code.yml`, and
+  a cancelled run started by hand is started again with the same inputs
+  (`apply_unsafe`, or `gh workflow run rotate-state-key.yml` with
+  `purge_history`); until the merged change is applied, the daily drift run
+  fails on it.
+  `--lock-timeout` and `backend.lock` are for S3 state only.
 - **History** is the state backup. It is purged only after a suspected key
   leak.
 
@@ -818,6 +830,10 @@ state branch. Then finish the rotation (step 3).
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state").
+- **Queueing**: runs on the same ref wait for each other, and the apply and
+  rekey jobs wait for each other; a pending run or job can be cancelled by a
+  newer one, so check that a merge's run applied (see "State in git",
+  Locking).
 
 `rotate-state-key.yml` starts with the same collaborator preflight and is
 described in "Rotate the state key".

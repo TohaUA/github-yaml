@@ -42,11 +42,16 @@ type workflow struct {
 		CancelInProgress bool   `yaml:"cancel-in-progress"`
 	} `yaml:"concurrency"`
 	Jobs map[string]struct {
-		If          string            `yaml:"if"`
-		Needs       any               `yaml:"needs"`
-		Environment string            `yaml:"environment"`
-		Env         map[string]string `yaml:"env"`
-		Steps       []struct {
+		If          string `yaml:"if"`
+		Concurrency struct {
+			Group            string `yaml:"group"`
+			CancelInProgress bool   `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
+		TimeoutMinutes int               `yaml:"timeout-minutes"`
+		Needs          any               `yaml:"needs"`
+		Environment    string            `yaml:"environment"`
+		Env            map[string]string `yaml:"env"`
+		Steps          []struct {
 			Name string            `yaml:"name"`
 			ID   string            `yaml:"id"`
 			If   string            `yaml:"if"`
@@ -331,8 +336,9 @@ func TestInit_UnsafeApplyNeedsDispatchWhileRepoPrivate(t *testing.T) {
 	}
 }
 
-// The shape design section 6 fixes: triggers, read-only default token, one
-// state concurrency group that never cancels a run.
+// The shape design section 6 fixes: triggers, read-only default token, a
+// per-ref workflow concurrency group, and one state group, for the jobs that
+// write state only, that never cancels a running job.
 func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("private"))
 	w := parseWorkflow(t, got[ciWorkflow])
@@ -365,8 +371,28 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 		if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
 			t.Errorf("%s permissions = %v, want contents: read", name, wf.Permissions)
 		}
-		if wf.Concurrency.Group != "state" || wf.Concurrency.CancelInProgress {
-			t.Errorf("%s concurrency = %+v, want group state, no cancel", name, wf.Concurrency)
+		// A run waits only for an earlier run of the same workflow on the
+		// same ref: pull request plans never queue in (or cancel a pending
+		// run of) the state group.
+		if wf.Concurrency.Group != "${{ github.workflow }}-${{ github.ref }}" || wf.Concurrency.CancelInProgress {
+			t.Errorf("%s concurrency = %+v, want a per-ref group, no cancel", name, wf.Concurrency)
+		}
+	}
+	// Only the jobs that write state share the state group, across both
+	// workflows; it never cancels the job that holds it.
+	for name, c := range map[string]struct {
+		w     workflow
+		state string
+	}{"github-as-code.yml": {w, "apply"}, "rotate-state-key.yml": {r, "rekey"}} {
+		for jn, job := range c.w.Jobs {
+			got := job.Concurrency
+			if jn == c.state {
+				if got.Group != "state" || got.CancelInProgress {
+					t.Errorf("%s job %s concurrency = %+v, want group state, no cancel", name, jn, got)
+				}
+			} else if got.Group != "" {
+				t.Errorf("%s job %s is in concurrency group %q; only %s writes state", name, jn, got.Group, c.state)
+			}
 		}
 	}
 	// The purge is the one force push, named so, and runs only on request.
