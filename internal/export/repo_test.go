@@ -257,6 +257,30 @@ func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
 	}
 }
 
+// A required_status_checks rule without checks cannot be written (the
+// provider requires one required_check), and dropping only the rule would
+// make the next plan delete it from the live ruleset. The whole ruleset is
+// left out (live, not in the YAML: never planned) and reported.
+func TestExportRepo_RulesetEmptyChecksNotExported(t *testing.T) {
+	_, c := newFake(t, map[string]json.RawMessage{
+		"/repos/o/demo/rulesets?includes_parents=false": json.RawMessage(`[{"id":4,"name":"r","source_type":"Repository"}]`),
+		"/repos/o/demo/rulesets/4": json.RawMessage(`{"id":4,"name":"r","target":"branch","enforcement":"active","source_type":"Repository",
+			"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[]}}]}`),
+	})
+	e := &repoExport{f: fetcher{c: c, ctx: context.Background()}, owner: "o", repo: "demo"}
+	out, err := e.rulesets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 0 {
+		t.Errorf("rulesets = %v: a ruleset with an empty required_status_checks rule exported; the next plan would delete the rule", out)
+	}
+	want := "ruleset r: required_status_checks without checks is not modeled; not exported"
+	if !slices.Equal(e.uns, []string{want}) {
+		t.Errorf("unsupported = %q, want [%q]", e.uns, want)
+	}
+}
+
 func TestExportRepo_WebhookReported(t *testing.T) {
 	_, uns, _ := exportRepo(t, "webhook", orgRepo)
 	if !contains(uns, "webhooks: 1") {

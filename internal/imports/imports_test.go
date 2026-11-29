@@ -117,7 +117,7 @@ var repoCases = map[string][3]string{
 	"wildcard_protection": {"acme-org", "org", "repo_base"},
 }
 
-var orgCases = []string{"org_members", "org_unmodeled"}
+var orgCases = []string{"org_actions_selected", "org_members", "org_unmodeled"}
 
 func TestRepo_Goldens(t *testing.T) {
 	union := map[string]bool{}
@@ -171,8 +171,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 21 {
-		t.Errorf("%d golden cases, want 21", len(got))
+	if len(got) != 22 {
+		t.Errorf("%d golden cases, want 22", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {
@@ -377,6 +377,51 @@ func TestRepo_SkipRules(t *testing.T) {
 	check("deploy_keys", map[string]any{"bot": "demo:5"})
 	check("deployment_policies", map[string]any{"prod/main": "demo:prod:7"})
 	check("environments", map[string]any{"prod": "demo:prod"})
+}
+
+// A ruleset whose required_status_checks rule has no checks is not
+// exported (the provider requires a check, and leaving the rule out would
+// plan it away), so it is not imported either: in the import map the root's
+// unmanaged output would list it on every plan.
+func TestRepo_RulesetEmptyChecksSkipped(t *testing.T) {
+	routes := minimal("o", "demo")
+	routes["/repos/o/demo/rulesets?includes_parents=false"] = json.RawMessage(`[
+		{"id":4,"name":"checks","source_type":"Repository"},
+		{"id":3,"name":"main","source_type":"Repository"}]`)
+	routes["/repos/o/demo/rulesets/4"] = json.RawMessage(`{"id":4,"name":"checks","target":"branch","enforcement":"active","source_type":"Repository",
+		"rules":[{"type":"deletion"},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[]}}]}`)
+	routes["/repos/o/demo/rulesets/3"] = json.RawMessage(`{"id":3,"name":"main","target":"branch","enforcement":"active","source_type":"Repository",
+		"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"ci"}]}}]}`)
+	_, c := newFake(t, routes)
+	ids, _, err := Repo(context.Background(), c, "o", "org", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(ids["rulesets"]); string(got) != `{"main":"demo:3"}` {
+		t.Errorf("rulesets = %s, want only main", got)
+	}
+	rs, err := Rulesets(context.Background(), c, "o", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ruleset checks: required_status_checks without checks is not modeled; not exported"
+	var found bool
+	for _, r := range rs {
+		switch r.Name {
+		case "checks":
+			found = true
+			if !r.Skip || r.Unsupported != want {
+				t.Errorf("checks: Skip=%v Unsupported=%q, want Skip and %q", r.Skip, r.Unsupported, want)
+			}
+		case "main":
+			if r.Skip {
+				t.Errorf("main skipped: %q", r.Unsupported)
+			}
+		}
+	}
+	if !found {
+		t.Error("checks not returned by Rulesets")
+	}
 }
 
 func TestOrg_DefaultRunnerGroupExcluded(t *testing.T) {
