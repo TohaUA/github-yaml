@@ -34,9 +34,12 @@ import (
 //     repository is public); in an archived repo file it is a warning (fork
 //     is create-only and an archived repository is frozen).
 //   - archived, fork and template are per repository: a value in
-//     defaults.yaml other than null (or archived: false) is an error (the root reads archived from the repo file
-//     only, so a defaults archived: true archived every repository while
-//     defaults.yaml still applied).
+//     defaults.yaml other than null (or archived: false) is an error (the
+//     root reads archived from the repo file only, so a defaults archived:
+//     true archived every repository while defaults.yaml still applied).
+//   - the repository module's cross-field validations (moduleRuleProblems,
+//     on repofile.Merged) are errors, so a file that passes validate does
+//     not fail at plan.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 func Semantic(dir string, opts Options) []Problem {
@@ -52,6 +55,7 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 	}
 	sort.Strings(repos)
+	kind := ownerKind(dir)
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
 		if err != nil {
@@ -64,6 +68,7 @@ func Semantic(dir string, opts Options) []Problem {
 		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
 		probs = append(probs, forkProblems(dir, r, file, m)...)
+		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
 		names, _, ignored, err := repofile.Labels(dir, r)
 		if err != nil {
 			continue

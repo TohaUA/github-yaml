@@ -83,6 +83,15 @@ the engine's `required_version`. It never runs `terraform`.
   archived every repository while `defaults.yaml` still applied; a defaults
   `fork` or `template` made every new repository a copy of one source. Move
   such keys to `repos/<repo>.yaml`.
+- `validate` checks the repository module's cross-field rules on the
+  effective config (`defaults.yaml` layered under the repo file), so a file
+  that passes `validate` no longer fails at plan: `rulesets.*.rules.required_checks`
+  without `checks`, `actions.selected` while the effective `actions.allowed`
+  is not `selected`, `pages.build_type: legacy` without `source_branch`,
+  `access.teams` for a user owner, an environment with `branch_policy: custom`
+  and no `environment_branch_patterns` entry, and an
+  `environment_branch_patterns` entry for an environment that is missing or
+  not `custom`. Each failed every plan before, so no working config changes.
 
 ## v0.2.2 to v0.2.3
 
