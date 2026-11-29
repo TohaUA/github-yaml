@@ -586,7 +586,9 @@ header `X-Accepted-GitHub-Permissions`.
   `workflow_dispatch` with `apply_unsafe` (a private one). It plans again,
   refuses when the digest differs, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
-  state files as the artifact `encrypted-state` (7 days).
+  state files as the artifact `encrypted-state` (7 days), except in scope
+  `public`, where the repository's artifacts are public: there it uploads
+  nothing and points to the runbook entry "After exit 75".
 - A daily run plans with `--require no-changes` and never applies.
 - GitHub keeps one pending run or job per concurrency group and cancels the
   older pending one when a newer one queues (`cancel-in-progress: false`

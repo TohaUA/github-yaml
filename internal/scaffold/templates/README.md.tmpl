@@ -473,7 +473,26 @@ tells the cases apart.
   If the push is refused with `state moved`, another run pushed the same
   state file in between; that needs the owner's judgment (compare both runs
   before going on).
-{{- if not $org}}
+{{- if and (not $org) $pub}}
+
+  In CI the apply job's "Push state" step failed. This repository's
+  artifacts are public, so the job uploads no state, not even encrypted:
+  the new state is gone with the runner, and the state branch in the state
+  repository (the `GHYAML_STATE_REPO` secret) still holds the state from
+  before the run, while GitHub was changed. Rerunning the job does not help.
+  From a local clone, plan against that older state and review it as for a
+  first adoption (owner go before each apply):
+
+  ```sh
+  task plan-all                        # objects the run created are imported or show as creates
+  # owner go
+  task -x apply-all
+  task verify
+  ```
+
+  A create of an object GitHub already has fails; adopt it as in "Adopt a
+  repository created in the UI" or "An object was recreated in the UI".
+{{- else if not $org}}
 
   In CI the apply job's "Push state" step failed, and the job uploaded the
   encrypted state files as the artifact `encrypted-state` (kept 7 days,
@@ -493,8 +512,7 @@ tells the cases apart.
   task verify
   ```
 
-  `<state-repo>` is this repository{{if $pub}}'s state repository (the
-  `GHYAML_STATE_REPO` secret){{end}}.
+  `<state-repo>` is this repository.
 {{- end}}
 {{- end}}
 

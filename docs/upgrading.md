@@ -89,6 +89,38 @@ the engine's `required_version`. It never runs `terraform`.
   n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
   if [ "$n" -gt 0 ]; then class=unsafe; fi
   ```
+- In scope `public`, the scaffolded `github-as-code.yml` apply job uploaded
+  the encrypted state as the artifact `encrypted-state` when `state push`
+  failed, and the public repository's artifacts are public. It now uploads
+  nothing and points to the runbook. Scopes `private` and `all` are
+  unchanged. `upgrade` does not rewrite workflows; in a scope `public` config
+  repo, in `.github/workflows/github-as-code.yml`, replace the step
+
+  ```yaml
+      # Encrypted state files only; nothing plaintext is ever uploaded.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        uses: actions/upload-artifact@<sha> # <version>
+        with:
+          name: encrypted-state
+          path: .state/**/*.tfstate
+          include-hidden-files: true
+          retention-days: 7
+  ```
+
+  with
+
+  ```yaml
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
+  ```
+
+  and delete any `encrypted-state` artifact the repository already has
+  (`gh api repos/<owner>/<repo>/actions/artifacts --jq '.artifacts[] | select(.name=="encrypted-state") | .id'`,
+  then `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`). The
+  new "After exit 75" text for `README.md` is in a fresh `init --visibility
+  public` render.
 
 ## v0.2.2 to v0.2.3
 

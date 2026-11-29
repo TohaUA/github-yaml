@@ -331,26 +331,23 @@ tells the cases apart.
   state file in between; that needs the owner's judgment (compare both runs
   before going on).
 
-  In CI the apply job's "Push state" step failed, and the job uploaded the
-  encrypted state files as the artifact `encrypted-state` (kept 7 days,
-  paths relative to the state branch root). Rerunning the job does not help:
-  a new runner has no `.state/`. Push the files from the artifact instead
-  (owner go), outside this repository:
+  In CI the apply job's "Push state" step failed. This repository's
+  artifacts are public, so the job uploads no state, not even encrypted:
+  the new state is gone with the runner, and the state branch in the state
+  repository (the `GHYAML_STATE_REPO` secret) still holds the state from
+  before the run, while GitHub was changed. Rerunning the job does not help.
+  From a local clone, plan against that older state and review it as for a
+  first adoption (owner go before each apply):
 
   ```sh
-  tmp=$(mktemp -d)
-  gh run download <run-id> -n encrypted-state -D "$tmp/files"
-  git clone --quiet --branch tfstate https://github.com/<state-repo>.git "$tmp/state"
-  cp -R "$tmp/files/." "$tmp/state/"
-  git -C "$tmp/state" add -A -- '*.tfstate'
-  git -C "$tmp/state" commit -m "state: push after a failed CI push"
-  git -C "$tmp/state" push
-  rm -rf "$tmp"
+  task plan-all                        # objects the run created are imported or show as creates
+  # owner go
+  task -x apply-all
   task verify
   ```
 
-  `<state-repo>` is this repository's state repository (the
-  `GHYAML_STATE_REPO` secret).
+  A create of an object GitHub already has fails; adopt it as in "Adopt a
+  repository created in the UI" or "An object was recreated in the UI".
 
 - `state locked by another run`: nothing was changed. The state is a local file in
   `.state/`, and OpenTofu's lock on it is an operating-system file lock held

@@ -541,6 +541,30 @@ func TestInit_WriteTokenJobsNeedPreflight(t *testing.T) {
 	}
 }
 
+// A public config repository's artifacts are public: in scope public the
+// apply job never uploads the encrypted state; it points to the runbook
+// instead. Private and all keep the encrypted-state artifact.
+func TestInit_PublicScopeUploadsNoState(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		w := parseWorkflow(t, scaffoldedWith(t, gitOpts(vis))[ciWorkflow])
+		var uploads, pointer bool
+		for _, s := range w.Jobs["apply"].Steps {
+			if strings.Contains(s.Uses, "upload-artifact") || strings.Contains(fmt.Sprint(s.With["path"]), ".state") {
+				uploads = true
+			}
+			if s.Name == "Keep the unpushed state" && strings.Contains(s.Run, "After exit 75") {
+				pointer = true
+			}
+		}
+		if uploads != (vis != "public") {
+			t.Errorf("%s: apply job uploads the state = %v", vis, uploads)
+		}
+		if pointer != (vis == "public") {
+			t.Errorf("%s: apply job points to \"After exit 75\" = %v", vis, pointer)
+		}
+	}
+}
+
 // stepRun returns the run script of the step named name in job.
 func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]string) {
 	t.Helper()

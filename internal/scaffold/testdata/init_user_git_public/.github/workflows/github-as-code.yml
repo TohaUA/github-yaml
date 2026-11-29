@@ -221,12 +221,9 @@ jobs:
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
         run: go tool github-yaml state push --secrets env
-      # Encrypted state files only; nothing plaintext is ever uploaded.
+      # This repository's artifacts are public: even encrypted state is never
+      # uploaded here. The state branch in the state repository keeps the
+      # state from before this run.
       - name: Keep the unpushed state
         if: always() && steps.push.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: encrypted-state
-          path: .state/**/*.tfstate
-          include-hidden-files: true
-          retention-days: 7
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
