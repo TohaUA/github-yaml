@@ -151,8 +151,9 @@ reads a secret value.
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
   contract cannot express (webhooks, Actions secrets, org rulesets, custom
   properties, unmodeled ruleset rules, environment reviewers, the built-in
-  `Default` runner group when it is not at GitHub's defaults, settings the
-  token cannot read, and so on). Settle each before the first apply.
+  `Default` runner group when it is not at GitHub's defaults, the fork
+  source of a private fork (`fork` is for public repositories only), settings
+  the token cannot read, and so on). Settle each before the first apply.
 - Every value is the one the provider reads back, so an adoption plan is
   import-only. Archived repositories omit `merge`, `features.downloads` and
   `allow_forking`, which the provider does not read for them; their child

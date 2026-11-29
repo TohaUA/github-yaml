@@ -19,7 +19,7 @@ import (
 //
 //	GET /repos/{o}/{r}                         description, homepage, visibility, archived, is_template,
 //	                                           allow_forking, topics, default_branch, features.*, merge.*,
-//	                                           fork (parent.owner.login, parent.name; not for an archived repo),
+//	                                           fork (parent.owner.login, parent.name; public, non-archived repos only),
 //	                                           security.secret_scanning[_push_protection] (security_and_analysis)
 //	GET .../vulnerability-alerts               security.vulnerability_alerts (204 = true, 404 = false)
 //	GET .../automated-security-fixes           security.dependabot_security_updates (enabled; 404 = false)
@@ -158,8 +158,13 @@ func (e *repoExport) build() (obj, error) {
 	doc.set("template", nil) // create-only and in ignore_changes
 	// fork is create-only too (in ignore_changes); export records the parent
 	// the repository GET returns, sync off until the owner sets it. Not for
-	// an archived repository, which is frozen (validate warns on it).
-	if r["fork"] == true && !archived {
+	// an archived repository, which is frozen (validate warns on it), and
+	// only for a public one: validate refuses fork unless the effective
+	// visibility is public, so a private fork's source is reported instead.
+	if r["fork"] == true && !archived && vis != "public" {
+		e.report("fork: the fork source of a private fork is not managed (fork applies to public repositories only)")
+	}
+	if r["fork"] == true && !archived && vis == "public" {
 		parent, _ := r["parent"].(map[string]any)
 		pOwner, _ := parent["owner"].(map[string]any)
 		login, _ := pOwner["login"].(string)

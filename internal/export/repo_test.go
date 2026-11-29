@@ -536,3 +536,18 @@ func TestExportRepo_Fork(t *testing.T) {
 		t.Errorf("archived fork exports fork = %v", doc["fork"])
 	}
 }
+
+// A private fork exports no fork key (validate refuses fork unless the
+// effective visibility is public) and reports one unsupported line: the
+// fork source of a private fork is not managed. exportRepo validates the
+// exported file, so a written fork key fails there too.
+func TestExportRepo_PrivateFork(t *testing.T) {
+	doc, uns, _ := exportRepo(t, "fork_private", orgRepo)
+	if has(doc, "fork") {
+		t.Errorf("private fork exports fork = %v", doc["fork"])
+	}
+	want := []string{"fork: the fork source of a private fork is not managed (fork applies to public repositories only)"}
+	if !slices.Equal(uns, want) {
+		t.Errorf("unsupported %q, want %q", uns, want)
+	}
+}
