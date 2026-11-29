@@ -244,8 +244,9 @@ var forkPRApprovalStrictness = map[string]int{
 //     none, so nothing loosens);
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
-//     case-insensitively. The stack's repository is api.Repo, or else the
-//     name of the plan's github_repository. self holds repository names of
+//     case-insensitively. The stack's repository names are api.Repo and the
+//     name of the plan's github_repository before and after the change (a
+//     rename away from or onto a self name is self). self holds repository names of
 //     the config's owner, without the owner. An org-stack change that
 //     reaches a self repository only through a selected-repository list
 //     (a runner group's selected repositories) is not self.
@@ -260,18 +261,23 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	}
 	found := map[string]bool{}
 	changed := false
-	repo := api.Repo
+	// names are the stack's repository names: api.Repo and the name of the
+	// plan's github_repository before and after, so a rename away from or
+	// onto a self name is self.
+	var names []string
+	if api.Repo != "" {
+		names = append(names, api.Repo)
+	}
 	for _, rc := range p.ResourceChanges {
 		if rc.Mode == "data" || (rc.Type == "terraform_data" && ignoredResources[rc.Name]) {
 			continue
 		}
 		ch := rc.Change
 		acts := ch.Actions
-		if rc.Type == "github_repository" && repo == "" {
+		if rc.Type == "github_repository" {
 			for _, v := range []map[string]any{ch.After, ch.Before} {
 				if n, ok := v["name"].(string); ok && n != "" {
-					repo = n
-					break
+					names = append(names, n)
 				}
 			}
 		}
@@ -325,7 +331,10 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			found[ReasonCommunityLoosened] = true
 		}
 	}
-	if changed && repo != "" && slices.ContainsFunc(self, func(s string) bool { return strings.EqualFold(s, repo) }) {
+	isSelf := func(n string) bool {
+		return slices.ContainsFunc(self, func(s string) bool { return strings.EqualFold(s, n) })
+	}
+	if changed && slices.ContainsFunc(names, isSelf) {
 		found[ReasonSelf] = true
 	}
 	for _, r := range reasonOrder {

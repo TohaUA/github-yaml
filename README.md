@@ -602,7 +602,8 @@ header `X-Accepted-GitHub-Permissions`.
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
 label set; a ruleset removed or its enforcement lowered; `archived` turned
 on; a visibility change; a collaborator removed; a `community` value made
-looser; any change to the config repository or the state repository. Plans
+looser; any change to the config repository or the state repository,
+renaming either included. Plans
 are never removed for being unsafe.
 
 Organization CI and organization state-repository auth are not built yet.

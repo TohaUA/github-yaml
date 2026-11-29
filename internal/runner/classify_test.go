@@ -163,6 +163,24 @@ func TestClassify_Self(t *testing.T) {
 	assertClass(t, safe, r)
 }
 
+// Renaming a self repository away (api.Repo is the new name) or onto a self
+// name is self: the repository's name before or after the change counts.
+func TestClassify_SelfRename(t *testing.T) {
+	self := []string{"cfg", "cfg-state"}
+	rename := func(from, to string) []byte {
+		return []byte(`{"resource_changes":[{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this","change":{"actions":["update"],"before":{"name":"` +
+			from + `","visibility":"private"},"after":{"name":"` + to + `","visibility":"private"}}}]}`)
+	}
+	safe, r := ClassifyStack(rename("CFG", "cfg-new"), noAPI("cfg-new"), self)
+	assertClass(t, safe, r, "self")
+	safe, r = ClassifyStack(rename("cfg-state", "state2"), noAPI("state2"), self)
+	assertClass(t, safe, r, "self")
+	safe, r = ClassifyStack(rename("old", "cfg"), noAPI("cfg"), self)
+	assertClass(t, safe, r, "self")
+	safe, r = ClassifyStack(rename("old", "new"), noAPI("new"), self)
+	assertClass(t, safe, r)
+}
+
 func TestClassify_SelfIsAlwaysUnsafe(t *testing.T) {
 	self := []string{"demo"}
 	// Creates, imports and tightening are safe elsewhere, never on self.

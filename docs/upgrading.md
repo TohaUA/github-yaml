@@ -121,6 +121,9 @@ the engine's `required_version`. It never runs `terraform`.
   then `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`). The
   new "After exit 75" text for `README.md` is in a fresh `init --visibility
   public` render.
+- `--classify` marks a rename of the config repository or the state
+  repository (or of a `repos.self` repository) `class=unsafe(self)`; it was
+  `class=safe`, because only the new name was compared. No file changes.
 
 ## v0.2.2 to v0.2.3
 
