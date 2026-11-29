@@ -667,6 +667,7 @@ func TestInit_StateAndVisibilityChecked(t *testing.T) {
 		"unknown visibility": {func(o *InitOptions) { o.Visibility = "internal" }, "visibility must be public, private or all"},
 		"s3 needs bucket":    {func(o *InitOptions) { o.Bucket = "" }, "--bucket"},
 		"git refuses bucket": {func(o *InitOptions) { o.State = "git" }, "only for --state s3"},
+		"s3 refuses public":  {func(o *InitOptions) { o.Visibility = "public" }, "--visibility public needs --state git"},
 	} {
 		o := opts("org")
 		tc.o(&o)

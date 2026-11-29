@@ -42,6 +42,7 @@
       "additionalProperties": false,
       "properties": {
         "visibility": {
+          "description": "public needs state.mode git: a public config repo keeps its state in a separate private repository.",
           "enum": [
             "public",
             "private",
@@ -104,33 +105,73 @@
       "default": "op.env"
     }
   },
-  "if": {
-    "required": [
-      "state"
-    ],
-    "properties": {
-      "state": {
+  "allOf": [
+    {
+      "if": {
         "required": [
-          "mode"
+          "state"
         ],
         "properties": {
-          "mode": {
-            "const": "git"
+          "state": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "git"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "backend"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "backend"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "repos"
+        ],
+        "properties": {
+          "repos": {
+            "required": [
+              "visibility"
+            ],
+            "properties": {
+              "visibility": {
+                "const": "public"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "required": [
+              "mode"
+            ],
+            "properties": {
+              "mode": {
+                "const": "git"
+              }
+            }
           }
         }
       }
     }
-  },
-  "then": {
-    "not": {
-      "required": [
-        "backend"
-      ]
-    }
-  },
-  "else": {
-    "required": [
-      "backend"
-    ]
-  }
+  ]
 }

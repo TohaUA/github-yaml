@@ -444,7 +444,9 @@ func fakeTofu(t *testing.T) {
 	t.Cleanup(func() { runner.Stdout, runner.Stderr = oldOut, oldErr })
 }
 
-// publicScope makes dir's config repo a public-scope one.
+// publicScope makes dir's config repo a public-scope one. Scope public
+// keeps its state in git (config.Load refuses it with S3 state), so the
+// one-line backend of userTree and writeTree becomes state: {mode: git}.
 func publicScope(t *testing.T, dir string) {
 	t.Helper()
 	p := filepath.Join(dir, "github-yaml.yaml")
@@ -452,7 +454,14 @@ func publicScope(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, append(b, []byte("repos: {visibility: public}\n")...), 0o644); err != nil {
+	var kept []string
+	for _, l := range strings.SplitAfter(string(b), "\n") {
+		if !strings.HasPrefix(l, "backend:") {
+			kept = append(kept, l)
+		}
+	}
+	cfg := strings.Join(kept, "") + "state: {mode: git}\nrepos: {visibility: public}\n"
+	if err := os.WriteFile(p, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -489,20 +498,20 @@ func TestLogSummary_FailingStackPrintsNoPlanBody(t *testing.T) {
 // the show text, even with --log full.
 func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
 	fakeTofu(t)
-	dir := userTree(t)
-	publicScope(t, dir)
-	// A public config repo describes public repositories only (validate).
-	if err := os.WriteFile(filepath.Join(dir, "repos", "x.yaml"), []byte(fmt.Sprintf(hdr, "repo")+"visibility: public\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// Scope public keeps its state in git (publicGitTree).
+	dir, _ := publicGitTree(t, map[string]string{
+		// A public config repo describes public repositories only (validate).
+		"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n",
+	})
+	publicDemo(t, nil)
 	const show = "Your infrastructure matches the configuration"
-	code, out, errs := do("plan", "--dir", dir, "--repo", "x", "--log", "full")
+	code, out, errs := do("plan", "--dir", dir, "--repo", "demo", "--log", "full")
 	if code != 0 || !strings.Contains(out, show) {
 		t.Fatalf("local: code %d stdout %q stderr %q (the test cannot fail)", code, out, errs)
 	}
 	t.Setenv("CI", "true")
-	code, out, errs = do("plan", "--dir", dir, "--repo", "x", "--log", "full")
-	if code != 0 || strings.Contains(out+errs, show) || !strings.Contains(out, "repos/x: No changes.") {
+	code, out, errs = do("plan", "--dir", dir, "--repo", "demo", "--log", "full")
+	if code != 0 || strings.Contains(out+errs, show) || !strings.Contains(out, "repos/demo: No changes.") {
 		t.Fatalf("public CI: code %d stdout %q stderr %q", code, out, errs)
 	}
 
@@ -513,8 +522,8 @@ func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
 		got = opt
 		return runner.Result{Text: "REFRESH-TEXT\n", Summary: "Refresh-only: 0 changed outside OpenTofu"}, nil
 	}
-	code, out, errs = do("refresh", "--dir", dir, "--repo", "x")
-	if code != 0 || strings.Contains(out, "REFRESH-TEXT") || out != "repos/x: Refresh-only: 0 changed outside OpenTofu\n" || got.Log != runner.LogSummary {
+	code, out, errs = do("refresh", "--dir", dir, "--repo", "demo")
+	if code != 0 || strings.Contains(out, "REFRESH-TEXT") || out != "repos/demo: Refresh-only: 0 changed outside OpenTofu\n" || got.Log != runner.LogSummary {
 		t.Fatalf("refresh: code %d stdout %q stderr %q opt.Log %q", code, out, errs, got.Log)
 	}
 }

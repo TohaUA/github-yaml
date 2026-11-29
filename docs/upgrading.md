@@ -84,6 +84,18 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.0 to v0.2.1
+
+v0.2.1 is a patch release. Where a v0.2.0 config repo used a combination
+that never worked, it now fails early instead of late:
+
+- `repos.visibility: public` needs `state.mode: git`. With S3 state (set,
+  or by default with no `state` key) every command now refuses the config
+  at load, and `init --visibility public` needs `--state git`. In v0.2.0 the
+  combination failed late: `export` refused it, because a public config
+  repo keeps `unsupported.txt` in the state repository, which needs git
+  state. Switch to git state as described below, or drop the scope.
+
 ## v0.1 to v0.2
 
 v0.2 runs OpenTofu (`tofu`) instead of Terraform and adds optional keys;

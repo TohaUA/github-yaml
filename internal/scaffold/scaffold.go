@@ -157,6 +157,11 @@ func (o *InitOptions) check() error {
 	default:
 		return fmt.Errorf("init: visibility must be public, private or all, got %q", o.Visibility)
 	}
+	if o.Visibility == config.ScopePublic && o.State != config.StateGit {
+		// config.Load refuses the combination: a public config repo keeps
+		// its state in a separate private repository.
+		return errors.New("init: --visibility public needs --state git")
+	}
 	if err := o.checkBackend(); err != nil {
 		return err
 	}

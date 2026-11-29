@@ -72,7 +72,7 @@ Complete, validated config repos for a user and an organization are in
 | `owner` | yes | GitHub user or organization login |
 | `kind` | yes | `user` or `org` |
 | `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
-| `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)) |
+| `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)). `public` needs `state.mode: git` (the state lives in a separate private repository); with S3 state it is refused at load |
 | `repos.self` | no | names of other config and state repositories of the owner that this config repo manages; `--classify` marks any change to one `unsafe(self)`, as it does for this config repo (`GITHUB_REPOSITORY`) and its state repository. Refused with `repos.visibility: public`, where the state repository name stays secret |
 | `backend.bucket` | s3 only | S3 state bucket |
 | `backend.endpoint` | s3 only | S3 endpoint URL |
@@ -202,7 +202,8 @@ reads a secret value.
 [--bucket B --endpoint URL --region R --key-prefix P] [--module M]
 [--engine-version vX.Y.Z] [--dir D]` creates a config repository. `--state`
 defaults to `git` and `--visibility` to `all`; the four S3 flags are required
-with `--state s3` and refused otherwise. It writes `github-yaml.yaml`, `op.env`
+with `--state s3` and refused otherwise, and `--visibility public` needs
+`--state git`. It writes `github-yaml.yaml`, `op.env`
 (commented `op://<vault>/<item>/<field>` placeholders only; no S3 lines in
 git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 `.state/`, and for `--visibility public` also `op.env` and

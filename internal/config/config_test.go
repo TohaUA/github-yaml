@@ -151,7 +151,7 @@ func TestLoad_UnknownScope(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	for _, v := range []string{ScopeAll, ScopePublic, ScopePrivate} {
-		if c, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil || c.Scope() != v {
+		if c, err := Load(write(t, gitOK+"repos:\n  visibility: "+v+"\n")); err != nil || c.Scope() != v {
 			t.Errorf("%s: scope %q err %v", v, c.Scope(), err)
 		}
 	}
@@ -174,5 +174,25 @@ func TestLoad_ReposSelf(t *testing.T) {
 	_, err = Load(write(t, gitOK+"repos:\n  visibility: public\n  self: [x]\n"))
 	if err == nil || !strings.Contains(err.Error(), "repos.self") || strings.Contains(err.Error(), "\"x\"") {
 		t.Fatalf("public scope with self: %v", err)
+	}
+}
+
+// A public-scope config repo keeps its state in git (the state repository
+// stays private); repos.visibility public with S3 state, explicit or by
+// default, is refused at load, before any run.
+func TestLoad_PublicScopeNeedsGitState(t *testing.T) {
+	for name, body := range map[string]string{
+		"s3 by default": ok + "repos:\n  visibility: public\n",
+		"s3 explicit":   ok + "state:\n  mode: s3\nrepos:\n  visibility: public\n",
+	} {
+		_, err := Load(write(t, body))
+		if err == nil || !strings.Contains(err.Error(), "repos.visibility public needs state.mode git") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	for _, v := range []string{ScopeAll, ScopePrivate} {
+		if _, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil {
+			t.Errorf("s3 %s: %v", v, err)
+		}
 	}
 }
