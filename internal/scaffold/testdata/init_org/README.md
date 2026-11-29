@@ -64,7 +64,9 @@ its 1Password prompt; be at the machine to approve it.
 ### Exit codes
 
 The CLI exits 0 on success, 1 when a gate or check fails, 75 when an apply
-stopped mid-way or the state is locked, and 2 on any other error. Plain
+stopped mid-way or the state is locked, and 2 on any other error. When
+`plan-all` hits several errors, the code is 1 if any gate failed; else 75
+if every error is temporary; else 2. Plain
 `task` reports every failing command as exit 201; `task -x` passes the
 command's own code through.
 

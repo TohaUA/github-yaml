@@ -711,9 +711,11 @@ prints `retries: <n>, waited: <d>`.
 The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
 repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
 differences, a failed `--require` gate, `new` on an existing repo); 2 on a
-usage or runtime error; 75 on a temporary failure. A `plan-all` error is 75
-only when every failed stack is temporary. The two temporary failures are told
-apart by their stderr line (prefixed `github-yaml: `):
+usage or runtime error; 75 on a temporary failure. When `plan-all` hits
+several errors, the code is 1 if any `--require` gate failed (a gate failure
+wins over 2 and 75); else 75 if every error is temporary; else 2. The two
+temporary failures are told apart by their stderr line (prefixed
+`github-yaml: `):
 
 - `stopped mid-way`: a retryable error after the apply had begun writing
   (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub
