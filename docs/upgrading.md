@@ -5,11 +5,8 @@
 The config repo's `go.mod` `tool` line is the only version pin. The CLI,
 the HCL modules OpenTofu runs, the provider lock, the OpenTofu version
 (`.opentofu-version`) and the schemas travel together in that version.
-The committed `go.sum` makes a re-pointed tag fail. Go's checksum database
-adds a second check only for modules outside `GONOSUMDB`. While the engine is
-private it is in `GONOSUMDB` (set directly, or through `GOPRIVATE` while
-`GONOSUMDB` is unset; see [Install while the engine is
-private](../README.md#install-while-the-engine-is-private)), so `go.sum` is the only check.
+The committed `go.sum` makes a re-pointed tag fail, and Go's public checksum
+database adds a second check: a published version can never change.
 
 ## Release promises
 
@@ -22,26 +19,7 @@ private](../README.md#install-while-the-engine-is-private)), so `go.sum` is the 
 ## Update flow
 
 - Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
-  `go get -tool` records the engine as `// indirect`. While the engine is
-  private, Dependabot also needs a `git` registry. Add a token that can read
-  the engine as a Dependabot secret, define the registry at the top level and
-  list it in the `gomod` update ([GitHub: private registries for
-  Dependabot](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/configuring-access-to-private-registries-for-dependabot)):
-
-  ```yaml
-  registries:
-    github-engine:
-      type: git
-      url: https://github.com
-      username: x-access-token
-      password: ${{secrets.<SECRET_NAME>}}
-  updates:
-    - package-ecosystem: gomod
-      directory: /
-      registries:
-        - github-engine
-      # schedule, allow: as scaffolded
-  ```
+  `go get -tool` records the engine as `// indirect`.
 
   `changed` maps a `go.mod` or `go.sum` change to every stack. Run
   `task verify`; all `No changes.` means the update is safe.
@@ -83,6 +61,29 @@ not on `PATH`; CI has it.
 
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
+
+## v0.2.1 to v0.2.2
+
+v0.2.2 is a patch release: the engine is now a public Go module, fetched
+through the Go module proxy and checked against the public checksum database.
+Every v0.2.1 file stays valid, and `init` no longer scaffolds private-module
+access. `upgrade` does not rewrite a config repo's workflows, Dependabot file
+or README; remove by hand:
+
+- in `.github/workflows/github-as-code.yml` and `rotate-state-key.yml`: the
+  `GOPRIVATE`, `GONOPROXY` and `GONOSUMDB` lines of the top-level `env:`
+  (and `env:` itself when nothing is left), and every step named
+  `Engine read access`;
+- in `.github/dependabot.yml`: the commented `registries:` blocks and the
+  comment above them;
+- the Dependabot secret `ENGINE_READ_TOKEN`, and the engine repository from
+  the read PAT's repository selection;
+- in `README.md`: the private-module steps of "Install", the
+  `ENGINE_READ_TOKEN` lines of "PAT rotation" and "CI"; compare with a fresh
+  `init`.
+
+On each machine, remove `github.com/TohaUA/github-yaml` from `GOPRIVATE`,
+`GONOPROXY` and `GONOSUMDB` (`go env -w`), keeping every other pattern.
 
 ## v0.2.0 to v0.2.1
 

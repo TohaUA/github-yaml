@@ -19,27 +19,6 @@ repo). That repo contains no `.tf` code; this engine owns all of it.
   `gh auth token`), [go-task](https://taskfile.dev) and git.
 - Optional: `afplay` (macOS), for `GITHUB_YAML_SOUND=1`.
 
-## Install while the engine is private
-
-The module is private for now, so Go must fetch it straight from GitHub,
-without the module proxy or the checksum database, and git must authenticate.
-`init` runs `go get` itself, so set this up before `init` too.
-
-Check the existing patterns first, then append the engine to each of them:
-
-```sh
-go env GOPRIVATE GONOPROXY GONOSUMDB
-go env -w GOPRIVATE=<existing>,github.com/TohaUA/github-yaml \
-  GONOSUMDB=<existing>,github.com/TohaUA/github-yaml
-gh auth setup-git
-```
-
-Drop `<existing>,` when a variable is empty, and keep every pattern it
-already holds. `GONOPROXY` and `GONOSUMDB` follow `GOPRIVATE` only while they
-are unset. When `GONOSUMDB` is set explicitly and lacks the engine,
-sum.golang.org answers 404 and `go get` fails. Add the engine to `GONOPROXY`
-the same way when that variable is set explicitly.
-
 ## Use
 
 Pin the engine as a Go tool in your config repo, then run it from the repo
@@ -95,9 +74,8 @@ version:
 
 The schema name is one of `config`, `repo`, `org`, `members`, `teams` or
 `runner-groups`. `validate` warns when a header's version differs from the
-running engine's version. While the repository is private, these URLs return
-404 without authentication, so editors cannot fetch the schemas. `validate`
-uses the schemas embedded in the engine.
+running engine's version. `validate` uses the schemas embedded in the
+engine, so it needs no network.
 
 ## Commands
 

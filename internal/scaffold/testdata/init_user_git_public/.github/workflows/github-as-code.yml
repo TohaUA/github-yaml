@@ -38,12 +38,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  # The engine is a private module while github-yaml is private.
-  GOPRIVATE: github.com/TohaUA/github-yaml
-  GONOPROXY: github.com/TohaUA/github-yaml
-  GONOSUMDB: github.com/TohaUA/github-yaml
-
 jobs:
   preflight:
     runs-on: ubuntu-latest
@@ -95,13 +89,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Delete this step when github-yaml is public.
-      - name: Engine read access
-        env:
-          TOKEN: ${{ github.actor == 'dependabot[bot]' && secrets.ENGINE_READ_TOKEN || secrets.GHYAML_READ_TOKEN }}
-        run: |
-          echo "::add-mask::$TOKEN"
-          git config --global url."https://x-access-token:${TOKEN}@github.com/TohaUA/github-yaml".insteadOf "https://github.com/TohaUA/github-yaml"
       - name: Validate
         run: go tool github-yaml validate
       - name: OpenTofu version from the engine
@@ -189,13 +176,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Delete this step when github-yaml is public.
-      - name: Engine read access
-        env:
-          TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
-        run: |
-          echo "::add-mask::$TOKEN"
-          git config --global url."https://x-access-token:${TOKEN}@github.com/TohaUA/github-yaml".insteadOf "https://github.com/TohaUA/github-yaml"
       - name: OpenTofu version from the engine
         id: tofu
         run: |

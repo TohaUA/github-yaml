@@ -29,12 +29,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  # The engine is a private module while github-yaml is private.
-  GOPRIVATE: {%.EnginePath%}
-  GONOPROXY: {%.EnginePath%}
-  GONOSUMDB: {%.EnginePath%}
-
 jobs:
   # The same collaborator check as github-as-code.yml: rekey holds the write
   # token and the purge force-pushes the state branch.
@@ -76,13 +70,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # Delete this step when github-yaml is public.
-      - name: Engine read access
-        env:
-          TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
-        run: |
-          echo "::add-mask::$TOKEN"
-          git config --global url."https://x-access-token:${TOKEN}@{%.EnginePath%}".insteadOf "https://{%.EnginePath%}"
       - name: OpenTofu version from the engine
         id: tofu
         run: |

@@ -15,35 +15,16 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
-editors complete and check keys once they can fetch the schema (see
-"Install"); `task validate` checks the same schemas offline. Import IDs are
+editors complete and check keys from the published schema; `task validate`
+checks the same schemas offline. Import IDs are
 never written by hand: every plan resolves them from GitHub into
 `.plans/imports/`.
 
 ## Install
 
-The engine is a private Go module. Once per machine, add it to the Go
-settings that skip the public proxy and checksum database, and let `git`
-clone it with your `gh` login:
-
-```sh
-go env GOPRIVATE GONOPROXY GONOSUMDB   # note the patterns already set
-go env -w GOPRIVATE=<existing>,github.com/TohaUA/github-yaml \
-  GONOPROXY=<existing>,github.com/TohaUA/github-yaml \
-  GONOSUMDB=<existing>,github.com/TohaUA/github-yaml
-gh auth login                          # an account that can read github.com/TohaUA/github-yaml
-gh auth setup-git
-```
-
-Keep every pattern that is already set (drop `<existing>,` when a variable is
-empty). All three are set because an explicitly set `GONOPROXY` or `GONOSUMDB`
-no longer follows `GOPRIVATE`, and the public checksum database answers 404
-for a private module. The Taskfile does not set them: its environment would
-replace the patterns you set with `go env -w`.
-
-Dependabot needs its own read access to the engine: see the commented
-`registries:` block in `.github/dependabot.yml`, and store the token it names
-as a Dependabot secret of this repository.
+The engine is a public Go module, pinned by the `tool` line in `go.mod`:
+`go tool github-yaml` downloads that version on first use, checked against
+`go.sum` and the public checksum database. No Go settings are needed.
 
 ## Tasks
 

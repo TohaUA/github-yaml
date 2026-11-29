@@ -872,3 +872,26 @@ func TestInit_OrgGitPublicExportAndTokens(t *testing.T) {
 		t.Error("Taskfile comment does not name the gh token for plan, plan-all, refresh and forget")
 	}
 }
+
+// The engine is a public Go module: no scaffolded file sets up private-module
+// access to it (Go env patterns, a git insteadOf token, a Dependabot registry
+// or its secret). Every scaffolded file comes from templates/, so the
+// templates are checked as written, every conditional branch included.
+func TestScaffold_NoPrivateEngineAssumptions(t *testing.T) {
+	entries, err := os.ReadDir("templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	banned := []string{"GOPRIVATE", "GONOSUMDB", "GONOPROXY", "ENGINE_READ_TOKEN", "Engine read access", "insteadOf", "private Go module", "while the engine is private", "while github-yaml is private"}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join("templates", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range banned {
+			if strings.Contains(strings.ToLower(string(b)), strings.ToLower(s)) {
+				t.Errorf("templates/%s contains %q", e.Name(), s)
+			}
+		}
+	}
+}

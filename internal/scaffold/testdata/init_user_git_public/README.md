@@ -16,35 +16,16 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `.github/workflows/` | `github-as-code.yml` (plan and apply) and `rotate-state-key.yml` (see "CI") |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
-editors complete and check keys once they can fetch the schema (see
-"Install"); `task validate` checks the same schemas offline. Import IDs are
+editors complete and check keys from the published schema; `task validate`
+checks the same schemas offline. Import IDs are
 never written by hand: every plan resolves them from GitHub into
 `.plans/imports/`.
 
 ## Install
 
-The engine is a private Go module. Once per machine, add it to the Go
-settings that skip the public proxy and checksum database, and let `git`
-clone it with your `gh` login:
-
-```sh
-go env GOPRIVATE GONOPROXY GONOSUMDB   # note the patterns already set
-go env -w GOPRIVATE=<existing>,github.com/TohaUA/github-yaml \
-  GONOPROXY=<existing>,github.com/TohaUA/github-yaml \
-  GONOSUMDB=<existing>,github.com/TohaUA/github-yaml
-gh auth login                          # an account that can read github.com/TohaUA/github-yaml
-gh auth setup-git
-```
-
-Keep every pattern that is already set (drop `<existing>,` when a variable is
-empty). All three are set because an explicitly set `GONOPROXY` or `GONOSUMDB`
-no longer follows `GOPRIVATE`, and the public checksum database answers 404
-for a private module. The Taskfile does not set them: its environment would
-replace the patterns you set with `go env -w`.
-
-Dependabot needs its own read access to the engine: see the commented
-`registries:` block in `.github/dependabot.yml`, and store the token it names
-as a Dependabot secret of this repository.
+The engine is a public Go module, pinned by the `tool` line in `go.mod`:
+`go tool github-yaml` downloads that version on first use, checked against
+`go.sum` and the public checksum database. No Go settings are needed.
 
 ## Tasks
 
@@ -406,17 +387,10 @@ verify` fails until that apply runs. Never remove the object from state by hand.
 This config repo has two fine-grained PATs, never one token for both jobs:
 
 - **read**: the repository secret `GHYAML_READ_TOKEN`, used by the
-  preflight, plan and drift jobs, and to fetch the engine while it is
-  private. Read-only permissions.
+  preflight, plan and drift jobs. Read-only permissions.
 - **write**: the environment secret `GHYAML_WRITE_TOKEN` of each apply
   environment, and the 1Password field the `GITHUB_TOKEN` line of `op.env`
   references (local runs apply with it).
-
-While the engine is private, a third fine-grained PAT, the Dependabot secret
-`ENGINE_READ_TOKEN`, has Contents read (and the mandatory Metadata read)
-on `github.com/TohaUA/github-yaml` only: Dependabot runs execute just-bumped
-dependency versions, so they never get the read PAT, which reads the state
-repository.
 
 Repository permissions, from GitHub's "Permissions required for
 fine-grained personal access tokens"
@@ -429,7 +403,7 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml`, the engine while it is private |
+| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
 
@@ -450,7 +424,6 @@ gh secret set GHYAML_READ_TOKEN                     # prompts for the value
 gh secret set GHYAML_WRITE_TOKEN --env apply
 gh secret set GHYAML_WRITE_TOKEN --env apply-review
 # write PAT: also into the 1Password field op.env references; op.env does not change
-gh secret set ENGINE_READ_TOKEN --app dependabot    # the engine-only PAT, while the engine is private
 ```
 
 GitHub reports each new expiry date itself. Then:
@@ -689,9 +662,4 @@ The read PAT must be able to list this repository's collaborators (the
 preflight fails closed otherwise). Whenever the owner checks collaborators,
 they also check the GitHub App installations (Settings, GitHub Apps) of this
 repository and the state repository: none may have Contents or Workflows
-write. While the engine is private, the read PAT must also read
-`github.com/TohaUA/github-yaml`, and Dependabot runs fetch the engine with
-the Dependabot secret `ENGINE_READ_TOKEN` (see `.github/dependabot.yml`), a
-separate PAT with Contents read on the engine repository only, rotated with
-the other two (see "PAT rotation"); delete the workflows' "Engine read
-access" steps and that secret once the engine is public.
+write.
