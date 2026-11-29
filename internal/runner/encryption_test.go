@@ -68,6 +68,32 @@ func TestParseStateKey_BadID(t *testing.T) {
 	}
 }
 
+// A passphrase is a template string in TF_ENCRYPTION's JSON: "${" and "%{"
+// start a template sequence, so they are rejected, and the error holds no
+// part of the key.
+func TestParseStateKey_TemplateSequence(t *testing.T) {
+	pass := strings.Repeat("x", 32)
+	for _, s := range []string{
+		"k1:" + pass + "${var.x}",
+		"k1:" + pass + "%{if true}y%{endif}",
+		"k1:$${" + pass,
+		"k1:%%{" + pass,
+	} {
+		_, err := ParseStateKey(s)
+		if err == nil || !strings.HasPrefix(err.Error(), "state key: ") || !strings.Contains(err.Error(), "template") {
+			t.Errorf("ParseStateKey(%q) err = %v, want a template-sequence error", s, err)
+			continue
+		}
+		if strings.Contains(err.Error(), pass) {
+			t.Errorf("error holds the passphrase: %v", err)
+		}
+	}
+	// A lone '$' or '%' is fine.
+	if _, err := ParseStateKey("k1:" + pass + "$x%y{"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestParseStateKey_Whitespace(t *testing.T) {
 	pass := strings.Repeat("x", 32)
 	for _, s := range []string{"k1:" + pass + "\n", " k1:" + pass, "k1:" + pass + " ", "\tk1:" + pass, "k1:" + pass + "\r\n"} {

@@ -28,6 +28,16 @@ type stateStore interface {
 // gitRunner runs every git command of the state store.
 var gitRunner statestore.GitRunner = statestore.ExecGit
 
+// gitCommand is git with args in the config repository dir, without the
+// state key variables or TF_ENCRYPTION in its environment
+// (statestore.Environ).
+func gitCommand(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = statestore.Environ()
+	return cmd
+}
+
 // StateBlobsFile maps each planned stack (StackName) to the git blob ID of
 // its state file when it was planned ("" for none), relative to the config
 // dir. Apply refuses a stack whose state file has changed since.
@@ -106,8 +116,7 @@ func stateCommitMsg(dir string, names []string) string {
 	sha := os.Getenv("GITHUB_SHA")
 	if sha == "" {
 		sha = "unknown"
-		cmd := exec.Command("git", "rev-parse", "--short", "HEAD")
-		cmd.Dir = dir
+		cmd := gitCommand(dir, "rev-parse", "--short", "HEAD")
 		if out, err := cmd.Output(); err == nil {
 			sha = strings.TrimSpace(string(out))
 		}

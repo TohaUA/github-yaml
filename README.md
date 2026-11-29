@@ -533,7 +533,8 @@ so OpenTofu refuses S3 state already written in plaintext and every plan
 fails until the key is unset: there is no plaintext-to-encrypted migration,
 and an S3 config repo that has applied without the key (every v0.1 one)
 leaves it unset. The key is `<key-id>:<passphrase>` (`key-id`
-matches `[a-z0-9-]{1,32}`, the passphrase has at least 32 characters). The
+matches `[a-z0-9-]{1,32}`, the passphrase has at least 32 characters and
+holds neither `${` nor `%{`, which OpenTofu would read as a template). The
 engine builds `TF_ENCRYPTION` from it for every `tofu` child, with `pbkdf2`
 key derivation and `aes_gcm`, `enforced = true` for state and plan, and the
 key provider and method named after `key-id`. No key material is in any file
@@ -544,10 +545,14 @@ passphrase is never printed.
 `rekey` rotates the key: with `GITHUB_YAML_STATE_KEY_NEXT` primary and the
 current key as fallback it pulls each `*.tfstate` (stacks and `forgotten/`)
 and pushes it back with the serial raised by one, then reopens every file
-with the next key alone; one `state: rekey` commit. It refuses a next key
+with the next key alone; one `state: rekey` commit. A state file another
+run pushed during the rekey was not rekeyed: `rekey` then fails after its
+push, and is run again. It refuses a next key
 with the current key's id, and a `.state/` clone that holds commits the
 remote lacks (run `state push` first). The owner then makes the next key the current
-one.
+one. If `failed` is not 0, the files that did rekey are already pushed: do not
+swap the keys; fix the cause and run `rekey` again until `failed=0` (it reads
+with the next key first and falls back to the current one).
 
 ## CI
 

@@ -561,6 +561,12 @@ commits the remote lacks; run `task -x state-push` first.
    It prints only `rekeyed=<n> failed=<n>` and fails when any file failed.
    Locally instead: uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env`, then
    `task -x rekey`.
+
+   If `failed` is not 0, or it fails for another reason, do not swap the
+   keys (step 3): the files that did rekey are already pushed, the others
+   still need the current key. Fix the cause and run the rekey again until
+   it prints `failed=0`; it reads each file with the next key first and
+   falls back to the current one, so the rekeyed files open too.
 3. Finish: `GITHUB_YAML_STATE_KEY` becomes the next value (the id moves
    with the key): `gh secret set GHYAML_STATE_KEY` with the
    next value, `gh secret delete GHYAML_STATE_KEY_NEXT`, and the same in
@@ -586,7 +592,9 @@ gh workflow run rotate-state-key.yml -f purge_history=true
 
 After the rekey, its step `FORCE PUSH tfstate` pushes one commit of the
 state files, `unsupported.txt`, `README.md` and `.gitignore` over the
-state branch. Then finish the rotation (step 3).
+state branch. It is leased on the commit the rekey pushed: when another run
+pushed state since, it fails and purges nothing; run it again. Then finish
+the rotation (step 3).
 
 After the purge, delete `.state/` in every local checkout of this config
 repo: it holds the old history, encrypted with the leaked key, and the next
@@ -595,7 +603,8 @@ moved: … changed on the remote too`. It holds nothing unpushed unless a
 `task state-push` was pending; check first:
 
 ```sh
-git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+git -C .state status --short
+git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
 rm -rf .state
 ```
 

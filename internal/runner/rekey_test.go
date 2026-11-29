@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -389,5 +391,40 @@ func TestRekey_RefusesUnpushedCommitInClone(t *testing.T) {
 	}
 	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: rekey (jdoe/cfg@0123abc)" {
 		t.Errorf("remote head %q, want the first rekey commit", got)
+	}
+}
+
+// A state file another run pushes while rekey works (here: just before the
+// rekey push, which is then rebased onto it) was never rekeyed and still
+// opens only with the current key. Rekey must not report success: after the
+// push it lists the state files again and fails, naming no file.
+func TestRekey_FailsOnFileAddedDuringRekey(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "demo")
+	r := gitMode(t, e, &cfg)
+	t.Setenv(EnvStateKeyNext, testStateKeyNext)
+	r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
+	pushed := false
+	old := gitRunner
+	gitRunner = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if !pushed && slices.Contains(args, "push") {
+			pushed = true
+			r.push(t, map[string]string{"repos/late-repo.tfstate": stateWithRepo})
+		}
+		return statestore.ExecGit(ctx, dir, args...)
+	}
+	t.Cleanup(func() { gitRunner = old })
+	res, err := Rekey(cfg)
+	if !pushed {
+		t.Fatal("rekey never pushed")
+	}
+	if r.show(t, "repos/late-repo.tfstate") == "" {
+		t.Fatal("the concurrent file is not on the remote")
+	}
+	if err == nil {
+		t.Fatalf("rekey passed (%+v) with a state file it never rekeyed", res)
+	}
+	if !strings.Contains(err.Error(), "run rekey again") || strings.Contains(err.Error(), "late-repo") {
+		t.Fatalf("err = %v, want advice to run rekey again that names no file", err)
 	}
 }

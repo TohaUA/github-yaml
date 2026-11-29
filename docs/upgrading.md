@@ -64,6 +64,79 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.3 to v0.2.4
 
+v0.2.4 is a patch release: every v0.2.3 file stays valid.
+
+- A state key whose passphrase holds `${` or `%{` is now refused with
+  `state key: the passphrase holds …` before any OpenTofu call. Such a
+  passphrase already failed every run (`Invalid reference`) or, written as
+  `$${`, silently encrypted with a different passphrase than the stored one.
+  v0.2.4 refuses such a key as current or next, so rotate to a passphrase
+  without them (`openssl rand -base64 33` never makes one) with v0.2.3
+  before upgrading.
+- The scaffolded `rotate-state-key.yml` purge step force-pushed without a
+  lease, so a state commit pushed between the rekey and the purge was
+  lost. `upgrade` does not rewrite workflows; in
+  `.github/workflows/rotate-state-key.yml`, step `FORCE PUSH tfstate`,
+  add after `b=$(git symbolic-ref --short HEAD)`
+
+  ```sh
+  tip=$(git rev-parse HEAD)
+  ```
+
+  and replace
+
+  ```sh
+  git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/$b"
+  ```
+
+  with
+
+  ```sh
+  if ! git -c credential.helper= push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then
+    echo "::error::the state branch moved after the rekey (or the push failed); nothing was purged. Run the rotation with purge_history again"
+    exit 1
+  fi
+  ```
+
+  In README.md, "After a suspected key leak" may say the purge is leased
+  and fails, purging nothing, when another run pushed state since.
+- Git children no longer inherit `GITHUB_YAML_STATE_KEY`,
+  `GITHUB_YAML_STATE_KEY_NEXT` or `TF_ENCRYPTION`, and state-store git
+  calls run with `-c core.hooksPath=/dev/null -c commit.gpgsign=false`:
+  your global hooks no longer run on state commits (and could no longer
+  see the key), and a global `commit.gpgsign = true` no longer signs, or
+  breaks, them. Nothing to edit.
+- `rekey` lists the state files again after its push and fails (exit 1,
+  `… were not rekeyed; do not swap the keys yet, run rekey again`) when
+  another run added a state file during the rekey. Before, it printed
+  `failed=0` and that file still needed the old key after the swap.
+- `rename` and `forget` pipe state into `tofu state push -` instead of
+  writing a plaintext `copy.tfstate` / `empty.tfstate` to `$TMPDIR`, so an
+  interrupted run (Ctrl-C, SIGTERM) no longer leaves plaintext state
+  behind. Nothing to edit; delete any `github-yaml-state-*` directory an
+  earlier interrupted run left in `$TMPDIR`.
+- `rekey` and the scaffolded README's "Rotate the state key" now say what to
+  do when `failed` is not 0: the files that did rekey are already pushed, so
+  do not swap the keys; fix the cause and run the rekey again until
+  `failed=0` (it reads with the next key first, then the current one). The
+  rotation workflow already stops there: the purge step never runs after a
+  failed Rekey step. `upgrade` does not rewrite README.md; in "Rotate the
+  state key", after step 2, add:
+
+  ```markdown
+     If `failed` is not 0, or it fails for another reason, do not swap the
+     keys (step 3): the files that did rekey are already pushed, the others
+     still need the current key. Fix the cause and run the rekey again until
+     it prints `failed=0`; it reads each file with the next key first and
+     falls back to the current one, so the rekeyed files open too.
+  ```
+- The scaffolded README's post-purge check used `@{u}..`, which fails
+  (`no upstream configured`) in a `.state/` clone the engine bootstrapped.
+  In README.md, "After a suspected key leak", replace
+
+  ```sh
+  git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+
 - `validate` refuses plain (unquoted) scalars, keys and values, that
   OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
   `validate` checks with: `yes`/`no`/`on`/`off`/`y`/`n` in any case,
@@ -175,6 +248,10 @@ the engine's `required_version`. It never runs `terraform`.
   with
 
   ```sh
+  git -C .state status --short
+  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
+  ```
+
   changes=false
   n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
   if [ "$n" -gt 0 ]; then changes=true; fi

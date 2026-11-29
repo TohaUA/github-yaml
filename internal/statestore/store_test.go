@@ -526,6 +526,83 @@ func TestGitEnv_TokenAsExtraHeader(t *testing.T) {
 	}
 }
 
+// stateKeyVars are the variables no git child may inherit: the state keys
+// and OpenTofu's encryption settings built from them.
+var stateKeyVars = []string{"GITHUB_YAML_STATE_KEY", "GITHUB_YAML_STATE_KEY_NEXT", "TF_ENCRYPTION"} // secret-scan: allow
+
+func TestGitEnv_DropsStateKeys(t *testing.T) {
+	for _, k := range stateKeyVars {
+		t.Setenv(k, "k1:dummy-passphrase-for-statestore-tests")
+	}
+	for _, env := range [][]string{gitEnv(), Environ()} {
+		for _, kv := range env {
+			k, _, _ := strings.Cut(kv, "=")
+			if slices.Contains(stateKeyVars, k) {
+				t.Errorf("git env keeps %s", k)
+			}
+		}
+	}
+}
+
+// State commits are machine commits: the user's global hooks
+// (core.hooksPath) never run, commit signing is off, and no hook could see
+// the state keys anyway. A global config that sets both must not change a
+// clone, a commit, a rebase or a push.
+func TestCommitAndPush_IgnoresGlobalHooksAndSigning(t *testing.T) {
+	for _, k := range stateKeyVars {
+		t.Setenv(k, "k1:dummy-passphrase-for-statestore-tests")
+	}
+	home := t.TempDir()
+	hooks := filepath.Join(home, "hooks")
+	marker := filepath.Join(home, "hook-ran")
+	for _, h := range []string{"pre-commit", "commit-msg", "post-commit", "post-checkout", "pre-push", "post-rewrite", "reference-transaction"} {
+		// The bare remote's receive side (GitHub in real runs) reads the
+		// same global config; only our side counts.
+		writeFile(t, filepath.Join(hooks, h), "#!/bin/sh\ncase \"$PWD\" in *.git) exit 0 ;; esac\nenv >>"+marker+"\n")
+		if err := os.Chmod(filepath.Join(hooks, h), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failGPG := filepath.Join(home, "fail-gpg")
+	writeFile(t, failGPG, "#!/bin/sh\nexit 1\n")
+	if err := os.Chmod(failGPG, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1", "repos/b.tfstate": "b1"})
+	global := filepath.Join(home, "gitconfig")
+	writeFile(t, global, "[core]\n\thooksPath = "+hooks+"\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = "+failGPG+"\n")
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	ours, _ := open(t, r, nil)
+	theirs, _ := open(t, r, nil)
+	writeFile(t, theirs.File("repos/b.tfstate"), "b2")
+	if err := theirs.CommitAndPush(context.Background(), "state: repos/b", []string{"repos/b.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ours.File("repos/a.tfstate"), "a2") // rebased onto theirs
+	if err := ours.CommitAndPush(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.show(t, "repos/a.tfstate") != "a2" || r.show(t, "repos/b.tfstate") != "b2" {
+		t.Fatal("remote lacks a commit")
+	}
+	if b, err := os.ReadFile(marker); err == nil {
+		t.Errorf("a global hook ran in a state git call; its env:\n%s", b)
+	}
+	// A bootstrapped clone (git init, no branch on the remote yet) too.
+	r2 := newRemote(t)
+	s, _ := open(t, r2, nil)
+	writeFile(t, s.File("org.tfstate"), "o1")
+	if err := s.CommitAndPush(context.Background(), "state: org", []string{"org.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("a global hook ran in a bootstrapped clone")
+	}
+}
+
 func TestLocationFromEnv_PublicScopeRequiresStateRepo(t *testing.T) {
 	public := config.Config{Repos: config.Repos{Visibility: config.ScopePublic}}
 	private := config.Config{Repos: config.Repos{Visibility: config.ScopePrivate}}

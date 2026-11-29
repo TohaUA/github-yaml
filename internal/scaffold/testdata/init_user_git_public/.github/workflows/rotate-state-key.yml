@@ -97,6 +97,9 @@ jobs:
           # The branch the rekey step pushed: the one the clone has checked
           # out, whatever state branch that step's env named.
           b=$(git symbolic-ref --short HEAD)
+          # The commit the rekey step pushed: the force push is leased on
+          # it, so a state commit pushed since is never overwritten.
+          tip=$(git rev-parse HEAD)
           auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
@@ -109,5 +112,8 @@ jobs:
             if [ -e "$f" ]; then git add -- "$f"; fi
           done
           git -c user.name=github-yaml -c user.email=github-yaml@localhost commit --quiet -m "state: purge history"
-          git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/$b"
+          if ! git -c credential.helper= push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then
+            echo "::error::the state branch moved after the rekey (or the push failed); nothing was purged. Run the rotation with purge_history again"
+            exit 1
+          fi
           echo "state branch replaced by one commit"
