@@ -391,6 +391,25 @@ func TestExportRepo_EmptyRepository(t *testing.T) {
 	}
 }
 
+// Empty decides as Repo does: no commits (HTTP 409) is empty, a size-0
+// repository with a commit is not, and a size above 0 sends no commits probe.
+func TestEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		want  bool
+		probe int
+	}{{"empty", true, 1}, {"tiny", false, 1}, {"plain", false, 0}} {
+		fake, c := newFake(t, loadRoutes(t, "repo_base", tc.name))
+		got, err := Empty(c, "acme-org", "demo")
+		if err != nil || got != tc.want {
+			t.Errorf("%s: Empty = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+		if n := len(fake.Requested("/repos/acme-org/demo/commits")); n != tc.probe {
+			t.Errorf("%s: %d commits requests, want %d", tc.name, n, tc.probe)
+		}
+	}
+}
+
 func TestExportRepo_TransferredRedirect(t *testing.T) {
 	_, c := newFake(t, loadRoutes(t, "repo_base", "transferred"))
 	_, _, err := Repo(c, "acme-org", "org", "demo")

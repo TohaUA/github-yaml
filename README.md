@@ -109,8 +109,8 @@ engine, so it needs no network.
 | `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
-| `unmanaged` | repos on GitHub without a YAML file |
-| `export` | live GitHub to YAML |
+| `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
+| `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
@@ -163,7 +163,9 @@ reads a secret value.
   when GitHub returns both keys and no `advanced_security` (otherwise null
   and reported). A repository that now resolves under another owner
   or name (transferred, renamed, or a name that differs only in case) is an
-  error containing `resolves to`; an empty repository is reported. `internal/export/repo.go` and `org.go` list
+  error containing `resolves to`; an empty repository is skipped by
+  `export` (no file) and reported by `export --check` and
+  `--check-unsupported`. `internal/export/repo.go` and `org.go` list
   the endpoint behind every key.
 
 `org.yaml` `settings` is filled from `GET /orgs/{org}`; every argument of

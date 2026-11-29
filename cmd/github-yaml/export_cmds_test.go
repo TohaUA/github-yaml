@@ -361,6 +361,67 @@ func TestExportMissingSkipsExisting(t *testing.T) {
 	}
 }
 
+// emptyRepo makes repo e of orgAndRepos empty: size 0 (in the listing too)
+// and HTTP 409 for its commits.
+func emptyRepo(t *testing.T, set func(path, body string), repos ...string) {
+	t.Helper()
+	live := string(fixtureRoutes(t, "repo_base", "e")["/repos/acme-org/e"])
+	if !strings.Contains(live, `"size": 42`) {
+		t.Fatalf("fixture has no size 42: %s", live)
+	}
+	set("/repos/acme-org/e", strings.Replace(live, `"size": 42`, `"size": 0`, 1))
+	set("/repos/acme-org/e/commits", `{"$status":409}`)
+	var list []string
+	for _, r := range repos {
+		size := 42
+		if r == "e" {
+			size = 0
+		}
+		list = append(list, fmt.Sprintf(`{"name":%q,"owner":{"login":"acme-org"},"size":%d}`, r, size))
+	}
+	set("/orgs/acme-org/repos?type=all", "["+strings.Join(list, ",")+"]")
+}
+
+// An empty repository cannot be adopted: export --missing, a full export
+// and export --repo skip it (no file, no unsupported lines, one note), and
+// unmanaged lists it apart without failing, so task verify runs all its
+// steps while one exists.
+func TestExport_EmptyRepositorySkipped(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	set := orgAndRepos(t, nil, "a", "e")
+	emptyRepo(t, set, "a", "e")
+	note := "skipped e: empty repository: push a first commit before adopting\n"
+	for _, args := range [][]string{{"--missing"}, {"--overwrite"}, {"--repo", "e"}} {
+		dir := writeTree(t, map[string]string{"unsupported.txt": "repos/a: kept\n"})
+		out := mustExport(t, append(args, "--dir", dir)...)
+		if !strings.Contains(out, note) || strings.Contains(strings.Replace(out, note, "", 1), "repos/e") {
+			t.Errorf("%q: stdout %q, want the note %q and nothing else about e", args, out, note)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "repos", "e.yaml")); !os.IsNotExist(err) {
+			t.Errorf("%q: repos/e.yaml written: %v", args, err)
+		}
+		if got := readFile(t, filepath.Join(dir, "unsupported.txt")); strings.Contains(got, "repos/e") {
+			t.Errorf("%q: unsupported.txt %q names e", args, got)
+		}
+	}
+
+	dir := writeTree(t, map[string]string{"repos/a.yaml": fmt.Sprintf(hdr, "repo")})
+	code, out, errs := do("unmanaged", "--dir", dir)
+	if code != 0 || out != "empty (not adoptable yet): e\n" {
+		t.Errorf("unmanaged: code %d stdout %q stderr %q; want exit 0 and only the empty line", code, out, errs)
+	}
+	code, out, _ = do("unmanaged", "--dir", dir, "--log", "summary")
+	if code != 0 || out != "unmanaged: missing=0 case-mismatch=0 empty=1\n" {
+		t.Errorf("unmanaged summary: code %d stdout %q", code, out)
+	}
+	// A missing non-empty repository still fails, listed apart from e.
+	os.Remove(filepath.Join(dir, "repos", "a.yaml"))
+	code, out, _ = do("unmanaged", "--dir", dir)
+	if code != 1 || !strings.Contains(out, "missing: a has no repos/a.yaml") || !strings.Contains(out, "empty (not adoptable yet): e") || strings.Contains(out, "missing: e") {
+		t.Errorf("unmanaged with a missing repo: code %d stdout %q", code, out)
+	}
+}
+
 func TestExportRefusesOverwrite(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	orgAndRepos(t, nil, "a", "b")

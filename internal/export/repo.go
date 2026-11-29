@@ -99,6 +99,27 @@ func mapPermission(p string) string {
 	return p
 }
 
+// EmptyRepository is the unsupported line Repo reports for a repository with
+// no commits; the export command skips such a repository (it cannot be
+// adopted until it has a first commit).
+const EmptyRepository = "empty repository: push a first commit before adopting"
+
+// Empty reports whether owner/repo has no commits, as Repo decides it. A
+// repository GitHub does not have is not empty; a rename, transfer or case
+// variant is imports.LookupRepo's error.
+func Empty(c *ghapi.Client, owner, repo string) (bool, error) {
+	e := &repoExport{
+		f:     fetcher{c: c, ctx: context.Background()},
+		owner: owner, repo: repo,
+		base: "/repos/" + seg(owner) + "/" + seg(repo),
+	}
+	r, found, err := imports.LookupRepo(e.f.ctx, c, owner, repo)
+	if err != nil || !found {
+		return false, err
+	}
+	return e.empty(r)
+}
+
 // empty reports whether the repository has no commits. A missing
 // default_branch is empty. GitHub's size is in KB, so a tiny repository with
 // commits reports 0; only then are the commits asked: HTTP 409 "Git
@@ -140,7 +161,7 @@ func (e *repoExport) build() (obj, error) {
 		return nil, err
 	}
 	if empty {
-		e.report("empty repository: push a first commit before adopting")
+		e.report("%s", EmptyRepository)
 	}
 
 	doc := obj{}

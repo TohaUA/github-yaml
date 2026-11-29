@@ -289,7 +289,8 @@ func (x exporter) inScope(repo string) int {
 // repos exports each repo to repos/<r>.yaml and merges its unsupported
 // lines. full: every repos/ line of a repo not exported here is dropped too
 // (a full export replaces the repos part of the baseline). A repo that fails
-// keeps its earlier lines.
+// keeps its earlier lines, and so does an empty one (export.EmptyRepository),
+// which is skipped with a `skipped <r>: …` note and gets no file.
 func (x exporter) repos(names []string, full bool) int {
 	code := 0
 	got := map[string][]string{}
@@ -301,6 +302,12 @@ func (x exporter) repos(names []string, full bool) int {
 			continue
 		}
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		if err == nil && slices.Contains(uns, export.EmptyRepository) {
+			// Nothing to adopt yet: no file, and its unsupported lines
+			// stay as they were.
+			fmt.Fprintf(x.stdout, "skipped %s: %s\n", r, export.EmptyRepository)
+			continue
+		}
 		if err == nil {
 			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
 		}
