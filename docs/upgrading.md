@@ -77,6 +77,16 @@ that showed such an update shows `No changes.` after the upgrade.
   dismissal restrictions and pull request bypassers are in
   `ignore_changes`; GitHub's values stay (until v0.2.4: a locked branch was
   unlocked, push restrictions and bypassers removed).
+- Ruleset rules the contract has no keys for (merge queue, patterns, file
+  restrictions, Copilot review, required deployments, required code
+  scanning), `pull_request` required reviewers and `required_status_checks`
+  `do_not_enforce_on_create` are in `ignore_changes`; GitHub's values stay
+  (until v0.2.4: removed from the ruleset).
+- Export no longer writes a ruleset whose `required_status_checks` rule has
+  no checks; it reports it with `not exported`. Until v0.2.4 export wrote
+  the ruleset without that rule, and the plan deleted the rule. A ruleset
+  that a v0.2.3 export wrote so still plans the rule away: before applying,
+  add the checks it should require under `rules.required_checks`.
 
 ## v0.2.2 to v0.2.3
 

@@ -238,7 +238,7 @@ func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
 		Type       string                     `json:"type"`
 		Parameters map[string]json.RawMessage `json:"parameters"`
 	}{"update", map[string]json.RawMessage{"update_allows_fetch_and_merge": json.RawMessage("true")}})
-	rules := e.ruleset(rs)
+	rules, _ := e.ruleset(rs)
 	var got any
 	for _, f := range rules {
 		if f.key == "rules" {
@@ -254,6 +254,29 @@ func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
 	}
 	if len(e.uns) != 0 {
 		t.Errorf("unsupported = %q, want none", e.uns)
+	}
+}
+
+// A required_status_checks rule without checks cannot be written (the
+// provider requires one required_check), and dropping only the rule would
+// make the next plan delete it from the live ruleset. The whole ruleset is
+// left out (live, not in the YAML: never planned) and reported.
+func TestExportRepo_RulesetEmptyChecksNotExported(t *testing.T) {
+	e := &repoExport{}
+	rs := imports.Ruleset{Name: "r", Target: "branch", Enforcement: "active"}
+	rs.Rules = append(rs.Rules, struct {
+		Type       string                     `json:"type"`
+		Parameters map[string]json.RawMessage `json:"parameters"`
+	}{"required_status_checks", map[string]json.RawMessage{
+		"strict_required_status_checks_policy": json.RawMessage("true"),
+		"required_status_checks":               json.RawMessage("[]"),
+	}})
+	if _, ok := e.ruleset(rs); ok {
+		t.Error("ruleset with an empty required_status_checks rule exported; the next plan would delete the rule")
+	}
+	want := "ruleset r: required_status_checks without checks is not modeled; not exported"
+	if !slices.Contains(e.uns, want) {
+		t.Errorf("unsupported = %q, want %q", e.uns, want)
 	}
 }
 

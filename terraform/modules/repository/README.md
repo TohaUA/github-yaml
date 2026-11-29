@@ -123,7 +123,14 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `required_linear_history` and `required_signatures` map to the provider
   attributes of the same name; `update_allows_fetch_and_merge` is the
   provider's option of the `update` rule and only matters with `update: true`.
-  Unset rules are not sent.
+  Unset rules are not sent. Rules the contract has no keys for (merge queue,
+  name, message and email patterns, file path, extension, size and path
+  length restrictions, Copilot review, required deployments, required code
+  scanning), `pull_request.required_reviewers` and
+  `required_status_checks.do_not_enforce_on_create` are in `ignore_changes`:
+  whatever GitHub has stays (export reports them as unsupported). Export
+  leaves out a ruleset whose `required_status_checks` rule has no checks
+  (the provider needs at least one), so it stays live and unmanaged.
 - **Classic protection.** The map key is the pattern. `repository_id` is the
   repository's node ID: the importer stores the node ID and the attribute is
   ForceNew, so a name would plan a replacement after import.

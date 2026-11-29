@@ -78,4 +78,29 @@ resource "github_repository_ruleset" "this" {
       }
     }
   }
+
+  # Rules and options the contract has no keys for (export reports each one
+  # GitHub returns as not modeled): kept as GitHub has them. Every rule
+  # block is optional in v6.13.0, so without this an apply would plan a
+  # live merge queue, pattern or file rule, a reviewer rule or
+  # do_not_enforce_on_create away.
+  lifecycle {
+    ignore_changes = [
+      rules[0].branch_name_pattern,
+      rules[0].tag_name_pattern,
+      rules[0].commit_message_pattern,
+      rules[0].commit_author_email_pattern,
+      rules[0].committer_email_pattern,
+      rules[0].copilot_code_review,
+      rules[0].file_path_restriction,
+      rules[0].file_extension_restriction,
+      rules[0].max_file_size,
+      rules[0].max_file_path_length,
+      rules[0].merge_queue,
+      rules[0].required_deployments,
+      rules[0].required_code_scanning,
+      rules[0].pull_request[0].required_reviewers,
+      rules[0].required_status_checks[0].do_not_enforce_on_create,
+    ]
+  }
 }
