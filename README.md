@@ -481,7 +481,10 @@ repository; there is no backend service.
 - Location, from the environment: `GITHUB_YAML_STATE_REPO` (owner/name;
   unset means the config repository itself, from `GITHUB_REPOSITORY` or the
   `origin` remote), `GITHUB_YAML_STATE_BRANCH` (default `tfstate`) and
-  `GITHUB_YAML_STATE_PATH` (default `.`). A `public` config repo requires
+  `GITHUB_YAML_STATE_PATH` (default `.`). The scaffolded workflows set
+  neither, so an override reaches CI only when both workflows set it too
+  (the key rotation's history purge pushes to the same
+  `GITHUB_YAML_STATE_BRANCH`). A `public` config repo requires
   `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository or
   is public, and refuses to run when it cannot tell the config repository
   (no `GITHUB_REPOSITORY` and no parsable `origin` remote); no error prints

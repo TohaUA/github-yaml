@@ -119,5 +119,5 @@ jobs:
             if [ -e "$f" ]; then git add -- "$f"; fi
           done
           git -c user.name=github-yaml -c user.email=github-yaml@localhost commit --quiet -m "state: purge history"
-          git -c credential.helper= push --quiet --force origin HEAD:refs/heads/tfstate
+          git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/${GITHUB_YAML_STATE_BRANCH:-tfstate}"
           echo "state branch replaced by one commit"

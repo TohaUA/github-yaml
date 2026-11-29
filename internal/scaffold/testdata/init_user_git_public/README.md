@@ -501,7 +501,9 @@ plaintext outside a temporary directory the engine removes.
   public. The unsupported baseline lives there too (`.state/unsupported.txt`)
   and is pushed with the state.
   `GITHUB_YAML_STATE_BRANCH` and `GITHUB_YAML_STATE_PATH` override the branch
-  and the directory inside it. A missing branch is started as an orphan
+  and the directory inside it, for the runs whose environment sets them:
+  the workflows in `.github/workflows/` set neither, so CI keeps `tfstate`
+  and `.` until both workflows set the same values as local runs. A missing branch is started as an orphan
   branch with a README on the first run and pushed with the first state
   write.
 - **The clone.** Every command that reads state clones the branch into the

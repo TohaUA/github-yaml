@@ -431,6 +431,12 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	if !purge {
 		t.Error("rotate-state-key.yml has no purge step")
 	}
+	// The purge replaces the branch the engine wrote (statestore
+	// EnvStateBranch, default tfstate), never a fixed one.
+	purgeRun, _ := stepRun(t, r, "rekey", "FORCE PUSH tfstate (purge the state branch history)")
+	if !strings.Contains(purgeRun, `push --quiet --force origin "HEAD:refs/heads/${GITHUB_YAML_STATE_BRANCH:-tfstate}"`+"\n") {
+		t.Errorf("purge does not push to ${GITHUB_YAML_STATE_BRANCH:-tfstate}:\n%s", purgeRun)
+	}
 	for _, vis := range []struct{ v, env string }{{"public", "apply-review"}, {"private", "apply"}} {
 		env, err := evalExpr(r.Jobs["rekey"].Environment, runCtx("workflow_dispatch", vis.v, "refs/heads/main", nil, nil))
 		if err != nil || env != vis.env {
