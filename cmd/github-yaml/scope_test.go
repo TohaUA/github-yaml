@@ -108,6 +108,32 @@ func TestListRepos_PrivateScopeDropsPublic(t *testing.T) {
 	}
 }
 
+// A listing entry without a visibility field falls back to the private
+// flag (as preflight does): in scope private, private:false is public and
+// dropped; in scope public it is kept.
+func TestListRepos_NoVisibilityFallsBackToPrivateFlag(t *testing.T) {
+	c, _ := listServer(t, map[string]string{
+		"/orgs/acme-org/repos?type=all": `[{"name":"open","owner":{"login":"acme-org"},"private":false},
+			{"name":"closed","owner":{"login":"acme-org"},"private":true}]`,
+		"/orgs/acme-org/repos?type=public": `[{"name":"open","owner":{"login":"acme-org"},"private":false},
+			{"name":"closed","owner":{"login":"acme-org"},"private":true}]`,
+	})
+	for _, tc := range []struct {
+		scope string
+		want  []string
+	}{
+		{config.ScopePrivate, []string{"closed"}},
+		{config.ScopePublic, []string{"open"}},
+		{config.ScopeAll, []string{"open", "closed"}},
+	} {
+		cfg := config.Config{Owner: "acme-org", Kind: "org", Repos: config.Repos{Visibility: tc.scope}}
+		got, err := listRepos(context.Background(), c, cfg)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("scope %q: %q, %v; want %q", tc.scope, got, err, tc.want)
+		}
+	}
+}
+
 // publicGitTree is a user-kind (jdoe) public-scope config repo in state
 // mode git, its state in the private repository jdoe/state behind a bare
 // file:// remote; it returns the config dir and the bare remote. Git runs

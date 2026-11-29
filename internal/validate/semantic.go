@@ -141,6 +141,18 @@ func caseClash(names []string) (a, b string, ok bool) {
 	return "", "", false
 }
 
+// LiveVisibility is a repository's visibility as GitHub reports it: the
+// visibility field, else public or private from the private flag, else "".
+func LiveVisibility(visibility string, private *bool) string {
+	if visibility != "" || private == nil {
+		return visibility
+	}
+	if *private {
+		return "private"
+	}
+	return "public"
+}
+
 // InScope reports whether a repository of visibility vis (public, private
 // or internal) belongs to scope (repos.visibility): public takes only
 // public, private everything else, and all (or "") everything.

@@ -171,6 +171,7 @@ type repoInfo struct {
 		Login string `json:"login"`
 	} `json:"owner"`
 	Visibility string `json:"visibility"`
+	Private    *bool  `json:"private"`
 }
 
 // listRepos returns the names of the owner's repositories in the config's
@@ -187,6 +188,9 @@ type repoInfo struct {
 //     repositories for the specified user", GitHub REST docs) or
 //     /orgs/{o}/repos?type=public for an org, so a private name is never
 //     fetched; only what GitHub reports as public is kept.
+//
+// A repository's visibility is its visibility field, else the private flag
+// (validate.LiveVisibility); one reporting neither is unknown ("").
 func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]string, error) {
 	scope := cfg.Scope()
 	path := "/orgs/" + cfg.Owner + "/repos?type=all&per_page=100"
@@ -207,7 +211,7 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 		if cfg.Kind == "user" && !strings.EqualFold(r.Owner.Login, cfg.Owner) {
 			continue
 		}
-		if scope != config.ScopeAll && !validate.InScope(scope, r.Visibility) {
+		if scope != config.ScopeAll && !validate.InScope(scope, validate.LiveVisibility(r.Visibility, r.Private)) {
 			continue
 		}
 		names = append(names, r.Name)

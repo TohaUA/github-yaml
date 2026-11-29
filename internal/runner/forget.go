@@ -237,7 +237,7 @@ func checkMoved(c *ghapi.Client, cfg config.Config, repo string) (int64, error) 
 	if !strings.EqualFold(r.Owner.Login, cfg.Owner) {
 		return 0, fmt.Errorf("forget: %s resolves to %s; --reason moved is for a repository that stays with %s (use transferred)", full, r.FullName, cfg.Owner)
 	}
-	vis := liveVisibility(r.Visibility, r.Private)
+	vis := validate.LiveVisibility(r.Visibility, r.Private)
 	if vis == "" {
 		return 0, fmt.Errorf("forget: %s: GitHub did not report its visibility", full)
 	}

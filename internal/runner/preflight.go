@@ -206,7 +206,7 @@ func preflightScope(ctx context.Context, c *ghapi.Client, cfg config.Config, rep
 	if err != nil {
 		return fmt.Errorf("preflight: repo %s: %w", repo, err)
 	}
-	vis := liveVisibility(r.Visibility, r.Private)
+	vis := validate.LiveVisibility(r.Visibility, r.Private)
 	if vis == "" {
 		return fmt.Errorf("preflight: repo %s: GitHub did not report its visibility", repo)
 	}
@@ -288,16 +288,4 @@ func sorted(s []string) []string {
 	s = slices.Clone(s)
 	slices.SortFunc(s, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
 	return s
-}
-
-// liveVisibility is a repository's visibility as GitHub reports it: the
-// visibility field, else public or private from the private flag, else "".
-func liveVisibility(visibility string, private *bool) string {
-	if visibility != "" || private == nil {
-		return visibility
-	}
-	if *private {
-		return "private"
-	}
-	return "public"
 }
