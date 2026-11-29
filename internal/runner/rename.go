@@ -110,10 +110,10 @@ func (e *engine) pushState(root, dataDir, name string, state []byte) error {
 
 // Rename moves a repository's stack from name from to name to: it copies
 // the state object to the new key, empties the old object (emptyState; it is
-// not deleted), `git mv`s repos/<from>.yaml, and writes and stages the marker renamed/<from>.yaml ({to, renamed_on}) that
-// `changed` needs to accept the move. The repo's unsupported.txt lines are
-// renamed with it. The next plan of <to> renames the
-// repository on GitHub in place.
+// not deleted), `git mv`s repos/<from>.yaml, and writes and stages the
+// marker renamed/<from>.yaml ({to, renamed_on}) that `changed` needs to
+// accept the move. The repo's unsupported.txt lines are renamed with it. The
+// next plan of <to> renames the repository on GitHub in place.
 //
 // In state mode git both keys live in the state clone: the copy and the
 // emptied old key are committed and pushed in one commit, in a defer that

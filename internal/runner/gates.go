@@ -11,7 +11,8 @@ import (
 )
 
 // unmanagedAddresses pairs each keyed section of the roots' `unmanaged`
-// output with its resource address prefix (the import blocks in terraform/root/*/imports.blocks.hcl).
+// output with its resource address prefix (the import blocks in
+// terraform/root/*/imports.blocks.hcl).
 var unmanagedAddresses = [][2]string{
 	{"rulesets", "module.repository.github_repository_ruleset.this"},
 	{"branch_protections", "module.repository.github_branch_protection.this"},

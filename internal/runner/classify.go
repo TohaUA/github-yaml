@@ -246,7 +246,9 @@ var forkPRApprovalStrictness = map[string]int{
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository is api.Repo, or else the
 //     name of the plan's github_repository. self holds repository names of
-//     the config's owner, without the owner.
+//     the config's owner, without the owner. An org-stack change that
+//     reaches a self repository only through a selected-repository list
+//     (a runner group's selected repositories) is not self.
 //
 // terraform_data.schema and terraform_data.guard and data sources never
 // count. Creates, imports and in-place updates not listed are safe.

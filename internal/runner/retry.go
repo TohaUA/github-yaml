@@ -178,7 +178,8 @@ func anyOf(texts ...string) *regexp.Regexp {
 // sources print: go-github errors `<METHOD> <URL>: <code> <msg> [...]`, the
 // GraphQL client's `non-200 OK status code`, Go network errors, the AWS SDK's
 // `operation error S3:` and OpenTofu's own messages (same text as Terraform's,
-// checked in OpenTofu v1.13.9 source; docs/opentofu-spike.md "Error-marker wording").
+// checked in OpenTofu v1.13.9 source; docs/opentofu-spike.md "Error-marker
+// wording").
 var retryableMarkers = []marker{
 	{name: "rate limit", re: anyOf("API rate limit exceeded"), kind: rateLimit},
 	{name: "secondary rate limit", re: regexp.MustCompile(`(?i)secondary rate limit`), kind: rateLimit},
