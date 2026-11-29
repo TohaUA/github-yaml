@@ -64,6 +64,89 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.3 to v0.2.4
 
+- The scaffolded `github-as-code.yml` plan job could report `class=safe` or
+  `changes=false` for a summary larger than a pipe buffer (about 64 KB):
+  `grep -q` stopped at its first match, `printf` got SIGPIPE, and `pipefail`
+  failed the `if`. `upgrade` does not rewrite workflows; in
+  `.github/workflows/github-as-code.yml`, step `Plan`, replace
+
+  ```sh
+  changes=false
+  if printf '%s\n' "$body" | grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' | grep -q .; then
+    changes=true
+  fi
+  class=safe
+  if printf '%s\n' "$body" | grep -q 'class=unsafe'; then class=unsafe; fi
+  ```
+
+  with
+
+  ```sh
+  changes=false
+  n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+  if [ "$n" -gt 0 ]; then changes=true; fi
+  class=safe
+  n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+  if [ "$n" -gt 0 ]; then class=unsafe; fi
+  ```
+- In scope `public`, the scaffolded `github-as-code.yml` apply job uploaded
+  the encrypted state as the artifact `encrypted-state` when `state push`
+  failed, and the public repository's artifacts are public. It now uploads
+  nothing and points to the runbook. Scopes `private` and `all` are
+  unchanged. `upgrade` does not rewrite workflows; in a scope `public` config
+  repo, in `.github/workflows/github-as-code.yml`, replace the step
+
+  ```yaml
+      # Encrypted state files only; nothing plaintext is ever uploaded.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        uses: actions/upload-artifact@<sha> # <version>
+        with:
+          name: encrypted-state
+          path: .state/**/*.tfstate
+          include-hidden-files: true
+          retention-days: 7
+  ```
+
+  with
+
+  ```yaml
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
+  ```
+
+  and delete any `encrypted-state` artifact the repository already has
+  (`gh api repos/<owner>/<repo>/actions/artifacts --jq '.artifacts[] | select(.name=="encrypted-state") | .id'`,
+  then `gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/<id>`). The
+  new "After exit 75" text for `README.md` is in a fresh `init --visibility
+  public` render.
+- `--classify` marks a rename of the config repository or the state
+  repository (or of a `repos.self` repository) `class=unsafe(self)`; it was
+  `class=safe`, because only the new name was compared. No file changes.
+- `plan-all --require <gate>` exits 1 whenever a gate fails. When other
+  stacks also failed it dropped the gate failure, and exited 75 when those
+  failures were all temporary (a state lock), so CI read a failed gate as
+  "retry later". No file changes.
+- `apply-all` reads every line of `.plans/summary.txt`. A line over 64 KiB
+  (a long error) stopped its reading silently, so an `error:` line after it
+  was missed and the stacks before it were applied. No file changes.
+- With `--log summary` (CI), a validate failure before `plan`, `plan-all`
+  or `refresh` printed only `validate failed; nothing planned:`. It now
+  prints `validate failed; nothing planned: <n> problems: <file>:<path>, …`,
+  still without the messages (they can quote a YAML value); run `validate`
+  locally for them. No file changes.
+- `--classify` marks more loosening changes unsafe, so some plans that were
+  `class=safe` are now `class=unsafe(<reasons>)` and need review: new
+  reasons `protection-weakened` (a classic branch protection loosened in
+  place) and `permission-raised` (an organization admin, a team maintainer,
+  or a collaborator or team at `maintain`, `admin` or a custom role, new or
+  raised), and `ruleset-weakened` now also covers an active ruleset whose
+  rules loosen, whose conditions narrow or whose bypass list grows. Anything
+  that reads the reason tokens should accept the two new ones. The
+  scaffolded `README.md` lists them in its "CI" section; copy that sentence
+  from a fresh `init` render if wanted. No other file changes.
+
 v0.2.4 is a patch release: every v0.2.3 file stays valid. Several settings
 that are not modeled (export lists them in `unsupported.txt`) were not
 ignored by the modules either, so a plan reverted them on GitHub. A plan

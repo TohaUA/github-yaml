@@ -73,7 +73,9 @@ its 1Password prompt; be at the machine to approve it.
 ### Exit codes
 
 The CLI exits 0 on success, 1 when a gate or check fails, 75 when an apply
-stopped mid-way or the state is locked, and 2 on any other error. Plain
+stopped mid-way or the state is locked, and 2 on any other error. When
+`plan-all` hits several errors, the code is 1 if any gate failed; else 75
+if every error is temporary; else 2. Plain
 `task` reports every failing command as exit 201; `task -x` passes the
 command's own code through.
 
@@ -331,26 +333,23 @@ tells the cases apart.
   state file in between; that needs the owner's judgment (compare both runs
   before going on).
 
-  In CI the apply job's "Push state" step failed, and the job uploaded the
-  encrypted state files as the artifact `encrypted-state` (kept 7 days,
-  paths relative to the state branch root). Rerunning the job does not help:
-  a new runner has no `.state/`. Push the files from the artifact instead
-  (owner go), outside this repository:
+  In CI the apply job's "Push state" step failed. This repository's
+  artifacts are public, so the job uploads no state, not even encrypted:
+  the new state is gone with the runner, and the state branch in the state
+  repository (the `GHYAML_STATE_REPO` secret) still holds the state from
+  before the run, while GitHub was changed. Rerunning the job does not help.
+  From a local clone, plan against that older state and review it as for a
+  first adoption (owner go before each apply):
 
   ```sh
-  tmp=$(mktemp -d)
-  gh run download <run-id> -n encrypted-state -D "$tmp/files"
-  git clone --quiet --branch tfstate https://github.com/<state-repo>.git "$tmp/state"
-  cp -R "$tmp/files/." "$tmp/state/"
-  git -C "$tmp/state" add -A -- '*.tfstate'
-  git -C "$tmp/state" commit -m "state: push after a failed CI push"
-  git -C "$tmp/state" push
-  rm -rf "$tmp"
+  task plan-all                        # objects the run created are imported or show as creates
+  # owner go
+  task -x apply-all
   task verify
   ```
 
-  `<state-repo>` is this repository's state repository (the
-  `GHYAML_STATE_REPO` secret).
+  A create of an object GitHub already has fails; adopt it as in "Adopt a
+  repository created in the UI" or "An object was recreated in the UI".
 
 - `state locked by another run`: nothing was changed. The state is a local file in
   `.state/`, and OpenTofu's lock on it is an operating-system file lock held
@@ -621,9 +620,12 @@ rm -rf .state
 - **Plan** (read PAT): `validate`, then `plan-all --secrets env --log summary
   --classify`. The log shows stack names, counts, class and gate results
   only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
-  replaces, forgets, a shrinking label set, a lowered or removed ruleset,
-  archiving, a visibility change, a removed collaborator, a loosened
-  `community` value, and any change to a config or state repository are
+  replaces, forgets, a shrinking label set, a lowered or removed ruleset or
+  one whose rules, conditions or bypass list loosen, a loosened branch
+  protection, archiving, a visibility change, a removed collaborator, a
+  grant raised to admin or maintain (member, team maintainer,
+  collaborator), a loosened `community` value, and any change to a config
+  or state repository are
   unsafe: this config repo, its state repository.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in
   environment `apply`. An unsafe plan applies in environment `apply-review` once

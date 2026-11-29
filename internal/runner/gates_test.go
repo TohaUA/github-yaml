@@ -133,6 +133,25 @@ func optRequire(req string) Options {
 	return o
 }
 
+// A failed gate is never dropped when another stack fails: one stack's
+// state lock (temporary) and another's failed gate make an error that is
+// both, so the CLI exits 1, not 75.
+func TestPlanAll_GateFailureKeptWithStackErrors(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"b.json": jsonCreateRepo, "b.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	script(t, e, "plan", 1, "", lockOutputs()["plain"], 1)
+	_, err := PlanAll(cfg, 1, optRequire(RequireAdoptClean))
+	var ge *GateError
+	var le *LockedError
+	if !errors.As(err, &ge) || !errors.As(err, &le) {
+		t.Fatalf("err %T %v, want a *GateError and a *LockedError", err, err)
+	}
+	if !slices.Equal(ge.Failed, []string{"repos/b"}) {
+		t.Errorf("failed %q", ge.Failed)
+	}
+}
+
 func TestRequire_CreatesRepository(t *testing.T) {
 	e := setup(t)
 	shows(t, e, map[string]string{"x.json": jsonCreateRepo, "x.txt": txtCreateRepo})
@@ -250,6 +269,33 @@ func TestRequireFailureLeavesNothingToApply(t *testing.T) {
 				t.Fatalf("control: apply-all err %v applied %q", err, applies)
 			}
 		})
+	}
+}
+
+// A summary line longer than bufio.Scanner's 64 KiB token limit (a long
+// error) does not stop apply-all reading early: the error line after it is
+// seen, and nothing is applied.
+func TestApplyAll_LongSummaryLine(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"a.json": jsonCreateRepo, "a.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	sum := "repos/a: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n" +
+		"repos/b: error: " + strings.Repeat("x", 70*1024) + "\n# retries: 0, waited: 0s\n"
+	if err := os.WriteFile(filepath.Join(cfg.Dir, SummaryFile), []byte(sum), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n := len(readCalls(t, e.tfLog))
+	err := ApplyAll(cfg, DefaultOptions())
+	if err == nil {
+		t.Fatal("apply-all passed a summary with an error line")
+	}
+	for _, c := range readCalls(t, e.tfLog)[n:] {
+		if c.sub() == "apply" {
+			t.Fatalf("applied %v", c.args)
+		}
 	}
 }
 
