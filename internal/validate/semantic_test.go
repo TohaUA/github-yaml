@@ -151,24 +151,27 @@ func TestSemantic_InteractionLimitReserved(t *testing.T) {
 }
 
 // fork_pr_approval and pull_request_creation govern public repositories'
-// outside contributors: an effective value on a private repository is an
+// outside contributors, and private vulnerability reporting answers 404 on a
+// private repository: an effective value on a private repository is an
 // error, also when it comes from defaults.yaml; a null opt-out passes, and
-// private_vulnerability_reporting and code_scanning_default_setup are not
-// limited. An archived repo file that sets community gets a warning.
+// code_scanning_default_setup is not limited. An archived repo file that
+// sets community gets a warning.
 func TestSemantic_PublicOnlyKeysOnPrivateRepo(t *testing.T) {
 	dir := writeDir(t, withCfg(map[string]string{
-		"defaults.yaml":      header("repo") + "community: {pull_request_creation: collaborators_only}\n",
-		"repos/pub.yaml":     header("repo") + "visibility: public\ncommunity: {fork_pr_approval: all_external_contributors}\n",
-		"repos/priv.yaml":    header("repo") + "visibility: private\ncommunity: {fork_pr_approval: first_time_contributors, code_scanning_default_setup: configured}\n",
-		"repos/optout.yaml":  header("repo") + "community: {pull_request_creation: null, private_vulnerability_reporting: false}\n",
+		"defaults.yaml":      header("repo") + "community: {pull_request_creation: collaborators_only, private_vulnerability_reporting: true}\n",
+		"repos/pub.yaml":     header("repo") + "visibility: public\ncommunity: {fork_pr_approval: all_external_contributors, private_vulnerability_reporting: false}\n",
+		"repos/priv.yaml":    header("repo") + "visibility: private\ncommunity: {fork_pr_approval: first_time_contributors, code_scanning_default_setup: configured, private_vulnerability_reporting: false}\n",
+		"repos/optout.yaml":  header("repo") + "community: {pull_request_creation: null, private_vulnerability_reporting: null}\n",
 		"repos/frozen.yaml":  header("repo") + "archived: true\ncommunity: {private_vulnerability_reporting: true}\n",
 		"repos/inherit.yaml": header("repo") + "description: x\n",
 	}))
 	got, probs := problemStrings(t, dir)
 	want := []string{
 		"repos/frozen.yaml:/community: community is ignored for an archived repository",
+		"repos/inherit.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/inherit.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/priv.yaml:/community/fork_pr_approval: community.fork_pr_approval applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
+		"repos/priv.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/priv.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 	}
 	if !slices.Equal(got, want) {

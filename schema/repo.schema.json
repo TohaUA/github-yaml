@@ -155,7 +155,7 @@
           ]
         },
         "private_vulnerability_reporting": {
-          "description": "Private vulnerability reporting on (true) or off (false).",
+          "description": "Public repositories only. Private vulnerability reporting on (true) or off (false).",
           "type": [
             "boolean",
             "null"

@@ -36,7 +36,7 @@ import (
 //	GET .../actions/variables                  variables (non-secret by contract)
 //	GET .../labels                             labels (only when the repository has one; not for an archived repo)
 //	GET .../actions/permissions/fork-pr-contributor-approval  community.fork_pr_approval (public repos only)
-//	GET .../private-vulnerability-reporting    community.private_vulnerability_reporting (public repos only)
+//	GET .../private-vulnerability-reporting    community.private_vulnerability_reporting (public repos only: 404 on a private repo, observed 2026-11-29)
 //	(pull_request_creation_policy)             community.pull_request_creation (public repos only)
 //	GET .../code-scanning/default-setup        community.code_scanning_default_setup (state)
 //	                                           (community: never for an archived repo; 403/404 = unsupported)
@@ -737,12 +737,15 @@ func (e *repoExport) labels() (obj, error) {
 
 // community is the API step's settings (internal/apistep) as GitHub
 // reports them, in schema order. fork_pr_approval and pull_request_creation
-// govern public repositories' outside contributors (validate refuses them on
-// a private repository) and private vulnerability reporting exists for
-// public repositories only, so a private repository reads only the code
-// scanning default setup state. An endpoint that answers 403 or 404 (plan
-// or token) is reported as unsupported and its key is not written; so is a
-// value outside the contract's enum.
+// govern public repositories' outside contributors. For private
+// vulnerability reporting the GitHub docs say only that owners and
+// administrators of public repositories can allow it, and on 2026-11-29
+// GET /repos/{owner}/{repo}/private-vulnerability-reporting answered 404
+// Not Found for a private repository. Validate refuses all three on a
+// repository whose effective visibility is not public, so a private
+// repository reads only the code scanning default setup state. An endpoint
+// that answers 403 or 404 (plan or token) is reported as unsupported and its
+// key is not written; so is a value outside the contract's enum.
 func (e *repoExport) community(r map[string]any, vis string) (obj, error) {
 	o := obj{}
 	read := func(key, path, field string, valid func(any) bool) error {

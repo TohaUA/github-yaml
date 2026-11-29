@@ -76,8 +76,13 @@ func Semantic(dir string, opts Options) []Problem {
 }
 
 // publicOnlyCommunity are the community keys that apply to public
-// repositories only.
-var publicOnlyCommunity = []string{"fork_pr_approval", "pull_request_creation"}
+// repositories only. fork_pr_approval and pull_request_creation govern
+// public repositories' outside contributors. For private vulnerability
+// reporting the GitHub docs say only that owners and administrators of
+// public repositories can allow it; on 2026-11-29 GET
+// /repos/{owner}/{repo}/private-vulnerability-reporting answered 404 Not
+// Found for a private repository.
+var publicOnlyCommunity = []string{"fork_pr_approval", "private_vulnerability_reporting", "pull_request_creation"}
 
 // communityProblems is Semantic's community rules for one repo file.
 func communityProblems(dir, repo, file, visibility string) []Problem {

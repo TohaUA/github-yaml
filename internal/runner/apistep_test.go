@@ -46,7 +46,7 @@ func (f *pvrFake) install(e *env) {
 	}
 }
 
-const communityRepo = "@repo description: d\ncommunity:\n  private_vulnerability_reporting: true\n"
+const communityRepo = "@repo description: d\nvisibility: public\ncommunity:\n  private_vulnerability_reporting: true\n"
 
 // The .tfplan says "No changes." and the API diff holds one change:
 // plan-all records it (api-changes=1), apply-all applies the stack, runs the
@@ -151,7 +151,7 @@ func TestApply_RefusesMissingOrForeignAPIDiff(t *testing.T) {
 // when GitHub was written to, and the plan files are gone either way.
 func TestApply_APIStepFailureIsInterrupted(t *testing.T) {
 	e := setup(t)
-	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\ncommunity:\n  private_vulnerability_reporting: true\n  code_scanning_default_setup: configured\n"})
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\nvisibility: public\ncommunity:\n  private_vulnerability_reporting: true\n  code_scanning_default_setup: configured\n"})
 	f := &pvrFake{}
 	f.install(e)
 	e.gh.routes["/repos/jdoe/demo/code-scanning/default-setup"] = `{"state":"not-configured"}`
