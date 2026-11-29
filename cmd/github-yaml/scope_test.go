@@ -134,6 +134,30 @@ func TestListRepos_NoVisibilityFallsBackToPrivateFlag(t *testing.T) {
 	}
 }
 
+// export --repo's scope check falls back to the private flag too: in scope
+// private, a repository GitHub reports only as private:false is refused.
+func TestExportInScope_NoVisibilityFallsBackToPrivateFlag(t *testing.T) {
+	c, _ := listServer(t, map[string]string{
+		"/repos/acme-org/open":   `{"name":"open","private":false}`,
+		"/repos/acme-org/closed": `{"name":"closed","private":true}`,
+	})
+	for _, tc := range []struct {
+		scope, repo string
+		want        int
+	}{
+		{config.ScopePrivate, "open", exitError},
+		{config.ScopePrivate, "closed", 0},
+		{config.ScopePublic, "open", 0},
+		{config.ScopePublic, "closed", exitError},
+	} {
+		var errs strings.Builder
+		x := exporter{cfg: config.Config{Owner: "acme-org", Kind: "org", Repos: config.Repos{Visibility: tc.scope}}, c: c, stderr: &errs}
+		if got := x.inScope(tc.repo); got != tc.want {
+			t.Errorf("scope %q repo %s: code %d, want %d (%s)", tc.scope, tc.repo, got, tc.want, errs.String())
+		}
+	}
+}
+
 // publicGitTree is a user-kind (jdoe) public-scope config repo in state
 // mode git, its state in the private repository jdoe/state behind a bare
 // file:// remote; it returns the config dir and the bare remote. Git runs

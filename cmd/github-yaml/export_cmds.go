@@ -244,8 +244,8 @@ type exporter struct {
 	st             *statestore.Store // the state clone holding uns (scope public), else nil
 }
 
-// inScope refuses, outside scope all, a --repo whose live visibility is
-// outside the config's scope. The refusal does not say what GitHub
+// inScope refuses, outside scope all, a --repo whose live visibility
+// (validate.LiveVisibility) is outside the config's scope. The refusal does not say what GitHub
 // reported: in a public config repo that would tell a private repository
 // apart from a missing one. A repo GitHub does not have is left to export,
 // which reports it as before.
@@ -256,6 +256,7 @@ func (x exporter) inScope(repo string) int {
 	}
 	var r struct {
 		Visibility string `json:"visibility"`
+		Private    *bool  `json:"private"`
 	}
 	err := x.c.Get(context.Background(), "/repos/"+x.cfg.Owner+"/"+repo, &r)
 	var ae *ghapi.APIError
@@ -266,7 +267,7 @@ func (x exporter) inScope(repo string) int {
 		fmt.Fprintf(x.stderr, "export: repo %s: %v\n", repo, err)
 		return exitError
 	}
-	if validate.InScope(scope, r.Visibility) {
+	if validate.InScope(scope, validate.LiveVisibility(r.Visibility, r.Private)) {
 		return 0
 	}
 	fmt.Fprintf(x.stderr, "export: repo %s is not one this config repo manages (repos.visibility)\n", repo)
