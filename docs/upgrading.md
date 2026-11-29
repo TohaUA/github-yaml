@@ -115,6 +115,21 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   interrupted run (Ctrl-C, SIGTERM) no longer leaves plaintext state
   behind. Nothing to edit; delete any `github-yaml-state-*` directory an
   earlier interrupted run left in `$TMPDIR`.
+- `rekey` and the scaffolded README's "Rotate the state key" now say what to
+  do when `failed` is not 0: the files that did rekey are already pushed, so
+  do not swap the keys; fix the cause and run the rekey again until
+  `failed=0` (it reads with the next key first, then the current one). The
+  rotation workflow already stops there: the purge step never runs after a
+  failed Rekey step. `upgrade` does not rewrite README.md; in "Rotate the
+  state key", after step 2, add:
+
+  ```markdown
+     If `failed` is not 0, or it fails for another reason, do not swap the
+     keys (step 3): the files that did rekey are already pushed, the others
+     still need the current key. Fix the cause and run the rekey again until
+     it prints `failed=0`; it reads each file with the next key first and
+     falls back to the current one, so the rekeyed files open too.
+  ```
 
 ## v0.2.2 to v0.2.3
 

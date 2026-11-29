@@ -532,6 +532,28 @@ func TestInit_PurgeLeasesTheRekeyedTip(t *testing.T) {
 	}
 }
 
+// A rekey that reports failed>0 exits non-zero; no later step of the rekey
+// job may then run (GitHub's implicit success() holds unless a step's if
+// says always(), failure() or cancelled()), so the purge never runs on a
+// partly rekeyed branch.
+func TestInit_NothingRunsAfterAFailedRekey(t *testing.T) {
+	for _, vis := range []string{"public", "private"} {
+		r := parseWorkflow(t, scaffoldedWith(t, gitOpts(vis))[rotateWorkflow])
+		after := false
+		for _, s := range r.Jobs["rekey"].Steps {
+			if after && (strings.Contains(s.If, "always()") || strings.Contains(s.If, "failure()") || strings.Contains(s.If, "cancelled()")) {
+				t.Errorf("%s: step %q runs after a failed rekey (if: %s)", vis, s.Name, s.If)
+			}
+			if s.Name == "Rekey" {
+				after = true
+			}
+		}
+		if !after {
+			t.Fatalf("%s: no Rekey step", vis)
+		}
+	}
+}
+
 // needsOf is a job's needs, as a list (a bare string is one job).
 func needsOf(v any) []string {
 	switch n := v.(type) {
@@ -872,6 +894,16 @@ func TestReadme_GitStateSections(t *testing.T) {
 		}
 	}
 	org := string(scaffoldedWith(t, InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"})["README.md"])
+	// A partly failed rekey has pushed the files that did rekey: the keys
+	// stay as they are until a rerun reports failed=0.
+	for name, r := range map[string]string{"user": readme, "org": org} {
+		rot, _ := section(r, "Rotate the state key")
+		for _, w := range []string{"failed=0", "do not swap", "run the rekey again"} {
+			if !strings.Contains(rot, w) {
+				t.Errorf("%s git README Rotate the state key lacks %q:\n%s", name, w, rot)
+			}
+		}
+	}
 	ci, ok := section(org, "CI")
 	if !ok || !strings.Contains(ci, "not built yet") {
 		t.Errorf("org git README CI section does not say org CI is not built yet:\n%s", ci)

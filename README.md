@@ -537,7 +537,9 @@ run pushed during the rekey was not rekeyed: `rekey` then fails after its
 push, and is run again. It refuses a next key
 with the current key's id, and a `.state/` clone that holds commits the
 remote lacks (run `state push` first). The owner then makes the next key the current
-one.
+one. If `failed` is not 0, the files that did rekey are already pushed: do not
+swap the keys; fix the cause and run `rekey` again until `failed=0` (it reads
+with the next key first and falls back to the current one).
 
 ## CI
 

@@ -568,6 +568,12 @@ commits the remote lacks; run `task -x state-push` first.
    It prints only `rekeyed=<n> failed=<n>` and fails when any file failed.
    Locally instead: uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env`, then
    `task -x rekey`.
+
+   If `failed` is not 0, or it fails for another reason, do not swap the
+   keys (step 3): the files that did rekey are already pushed, the others
+   still need the current key. Fix the cause and run the rekey again until
+   it prints `failed=0`; it reads each file with the next key first and
+   falls back to the current one, so the rekeyed files open too.
 3. Finish: `GITHUB_YAML_STATE_KEY` becomes the next value (the id moves
    with the key): `gh secret set GHYAML_STATE_KEY` with the
    next value, `gh secret delete GHYAML_STATE_KEY_NEXT`, and the same in
