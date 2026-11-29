@@ -209,8 +209,8 @@ func publicDemo(t *testing.T, extra map[string]string) func() []string {
 }
 
 // In scope public, export writes unsupported.txt into the state clone
-// (.state/<path>/unsupported.txt), never into the config repo, and the next
-// state commit (here an apply's) carries it to the state repository.
+// (.state/<path>/unsupported.txt), never into the config repo, and commits
+// and pushes it to the state repository in its own state commit.
 func TestPublicScope_UnsupportedGoesToStateRepo(t *testing.T) {
 	fakeTofu(t)
 	setEngineVersion(t, "v0.1.0")
@@ -224,15 +224,17 @@ func TestPublicScope_UnsupportedGoesToStateRepo(t *testing.T) {
 	if got := readFile(t, filepath.Join(dir, statestore.Dir, "unsupported.txt")); got != want {
 		t.Fatalf(".state/unsupported.txt = %q, want %q", got, want)
 	}
+	files := gitOut(t, bare, "show", "--name-only", "--format=%s", "tfstate")
+	if lines := strings.Split(files, "\n"); lines[0] != "state: unsupported (jdoe/cfg@0123abc)" || !slices.Contains(lines, "unsupported.txt") {
+		t.Fatalf("the export's state commit:\n%s", files)
+	}
 	for _, args := range [][]string{{"plan", "--repo", "demo"}, {"apply", "--repo", "demo"}} {
 		if code, out, errs := do(append(args, "--dir", dir)...); code != 0 {
 			t.Fatalf("%q: code %d stdout %q stderr %q", args, code, out, errs)
 		}
 	}
-	files := gitOut(t, bare, "show", "--name-only", "--format=%s", "tfstate")
-	lines := strings.Split(files, "\n")
-	if lines[0] != "state: repos/demo (jdoe/cfg@0123abc)" || !slices.Contains(lines, "unsupported.txt") ||
-		!slices.Contains(lines, "repos/demo.tfstate") {
+	files = gitOut(t, bare, "show", "--name-only", "--format=%s", "tfstate")
+	if lines := strings.Split(files, "\n"); lines[0] != "state: repos/demo (jdoe/cfg@0123abc)" || !slices.Contains(lines, "repos/demo.tfstate") {
 		t.Fatalf("the apply's state commit:\n%s", files)
 	}
 	if got := gitOut(t, bare, "show", "tfstate:unsupported.txt"); got+"\n" != want {
@@ -244,6 +246,57 @@ func TestPublicScope_UnsupportedGoesToStateRepo(t *testing.T) {
 	// --check-unsupported reads the baseline from the state clone.
 	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 {
 		t.Fatalf("check-unsupported: code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+// In scope public, every export that writes the baseline commits and
+// pushes it to the state repository, so the state clone is left clean and
+// the next run is not refused for uncommitted state: --repo R, a full
+// export, and --check-unsupported --update.
+func TestPublicScope_ExportPushesBaseline(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, bare := publicGitTree(t, map[string]string{})
+	list := map[string]string{"/users/jdoe/repos?type=owner": `[{"name":"demo","owner":{"login":"jdoe"},"visibility":"public","private":false}]`}
+	clean := func(step string) {
+		t.Helper()
+		if st := gitOut(t, filepath.Join(dir, statestore.Dir), "status", "--porcelain"); st != "" {
+			t.Fatalf("%s: the state clone is not clean:\n%s", step, st)
+		}
+	}
+	remote := func() string {
+		out, err := exec.Command("git", "-C", bare, "show", "tfstate:unsupported.txt").CombinedOutput()
+		if err != nil {
+			return "<missing: " + strings.TrimSpace(string(out)) + ">"
+		}
+		return string(out)
+	}
+
+	publicDemo(t, list)
+	mustExport(t, "--repo", "demo", "--dir", dir)
+	clean("export --repo")
+	if got := remote(); got != "repos/demo: webhooks: 1 (not managed)\n" {
+		t.Fatalf("export --repo: remote unsupported.txt = %q", got)
+	}
+
+	list["/repos/jdoe/demo/hooks"] = `[{"id":1},{"id":2}]`
+	publicDemo(t, list)
+	mustExport(t, "--overwrite", "--dir", dir)
+	clean("full export")
+	if got := remote(); got != "repos/demo: webhooks: 2 (not managed)\n" {
+		t.Fatalf("full export: remote unsupported.txt = %q", got)
+	}
+
+	list["/repos/jdoe/demo/hooks"] = `[]`
+	publicDemo(t, list)
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	clean("--check-unsupported --update")
+	if got := remote(); got != "" {
+		t.Fatalf("--check-unsupported --update: remote unsupported.txt = %q", got)
+	}
+	// The next run opens the clone without a refusal.
+	if code, out, errs := do("plan", "--repo", "demo", "--dir", dir); code != 0 {
+		t.Fatalf("plan after export: code %d stdout %q stderr %q", code, out, errs)
 	}
 }
 

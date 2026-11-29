@@ -138,7 +138,9 @@ reads a secret value.
   `--update`) writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
   full export replaces its `repos/` lines; `--repo`, `--org` and `--missing`
   replace only their stacks' lines. `rename` and `forget` move or drop a
-  repository's lines.
+  repository's lines. In scope `public` the file lives in the state
+  repository, and the export commits and pushes it there in one
+  `state: unsupported (<config-repo>@<sha>)` commit before it exits.
 - `export --check` re-exports every committed file in memory and lists
   `differs: <path>` / `missing: <path>` (exit 1); it proves an adoption only
   until the first edit. `export --check-unsupported` compares only the live
@@ -477,7 +479,10 @@ repository; there is no backend service.
   `origin` remote), `GITHUB_YAML_STATE_BRANCH` (default `tfstate`) and
   `GITHUB_YAML_STATE_PATH` (default `.`). A `public` config repo requires
   `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository or
-  is public; no error prints its name.
+  is public, and refuses to run when it cannot tell the config repository
+  (no `GITHUB_REPOSITORY` and no parsable `origin` remote); no error prints
+  its name. Every push, `state push` included, checks the state repository
+  first.
 - Before `init` the engine clones the branch into the git-ignored `.state/`
   (mode `0700`); a missing branch is started as an orphan with a README and a
   `.gitignore`, pushed with the first state write. Git runs quiet with no credential helper, and the token from

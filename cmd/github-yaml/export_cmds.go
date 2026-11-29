@@ -19,6 +19,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/migrate"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
+	"github.com/TohaUA/github-yaml/internal/statestore"
 	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
@@ -63,7 +64,9 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // repositories in scope (listRepos); an explicit --repo outside it is
 // refused. unsupported.txt is wherever runner.UnsupportedPath puts it: in
 // scope public, the state repository checkout (.state/<path>/), opened
-// first and committed with the next state commit, never the config repo.
+// first, never the config repo; there every export that writes it commits
+// and pushes it to the state repository before it exits
+// (runner.PushBaseline).
 // --check-unsupported compares only the unsupported list with unsupported.txt
 // (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
 // unsupported.txt instead and touches no other file.
@@ -143,13 +146,16 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			return usage(err.Error())
 		}
 		x.uns = runner.UnsupportedPath(cfg, st)
+		x.st = st
 	}
 
 	switch {
 	case *check:
 		return x.check()
+	case *checkUns && !*update:
+		return x.checkUnsupported(false)
 	case *checkUns:
-		return x.checkUnsupported(*update)
+		return x.pushBaseline(x.checkUnsupported(true))
 	case *org:
 		files, uns, err := export.Org(client, cfg.Owner, protected)
 		if err == nil {
@@ -160,15 +166,15 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "export:", err)
-			return exitError
+			return x.pushBaseline(exitError)
 		}
 		printUnsupported(stdout, "org", uns)
-		return 0
+		return x.pushBaseline(0)
 	case *repo != "":
 		if code := x.inScope(*repo); code != 0 {
 			return code
 		}
-		return x.repos([]string{*repo}, false)
+		return x.pushBaseline(x.repos([]string{*repo}, false))
 	}
 
 	repos, err := listRepos(context.Background(), client, cfg)
@@ -191,7 +197,22 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "export: a full export would overwrite %s; pass --overwrite, --missing, or --repo R\n", strings.Join(exist, ", "))
 		return exitError
 	}
-	return x.repos(todo, !*missing)
+	return x.pushBaseline(x.repos(todo, !*missing))
+}
+
+// pushBaseline, in scope public (x.st set), commits and pushes the baseline
+// an export wrote into the state clone (runner.PushBaseline) and returns
+// code, or exitError when the push fails (the commit then stays in .state/
+// for github-yaml state push). Outside scope public it returns code.
+func (x exporter) pushBaseline(code int) int {
+	if x.st == nil {
+		return code
+	}
+	if err := runner.PushBaseline(x.cfg, x.st); err != nil {
+		fmt.Fprintln(x.stderr, "export:", err)
+		return exitError
+	}
+	return code
 }
 
 // committedAdmins reads protected_admins from the committed org/org.yaml;
@@ -219,7 +240,8 @@ type exporter struct {
 	cfg            config.Config
 	c              *ghapi.Client
 	stdout, stderr io.Writer
-	uns            string // the unsupported baseline (runner.UnsupportedPath)
+	uns            string            // the unsupported baseline (runner.UnsupportedPath)
+	st             *statestore.Store // the state clone holding uns (scope public), else nil
 }
 
 // inScope refuses, outside scope all, a --repo whose live visibility is

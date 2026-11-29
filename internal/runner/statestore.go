@@ -253,3 +253,19 @@ func OpenStore(cfg config.Config, gh *ghapi.Client) (*statestore.Store, error) {
 	}
 	return openStore(context.Background(), cfg, dir, gh)
 }
+
+// PushBaseline commits and pushes the unsupported baseline in st (scope
+// public, where it lives in the state repository; UnsupportedPath) in one
+// commit `state: unsupported (...)` (stateCommitMsg). An unchanged baseline
+// is no commit. Export calls it after writing the baseline, so the clone is
+// left clean for the next run.
+func PushBaseline(cfg config.Config, st *statestore.Store) error {
+	if st == nil || cfg.Scope() != config.ScopePublic {
+		return nil
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	return st.CommitAndPush(context.Background(), stateCommitMsg(dir, []string{"unsupported"}), statePaths(cfg, nil))
+}
