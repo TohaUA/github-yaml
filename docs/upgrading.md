@@ -106,6 +106,10 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   your global hooks no longer run on state commits (and could no longer
   see the key), and a global `commit.gpgsign = true` no longer signs, or
   breaks, them. Nothing to edit.
+- `rekey` lists the state files again after its push and fails (exit 1,
+  `… were not rekeyed; do not swap the keys yet, run rekey again`) when
+  another run added a state file during the rekey. Before, it printed
+  `failed=0` and that file still needed the old key after the swap.
 
 ## v0.2.2 to v0.2.3
 

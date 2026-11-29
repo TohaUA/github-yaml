@@ -532,7 +532,9 @@ passphrase is never printed.
 `rekey` rotates the key: with `GITHUB_YAML_STATE_KEY_NEXT` primary and the
 current key as fallback it pulls each `*.tfstate` (stacks and `forgotten/`)
 and pushes it back with the serial raised by one, then reopens every file
-with the next key alone; one `state: rekey` commit. It refuses a next key
+with the next key alone; one `state: rekey` commit. A state file another
+run pushed during the rekey was not rekeyed: `rekey` then fails after its
+push, and is run again. It refuses a next key
 with the current key's id, and a `.state/` clone that holds commits the
 remote lacks (run `state push` first). The owner then makes the next key the current
 one.

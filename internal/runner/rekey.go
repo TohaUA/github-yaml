@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/TohaUA/github-yaml/internal/config"
@@ -32,7 +33,9 @@ type RekeyResult struct{ Rekeyed, Failed int }
 // All files are committed in one commit `state: rekey (…)` and pushed, in a
 // defer that runs on success and on failure. Nothing it prints or returns
 // names a stack or a state file (public config repos): OpenTofu's output is
-// discarded, and a failed commit is reported without git's text.
+// discarded, and a failed commit is reported without git's text. After the
+// push it lists the state files again: one another run added during the
+// rekey was never rekeyed, and is an error (counted, not named).
 //
 // It refuses, before any OpenTofu call or clone, outside state mode git,
 // without a valid next key, or when the next key has the current key's id.
@@ -80,6 +83,18 @@ func Rekey(cfg config.Config) (res RekeyResult, err error) {
 	defer func() {
 		if cerr := e.store.CommitAndPush(e.opt.ctx(), stateCommitMsg(e.dir, []string{"rekey"}), statePaths(e.cfg, keys)); cerr != nil {
 			err = errors.Join(err, rekeyCommitErr(cerr))
+			return
+		}
+		// The push may have rebased onto state files another run added
+		// meanwhile: never rekeyed, they still open only with the current
+		// key. Counted, never named (public config repos).
+		after, lerr := e.store.StateKeys()
+		if lerr != nil {
+			err = errors.Join(err, fmt.Errorf("rekey: %w", lerr))
+			return
+		}
+		if n := len(after) - countIn(after, keys); n > 0 {
+			err = errors.Join(err, fmt.Errorf("rekey: %d state file(s) were pushed by another run during the rekey and were not rekeyed; do not swap the keys yet, run rekey again (it reads with %s first, then %s)", n, EnvStateKeyNext, EnvStateKey))
 		}
 	}()
 	root, err := stateRoot(cfg.StateMode())
@@ -95,6 +110,17 @@ func Rekey(cfg config.Config) (res RekeyResult, err error) {
 		}
 	}
 	return res, nil
+}
+
+// countIn counts the elements of after that are in keys.
+func countIn(after, keys []string) int {
+	n := 0
+	for _, k := range after {
+		if slices.Contains(keys, k) {
+			n++
+		}
+	}
+	return n
 }
 
 // rekeyKey parses the state key in the variable name; an unset variable is
