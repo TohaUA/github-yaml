@@ -385,7 +385,9 @@ func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack stri
 // path and the unsupported lines. With yamlToo (--check) the org files are
 // rendered with the protected admins of the committed org/org.yaml, which
 // must exist (exit 1); without it (--check-unsupported) no admins are passed,
-// since the unsupported list does not depend on them.
+// since the unsupported list does not depend on them. An empty repository
+// (export.EmptyRepository) takes its lines from the baseline as they are:
+// export skips it and keeps those lines, so the checks must not report them.
 func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string, code int) {
 	files = map[string][]byte{}
 	repos, err := repoNames(x.dir)
@@ -393,6 +395,8 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 		fmt.Fprintln(x.stderr, "export:", err)
 		return nil, nil, exitError
 	}
+	var base []string
+	baseRead := false
 	for _, r := range repos {
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
 		if err != nil {
@@ -400,6 +404,21 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 			return nil, nil, exitError
 		}
 		files["repos/"+r+".yaml"] = y
+		if slices.Contains(uns, export.EmptyRepository) {
+			if !baseRead {
+				if base, _, err = runner.ReadUnsupported(x.uns); err != nil {
+					fmt.Fprintln(x.stderr, "export:", err)
+					return nil, nil, exitError
+				}
+				baseRead = true
+			}
+			for _, l := range base {
+				if runner.UnsupportedStack(l) == "repos/"+r {
+					lines = append(lines, l)
+				}
+			}
+			continue
+		}
 		for _, u := range uns {
 			lines = append(lines, "repos/"+r+": "+u)
 		}

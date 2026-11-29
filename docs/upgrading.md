@@ -97,7 +97,11 @@ the engine's `required_version`. It never runs `terraform`.
   1) and writes nothing. `unmanaged` lists it as `empty (not adoptable yet): R` (summary
   mode: ` empty=<n>`) and exits 0 when it is the only finding, so `task
   verify` runs all three steps while one exists. A file already committed
-  for an empty repository stays managed as before. `upgrade` does not
+  for an empty repository stays managed as before; a full or `--overwrite`
+  export skips it and keeps its `unsupported.txt` lines as they were, and
+  `export --check`, `--check-unsupported` and `--check-unsupported
+  --update` take those same lines, so they report no difference for it.
+  `upgrade` does not
   rewrite README.md: in its "Repositories excluded from adoption" section,
   replace the text from "until it has a commit:" through the paragraph
   ending "to check the rest." with:

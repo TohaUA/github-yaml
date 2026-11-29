@@ -437,6 +437,44 @@ func TestExport_EmptyRepositorySkipped(t *testing.T) {
 	}
 }
 
+// A file already committed for an empty repository stays managed, and so do
+// its baseline lines: export --overwrite skips the repository and keeps its
+// lines as they were, and --check-unsupported (and --check's baseline) take
+// the same lines, so the two agree whether or not the baseline names it.
+func TestExport_EmptyRepositoryWithFileKeepsBaseline(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	set := orgAndRepos(t, nil, "a", "e")
+	emptyRepo(t, set, "a", "e")
+	for _, base := range []string{"", "repos/e: webhooks: 1 (not managed)\n"} {
+		dir := writeTree(t, map[string]string{
+			"repos/a.yaml":    fmt.Sprintf(hdr, "repo"),
+			"repos/e.yaml":    "sentinel\n",
+			"unsupported.txt": base,
+		})
+		mustExport(t, "--overwrite", "--dir", dir)
+		if got := readFile(t, filepath.Join(dir, "repos", "e.yaml")); got != "sentinel\n" {
+			t.Errorf("baseline %q: repos/e.yaml rewritten: %q", base, got)
+		}
+		after := readFile(t, filepath.Join(dir, "unsupported.txt"))
+		var eLines []string
+		for _, l := range strings.Split(after, "\n") {
+			if strings.HasPrefix(l, "repos/e:") {
+				eLines = append(eLines, l+"\n")
+			}
+		}
+		if got := strings.Join(eLines, ""); got != base {
+			t.Errorf("baseline %q: export --overwrite left e's lines %q", base, got)
+		}
+		if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 {
+			t.Errorf("baseline %q: --check-unsupported after --overwrite: code %d stdout %q stderr %q", base, code, out, errs)
+		}
+		mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+		if got := readFile(t, filepath.Join(dir, "unsupported.txt")); got != after {
+			t.Errorf("baseline %q: --check-unsupported --update rewrote %q to %q", base, after, got)
+		}
+	}
+}
+
 // export --missing refuses, writing nothing, when a listed repository has a
 // repos/ file whose name differs only in case: it is not missing, and a
 // second file would name the same repository.
