@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.2.0/schema/repo.schema.json
+description: Fork of a public upstream, with its own labels and community settings
+visibility: public
+topics: [fork]
+default_branch: main
+fork:
+  owner: acme-org
+  repo: upstream
+  sync: off
+labels:
+  question: null
+  enhancement:
+    color: A2EEEF
+    description: New feature or request
+community:
+  fork_pr_approval: all_external_contributors
+  pull_request_creation: collaborators_only
+  code_scanning_default_setup: configured

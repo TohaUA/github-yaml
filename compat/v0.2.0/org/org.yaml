@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.2.0/schema/org.schema.json
+protected_admins: [admin-user]
+settings:
+  advanced_security_enabled_for_new_repositories: false
+  blog: https://example.test
+  company: ""
+  default_repository_permission: read
+  dependabot_alerts_enabled_for_new_repositories: true
+  dependabot_security_updates_enabled_for_new_repositories: true
+  dependency_graph_enabled_for_new_repositories: true
+  description: Example organisation for the compatibility suite
+  email: org@example.test
+  has_organization_projects: true
+  has_repository_projects: true
+  location: ""
+  members_can_create_internal_repositories: false
+  members_can_create_pages: true
+  members_can_create_private_pages: true
+  members_can_create_private_repositories: false
+  members_can_create_public_pages: true
+  members_can_create_public_repositories: false
+  members_can_create_repositories: false
+  members_can_fork_private_repositories: false
+  name: Example
+  secret_scanning_enabled_for_new_repositories: true
+  secret_scanning_push_protection_enabled_for_new_repositories: true
+  twitter_username: ""
+  web_commit_signoff_required: false
+actions:
+  enabled_repositories: all
+  allowed_actions: selected
+  selected:
+    github_owned_allowed: true
+    verified_allowed: false
+    patterns_allowed: [example-org/*]
