@@ -92,8 +92,13 @@ every v0.1 file stays valid.
 - Install OpenTofu at the version in the engine's `.opentofu-version`
   (`required_version` is `>= 1.13`). A machine needs no `terraform`.
 - `state.mode` absent means `s3`: a v0.1 config repo keeps its S3 backend
-  and its `backend:` block unchanged. Its state may stay unencrypted, or set
-  `GITHUB_YAML_STATE_KEY` to encrypt state and plans from then on.
+  and its `backend:` block unchanged, and its state stays unencrypted:
+  leave `GITHUB_YAML_STATE_KEY` unset. The engine's encryption is enforced
+  and configures no `unencrypted` fallback method, so OpenTofu refuses state
+  already written in plaintext ("encountered unencrypted payload without
+  unencrypted method configured") and every plan fails until the key is
+  unset. There is no plaintext-to-encrypted migration; on S3 the key can be
+  set only before a stack's first apply.
 - New optional keys, absent meaning "not managed" or the GitHub default:
   `state.mode`, `repos.visibility` (default `all`), and in repo files
   `labels`, `community` and `fork`.

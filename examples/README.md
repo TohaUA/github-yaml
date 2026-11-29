@@ -13,7 +13,7 @@ Two complete config repositories with made-up owners. Both pass
 | File | Purpose |
 |---|---|
 | `github-yaml.yaml` | owner, kind, `state.mode` (both use `git`: encrypted state on a git branch) and, for `user/`, `repos.visibility` |
-| `op.env` | `op://` references only, never values; each line is commented until filled in |
+| `op.env` | `op://` references only, never values; each line is commented until filled in. Committed here as placeholders; a real public config repo git-ignores it |
 | `defaults.yaml` | keys every `repos/<repo>.yaml` inherits (archived repos ignore it) |
 | `repos/<repo>.yaml` | one file per repository; the file name is the repository name |
 | `org/org.yaml` | org settings, Actions policy and `protected_admins` (orgs only) |

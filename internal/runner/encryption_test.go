@@ -413,3 +413,63 @@ func TestEncryption_RealTofu_StateFileIsEncrypted(t *testing.T) {
 		t.Error("tofu output holds the passphrase")
 	}
 }
+
+// The engine's TF_ENCRYPTION has no `unencrypted` fallback method, so the
+// real OpenTofu refuses a state already written in plaintext. This pins the
+// documented S3 rule (README "Encryption", docs/upgrading.md): set the state
+// key only before the first apply; there is no plaintext-to-encrypted
+// migration. A local backend stands in for S3: encryption does not depend on
+// the backend type.
+func TestEncryption_RealTofu_PlaintextStateIsRefused(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real tofu: skipped under -short")
+	}
+	tofu, err := exec.LookPath(tofuBin)
+	if err != nil {
+		t.Skip("tofu not on PATH")
+	}
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tf := "terraform {\n  backend \"local\" {}\n}\n\nresource \"terraform_data\" \"x\" {\n  input = \"hello\"\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(tf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(enc []byte, args ...string) (string, error) {
+		cmd := exec.Command(tofu, append([]string{"-chdir=" + root}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + tmp, "TF_DATA_DIR=" + filepath.Join(tmp, "data"), "TF_IN_AUTOMATION=1"}
+		if enc != nil {
+			cmd.Env = append(cmd.Env, "TF_ENCRYPTION="+string(enc))
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(nil, "init", "-input=false"); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+	if out, err := run(nil, "apply", "-auto-approve", "-input=false"); err != nil {
+		t.Fatalf("plaintext apply: %v\n%s", err, out)
+	}
+	// Positive control: without encryption the plaintext state plans fine,
+	// so the failure below comes from the encryption settings alone.
+	if out, err := run(nil, "plan", "-input=false", "-detailed-exitcode"); err != nil {
+		t.Fatalf("plaintext plan: %v\n%s", err, out)
+	}
+	raw := make([]byte, 33)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := EncryptionConfig(StateKey{ID: "k1", Passphrase: base64.StdEncoding.EncodeToString(raw)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(enc, "plan", "-input=false")
+	if err == nil {
+		t.Fatalf("plan with the state key read plaintext state; the docs say it cannot:\n%s", out)
+	}
+	if !strings.Contains(out, "unencrypted payload") {
+		t.Fatalf("plan failed for another reason:\n%s", out)
+	}
+}

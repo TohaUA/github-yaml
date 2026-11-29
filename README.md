@@ -497,7 +497,12 @@ repository; there is no backend service.
 ## Encryption
 
 Git mode always encrypts state and plans; S3 mode does when
-`GITHUB_YAML_STATE_KEY` is set. The key is `<key-id>:<passphrase>` (`key-id`
+`GITHUB_YAML_STATE_KEY` is set, and on S3 it can be set only before the
+first apply. Encryption is enforced with no `unencrypted` fallback method,
+so OpenTofu refuses S3 state already written in plaintext and every plan
+fails until the key is unset: there is no plaintext-to-encrypted migration,
+and an S3 config repo that has applied without the key (every v0.1 one)
+leaves it unset. The key is `<key-id>:<passphrase>` (`key-id`
 matches `[a-z0-9-]{1,32}`, the passphrase has at least 32 characters). The
 engine builds `TF_ENCRYPTION` from it for every `tofu` child, with `pbkdf2`
 key derivation and `aes_gcm`, `enforced = true` for state and plan, and the
