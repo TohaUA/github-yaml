@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -326,5 +327,30 @@ func TestRekey_RealTofu_FinishThenReadWithNewKeyAlone(t *testing.T) {
 	_, pn, _ := strings.Cut(next, ":")
 	if out := stdoutText() + stderrText(); strings.Contains(out, pc) || strings.Contains(out, pn) {
 		t.Error("rekey output holds a passphrase")
+	}
+}
+
+// A rekey commit that conflicts with the remote was never pushed, and a
+// local rerun would rebase the same commit into the same conflict: the
+// advice is to remove .state/ and rekey again. It names no state file and
+// no key.
+func TestRekeyCommitErr_StateMovedAdvisesRemovingClone(t *testing.T) {
+	t.Setenv(EnvStateKey, testStateKey)
+	t.Setenv("GITHUB_YAML_STATE_KEY_NEXT", testStateKeyNext)
+	in := fmt.Errorf("%w: repos/secret-a.tfstate changed on the remote too; the local commit is kept in %s/", statestore.ErrStateMoved, statestore.Dir)
+	err := rekeyCommitErr(in)
+	if !errors.Is(err, statestore.ErrStateMoved) {
+		t.Fatalf("err = %v, want ErrStateMoved", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"nothing was pushed", "remove " + statestore.Dir + "/", EnvStateKey, "run rekey again"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("advice lacks %q: %s", want, msg)
+		}
+	}
+	for _, bad := range []string{"secret-a", "dummy-passphrase", "k1:", "k2:", "is kept"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("advice contains %q: %s", bad, msg)
+		}
 	}
 }

@@ -106,7 +106,10 @@ func rekeyKey(name string) (StateKey, error) {
 func rekeyCommitErr(err error) error {
 	switch {
 	case errors.Is(err, statestore.ErrStateMoved):
-		return fmt.Errorf("rekey: %w: a state file changed on the remote during the rekey; the local commit is kept in %s/, run rekey again", statestore.ErrStateMoved, statestore.Dir)
+		// A local rerun would rebase the same commit into the same conflict;
+		// the clone holds only that unpushed commit, so removing it loses
+		// nothing.
+		return fmt.Errorf("rekey: %w: a state file changed on the remote during the rekey; nothing was pushed; remove %s/ (it holds only the unpushed rekey commit, and the remote state still opens with %s) and run rekey again", statestore.ErrStateMoved, statestore.Dir, EnvStateKey)
 	case errors.Is(err, statestore.ErrNotPushed):
 		return fmt.Errorf("rekey: %w (the commit stays in %s/; run github-yaml state push)", statestore.ErrNotPushed, statestore.Dir)
 	}
