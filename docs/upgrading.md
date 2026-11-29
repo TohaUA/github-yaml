@@ -64,14 +64,19 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.3 to v0.2.4
 
-v0.2.4 is a patch release: every v0.2.3 file stays valid and nothing needs
-editing. Environment required reviewers, `prevent_self_review` and
-`can_admins_bypass` are not modeled (export lists them in
-`unsupported.txt`), but until v0.2.4 the module did not ignore them, so a
-plan reverted them: reviewers removed, `can_admins_bypass` back to `true`.
-They are now in `ignore_changes`; GitHub's values stay. A plan that showed
-such an update on `github_repository_environment` shows `No changes.` after
-the upgrade.
+v0.2.4 is a patch release: every v0.2.3 file stays valid. Several settings
+that are not modeled (export lists them in `unsupported.txt`) were not
+ignored by the modules either, so a plan reverted them on GitHub. A plan
+that showed such an update shows `No changes.` after the upgrade.
+
+- Environment required reviewers, `prevent_self_review` and
+  `can_admins_bypass` are in `ignore_changes`; GitHub's values stay (until
+  v0.2.4: reviewers removed, `can_admins_bypass` back to `true`).
+- Classic branch protection `require_conversation_resolution`,
+  `lock_branch`, `force_push_bypassers`, `restrict_pushes`, review
+  dismissal restrictions and pull request bypassers are in
+  `ignore_changes`; GitHub's values stay (until v0.2.4: a locked branch was
+  unlocked, push restrictions and bypassers removed).
 
 ## v0.2.2 to v0.2.3
 

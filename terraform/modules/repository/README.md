@@ -127,6 +127,11 @@ Mapping from YAML to the provider (v6.13.0 schema):
 - **Classic protection.** The map key is the pattern. `repository_id` is the
   repository's node ID: the importer stores the node ID and the attribute is
   ForceNew, so a name would plan a replacement after import.
+  `require_conversation_resolution`, `lock_branch`, `force_push_bypassers`,
+  `restrict_pushes` and, under `required_pull_request_reviews`,
+  `dismissal_restrictions`, `restrict_dismissals` and `pull_request_bypassers`
+  are not modeled and are in `ignore_changes`: whatever GitHub has stays
+  (export reports them as unsupported).
 - **Access.** `access: null` (the default) leaves collaborators unmanaged.
   `access: {}` or empty maps manage an empty set: everyone else is removed.
   Non-empty `teams` is rejected for user owners; team blocks are emitted only
