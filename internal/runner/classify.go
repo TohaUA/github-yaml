@@ -309,7 +309,7 @@ func (s strictness) loosened(before, after, afterUnknown map[string]any) bool {
 		default:
 			bs, ok := s.blocks[k]
 			if !ok {
-				if !reflect.DeepEqual(b, a) {
+				if !reflect.DeepEqual(emptyToNil(b), emptyToNil(a)) {
 					return true
 				}
 				continue
@@ -326,16 +326,43 @@ func (s strictness) loosened(before, after, afterUnknown map[string]any) bool {
 	return false
 }
 
-// itemsLeaving reports whether the list from holds an item that to lacks.
+// emptyToNil normalises v for comparison: an empty list or object, at any
+// depth, becomes nil, so null and [] (or {}) compare as equal.
+func emptyToNil(v any) any {
+	switch x := v.(type) {
+	case []any:
+		if len(x) == 0 {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = emptyToNil(e)
+		}
+		return out
+	case map[string]any:
+		if len(x) == 0 {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = emptyToNil(e)
+		}
+		return out
+	}
+	return v
+}
+
+// itemsLeaving reports whether the list from holds an item that to lacks
+// (null counts as an empty list; items compare after emptyToNil).
 func itemsLeaving(from, to any) bool {
 	f, _ := from.([]any)
 	t, _ := to.([]any)
 	have := map[string]bool{}
 	for _, x := range t {
-		have[canonical(x)] = true
+		have[canonical(emptyToNil(x))] = true
 	}
 	for _, x := range f {
-		if !have[canonical(x)] {
+		if !have[canonical(emptyToNil(x))] {
 			return true
 		}
 	}

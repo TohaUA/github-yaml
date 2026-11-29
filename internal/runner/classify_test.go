@@ -197,6 +197,10 @@ func TestClassify_ProtectionWeakened(t *testing.T) {
 		{name: "checks added", before: obj(base, `"required_status_checks":[]`, reviews), after: before},
 		{name: "push restriction lifted", before: sub(`"restrict_pushes":[]`, `"restrict_pushes":[{"blocks_creations":true,"push_allowances":[]}]`), after: before, unsafe: true},
 		{name: "bypasser added", before: before, after: sub(`"force_push_bypassers":[]`, `"force_push_bypassers":["/u"]`), unsafe: true},
+		// nil and an empty list are the same: no bypassers either way.
+		{name: "bypassers empty to null while tightening", before: before, after: strings.NewReplacer(`"force_push_bypassers":[]`, `"force_push_bypassers":null`, `"required_approving_review_count":2`, `"required_approving_review_count":3`).Replace(before)},
+		{name: "bypassers null to empty", before: sub(`"force_push_bypassers":[]`, `"force_push_bypassers":null`), after: before},
+		{name: "contexts empty to null", before: sub(`"contexts":["ci","lint"]`, `"contexts":[]`), after: sub(`"contexts":["ci","lint"]`, `"contexts":null`)},
 		{name: "unknown after", before: before, after: before, unknown: `{"required_status_checks":true}`, unsafe: true},
 		{name: "tightened everywhere", before: obj(strings.NewReplacer(`"enforce_admins":true`, `"enforce_admins":false`, `"allows_deletions":false`, `"allows_deletions":true`).Replace(base), checks, reviews), after: before},
 	})
@@ -221,6 +225,9 @@ func TestClassify_RulesetRulesLoosened(t *testing.T) {
 		{name: "approvals raised", before: before, after: b(`"required_approving_review_count":2`, `"required_approving_review_count":3`)},
 		{name: "thread resolution off", before: before, after: b(`"required_review_thread_resolution":true`, `"required_review_thread_resolution":false`), unsafe: true},
 		{name: "pull_request removed", before: before, after: b(pr, `"pull_request":[]`), unsafe: true},
+		// nil and an empty list are the same: no required reviewers either way.
+		{name: "required reviewers empty to null while tightening", before: before, after: strings.NewReplacer(`"required_reviewers":[]`, `"required_reviewers":null`, `"required_approving_review_count":2`, `"required_approving_review_count":3`).Replace(before)},
+		{name: "bypass actors empty to null", before: b(`{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"pull_request"}`, ``), after: b(`"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"pull_request"}]`, `"bypass_actors":null`)},
 		{name: "check removed", before: before, after: b(`,{"context":"lint","integration_id":0}`, ``), unsafe: true},
 		{name: "check added", before: b(`,{"context":"lint","integration_id":0}`, ``), after: before},
 		{name: "strict checks off", before: before, after: b(`"strict_required_status_checks_policy":true`, `"strict_required_status_checks_policy":false`), unsafe: true},
