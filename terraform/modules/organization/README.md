@@ -57,6 +57,13 @@ user, and deleting one of them would call `RemoveOrgMembership` for that user.
 `runner_groups` case-insensitively, and re-keys each entry to the configured
 key; the slug and name checks above keep that re-keying unambiguous.
 
+Instances stay keyed by the YAML spelling, so existing state addresses do
+not move. A key whose spelling changes in case alone (`user2` to `User2`)
+is therefore a new address: the plan deletes the old instance (revoking the
+membership, deleting the team) and creates or imports the new one.
+`github-yaml plan` fails such a plan (`caseOnlyRekeys`,
+`internal/runner/gates.go`); keep the spelling the state has.
+
 ## Settings
 
 `settings` holds every argument of `github_organization_settings` except

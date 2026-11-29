@@ -325,6 +325,40 @@ func TestPlanOrg_UnlistedLiveMemberFails(t *testing.T) {
 	}
 }
 
+// The org module keys members, teams, team members and runner groups by the
+// YAML spelling, so a key whose case alone changed plans a delete of the old
+// instance (a membership revoked, a team deleted) and a create or import of
+// the new one. The plan fails instead.
+func TestPlanOrg_CaseOnlyKeyChangeFails(t *testing.T) {
+	rc := func(typ, key, actions, importing string) string {
+		return `{"address":"module.organization.` + typ + `.this[\"` + key + `\"]","mode":"managed","type":"` + typ +
+			`","name":"this","change":{"actions":` + actions + `,"before":{},"after":{},"importing":` + importing + `}}`
+	}
+	for _, c := range []struct{ typ, file, newAction, importing string }{
+		{"github_membership", "members.yaml", `["no-op"]`, `{"id":"acme-org:Alice"}`},
+		{"github_team", "teams.yaml", `["create"]`, `null`},
+		{"github_team_members", "teams.yaml", `["create"]`, `null`},
+		{"github_actions_runner_group", "runner-groups.yaml", `["update"]`, `{"id":"7"}`},
+	} {
+		t.Run(c.typ, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			js := `{"format_version":"1.2","resource_changes":[` + rc(c.typ, "Alice", `["delete"]`, `null`) + `,` +
+				rc(c.typ, "alice", c.newAction, c.importing) + `],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+			shows(t, e, map[string]string{"org.json": js})
+			cfg := tree(t, "org", "", orgFiles(nil))
+			_, err := Plan(cfg, OrgStack(), DefaultOptions())
+			want := "org/" + c.file + " changes the case of Alice to alice only"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err %v, want it to contain %q", err, want)
+			}
+			if exists(filepath.Join(cfg.Dir, ".plans", "org.tfplan")) {
+				t.Fatal("org plan kept")
+			}
+		})
+	}
+}
+
 func TestRequireNoChanges_FailsOnExpiringToken(t *testing.T) {
 	e := setup(t)
 	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-08 12:00:00 UTC"

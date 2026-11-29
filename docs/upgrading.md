@@ -103,6 +103,11 @@ that showed such an update shows `No changes.` after the upgrade.
   value. If an org.yaml from a v0.2.3 export lacks such a key and
   `unsupported.txt` lists it as `not returned for this token`, export
   again with an owner's token.
+- `plan` fails for an org stack when a member login, team slug or runner
+  group name in the YAML changed in case alone. The module keys them by the
+  YAML spelling, so until v0.2.4 such a plan revoked the membership or
+  deleted the team or runner group and created it again. Keep the spelling
+  the state has; state addresses are unchanged.
 
 ## v0.2.2 to v0.2.3
 

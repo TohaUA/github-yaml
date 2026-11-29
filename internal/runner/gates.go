@@ -133,6 +133,60 @@ func orgUnlisted(unmanaged []string) error {
 	return errors.New(strings.Join(parts, "; "))
 }
 
+// caseKeyedFiles are the org module's resources keyed by a YAML key that
+// GitHub compares case-insensitively, with the file that holds the key.
+var caseKeyedFiles = map[string]string{
+	"module.organization.github_membership.this":           "members.yaml",
+	"module.organization.github_team.this":                 "teams.yaml",
+	"module.organization.github_team_members.this":         "teams.yaml",
+	"module.organization.github_actions_runner_group.this": "runner-groups.yaml",
+}
+
+// caseOnlyRekeys fails an org plan that deletes an instance of a
+// caseKeyedFiles resource while it plans another instance of the same
+// resource whose key differs only in case: a YAML key whose spelling
+// changed in case alone. The module keys instances by the YAML spelling
+// (state addresses stay as they are), so the plan would revoke the
+// membership, delete the team or its members, or the runner group, then
+// create or import it again under the new key.
+func caseOnlyRekeys(p planJSON) error {
+	type inst struct{ base, key string }
+	var deleted, other []inst
+	for _, rc := range p.ResourceChanges {
+		i := strings.LastIndex(rc.Address, "[")
+		if i < 0 || !strings.HasSuffix(rc.Address, "]") {
+			continue
+		}
+		base := rc.Address[:i]
+		if _, ok := caseKeyedFiles[base]; !ok {
+			continue
+		}
+		var key string
+		if json.Unmarshal([]byte(rc.Address[i+1:len(rc.Address)-1]), &key) != nil {
+			continue
+		}
+		if slices.Contains(rc.Change.Actions, "delete") && !slices.Contains(rc.Change.Actions, "create") {
+			deleted = append(deleted, inst{base, key})
+		} else {
+			other = append(other, inst{base, key})
+		}
+	}
+	var parts []string
+	for _, d := range deleted {
+		for _, o := range other {
+			if o.base == d.base && o.key != d.key && strings.EqualFold(o.key, d.key) {
+				parts = append(parts, fmt.Sprintf("org/%s changes the case of %s to %s only: the plan would delete %s[%q] and create it again; keep the spelling %s",
+					caseKeyedFiles[d.base], d.key, o.key, d.base, d.key, d.key))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	sort.Strings(parts)
+	return errors.New(strings.Join(parts, "; "))
+}
+
 // GateError is a --require gate that failed: Failed names the stacks (and
 // "token" for the token gate) in plan order. It maps to exit 1.
 type GateError struct {

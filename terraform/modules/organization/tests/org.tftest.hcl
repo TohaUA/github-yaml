@@ -117,6 +117,26 @@ run "removed_member_leaves_plan" {
   }
 }
 
+# State from seed_member holds user2. Instances are keyed by the YAML
+# spelling, so User2 is a new address: the plan deletes user2 (revoking the
+# membership) and creates User2. The engine fails such a plan
+# (internal/runner caseOnlyRekeys) before it can be applied.
+run "case_only_change_is_a_new_address" {
+  command = plan
+
+  variables {
+    members = {
+      admin1 = "admin"
+      User2  = "member"
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_membership.this)) == toset(["admin1", "User2"])
+    error_message = "members must stay keyed by the YAML spelling (existing state addresses)"
+  }
+}
+
 run "settings_map_with_billing_email" {
   command = plan
 
