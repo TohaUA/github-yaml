@@ -725,3 +725,92 @@ func TestInitScaffold_UserGitPublic(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("public"))
 	compareTree(t, got, filepath.Join("testdata", "init_user_git_public"))
 }
+
+// subcommandOf is the github-yaml subcommand a Taskfile line runs, or "".
+func subcommandOf(line string) string {
+	_, rest, ok := strings.Cut(line, cli+" ")
+	if !ok {
+		return ""
+	}
+	return strings.Fields(rest)[0]
+}
+
+// In a public git-state config repo, export opens the private state
+// repository before it reads anything, so it needs GITHUB_YAML_STATE_REPO
+// (only in op.env) and a GITHUB_TOKEN for git (the op.env PAT), while its
+// API reads keep the gh token. Every export line runs, with a fake op that
+// resolves op.env, a fake gh and a fake go that prints what it got. No other
+// line differs from the private-scope Taskfile.
+func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
+	pub := parseTaskfile(t, scaffoldedWith(t, gitOpts("public"))["Taskfile.yml"])
+	priv := parseTaskfile(t, scaffoldedWith(t, gitOpts("private"))["Taskfile.yml"])
+	exports := map[string]bool{}
+	var lines []string
+	for name, task := range pub.Tasks {
+		if len(task.Cmds) != len(priv.Tasks[name].Cmds) {
+			t.Errorf("task %s: %d lines in public, %d in private", name, len(task.Cmds), len(priv.Tasks[name].Cmds))
+			continue
+		}
+		for i, line := range task.Cmds {
+			if subcommandOf(line) == "export" {
+				exports[name] = true
+				lines = append(lines, line)
+			} else if line != priv.Tasks[name].Cmds[i] {
+				t.Errorf("task %s line %q differs from the private-scope %q", name, line, priv.Tasks[name].Cmds[i])
+			}
+		}
+	}
+	for _, name := range []string{"export", "adopt", "adopt-repo", "verify", "adopt-roundtrip", "accept"} {
+		if !exports[name] {
+			t.Errorf("task %s runs no export", name)
+		}
+	}
+
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"gh": "#!/bin/sh\n[ \"$*\" = 'auth token' ] && [ -z \"$GITHUB_TOKEN\" ] && echo gh-token\n",
+		// op run --env-file=F -- cmd...: every KEY=op://... line of F is
+		// set to resolved:<reference>, then cmd runs.
+		"op": "#!/bin/sh\n[ \"$1\" = run ] || exit 9\nf=${2#--env-file=}\n[ \"$3\" = -- ] || exit 9\nshift 3\n" +
+			"while IFS='=' read -r k v; do case $k in ''|'#'*) ;; *) export \"$k=resolved:$v\" ;; esac; done < \"$f\"\nexec \"$@\"\n",
+		"go": "#!/bin/sh\necho \"args=$*\"\necho \"GH_TOKEN=$GH_TOKEN\"\necho \"GITHUB_TOKEN=$GITHUB_TOKEN\"\necho \"GITHUB_YAML_STATE_REPO=$GITHUB_YAML_STATE_REPO\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, opEnv, token string
+	}{
+		{"op.env with the PAT", "# comment\nGITHUB_TOKEN=op://test-vault/pat/credential\nGITHUB_YAML_STATE_REPO=op://test-vault/state/repo\n", "resolved:op://test-vault/pat/credential"},
+		// No fallback to a GITHUB_TOKEN from the operator's shell.
+		{"op.env without a PAT", "GITHUB_YAML_STATE_REPO=op://test-vault/state/repo\n", ""},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte(tc.opEnv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range lines {
+			cmd := exec.Command("bash", "-c", strings.ReplaceAll(line, args, "--repo r"))
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "GITHUB_TOKEN=shell-token", "GH_TOKEN=shell-gh", "GITHUB_YAML_SOUND=0"}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Errorf("%s: %q: %v\n%s", tc.name, line, err, out)
+				continue
+			}
+			for _, w := range []string{
+				"GH_TOKEN=gh-token\n",
+				"GITHUB_TOKEN=" + tc.token + "\n",
+				"GITHUB_YAML_STATE_REPO=resolved:op://test-vault/state/repo\n",
+			} {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("%s: %q: output lacks %q:\n%s", tc.name, line, w, out)
+				}
+			}
+			if !strings.Contains(string(out), "args=tool github-yaml export") {
+				t.Errorf("%s: %q did not run export:\n%s", tc.name, line, out)
+			}
+		}
+	}
+}

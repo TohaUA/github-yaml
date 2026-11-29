@@ -3,6 +3,9 @@
 {{- $o := "env -u GH_TOKEN " -}}
 {{- $org := eq .Kind "org" -}}
 {{- if $org}}{{$o = $p}}{{end -}}
+{{- $pubgit := and (eq .Visibility "public") (eq .State "git") -}}
+{{- $e := $p -}}
+{{- if $pubgit}}{{$e = "t=$(env -u GITHUB_TOKEN gh auth token) && if [ \"$GITHUB_YAML_SOUND\" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- "}}{{end -}}
 version: "3"
 
 # GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
@@ -14,6 +17,19 @@ env:
 # use the operator's gh token, never a GITHUB_TOKEN from the environment; the line
 # fails when `gh auth token` fails, and GITHUB_TOKEN is removed for the
 # command, so nothing falls back to another token.
+{{- if $pubgit}}
+# Here export is the exception: it opens the private state repository first,
+# so it runs inside `op run --env-file=op.env` (one 1Password prompt), which
+{{- if $org}}
+# supplies GITHUB_YAML_STATE_REPO (org state-repository auth, the
+# GITHUB_TOKEN git would clone the state with, is not built yet); its GitHub
+# API reads still use the gh token, as GH_TOKEN, which the CLI prefers.
+{{- else}}
+# supplies GITHUB_YAML_STATE_REPO and the GITHUB_TOKEN git clones the state
+# with (from op.env only); its GitHub API reads still use the gh token, as
+# GH_TOKEN, which the CLI prefers.
+{{- end}}
+{{- end}}
 {{- if $org}}
 # plan, plan-all, refresh and forget use it too: op.env holds only the
 # GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
@@ -60,7 +76,7 @@ tasks:
   export:
     desc: "Write live GitHub state as YAML: task export [-- --repo R{{if $org}} | --org [--protected-admins a,b]{{end}} | --missing | --overwrite | --check | --check-unsupported [--update]]"
     cmds:
-      - {{$p}}go tool github-yaml export {{$a}}
+      - {{$e}}go tool github-yaml export {{$a}}
   unmanaged:
     desc: List repositories on GitHub without a repos/<repo>.yaml
     cmds:
@@ -99,7 +115,7 @@ tasks:
     desc: Export every repository without a YAML file, then plan every stack; every plan must be adopt-clean
     cmds:
       - go tool github-yaml validate
-      - {{$p}}go tool github-yaml export --missing
+      - {{$e}}go tool github-yaml export --missing
       - {{$o}}go tool github-yaml plan-all --require adopt-clean {{$a}}
   adopt-repo:
     desc: "Adopt one repository created in the UI: task adopt-repo -- R"
@@ -109,7 +125,7 @@ tasks:
       - sh: test ! -e "repos/{{$a}}.yaml"
         msg: "repos/{{$a}}.yaml exists; use task plan -- --repo {{$a}}"
     cmds:
-      - {{$p}}go tool github-yaml export --repo {{$a}}
+      - {{$e}}go tool github-yaml export --repo {{$a}}
       - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
 {{- if $org}}
       # The org stack reads runner_group and archived from every repo file.
@@ -128,23 +144,23 @@ tasks:
     cmds:
       - {{$p}}go tool github-yaml unmanaged
       - {{$o}}go tool github-yaml plan-all --require no-changes {{$a}}
-      - {{$p}}go tool github-yaml export --check-unsupported
+      - {{$e}}go tool github-yaml export --check-unsupported
   adopt-roundtrip:
     desc: "Re-export and compare with the committed YAML; valid only between the adoption apply and the first edit"
     cmds:
-      - {{$p}}go tool github-yaml export --check
+      - {{$e}}go tool github-yaml export --check
   accept:
     desc: "Take live GitHub state into repos/R.yaml (rewrites the whole file): task accept -- R"
     preconditions:
       - sh: test -n "{{$a}}"
         msg: "usage: task accept -- R"
     cmds:
-      - {{$p}}go tool github-yaml export --repo {{$a}}
+      - {{$e}}go tool github-yaml export --repo {{$a}}
       - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
 {{- if $org}}
   accept-org:
     desc: Take live GitHub state into org/ (rewrites every org file)
     cmds:
-      - {{$p}}go tool github-yaml export --org
+      - {{$e}}go tool github-yaml export --org
       - {{$p}}go tool github-yaml plan --org --require adopt-clean
 {{- end}}

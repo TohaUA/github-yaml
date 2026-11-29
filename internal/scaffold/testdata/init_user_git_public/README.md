@@ -59,7 +59,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other` | `forget` | 1 |
-| `task export -- …` | `export` | 0 |
+| `task export -- …` | `export` | 1 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` | `refresh` (a refresh-only plan) | 1 |
 | `task rename -- --from A --to B` | `rename` | 1 |
@@ -67,16 +67,20 @@ and stops at the first one that fails, so its exit status is the result.
 | `task rekey` | `rekey` (see "Rotate the state key") | 1 |
 | `task state-push` | `state push` (see "After exit 75") | 1 |
 | `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify` | 0 |
-| `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | 1 |
-| `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
+| `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | 2 |
+| `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 2 |
 | `task new-repo -- R` | `new --repo R` → `plan --repo R --require creates-repo` | 1 |
-| `task verify` | `unmanaged` → `plan-all --require no-changes` → `export --check-unsupported` | 1 |
-| `task adopt-roundtrip` | `export --check` (adoption only, see below) | 0 |
-| `task accept -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
+| `task verify` | `unmanaged` → `plan-all --require no-changes` → `export --check-unsupported` | 2 |
+| `task adopt-roundtrip` | `export --check` (adoption only, see below) | 1 |
+| `task accept -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 2 |
 
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
-for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` use
+for the command and fails when `gh auth token` fails. `export` also opens
+the private state repository before it reads anything, so its tasks run it
+inside `op run --env-file=op.env` (one 1Password prompt): `op.env` supplies
+`GITHUB_YAML_STATE_REPO` and the `GITHUB_TOKEN` git clones the
+state with, while the API reads keep the `gh` token. `plan`, `plan-all`, `refresh` and `forget` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses. Each prompting task plays a sound before
