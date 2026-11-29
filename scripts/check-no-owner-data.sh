@@ -7,12 +7,22 @@
 # Usage: check-no-owner-data.sh            scan the working tree
 #        check-no-owner-data.sh --history  scan every commit's diff and message
 #                                          (all refs); needs a full clone
-# Exit: 0 clean, 1 hits found (printed), 2 usage error or shallow clone.
+# The terms to look for come from OWNER_DATA_PATTERN, an extended regular
+# expression matched case-insensitively (a CI secret; never committed, so the
+# list itself does not publish what it protects).
+#
+# Exit: 0 clean, 1 hits found (printed), 2 usage error, shallow clone or
+# OWNER_DATA_PATTERN unset.
 set -u
 cd "$(dirname "$0")/.."
 
-PATTERN='<redacted>'
+PATTERN=${OWNER_DATA_PATTERN:-}
 ALLOW='github\.com/TohaUA/github-yaml|raw\.githubusercontent\.com/TohaUA/github-yaml/'
+
+if [ -z "$PATTERN" ]; then
+  echo "OWNER_DATA_PATTERN is not set" >&2
+  exit 2
+fi
 
 filter() { grep -niE "$PATTERN" | grep -vE "$ALLOW"; }
 

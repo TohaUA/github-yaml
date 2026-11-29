@@ -28,9 +28,15 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  # The term list is the secret OWNER_DATA_PATTERN, which a pull request from
+  # a fork does not get: such a pull request skips the guard, and the push to
+  # main after its merge runs it.
   guard:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: github-yaml-base
     timeout-minutes: 15
+    env:
+      OWNER_DATA_PATTERN: ${{ secrets.OWNER_DATA_PATTERN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

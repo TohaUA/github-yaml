@@ -749,10 +749,16 @@ change and how to update.
 
 ## No owner-specific data here
 
-This repository holds no owner names, endpoints, logins or secrets (it is
-private for now and written to be publishable). Test fixtures use synthetic values only (`acme-org`, `jdoe`,
+This repository holds no owner names, endpoints, logins or secrets. Test
+fixtures use synthetic values only (`acme-org`, `jdoe`,
 `https://s3.example.test`, `op://Vault/item/field`).
-`scripts/check-no-owner-data.sh` enforces this in CI.
+`scripts/check-no-owner-data.sh` enforces this in CI, over the working tree
+and every commit. The terms it looks for are the Actions secret
+`OWNER_DATA_PATTERN` (an extended regular expression, matched
+case-insensitively), never a file here; without it the script exits 2. A pull
+request from a fork does not get the secret and skips the check; the push to
+`main` after its merge runs it. Locally:
+`OWNER_DATA_PATTERN='<regex>' scripts/check-no-owner-data.sh --history`.
 
 ## License
 
