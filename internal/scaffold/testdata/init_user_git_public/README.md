@@ -579,7 +579,8 @@ Only `rekey` reads the next key: from the moment it pushes until step 3
 swaps the key, every other run, in CI and locally, fails with `state key:
 cannot decrypt state with key "<old-id>"` (push applies, pull request
 plans, the daily drift run, `task plan`). Do step 3 right after a
-successful rekey.
+successful rekey. A local `rekey` refuses a `.state/` clone that holds
+commits the remote lacks; run `task -x state-push` first.
 
 1. The owner creates the next key, `<new-key-id>:<passphrase>` with a new
    id, in 1Password.
