@@ -124,7 +124,9 @@ jobs:
           fi
           class=safe
           if printf '%s\n' "$body" | grep -q 'class=unsafe'; then class=unsafe; fi
-          digest=$(grep -v '^#' .plans/summary.txt | sha256sum | cut -c1-64)
+          # grep exits 1 on a summary with no stack lines (a config repo that
+          # manages nothing yet); that is an empty plan, not an error.
+          digest=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
           {
             echo "changes=$changes"
             echo "class=$class"
@@ -197,7 +199,7 @@ jobs:
         run: |
           set -euo pipefail
           go tool github-yaml plan-all --secrets env --log summary --classify
-          got=$(grep -v '^#' .plans/summary.txt | sha256sum | cut -c1-64)
+          got=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
           if [ "$got" != "$WANT" ]; then
             echo "::error::the plan changed since the plan job; nothing was applied"
             exit 1

@@ -62,6 +62,29 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.2 to v0.2.3
+
+v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
+scaffolded `github-as-code.yml`: while a config repo manages no stack yet
+(right after `init`), the plan job failed with exit 1 and no message,
+because `grep -v '^#' .plans/summary.txt` found no line and `pipefail`
+failed the digest step. `upgrade` does not rewrite workflows; in
+`.github/workflows/github-as-code.yml`, change both lines
+
+```sh
+digest=$(grep -v '^#' .plans/summary.txt | sha256sum | cut -c1-64)
+got=$(grep -v '^#' .plans/summary.txt | sha256sum | cut -c1-64)
+```
+
+to
+
+```sh
+digest=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
+got=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
+```
+
+Digests of non-empty summaries are unchanged.
+
 ## v0.2.1 to v0.2.2
 
 v0.2.2 is a patch release: the engine is now a public Go module, fetched
