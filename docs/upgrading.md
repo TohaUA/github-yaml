@@ -100,6 +100,12 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
 
   In README.md, "After a suspected key leak" may say the purge is leased
   and fails, purging nothing, when another run pushed state since.
+- Git children no longer inherit `GITHUB_YAML_STATE_KEY`,
+  `GITHUB_YAML_STATE_KEY_NEXT` or `TF_ENCRYPTION`, and state-store git
+  calls run with `-c core.hooksPath=/dev/null -c commit.gpgsign=false`:
+  your global hooks no longer run on state commits (and could no longer
+  see the key), and a global `commit.gpgsign = true` no longer signs, or
+  breaks, them. Nothing to edit.
 
 ## v0.2.2 to v0.2.3
 

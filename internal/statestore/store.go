@@ -3,7 +3,9 @@
 // (or bootstraps an orphan branch there); CommitAndPush commits only the paths
 // it is given and pushes, rebasing on a non-fast-forward, never forcing.
 //
-// Git always runs with `-c credential.helper=` and quiet. The token from
+// Git always runs with `-c credential.helper=`, no hooks
+// (`core.hooksPath=/dev/null`), no commit signing, and quiet, and never
+// inherits the state key variables or TF_ENCRYPTION (Environ). The token from
 // GITHUB_TOKEN reaches git only as an http.<GitHubURL>/.extraheader set
 // through the GIT_CONFIG_* environment (the header actions/checkout uses), so
 // it is never in argv, a URL or a log. Git output that reaches an error has the
@@ -159,6 +161,29 @@ func ExecGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// The state key variables (runner.EnvStateKey, runner.EnvStateKeyNext) and
+// OpenTofu's encryption settings: secret, so no git child inherits them.
+const (
+	EnvStateKey     = "GITHUB_YAML_STATE_KEY"      // secret-scan: allow
+	EnvStateKeyNext = "GITHUB_YAML_STATE_KEY_NEXT" // secret-scan: allow
+	envEncryption   = "TF_ENCRYPTION"
+)
+
+// Environ is os.Environ without the state key variables and TF_ENCRYPTION:
+// the base environment of every git child, here and in the runner, so no
+// hook, credential helper or signing program sees the key.
+func Environ() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case EnvStateKey, EnvStateKeyNext, envEncryption:
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // gitEnv is the environment of every git child.
 func gitEnv() []string {
 	drop := map[string]bool{"GIT_DIR": true, "GIT_WORK_TREE": true, "GIT_INDEX_FILE": true,
@@ -166,7 +191,7 @@ func gitEnv() []string {
 		"LC_ALL": true, "GIT_TERMINAL_PROMPT": true}
 	var out []string
 	n := 0
-	for _, kv := range os.Environ() {
+	for _, kv := range Environ() {
 		k, v, _ := strings.Cut(kv, "=")
 		if drop[k] {
 			continue
@@ -260,8 +285,8 @@ func Open(ctx context.Context, loc Location, configDir string, git GitRunner) (*
 		return nil, fmt.Errorf("state: %w", err)
 	}
 	if has {
-		if out, err := s.git(ctx, filepath.Dir(s.dir), "-c", "credential.helper=", "clone", "--quiet", "--depth", "1",
-			"--branch", loc.Branch, loc.url(), s.dir); err != nil {
+		if out, err := s.git(ctx, filepath.Dir(s.dir), machine("clone", "--quiet", "--depth", "1",
+			"--branch", loc.Branch, loc.url(), s.dir)...); err != nil {
 			return nil, s.fail("clone", err, out)
 		}
 		if err := s.setIdent(ctx); err != nil {
@@ -299,10 +324,18 @@ func newStore(loc Location, configDir string, git GitRunner) (*Store, error) {
 	return &Store{loc: loc, dir: filepath.Join(abs, Dir), git: git}, nil
 }
 
-// run runs git in the clone with an empty credential helper and the
-// identity fallback.
+// machineGit is the -c prefix of every state git call: no credential helper
+// and, since state commits are machine commits, none of the user's hooks
+// (core.hooksPath, or hooks init.templateDir copied in) and no commit
+// signing.
+var machineGit = []string{"-c", "credential.helper=", "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}
+
+// machine is machineGit followed by args.
+func machine(args ...string) []string { return append(slices.Clone(machineGit), args...) }
+
+// run runs git in the clone with machineGit and the identity fallback.
 func (s *Store) run(ctx context.Context, args ...string) ([]byte, error) {
-	full := append([]string{"-c", "credential.helper="}, s.ident...)
+	full := machine(s.ident...)
 	return s.git(ctx, s.dir, append(full, args...)...)
 }
 
@@ -342,8 +375,8 @@ func exitCode(err error) int {
 
 // remoteHasBranch asks the remote whether loc.Branch exists.
 func (s *Store) remoteHasBranch(ctx context.Context) (bool, error) {
-	out, err := s.git(ctx, filepath.Dir(s.dir), "-c", "credential.helper=", "ls-remote", "--quiet", "--exit-code", "--heads",
-		s.loc.url(), "refs/heads/"+s.loc.Branch)
+	out, err := s.git(ctx, filepath.Dir(s.dir), machine("ls-remote", "--quiet", "--exit-code", "--heads",
+		s.loc.url(), "refs/heads/"+s.loc.Branch)...)
 	if err == nil {
 		return true, nil
 	}
@@ -402,7 +435,7 @@ const bootstrapReadme = "# State\n\nencrypted OpenTofu state; do not edit\n\nWri
 
 // bootstrap creates the repository with an orphan branch and its first commit.
 func (s *Store) bootstrap(ctx context.Context) error {
-	if out, err := s.git(ctx, s.dir, "-c", "credential.helper=", "init", "--quiet", "--initial-branch="+s.loc.Branch); err != nil {
+	if out, err := s.git(ctx, s.dir, machine("init", "--quiet", "--initial-branch="+s.loc.Branch)...); err != nil {
 		return s.fail("init", err, out)
 	}
 	if out, err := s.run(ctx, "remote", "add", "origin", s.loc.url()); err != nil {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -171,8 +170,7 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		}
 	}
 	fromFile, toFile := "repos/"+from+".yaml", "repos/"+to+".yaml"
-	mv := exec.Command("git", "mv", fromFile, toFile)
-	mv.Dir = e.dir
+	mv := gitCommand(e.dir, "mv", fromFile, toFile)
 	if out, err := mv.CombinedOutput(); err != nil {
 		return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromFile, toFile, err, out)
 	}
@@ -186,8 +184,7 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	if err := os.WriteFile(filepath.Join(e.dir, marker), []byte(body), 0o644); err != nil {
 		return fmt.Errorf("rename: %w", err)
 	}
-	add := exec.Command("git", "add", "--", filepath.ToSlash(marker))
-	add.Dir = e.dir
+	add := gitCommand(e.dir, "add", "--", filepath.ToSlash(marker))
 	if out, err := add.CombinedOutput(); err != nil {
 		return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", marker, err, out)
 	}
@@ -205,8 +202,7 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		return fmt.Errorf("rename: files moved, but %s was not rewritten: %w", UnsupportedFile, err)
 	}
 	if had && cfg.Scope() != config.ScopePublic {
-		add := exec.Command("git", "add", "--", UnsupportedFile)
-		add.Dir = e.dir
+		add := gitCommand(e.dir, "add", "--", UnsupportedFile)
 		if out, err := add.CombinedOutput(); err != nil {
 			return fmt.Errorf("rename: files moved, but git add %s failed: %v\n%s", UnsupportedFile, err, out)
 		}

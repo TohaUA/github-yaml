@@ -355,3 +355,45 @@ func TestRemoveStalePlans_RemovesStateBlobs(t *testing.T) {
 		t.Fatalf("%s survived: %v", StateBlobsFile, err)
 	}
 }
+
+// No git child, the state store's or the runner's own (git mv, git add,
+// rev-parse), inherits the state keys or TF_ENCRYPTION: a wrapper git on
+// PATH records any it sees.
+func TestGitChildrenGetNoStateKey(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "old")
+	r := gitMode(t, e, &cfg)
+	t.Setenv("GITHUB_SHA", "") // stateCommitMsg asks git for the short HEAD
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	git(t, cfg.Dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init")
+	r.push(t, map[string]string{"repos/old.tfstate": stateWithRepo})
+
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrap := t.TempDir()
+	log := filepath.Join(wrap, "log")
+	body := "#!/bin/sh\necho call >>" + log + "\n" +
+		"env | grep -E '^(GITHUB_YAML_STATE_KEY|GITHUB_YAML_STATE_KEY_NEXT|TF_ENCRYPTION)=' | cut -d= -f1 >>" + log + "\n" +
+		"exec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(wrap, "git"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrap+":"+os.Getenv("PATH"))
+	t.Setenv(EnvStateKeyNext, testStateKeyNext)
+	t.Setenv("TF_ENCRYPTION", "{}")
+	if err := Rename(cfg, "old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	b := string(mustRead(t, log))
+	if !strings.Contains(b, "call") {
+		t.Fatal("the wrapper git never ran")
+	}
+	for _, l := range strings.Split(strings.TrimSpace(b), "\n") {
+		if l != "call" {
+			t.Errorf("git child got %s", l)
+		}
+	}
+}
