@@ -51,8 +51,8 @@ go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>
 go tool github-yaml <command>
 ```
 
-Until the first release tag, pin a commit: `@<commit-sha>` (see
-[Status](#status)).
+`<version>` is a release tag, or a commit (`@<commit-sha>`) for work not yet
+tagged (see [Status](#status)).
 
 The operator runbook (adding, renaming and retiring repositories, drift,
 "After exit 75", "PAT rotation", "Upgrade the engine", "CI", "State in git",
@@ -469,7 +469,7 @@ the scope, and listing, export, adoption and preflight skip out-of-scope
 repositories. A `public` config repo lists repositories with
 `/users/{owner}/repos`, so private names are never fetched, prints counts
 instead of out-of-scope names, keeps `unsupported.txt` in the state
-repository, and forces `--log summary` when `CI` is set. Flipping a
+repository, and forces `--log summary` when `CI=true`. Flipping a
 repository's visibility moves it between the two (config repo runbook "Flip
 a repository's visibility").
 
@@ -656,7 +656,7 @@ pushed`.
 - `--log full|summary` (default `full`; also on `unmanaged`): `summary`
   prints stack names, counts, class and gate results only, never OpenTofu
   output, plan text or attribute values. It is forced in a `public` config
-  repo when `CI` is set;
+  repo when `CI=true`;
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
@@ -704,7 +704,9 @@ uses it.
 
 ## Status
 
-Not released yet: no tag exists, so pin a commit (see [Use](#use)). S3 state
+Tags `v0.1.0` and `v0.1.1` are released (Terraform, S3 state). The v0.2
+work on `main` (OpenTofu, encrypted git state, CI scaffold, visibility scope)
+has no tag yet; until it does, pin a commit to use it (see [Use](#use)). S3 state
 locking and the empty-state push behind `rename` and `forget` are proven on the
 local backend only, not on the S3 store. Keep `backend.lock` off and run one
 operator at a time.
