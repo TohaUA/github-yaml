@@ -299,6 +299,61 @@ func TestForget_GitMode_CommitsCopyAndEmptied(t *testing.T) {
 	}
 }
 
+// A state move never writes plaintext state to disk: every `tofu state
+// push` of rename and forget reads the state from stdin, so an interrupted
+// run (Ctrl-C, SIGTERM) leaves no plaintext *.tfstate in TMPDIR.
+func TestStateMovesPushFromStdin(t *testing.T) {
+	for name, run := range map[string]func(t *testing.T, e *env){
+		"rename": func(t *testing.T, e *env) {
+			cfg := userTree(t, "old")
+			r := gitMode(t, e, &cfg)
+			git(t, cfg.Dir, "init", "-q")
+			git(t, cfg.Dir, "add", "-A")
+			r.push(t, map[string]string{"repos/old.tfstate": stateWithRepo})
+			if err := Rename(cfg, "old", "new"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"forget": func(t *testing.T, e *env) {
+			fixNow(t, "2026-11-28T10:00:00Z")
+			cfg := userTree(t, "demo")
+			r := gitMode(t, e, &cfg)
+			r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
+			if err := Forget(cfg, "demo", "other", ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.show(t, "forgotten/demo-2026-11-28.tfstate"); got != stateWithRepo {
+				t.Fatalf("forgotten copy = %q", got)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			run(t, e)
+			pushes := 0
+			for _, c := range readCalls(t, e.tfLog) {
+				if c.sub() == "state" && c.args[2] == "push" {
+					pushes++
+					if last := c.args[len(c.args)-1]; last != "-" {
+						t.Errorf("state push argv %q: want the state from stdin, not a file", c.args)
+					}
+				}
+			}
+			if pushes == 0 {
+				t.Fatal("no state push")
+			}
+			_ = filepath.WalkDir(tmp, func(p string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && strings.HasSuffix(p, ".tfstate") {
+					t.Errorf("plaintext state left in TMPDIR: %s", p)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 // Every temp root of a state move is a 0700 dir (it holds plaintext state
 // for `state push`), removed before Rename or Forget returns.
 func TestStateTempDirsAre0700AndRemoved(t *testing.T) {

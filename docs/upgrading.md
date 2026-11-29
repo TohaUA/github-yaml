@@ -110,6 +110,11 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   `… were not rekeyed; do not swap the keys yet, run rekey again`) when
   another run added a state file during the rekey. Before, it printed
   `failed=0` and that file still needed the old key after the swap.
+- `rename` and `forget` pipe state into `tofu state push -` instead of
+  writing a plaintext `copy.tfstate` / `empty.tfstate` to `$TMPDIR`, so an
+  interrupted run (Ctrl-C, SIGTERM) no longer leaves plaintext state
+  behind. Nothing to edit; delete any `github-yaml-state-*` directory an
+  earlier interrupted run left in `$TMPDIR`.
 
 ## v0.2.2 to v0.2.3
 

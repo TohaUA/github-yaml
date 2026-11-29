@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -16,8 +17,8 @@ var tempDirHook func(dir string)
 
 // tempDir0700 creates a temp dir with mode 0700 (set explicitly, whatever
 // the umask) and returns it with the func that removes it. Every temp root
-// of a state move is one: it holds plaintext state on its way to
-// `tofu state push`.
+// of a state move is one: it holds the data dirs of the moved keys (state
+// itself reaches `tofu state push` through stdin, never a file).
 func tempDir0700(prefix string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", prefix)
 	if err != nil {
@@ -81,7 +82,7 @@ func (e *engine) copyTo(root string, src *tfState, from, to string) error {
 			}
 		}
 	}
-	if err := e.pushState(root, dd, "copy.tfstate", src.raw); err != nil {
+	if err := e.pushState(root, dd, src.raw); err != nil {
 		return err
 	}
 	back, err := e.pullState(root, dd, Stderr)
@@ -94,17 +95,16 @@ func (e *engine) copyTo(root string, src *tfState, from, to string) error {
 	return nil
 }
 
-// pushState writes state (plaintext) to a 0600 file in root, a
-// tempDir0700, and runs `tofu state push` with the default -lock-timeout, so
-// with locking on it waits for a held lock. OpenTofu stores it encrypted
-// under TF_ENCRYPTION (spike S4: plaintext input is accepted and the stored
-// file stays encrypted).
-func (e *engine) pushState(root, dataDir, name string, state []byte) error {
-	file := filepath.Join(root, name)
-	if err := os.WriteFile(file, state, 0o600); err != nil {
-		return fmt.Errorf("runner: %w", err)
-	}
-	return e.tf(root, dataDir, Stdout, Stderr, "state", "push", "-lock-timeout="+DefaultOptions().LockTimeout.String(), file)
+// pushState pipes state (plaintext) into `tofu state push -` with the
+// default -lock-timeout, so with locking on it waits for a held lock. The
+// plaintext never touches disk, so an interrupted run leaves none behind.
+// OpenTofu stores it encrypted under TF_ENCRYPTION (spike S4: plaintext
+// input is accepted and the stored file stays encrypted; S5: `-` reads
+// stdin).
+func (e *engine) pushState(root, dataDir string, state []byte) error {
+	_, err := e.tfCallIn("", root, dataDir, bytes.NewReader(state), Stdout, Stderr,
+		"state", "push", "-lock-timeout="+DefaultOptions().LockTimeout.String(), "-")
+	return err
 }
 
 // Rename moves a repository's stack from name from to name to: it copies

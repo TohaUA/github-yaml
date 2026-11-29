@@ -195,7 +195,7 @@ func (e *engine) emptyState(root, dd, key string, src *tfState) error {
 	if err != nil {
 		return err
 	}
-	if err := e.pushState(root, dd, "empty.tfstate", empty); err != nil {
+	if err := e.pushState(root, dd, empty); err != nil {
 		return err
 	}
 	back, err := e.pullState(root, dd, Stderr)
