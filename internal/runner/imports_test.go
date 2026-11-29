@@ -443,7 +443,7 @@ func TestRefresh_PlansRefreshOnly(t *testing.T) {
 	if got := string(mustRead(t, sum)); got != before {
 		t.Errorf("summary.txt changed:\n%s", got)
 	}
-	if res.Summary != "Refresh-only: 2 changed outside Terraform" {
+	if res.Summary != "Refresh-only: 2 changed outside OpenTofu" {
 		t.Errorf("Summary %q", res.Summary)
 	}
 	if countSub(t, e, "state") != 0 {

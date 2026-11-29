@@ -220,13 +220,13 @@ func TestCmdRefresh(t *testing.T) {
 		if opt.MaxAttempts != 3 {
 			t.Errorf("--max-attempts not passed: %+v", opt)
 		}
-		return runner.Result{Text: "refresh text\n", Summary: "Refresh-only: 1 changed outside Terraform"}, nil
+		return runner.Result{Text: "refresh text\n", Summary: "Refresh-only: 1 changed outside OpenTofu"}, nil
 	}
 	code, out, errs := do("refresh", "--dir", dir, "--repo", "x", "--max-attempts", "3")
 	if code != 0 || got != runner.RepoStack("x") {
 		t.Fatalf("code %d stack %+v err %q", code, got, errs)
 	}
-	if out != "refresh text\nrepos/x: Refresh-only: 1 changed outside Terraform\n" {
+	if out != "refresh text\nrepos/x: Refresh-only: 1 changed outside OpenTofu\n" {
 		t.Errorf("stdout %q", out)
 	}
 	runRefresh = func(config.Config, runner.Stack, runner.Options) (runner.Result, error) {
@@ -511,10 +511,10 @@ func TestLogSummary_ForcedInPublicScopeCIPlan(t *testing.T) {
 	var got runner.Options
 	runRefresh = func(_ config.Config, _ runner.Stack, opt runner.Options) (runner.Result, error) {
 		got = opt
-		return runner.Result{Text: "REFRESH-TEXT\n", Summary: "Refresh-only: 0 changed outside Terraform"}, nil
+		return runner.Result{Text: "REFRESH-TEXT\n", Summary: "Refresh-only: 0 changed outside OpenTofu"}, nil
 	}
 	code, out, errs = do("refresh", "--dir", dir, "--repo", "x")
-	if code != 0 || strings.Contains(out, "REFRESH-TEXT") || out != "repos/x: Refresh-only: 0 changed outside Terraform\n" || got.Log != runner.LogSummary {
+	if code != 0 || strings.Contains(out, "REFRESH-TEXT") || out != "repos/x: Refresh-only: 0 changed outside OpenTofu\n" || got.Log != runner.LogSummary {
 		t.Fatalf("refresh: code %d stdout %q stderr %q opt.Log %q", code, out, errs, got.Log)
 	}
 }

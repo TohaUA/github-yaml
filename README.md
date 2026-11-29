@@ -349,7 +349,7 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
   GitHub (state <old>, live <new>); run: task refresh -- <stack flag>, then
   (owner go) task apply -- <stack flag>`. `refresh` plans
   `tofu plan -refresh-only` into the stack's plan file and prints
-  `Refresh-only: <n> changed outside Terraform`; applying it drops the stale
+  `Refresh-only: <n> changed outside OpenTofu`; applying it drops the stale
   instance from state (never `state rm`), and the next plan imports the live
   ID. A re-created classic branch protection is not detected this way (its
   state holds a node ID); it plans a create.

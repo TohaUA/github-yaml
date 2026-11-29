@@ -63,7 +63,7 @@ func retryFlags(fl *flag.FlagSet) func() (runner.Options, error) {
 	d := runner.DefaultOptions()
 	budget := fl.Duration("retry-budget", d.RetryBudget, "wall-clock time one run may spend waiting out limits (0 = fail fast)")
 	attempts := fl.Int("max-attempts", d.MaxAttempts, "attempts per tofu call on transient errors")
-	lockTimeout := fl.Duration("lock-timeout", d.LockTimeout, "tofu -lock-timeout (effective with backend.lock: true)")
+	lockTimeout := fl.Duration("lock-timeout", d.LockTimeout, "tofu -lock-timeout (S3 state only; effective with backend.lock: true)")
 	return func() (runner.Options, error) {
 		switch {
 		case *budget < 0:

@@ -1198,7 +1198,7 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) (*tfSta
 // plan (the normal owner-go apply) drops a stale instance from state without
 // `state rm`, so the next plan imports the live ID. It skips the
 // recreated-object guard and never writes summary.txt. Summary is
-// `Refresh-only: <n> changed outside Terraform` (resource_drift).
+// `Refresh-only: <n> changed outside OpenTofu` (resource_drift).
 func Refresh(cfg config.Config, s Stack, opt Options) (Result, error) {
 	if err := checkStack(cfg, s); err != nil {
 		return Result{}, err
@@ -1279,7 +1279,7 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 	if err := json.Unmarshal(js, &drift); err != nil {
 		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
-	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside Terraform", len(drift.ResourceDrift))
+	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside OpenTofu", len(drift.ResourceDrift))
 	if s.Kind == "repo" {
 		// apply needs a repo stack's API diff: an empty one, bound to this plan.
 		sum, err := apistep.FileSHA256(pf)
