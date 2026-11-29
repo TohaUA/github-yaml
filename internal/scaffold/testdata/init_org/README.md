@@ -57,7 +57,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task apply -- --repo R` / `-- --org` | `apply` | 1 |
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
-| `task forget -- --repo R --reason transferred\|other` | `forget` | 1 |
+| `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
 | `task export -- …` | `export` | 0 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` / `-- --org` | `refresh` (a refresh-only plan) | 1 |

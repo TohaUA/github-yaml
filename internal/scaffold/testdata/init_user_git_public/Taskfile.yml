@@ -48,7 +48,7 @@ tasks:
     cmds:
       - go tool github-yaml apply-all {{.CLI_ARGS}}
   forget:
-    desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other [--new-location owner/repo]"
+    desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other|moved [--new-location owner/repo]"
     cmds:
       - env -u GH_TOKEN go tool github-yaml forget {{.CLI_ARGS}}
   export:
