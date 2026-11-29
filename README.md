@@ -303,7 +303,12 @@ any OpenTofu call:
   `plan.filled_seats` of `plan.seats` (a paid seat). A live member, team or
   runner group that YAML does not list fails the org plan after OpenTofu
   planned it, unless the plan deletes it (it is still in state, so removing
-  it from YAML removes it on GitHub).
+  it from YAML removes it on GitHub). A plan that would switch org Actions
+  (`actions.enabled_repositories`) to `selected`, or change them while they
+  are on `selected` with no repositories, also fails the org plan:
+  switching org Actions to selected repositories is not supported from
+  YAML; set it in GitHub, then re-export (an org already on `selected` with
+  repositories plans as usual).
 - repo stack: fails when the effective visibility is `public` and either the
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
@@ -594,7 +599,9 @@ header `X-Accepted-GitHub-Permissions`.
   `workflow_dispatch` with `apply_unsafe` (a private one). It plans again,
   refuses when the digest differs, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
-  state files as the artifact `encrypted-state` (7 days).
+  state files as the artifact `encrypted-state` (7 days), except in scope
+  `public`, where the repository's artifacts are public: there it uploads
+  nothing and points to the runbook entry "After exit 75".
 - A daily run plans with `--require no-changes` and never applies.
 - GitHub keeps one pending run or job per concurrency group and cancels the
   older pending one when a newer one queues (`cancel-in-progress: false`
@@ -606,9 +613,18 @@ header `X-Accepted-GitHub-Permissions`.
 
 `--classify` ends each stack's summary line in `class=safe` or
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
-label set; a ruleset removed or its enforcement lowered; `archived` turned
-on; a visibility change; a collaborator removed; a `community` value made
-looser; any change to the config repository or the state repository. Plans
+label set; a ruleset removed or its enforcement lowered, or, while it stays
+active, a rule removed or loosened, a condition narrowed or a bypass actor
+added (`ruleset-weakened`); a branch protection loosened in place: a
+required setting turned off, deletions or force pushes allowed, fewer
+required approvals, a status check or review block removed, any other
+protection field changed (`protection-weakened`); `archived` turned on; a
+visibility change; a collaborator removed; an organization member made
+admin, a team member made maintainer, or a collaborator or team raised to
+`maintain`, `admin` or a custom role, creates included, so a new
+repository whose access grants `admin` or `maintain` is held for review
+(`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
+renaming either included. Plans
 are never removed for being unsafe.
 
 Organization CI and organization state-repository auth are not built yet.
@@ -708,9 +724,11 @@ prints `retries: <n>, waited: <d>`.
 The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
 repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
 differences, a failed `--require` gate, `new` on an existing repo); 2 on a
-usage or runtime error; 75 on a temporary failure. A `plan-all` error is 75
-only when every failed stack is temporary. The two temporary failures are told
-apart by their stderr line (prefixed `github-yaml: `):
+usage or runtime error; 75 on a temporary failure. When `plan-all` hits
+several errors, the code is 1 if any `--require` gate failed (a gate failure
+wins over 2 and 75); else 75 if every error is temporary; else 2. The two
+temporary failures are told apart by their stderr line (prefixed
+`github-yaml: `):
 
 - `stopped mid-way`: a retryable error after the apply had begun writing
   (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub

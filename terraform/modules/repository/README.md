@@ -123,10 +123,22 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `required_linear_history` and `required_signatures` map to the provider
   attributes of the same name; `update_allows_fetch_and_merge` is the
   provider's option of the `update` rule and only matters with `update: true`.
-  Unset rules are not sent.
+  Unset rules are not sent. Rules the contract has no keys for (merge queue,
+  name, message and email patterns, file path, extension, size and path
+  length restrictions, Copilot review, required deployments, required code
+  scanning), `pull_request.required_reviewers` and
+  `required_status_checks.do_not_enforce_on_create` are in `ignore_changes`:
+  whatever GitHub has stays (export reports them as unsupported). Export
+  leaves out a ruleset whose `required_status_checks` rule has no checks
+  (the provider needs at least one), so it stays live and unmanaged.
 - **Classic protection.** The map key is the pattern. `repository_id` is the
   repository's node ID: the importer stores the node ID and the attribute is
   ForceNew, so a name would plan a replacement after import.
+  `require_conversation_resolution`, `lock_branch`, `force_push_bypassers`,
+  `restrict_pushes` and, under `required_pull_request_reviews`,
+  `dismissal_restrictions`, `restrict_dismissals` and `pull_request_bypassers`
+  are not modeled and are in `ignore_changes`: whatever GitHub has stays
+  (export reports them as unsupported).
 - **Access.** `access: null` (the default) leaves collaborators unmanaged.
   `access: {}` or empty maps manage an empty set: everyone else is removed.
   Non-empty `teams` is rejected for user owners; team blocks are emitted only
@@ -150,7 +162,9 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `environment_branch_patterns.<env>` is one
   `github_repository_environment_deployment_policy`, keyed `<env>/<pattern>`.
   Patterns are allowed only for a `custom` environment, and a `custom`
-  environment needs at least one.
+  environment needs at least one. Required reviewers, `prevent_self_review`
+  and `can_admins_bypass` are not modeled and are in `ignore_changes`:
+  whatever GitHub has stays (export reports them as unsupported).
 - **Labels.** One authoritative `github_issue_labels` per repository: a live
   label the map does not declare is deleted at apply. The map key is the
   label name, `color` six hex digits without `#`, `description` optional.

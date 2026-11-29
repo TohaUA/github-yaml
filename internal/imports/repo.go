@@ -311,8 +311,11 @@ type Ruleset struct {
 // Rulesets lists the repository's own rulesets by name (GET
 // .../rulesets?includes_parents=false, then each one in full). Rulesets
 // inherited from the org are left out entirely (the org export reports
-// them); a ruleset whose target is neither branch nor tag is returned with
-// Skip set.
+// them); a ruleset whose target is neither branch nor tag, or whose
+// required_status_checks rule has no checks, is returned with Skip set.
+// The provider requires at least one required_check, and a ruleset
+// exported without that rule would plan it away, so such a ruleset stays
+// live and unmanaged: neither exported nor imported.
 func Rulesets(ctx context.Context, c *ghapi.Client, owner, repo string) ([]Ruleset, error) {
 	base := "/repos/" + seg(owner) + "/" + seg(repo)
 	all, err := List[Ruleset](ctx, c, base+"/rulesets?includes_parents=false")
@@ -332,10 +335,28 @@ func Rulesets(ctx context.Context, c *ghapi.Client, owner, repo string) ([]Rules
 		if rs.Target != "branch" && rs.Target != "tag" {
 			rs.Skip = true
 			rs.Unsupported = fmt.Sprintf("ruleset %s: target %s is not modeled; not exported", rs.Name, rs.Target)
+		} else if emptyRequiredChecks(rs) {
+			rs.Skip = true
+			rs.Unsupported = fmt.Sprintf("ruleset %s: required_status_checks without checks is not modeled; not exported", rs.Name)
 		}
 		out = append(out, rs)
 	}
 	return out, nil
+}
+
+// emptyRequiredChecks reports a required_status_checks rule with no checks.
+func emptyRequiredChecks(rs Ruleset) bool {
+	for _, r := range rs.Rules {
+		if r.Type != "required_status_checks" {
+			continue
+		}
+		var checks []json.RawMessage
+		_ = json.Unmarshal(r.Parameters["required_status_checks"], &checks)
+		if len(checks) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // branchProtectionQuery lists classic protection rules by pattern, with

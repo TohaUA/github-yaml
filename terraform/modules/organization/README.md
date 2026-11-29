@@ -57,6 +57,13 @@ user, and deleting one of them would call `RemoveOrgMembership` for that user.
 `runner_groups` case-insensitively, and re-keys each entry to the configured
 key; the slug and name checks above keep that re-keying unambiguous.
 
+Instances stay keyed by the YAML spelling, so existing state addresses do
+not move. A key whose spelling changes in case alone (`user2` to `User2`)
+is therefore a new address: the plan deletes the old instance (revoking the
+membership, deleting the team) and creates or imports the new one.
+`github-yaml plan` fails such a plan (`caseOnlyRekeys`,
+`internal/runner/gates.go`); keep the spelling the state has.
+
 ## Settings
 
 `settings` holds every argument of `github_organization_settings` except
@@ -64,7 +71,14 @@ key; the slug and name checks above keep that re-keying unambiguous.
 `$defs.settings`; `internal/schema_test.go` fails when a provider bump adds or
 removes one). An absent key is sent as null, so the provider default applies.
 That default may differ from the live value and show as drift, so
-`github-yaml export` writes every key.
+`github-yaml export` writes every key GitHub returns. When GitHub does not
+return a setting whose provider default is `true` or `read`
+(`has_*_projects`, `default_repository_permission`, `members_can_create_*`
+except internal repositories), export fails instead of leaving the key out:
+Read stores `false` or `""` for it, and the plan would apply the default
+over a value the token cannot see. Other missing settings are reported in
+`unsupported.txt`; their default is the value Read stores, so no change is
+planned.
 
 `prevent_destroy`: the provider's delete removes nothing. It PATCHes the
 organization with `billing_email = "email@example.com"`
@@ -142,9 +156,23 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 
 ## Actions
 
-- `enabled_repositories` is `all` (the default) or `none`. `selected` is not
-  supported, because the contract has no repository list for it.
-- `allowed_actions` is `all` (the default), `local_only` or `selected`.
+- `enabled_repositories` is `all` (the default), `none` or `selected`. The
+  repository list of `selected` is not modeled: `enabled_repositories_config`
+  is in `ignore_changes`, so the list stays as GitHub has it (Read fills it
+  and the update sends it back). Switching to `selected` is done on GitHub:
+  from another value there is no list in state, and the provider's update
+  first sets `selected` on GitHub, then fails asking for
+  `enabled_repositories_config`, leaving the org on `selected` with whatever
+  list GitHub holds (maybe none). The engine therefore fails an org plan
+  that switches to `selected`, or that changes the setting while it is on
+  `selected` with no repositories: switching org Actions to selected
+  repositories is not supported from YAML; set it in GitHub, then
+  re-export. An org already on `selected` with repositories plans as usual.
+- `allowed_actions` is `all` (the default), `local_only` or `selected`. With
+  `enabled_repositories: none` the module passes null: GitHub returns no
+  `allowed_actions` then and Read stores `""`, so `all` would plan a change
+  on every run. Switching an org to enabled_repositories none sends an
+  empty allowed_actions; not yet checked against the live API.
 - `selected` (`github_owned_allowed`, `verified_allowed`, `patterns_allowed`)
   maps to `allowed_actions_config`. It is allowed only with
   `allowed_actions: selected`, and `allowed_actions: selected` requires it.

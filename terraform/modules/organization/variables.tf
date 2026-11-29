@@ -61,8 +61,8 @@ variable "actions" {
   nullable = false
 
   validation {
-    condition     = contains(["all", "none"], var.actions.enabled_repositories)
-    error_message = "actions.enabled_repositories must be all or none (selected needs a repository list the contract does not have)."
+    condition     = contains(["all", "none", "selected"], var.actions.enabled_repositories)
+    error_message = "actions.enabled_repositories must be all, none or selected."
   }
   validation {
     condition     = contains(["all", "local_only", "selected"], var.actions.allowed_actions)

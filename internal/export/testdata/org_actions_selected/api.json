@@ -1,0 +1,6 @@
+{
+  "/orgs/acme-org/actions/permissions": {
+    "enabled_repositories": "selected",
+    "allowed_actions": "all"
+  }
+}

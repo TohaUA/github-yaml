@@ -37,6 +37,14 @@ resource "github_repository_environment" "this" {
       custom_branch_policies = deployment_branch_policy.value.custom_branch_policies
     }
   }
+
+  # Not modeled (export reports required reviewers and can_admins_bypass
+  # false as unsupported): kept as GitHub has them. Without this, every apply
+  # would plan reviewers away and can_admins_bypass back to the provider
+  # default (true).
+  lifecycle {
+    ignore_changes = [reviewers, prevent_self_review, can_admins_bypass]
+  }
 }
 
 # Branch patterns of custom-policy environments, keyed "<env>/<pattern>".

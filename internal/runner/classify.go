@@ -196,9 +196,11 @@ const (
 	ReasonForget              = "forget"
 	ReasonLabelsShrink        = "labels-shrink"
 	ReasonRulesetWeakened     = "ruleset-weakened"
+	ReasonProtectionWeakened  = "protection-weakened"
 	ReasonArchive             = "archive"
 	ReasonVisibility          = "visibility"
 	ReasonCollaboratorRemoved = "collaborator-removed"
+	ReasonPermissionRaised    = "permission-raised"
 	ReasonCommunityLoosened   = "community-loosened"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
@@ -206,8 +208,253 @@ const (
 )
 
 var reasonOrder = []string{
-	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonArchive,
-	ReasonVisibility, ReasonCollaboratorRemoved, ReasonCommunityLoosened, ReasonSelf,
+	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
+	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened, ReasonSelf,
+}
+
+// strictness says, for one object of a plan (a resource or a nested block),
+// which changes loosen it. Keys in ignore never count; strict keys loosen
+// when true turns into anything else, lax keys when they turn true; counts
+// loosen when lowered; sets loosen when an item goes, laxSets when one
+// comes; blocks (nested blocks of at most one item) loosen when removed or
+// when their own strictness says so. Any other key that changes, and any
+// counted key whose after value is unknown, loosens: a change not known to
+// tighten is never taken for safe.
+type strictness struct {
+	ignore, strict, lax, counts, sets, laxSets []string
+	blocks                                     map[string]strictness
+}
+
+// branchProtectionStrictness covers github_branch_protection (provider
+// 6.13.0 schema).
+var branchProtectionStrictness = strictness{
+	ignore: []string{"id", "pattern", "repository_id"},
+	strict: []string{"enforce_admins", "require_signed_commits", "required_linear_history", "require_conversation_resolution", "lock_branch"},
+	lax:    []string{"allows_deletions", "allows_force_pushes"},
+	blocks: map[string]strictness{
+		"required_status_checks": {strict: []string{"strict"}, sets: []string{"contexts"}},
+		"required_pull_request_reviews": {
+			strict: []string{"dismiss_stale_reviews", "require_code_owner_reviews", "require_last_push_approval", "restrict_dismissals"},
+			counts: []string{"required_approving_review_count"},
+		},
+	},
+}
+
+// rulesetStrictness covers github_repository_ruleset (provider 6.13.0
+// schema); enforcement is judged on its own.
+var rulesetStrictness = strictness{
+	ignore:  []string{"id", "name", "repository", "etag", "node_id", "ruleset_id", "enforcement"},
+	laxSets: []string{"bypass_actors"},
+	blocks: map[string]strictness{
+		"conditions": {blocks: map[string]strictness{
+			"ref_name": {sets: []string{"include"}, laxSets: []string{"exclude"}},
+		}},
+		"rules": {
+			strict: []string{"creation", "update", "deletion", "non_fast_forward", "required_linear_history", "required_signatures"},
+			lax:    []string{"update_allows_fetch_and_merge"},
+			blocks: map[string]strictness{
+				"pull_request": {
+					strict:  []string{"dismiss_stale_reviews_on_push", "require_code_owner_review", "require_last_push_approval", "required_review_thread_resolution"},
+					counts:  []string{"required_approving_review_count"},
+					laxSets: []string{"allowed_merge_methods"},
+				},
+				"required_status_checks": {
+					strict: []string{"strict_required_status_checks_policy"},
+					lax:    []string{"do_not_enforce_on_create"},
+					sets:   []string{"required_check"},
+				},
+			},
+		},
+	},
+}
+
+// loosened reports whether the change from before to after (afterUnknown
+// marking unknown after values) loosens the object under s.
+func (s strictness) loosened(before, after, afterUnknown map[string]any) bool {
+	keys := map[string]bool{}
+	for _, m := range []map[string]any{before, after, afterUnknown} {
+		for k := range m {
+			keys[k] = true
+		}
+	}
+	for k := range keys {
+		b, a := before[k], after[k]
+		switch {
+		case slices.Contains(s.ignore, k):
+			continue
+		case anyTrue(afterUnknown[k]):
+			return true
+		case slices.Contains(s.strict, k):
+			if b == true && a != true {
+				return true
+			}
+		case slices.Contains(s.lax, k):
+			if b != true && a == true {
+				return true
+			}
+		case slices.Contains(s.counts, k):
+			bn, bok := b.(float64)
+			an, aok := a.(float64)
+			if bok && (!aok || an < bn) {
+				return true
+			}
+		case slices.Contains(s.sets, k):
+			if itemsLeaving(b, a) {
+				return true
+			}
+		case slices.Contains(s.laxSets, k):
+			if itemsLeaving(a, b) {
+				return true
+			}
+		default:
+			bs, ok := s.blocks[k]
+			if !ok {
+				if !reflect.DeepEqual(emptyToNil(b), emptyToNil(a)) {
+					return true
+				}
+				continue
+			}
+			bo, ao, uo := firstObject(b), firstObject(a), firstObject(afterUnknown[k])
+			if bo == nil {
+				continue // a block added only adds restrictions
+			}
+			if ao == nil || bs.loosened(bo, ao, uo) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// emptyToNil normalises v for comparison: an empty list or object, at any
+// depth, becomes nil, so null and [] (or {}) compare as equal.
+func emptyToNil(v any) any {
+	switch x := v.(type) {
+	case []any:
+		if len(x) == 0 {
+			return nil
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = emptyToNil(e)
+		}
+		return out
+	case map[string]any:
+		if len(x) == 0 {
+			return nil
+		}
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = emptyToNil(e)
+		}
+		return out
+	}
+	return v
+}
+
+// itemsLeaving reports whether the list from holds an item that to lacks
+// (null counts as an empty list; items compare after emptyToNil).
+func itemsLeaving(from, to any) bool {
+	f, _ := from.([]any)
+	t, _ := to.([]any)
+	have := map[string]bool{}
+	for _, x := range t {
+		have[canonical(emptyToNil(x))] = true
+	}
+	for _, x := range f {
+		if !have[canonical(emptyToNil(x))] {
+			return true
+		}
+	}
+	return false
+}
+
+func canonical(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+// firstObject is the only item of a nested block (a JSON list of objects),
+// or nil when it has none.
+func firstObject(v any) map[string]any {
+	items, _ := v.([]any)
+	if len(items) == 0 {
+		return nil
+	}
+	o, _ := items[0].(map[string]any)
+	return o
+}
+
+// permissionRank ranks repository permissions; maintain and admin are the
+// ranks whose grant is never safe.
+var permissionRank = map[string]int{"pull": 0, "triage": 1, "push": 2, "maintain": 3, "admin": 4}
+
+// raisedTo reports a permission grant of maintain or admin that the before
+// value did not hold (none counts as lowest), or any change to a
+// permission outside permissionRank (a custom role).
+func raisedTo(before, after any) bool {
+	a, _ := after.(string)
+	ar, known := permissionRank[a]
+	if !known {
+		return a != "" && a != before
+	}
+	if ar < permissionRank["maintain"] {
+		return false
+	}
+	b, _ := before.(string)
+	br, ok := permissionRank[b]
+	return !ok || br < ar
+}
+
+// grants maps a set block's items by key to their field value.
+func grants(m map[string]any, attr, key, field string) map[string]any {
+	out := map[string]any{}
+	items, _ := m[attr].([]any)
+	for _, it := range items {
+		if o, ok := it.(map[string]any); ok {
+			out[fmt.Sprint(o[key])] = o[field]
+		}
+	}
+	return out
+}
+
+// permissionRaised reports a grant raised to an admin-like level: a
+// github_membership role turning admin, a github_team_members member
+// turning maintainer, or a github_repository_collaborators user or team
+// raised to maintain or admin (raisedTo). Creates count (from no grant);
+// an unknown after value counts.
+func permissionRaised(rc resourceChange) bool {
+	b, a, u := rc.Change.Before, rc.Change.After, rc.Change.AfterUnknown
+	switch rc.Type {
+	case "github_membership":
+		return anyTrue(u["role"]) || (a["role"] == "admin" && b["role"] != "admin")
+	case "github_team_members":
+		if anyTrue(u["members"]) {
+			return true
+		}
+		was := grants(b, "members", "username", "role")
+		for name, role := range grants(a, "members", "username", "role") {
+			if role == "maintainer" && was[name] != "maintainer" {
+				return true
+			}
+		}
+	case "github_repository_collaborators":
+		for _, blk := range [][2]string{{"user", "username"}, {"team", "team_id"}} {
+			if anyTrue(u[blk[0]]) {
+				return true
+			}
+			was := grants(b, blk[0], blk[1], "permission")
+			for k, p := range grants(a, blk[0], blk[1], "permission") {
+				if raisedTo(was[k], p) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // forkPRApprovalStrictness ranks the fork_pr_approval values, the REST enum
@@ -231,12 +478,17 @@ var forkPRApprovalStrictness = map[string]int{
 //     lack one it held before (an update, a delete or a replace; a forget
 //     deletes none);
 //   - ruleset-weakened: a github_repository_ruleset deleted or replaced, or
-//     its enforcement going from active to evaluate or disabled;
+//     its enforcement going from active to evaluate or disabled, or, active
+//     before and after, an update that loosens it (rulesetStrictness);
+//   - protection-weakened: an update that loosens a github_branch_protection
+//     (branchProtectionStrictness);
 //   - archive: github_repository archived turned on in an existing repository;
 //   - visibility: github_repository visibility changing in an existing
 //     repository;
 //   - collaborator-removed: github_repository_collaborators losing a user
 //     or team (by username or team_id; permission changes are not removals);
+//   - permission-raised: a create or update raising a grant to an admin-like
+//     level (permissionRaised);
 //   - community-loosened: an API change to pull_request_creation all,
 //     fork_pr_approval less strict (forkPRApprovalStrictness),
 //     private_vulnerability_reporting false or code_scanning_default_setup
@@ -244,14 +496,18 @@ var forkPRApprovalStrictness = map[string]int{
 //     none, so nothing loosens);
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
-//     case-insensitively. The stack's repository is api.Repo, or else the
-//     name of the plan's github_repository. self holds repository names of
+//     case-insensitively. The stack's repository names are api.Repo and the
+//     name of the plan's github_repository before and after the change (a
+//     rename away from or onto a self name is self). self holds repository names of
 //     the config's owner, without the owner. An org-stack change that
 //     reaches a self repository only through a selected-repository list
 //     (a runner group's selected repositories) is not self.
 //
 // terraform_data.schema and terraform_data.guard and data sources never
-// count. Creates, imports and in-place updates not listed are safe.
+// count. Imports are safe, and so are creates and in-place updates that no
+// reason above names. A create is not always safe: permission-raised names
+// one that grants admin or maintain, so a new repository whose access grants
+// either is held for review.
 // Unparseable plan JSON is unsafe with ReasonUnreadable.
 func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool, reasons []string) {
 	p, err := parsePlan(planJSON)
@@ -260,18 +516,23 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	}
 	found := map[string]bool{}
 	changed := false
-	repo := api.Repo
+	// names are the stack's repository names: api.Repo and the name of the
+	// plan's github_repository before and after, so a rename away from or
+	// onto a self name is self.
+	var names []string
+	if api.Repo != "" {
+		names = append(names, api.Repo)
+	}
 	for _, rc := range p.ResourceChanges {
 		if rc.Mode == "data" || (rc.Type == "terraform_data" && ignoredResources[rc.Name]) {
 			continue
 		}
 		ch := rc.Change
 		acts := ch.Actions
-		if rc.Type == "github_repository" && repo == "" {
+		if rc.Type == "github_repository" {
 			for _, v := range []map[string]any{ch.After, ch.Before} {
 				if n, ok := v["name"].(string); ok && n != "" {
-					repo = n
-					break
+					names = append(names, n)
 				}
 			}
 		}
@@ -302,6 +563,14 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
 				found[ReasonRulesetWeakened] = true
 			}
+			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
+				rulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonRulesetWeakened] = true
+			}
+		case "github_branch_protection":
+			if updates && branchProtectionStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonProtectionWeakened] = true
+			}
 		case "github_repository":
 			if rc.Address != repositoryAddress || ch.Before == nil || ch.After == nil {
 				break
@@ -318,6 +587,9 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				found[ReasonCollaboratorRemoved] = true
 			}
 		}
+		if (updates || slices.Contains(acts, "create")) && permissionRaised(rc) {
+			found[ReasonPermissionRaised] = true
+		}
 	}
 	for _, c := range api.Changes {
 		changed = true
@@ -325,7 +597,10 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			found[ReasonCommunityLoosened] = true
 		}
 	}
-	if changed && repo != "" && slices.ContainsFunc(self, func(s string) bool { return strings.EqualFold(s, repo) }) {
+	isSelf := func(n string) bool {
+		return slices.ContainsFunc(self, func(s string) bool { return strings.EqualFold(s, n) })
+	}
+	if changed && slices.ContainsFunc(names, isSelf) {
 		found[ReasonSelf] = true
 	}
 	for _, r := range reasonOrder {

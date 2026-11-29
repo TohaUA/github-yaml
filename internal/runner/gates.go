@@ -133,6 +133,104 @@ func orgUnlisted(unmanaged []string) error {
 	return errors.New(strings.Join(parts, "; "))
 }
 
+// caseKeyedFiles are the org module's resources keyed by a YAML key that
+// GitHub compares case-insensitively, with the file that holds the key.
+var caseKeyedFiles = map[string]string{
+	"module.organization.github_membership.this":           "members.yaml",
+	"module.organization.github_team.this":                 "teams.yaml",
+	"module.organization.github_team_members.this":         "teams.yaml",
+	"module.organization.github_actions_runner_group.this": "runner-groups.yaml",
+}
+
+// caseOnlyRekeys fails an org plan that deletes an instance of a
+// caseKeyedFiles resource while it plans another instance of the same
+// resource whose key differs only in case: a YAML key whose spelling
+// changed in case alone. The module keys instances by the YAML spelling
+// (state addresses stay as they are), so the plan would revoke the
+// membership, delete the team or its members, or the runner group, then
+// create or import it again under the new key.
+func caseOnlyRekeys(p planJSON) error {
+	type inst struct{ base, key string }
+	var deleted, other []inst
+	for _, rc := range p.ResourceChanges {
+		i := strings.LastIndex(rc.Address, "[")
+		if i < 0 || !strings.HasSuffix(rc.Address, "]") {
+			continue
+		}
+		base := rc.Address[:i]
+		if _, ok := caseKeyedFiles[base]; !ok {
+			continue
+		}
+		var key string
+		if json.Unmarshal([]byte(rc.Address[i+1:len(rc.Address)-1]), &key) != nil {
+			continue
+		}
+		if slices.Contains(rc.Change.Actions, "delete") && !slices.Contains(rc.Change.Actions, "create") {
+			deleted = append(deleted, inst{base, key})
+		} else {
+			other = append(other, inst{base, key})
+		}
+	}
+	var parts []string
+	for _, d := range deleted {
+		for _, o := range other {
+			if o.base == d.base && o.key != d.key && strings.EqualFold(o.key, d.key) {
+				parts = append(parts, fmt.Sprintf("org/%s changes the case of %s to %s only: the plan would delete %s[%q] and create it again; keep the spelling %s",
+					caseKeyedFiles[d.base], d.key, o.key, d.base, d.key, d.key))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	sort.Strings(parts)
+	return errors.New(strings.Join(parts, "; "))
+}
+
+// orgActionsAddress is the org module's Actions permissions resource.
+const orgActionsAddress = "module.organization.github_actions_organization_permissions.this"
+
+// orgActionsSelectedSwitch fails an org plan that creates or updates the
+// Actions permissions on enabled_repositories selected without a repository
+// list GitHub already holds: a switch to selected from another value, or
+// selected whose enabled_repositories_config is empty. The module does not
+// model the list (ignore_changes), and provider v6.13.0's update PUTs
+// enabled_repositories selected first, then fails asking for
+// enabled_repositories_config, leaving GitHub on selected with whatever list
+// it holds (maybe none: Actions off in every repository). An org already on
+// selected with repositories (adopted) is not refused.
+func orgActionsSelectedSwitch(p planJSON) error {
+	for _, rc := range p.ResourceChanges {
+		if rc.Address != orgActionsAddress {
+			continue
+		}
+		if !slices.Contains(rc.Change.Actions, "create") && !slices.Contains(rc.Change.Actions, "update") {
+			continue
+		}
+		if rc.Change.After["enabled_repositories"] != "selected" {
+			continue
+		}
+		if rc.Change.Before["enabled_repositories"] == "selected" && hasRepositoryIDs(rc.Change.After["enabled_repositories_config"]) {
+			continue
+		}
+		return errors.New("org/org.yaml actions.enabled_repositories: switching org Actions to selected repositories is not supported from YAML; set it in GitHub, then re-export")
+	}
+	return nil
+}
+
+// hasRepositoryIDs reports an enabled_repositories_config value (a list of
+// blocks) with at least one repository_ids entry.
+func hasRepositoryIDs(v any) bool {
+	blocks, _ := v.([]any)
+	for _, b := range blocks {
+		m, _ := b.(map[string]any)
+		if ids, _ := m["repository_ids"].([]any); len(ids) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // GateError is a --require gate that failed: Failed names the stacks (and
 // "token" for the token gate) in plan order. It maps to exit 1.
 type GateError struct {

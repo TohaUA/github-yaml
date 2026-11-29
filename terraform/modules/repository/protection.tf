@@ -29,4 +29,20 @@ resource "github_branch_protection" "this" {
       require_last_push_approval      = required_pull_request_reviews.value.require_last_push_approval
     }
   }
+
+  # Not modeled (export reports each non-default value as unsupported): kept
+  # as GitHub has them. They are optional and not computed in v6.13.0, so
+  # without this every apply would plan them back to false or empty, which
+  # unlocks a locked branch and drops push restrictions and bypassers.
+  lifecycle {
+    ignore_changes = [
+      require_conversation_resolution,
+      lock_branch,
+      force_push_bypassers,
+      restrict_pushes,
+      required_pull_request_reviews[0].dismissal_restrictions,
+      required_pull_request_reviews[0].restrict_dismissals,
+      required_pull_request_reviews[0].pull_request_bypassers,
+    ]
+  }
 }

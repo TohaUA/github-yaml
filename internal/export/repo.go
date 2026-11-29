@@ -458,6 +458,9 @@ func (e *repoExport) rulesets() (obj, error) {
 	return out, nil
 }
 
+// ruleset maps one ruleset. A ruleset the contract cannot hold without
+// losing a rule (a required_status_checks rule with no checks) arrives with
+// Skip set from imports.Rulesets and is reported, not mapped.
 func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	o := obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
 	var ref struct {
@@ -543,10 +546,6 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 					ch.set("integration_id", *c.IntegrationID)
 				}
 				list = append(list, ch)
-			}
-			if len(list) == 0 {
-				e.report("ruleset %s: required_status_checks without checks is not modeled", rs.Name)
-				continue
 			}
 			checks = obj{{"strict", p.Strict}, {"checks", list}}
 		default:
