@@ -336,6 +336,23 @@ func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// caseVariant returns the name of a repos/ file (without .yaml) that equals
+// repo ignoring case but not exactly. GitHub names are case-insensitive, so
+// that file already names repo; on a case-insensitive filesystem it is also
+// the file a repos/<repo>.yaml write would replace.
+func caseVariant(dir, repo string) (string, bool, error) {
+	names, err := repoNames(dir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, n := range names {
+		if n != repo && strings.EqualFold(n, repo) {
+			return n, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // repoNames lists the repository names the config repo describes, from
 // repos/*.yaml, sorted.
 func repoNames(dir string) ([]string, error) {

@@ -28,7 +28,8 @@ import (
 //  2. imports.LookupRepo: a found repository exits 1 (use task adopt-repo),
 //     as does an identity error (a rename, transfer or case variant); any
 //     other error exits 2.
-//  3. An existing repos/R.yaml exits 1; otherwise the file is written.
+//  3. An existing repos/R.yaml, or a repos/ file whose name equals R
+//     ignoring case, exits 1; otherwise the file is written.
 func cmdNew(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("new", stderr)
 	repo := fl.String("repo", "", "repository to create: repos/R.yaml")
@@ -83,6 +84,13 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 	}
 	rel := "repos/" + *repo + ".yaml"
 	path := filepath.Join(*dir, "repos", *repo+".yaml")
+	if other, ok, err := caseVariant(*dir, *repo); err != nil {
+		fmt.Fprintln(stderr, "new:", err)
+		return exitError
+	} else if ok {
+		fmt.Fprintf(stderr, "new: repos/%s.yaml exists; its name equals %s ignoring case\n", other, *repo)
+		return exitFindings
+	}
 	if _, err := os.Stat(path); err == nil {
 		fmt.Fprintf(stderr, "new: %s exists\n", rel)
 		return exitFindings

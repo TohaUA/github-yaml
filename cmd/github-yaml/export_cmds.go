@@ -185,7 +185,19 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	}
 	slices.Sort(repos)
 	var todo, exist []string
+	refused := false
 	for _, r := range repos {
+		// A file differing only in case already names r: r is not missing,
+		// and writing repos/<r>.yaml would add a second file for it (or, on a
+		// case-insensitive filesystem, quietly skip or replace that one).
+		if other, ok, err := caseVariant(*dir, r); err != nil || ok {
+			if err == nil {
+				err = fmt.Errorf("repos/%s.yaml exists for %s; its name equals %s ignoring case: GitHub spells it %s, so the file must be repos/%s.yaml", other, r, r, r, r)
+			}
+			fmt.Fprintln(stderr, "export:", err)
+			refused = true
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(*dir, "repos", r+".yaml")); err == nil {
 			exist = append(exist, "repos/"+r+".yaml")
 			if *missing {
@@ -193,6 +205,9 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		todo = append(todo, r)
+	}
+	if refused {
+		return exitError
 	}
 	if !*missing && !*overwrite && len(exist) > 0 {
 		fmt.Fprintf(stderr, "export: a full export would overwrite %s; pass --overwrite, --missing, or --repo R\n", strings.Join(exist, ", "))

@@ -157,6 +157,32 @@ func TestNew_FileExists(t *testing.T) {
 	}
 }
 
+// A repos/ file whose name equals the target ignoring case already names
+// that repository (GitHub names are case-insensitive): refused, also on a
+// case-sensitive filesystem, and the message names the existing file.
+func TestNew_CaseVariantFileRefused(t *testing.T) {
+	newFake(t, map[string]string{"/users/jdoe": `{"login":"jdoe"}`, "/repos/jdoe/web": `{"$status":404}`})
+	dir := userTree(t)
+	if err := os.WriteFile(filepath.Join(dir, "repos", "Web.yaml"), []byte("sentinel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := do("new", "--dir", dir, "--repo", "web")
+	if code != 1 || !strings.Contains(errs, "new: repos/Web.yaml exists; its name equals web ignoring case") {
+		t.Fatalf("code %d err %q", code, errs)
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, "repos"))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if strings.Join(names, ",") != "Web.yaml,x.yaml" {
+		t.Errorf("repos/ = %q", names)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "repos", "Web.yaml")); string(got) != "sentinel\n" {
+		t.Errorf("repos/Web.yaml = %q", got)
+	}
+}
+
 func TestNew_Args(t *testing.T) {
 	dir := userTree(t)
 	for _, args := range [][]string{{"new", "--dir", dir}, {"new", "--dir", dir, "--repo", "../a"}} {

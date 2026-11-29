@@ -107,6 +107,13 @@ the engine's `required_version`. It never runs `terraform`.
 
   Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
   ```
+- GitHub repository names are case-insensitive, and `repos/` file names
+  are now compared that way. `new --repo R` exits 1 when a `repos/` file
+  name equals `R` ignoring case; `export` and `export --missing` exit 2,
+  writing nothing, when a listed repository has such a file under another
+  spelling (rename the file to GitHub's spelling); `validate` reports two
+  `repos/` files whose names are equal ignoring case (possible on a
+  case-sensitive filesystem only).
 
 ## v0.2.2 to v0.2.3
 

@@ -422,6 +422,23 @@ func TestExport_EmptyRepositorySkipped(t *testing.T) {
 	}
 }
 
+// export --missing refuses, writing nothing, when a listed repository has a
+// repos/ file whose name differs only in case: it is not missing, and a
+// second file would name the same repository.
+func TestExportMissing_CaseVariantFileRefused(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	orgAndRepos(t, nil, "a", "MixedCase")
+	dir := writeTree(t, map[string]string{"repos/mixedcase.yaml": "sentinel\n"})
+	before := snapshot(t, dir)
+	code, out, errs := do("export", "--missing", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "export: repos/mixedcase.yaml exists for MixedCase; its name equals MixedCase ignoring case") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		t.Fatalf("a refused export wrote files")
+	}
+}
+
 func TestExportRefusesOverwrite(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	orgAndRepos(t, nil, "a", "b")
