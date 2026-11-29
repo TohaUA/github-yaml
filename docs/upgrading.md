@@ -124,6 +124,10 @@ the engine's `required_version`. It never runs `terraform`.
 - `--classify` marks a rename of the config repository or the state
   repository (or of a `repos.self` repository) `class=unsafe(self)`; it was
   `class=safe`, because only the new name was compared. No file changes.
+- `plan-all --require <gate>` exits 1 whenever a gate fails. When other
+  stacks also failed it dropped the gate failure, and exited 75 when those
+  failures were all temporary (a state lock), so CI read a failed gate as
+  "retry later". No file changes.
 
 ## v0.2.2 to v0.2.3
 

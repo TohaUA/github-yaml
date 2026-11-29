@@ -77,6 +77,11 @@ func TestExitCodeFor(t *testing.T) {
 		{errors.Join(&runner.LockedError{}, &runner.ApplyInterruptedError{}), 75},
 		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, &runner.LockedError{})), 75},
 		{fmt.Errorf("wrapped: %w", errors.Join(&runner.LockedError{}, errors.New("x"))), 2},
+		// plan-all joins a failed gate with the stacks' errors: the gate
+		// always makes it 1.
+		{errors.Join(&runner.LockedError{}, &runner.GateError{}), 1},
+		{errors.Join(&runner.ApplyInterruptedError{}, &runner.LockedError{}, &runner.GateError{}), 1},
+		{errors.Join(&runner.LockedError{}, errors.New("x"), &runner.GateError{}), 1},
 	} {
 		if got := exitCodeFor(tc.err); got != tc.want {
 			t.Errorf("exitCodeFor(%v) = %d, want %d", tc.err, got, tc.want)

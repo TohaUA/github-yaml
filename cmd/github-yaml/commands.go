@@ -38,7 +38,8 @@ const (
 // *runner.ApplyInterruptedError and *runner.LockedError, 1 for a failed
 // --require gate (*runner.GateError), 2 for any other error, 0 for nil. A
 // joined error (plan-all joins every stack's) is 75 only when every part is
-// temporary; one permanent failure among them makes it 2.
+// temporary; a failed gate among them (plan-all joins it too) makes it 1,
+// and otherwise one permanent failure makes it 2.
 func exitCodeFor(err error) int {
 	if err == nil {
 		return 0

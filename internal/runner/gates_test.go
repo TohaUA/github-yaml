@@ -133,6 +133,25 @@ func optRequire(req string) Options {
 	return o
 }
 
+// A failed gate is never dropped when another stack fails: one stack's
+// state lock (temporary) and another's failed gate make an error that is
+// both, so the CLI exits 1, not 75.
+func TestPlanAll_GateFailureKeptWithStackErrors(t *testing.T) {
+	e := setup(t)
+	shows(t, e, map[string]string{"b.json": jsonCreateRepo, "b.txt": txtCreateRepo})
+	cfg := userTree(t, "a", "b")
+	script(t, e, "plan", 1, "", lockOutputs()["plain"], 1)
+	_, err := PlanAll(cfg, 1, optRequire(RequireAdoptClean))
+	var ge *GateError
+	var le *LockedError
+	if !errors.As(err, &ge) || !errors.As(err, &le) {
+		t.Fatalf("err %T %v, want a *GateError and a *LockedError", err, err)
+	}
+	if !slices.Equal(ge.Failed, []string{"repos/b"}) {
+		t.Errorf("failed %q", ge.Failed)
+	}
+}
+
 func TestRequire_CreatesRepository(t *testing.T) {
 	e := setup(t)
 	shows(t, e, map[string]string{"x.json": jsonCreateRepo, "x.txt": txtCreateRepo})
