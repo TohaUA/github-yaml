@@ -51,6 +51,12 @@ func ParseStateKey(s string) (StateKey, error) {
 	if n := utf8.RuneCountInString(pass); n < minPassphrase {
 		return StateKey{}, fmt.Errorf("state key: the passphrase has %d characters; it needs at least %d", n, minPassphrase)
 	}
+	// TF_ENCRYPTION reads the passphrase as a template string: "${" fails
+	// every run and "$${" changes the effective key. Not escaped, so an
+	// existing key keeps the meaning it has today.
+	if strings.Contains(pass, "${") || strings.Contains(pass, "%{") {
+		return StateKey{}, errors.New("state key: the passphrase holds \"${\" or \"%{\", which OpenTofu reads as a template sequence in TF_ENCRYPTION; generate a passphrase without them")
+	}
 	return StateKey{ID: id, Passphrase: pass}, nil
 }
 

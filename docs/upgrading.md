@@ -62,6 +62,18 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.3 to v0.2.4
+
+v0.2.4 is a patch release: every v0.2.3 file stays valid.
+
+- A state key whose passphrase holds `${` or `%{` is now refused with
+  `state key: the passphrase holds …` before any OpenTofu call. Such a
+  passphrase already failed every run (`Invalid reference`) or, written as
+  `$${`, silently encrypted with a different passphrase than the stored one.
+  v0.2.4 refuses such a key as current or next, so rotate to a passphrase
+  without them (`openssl rand -base64 33` never makes one) with v0.2.3
+  before upgrading.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
