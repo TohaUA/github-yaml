@@ -218,7 +218,8 @@ func TestYAMLRestrictions(t *testing.T) {
 // OpenTofu v1.13.10: yes/on/y -> true, no/off/n -> false, 2024-01-01 ->
 // "2024-01-01T00:00:00Z", 017 -> 17 (yaml.v3: 15), 0b101 and 1_000 stay
 // strings (yaml.v3: 5, 1000), 1E1000 is a number (yaml.v3: a string),
-// keys 1.0 / +12 -> "1" / "12", keys True / FALSE -> "true" / "false", and
+// 0X1F, +0x1F, 0B1, 0O17 and +0o17 stay strings (yaml.v3: numbers; 0x1F and
+// 0o17 are numbers to both), keys 1.0 / +12 -> "1" / "12", keys True / FALSE -> "true" / "false", and
 // a null or ~ key fails yamldecode.
 func TestYAML11PlainScalarsRefused(t *testing.T) {
 	for _, tc := range []struct{ name, body, path string }{
@@ -242,6 +243,14 @@ func TestYAML11PlainScalarsRefused(t *testing.T) {
 		{"binary value", "variables:\n  BIN: 0b101\n", "/variables/BIN"},
 		{"underscore value", "variables:\n  US: 1_000\n", "/variables/US"},
 		{"overflowing float value", "variables:\n  BIG: 1E1000\n", "/variables/BIG"},
+		{"integer 0X1F", "environments:\n  prod: {wait_timer: 0X1F}\n", "/environments/prod/wait_timer"},
+		{"integer +0x1F", "environments:\n  prod: {wait_timer: +0x1F}\n", "/environments/prod/wait_timer"},
+		{"integer -0x1F", "environments:\n  prod: {wait_timer: -0x1F}\n", "/environments/prod/wait_timer"},
+		{"integer +0X1F", "environments:\n  prod: {wait_timer: +0X1F}\n", "/environments/prod/wait_timer"},
+		{"integer 0B1", "environments:\n  prod: {wait_timer: 0B1}\n", "/environments/prod/wait_timer"},
+		{"integer 0O17", "environments:\n  prod: {wait_timer: 0O17}\n", "/environments/prod/wait_timer"},
+		{"integer +0o17", "environments:\n  prod: {wait_timer: +0o17}\n", "/environments/prod/wait_timer"},
+		{"integer -0o17", "environments:\n  prod: {wait_timer: -0o17}\n", "/environments/prod/wait_timer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probs := tree(t, repo(tc.body))
@@ -300,6 +309,8 @@ variables:
   EMPTY: null
 environments:
   prod: {wait_timer: 10}
+  staging: {wait_timer: 0x1F}
+  dev: {wait_timer: 0o17}
 rulesets:
   main: {rules: {pull_request: {required_approvals: 0}}}
 `

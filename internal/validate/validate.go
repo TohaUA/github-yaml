@@ -5,7 +5,8 @@
 // merge keys, explicit tags and duplicate keys, so those are refused outright.
 // So are plain (unquoted) scalars that OpenTofu's YAML 1.1 resolver reads
 // differently from yaml.v3: yes/no/on/off words, timestamps, numbers with a
-// leading 0 or an underscore, and (as keys) null, True/FALSE and
+// leading 0 or an underscore, integers in a form OpenTofu does not read (0X1F,
+// +0x1F, 0B1, 0O17), and (as keys) null, True/FALSE and
 // non-canonical numbers.
 package validate
 
@@ -386,6 +387,10 @@ var (
 	// 5; OpenTofu: the string "0b101"). It counts only when yaml.v3 reads a
 	// number: 0b2 or 0b1_2 is a string to both.
 	leadingZero = regexp.MustCompile(`^[-+]?0(b[0-9_]+|[0-9_]+)$`)
+	// agreedInt is the integer forms OpenTofu reads as the same number as
+	// yaml.v3: decimal, 0x<hex> and 0o<octal>. Other forms yaml.v3 reads as
+	// integers (0X1F, +0x1F, 0B1, 0O17, +0o17) are strings to OpenTofu.
+	agreedInt = regexp.MustCompile(`^([-+]?(0|[1-9][0-9]*)|0x[0-9a-fA-F]+|0o[0-7]+)$`)
 	// canonicalInt is the only number form a key may take: OpenTofu turns a
 	// number key into its canonical decimal string (1.0 -> "1", +12 -> "12").
 	canonicalInt = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
@@ -407,6 +412,13 @@ func yaml11Value(n *yaml.Node) string {
 		return "a number here but a string in OpenTofu"
 	case tag == "!!str" && floatLike.MatchString(n.Value):
 		return "a string here but a number in OpenTofu"
+	case tag == "!!int" && !agreedInt.MatchString(n.Value):
+		why := "a number here but a string in OpenTofu"
+		var i int64
+		if n.Decode(&i) == nil {
+			why += " (write " + strconv.FormatInt(i, 10) + " for the number)"
+		}
+		return why
 	}
 	return ""
 }

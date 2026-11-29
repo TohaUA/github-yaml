@@ -68,7 +68,9 @@ the engine's `required_version`. It never runs `terraform`.
   OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
   `validate` checks with: `yes`/`no`/`on`/`off`/`y`/`n` in any case,
   timestamps such as `2024-01-01`, numbers with a leading `0` (`017`) or an
-  underscore (`1_000`), `0b101`, and as keys `null`, `~`, `True`/`FALSE`
+  underscore (`1_000`), `0b101`, integers OpenTofu reads as strings
+  (`0X1F`, `+0x1F`, `0B1`, `0O17`, `+0o17`: write them in decimal), and as
+  keys `null`, `~`, `True`/`FALSE`
   (any case but `true`/`false`) and numbers other than plain integers
   (`1.0`, `+12`). The error names `file:path` and says
   "quote it": quote such values (`description: "yes"`). This can fail a
