@@ -63,6 +63,12 @@ type State struct {
 // Repos limits which repositories the config repo manages.
 type Repos struct {
 	Visibility string `yaml:"visibility"` // public | private | all; empty means all
+	// Self names more repositories of the owner that are config or state
+	// repositories (another config repo and its state repository managed
+	// from here). --classify marks any change to one unsafe, as it does for
+	// this config repo and its state repository. Refused in scope public,
+	// where the state repository name must stay secret.
+	Self []string `yaml:"self"`
 }
 
 // Config is a loaded github-yaml.yaml.
@@ -127,6 +133,14 @@ func Load(dir string) (Config, error) {
 	case ScopeAll, ScopePublic, ScopePrivate:
 	default:
 		return Config{}, fmt.Errorf("config: %s: repos.visibility must be %q, %q or %q, got %q", FileName, ScopePublic, ScopePrivate, ScopeAll, c.Repos.Visibility)
+	}
+	if len(c.Repos.Self) > 0 && c.Scope() == ScopePublic {
+		return Config{}, errors.New("config: " + FileName + ": repos.self is refused in repos.visibility public (the state repository name must stay secret)")
+	}
+	for _, n := range c.Repos.Self {
+		if err := ValidRepoName(n); err != nil {
+			return Config{}, fmt.Errorf("config: %s: repos.self: %w", FileName, err)
+		}
 	}
 	if c.StateMode() == StateGit && raw.Backend != nil {
 		return Config{}, errors.New("config: backend is only for state.mode s3 (" + FileName + " sets state.mode git)")

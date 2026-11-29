@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,7 +36,7 @@ func TestLoad(t *testing.T) {
 	}
 	want := Config{Owner: "acme-org", Kind: "org", EnvFile: "op.env", Dir: dir,
 		Backend: Backend{Bucket: "state", Endpoint: "https://s3.example.test", Region: "main", KeyPrefix: "github/acme-org"}}
-	if c != want {
+	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("got %+v, want %+v", c, want)
 	}
 }
@@ -155,5 +157,22 @@ func TestLoad_UnknownScope(t *testing.T) {
 	}
 	if _, err := Load(write(t, ok+"repos:\n  other: 1\n")); err == nil {
 		t.Fatal("unknown key under repos accepted")
+	}
+}
+
+// repos.self names more repositories of the owner that are config or state
+// repositories (design section 6: any change to one is unsafe). A public
+// config repo may not list them: its state repository name stays secret.
+func TestLoad_ReposSelf(t *testing.T) {
+	c, err := Load(write(t, gitOK+"repos:\n  visibility: private\n  self: [cfg-public, cfg-public-state]\n"))
+	if err != nil || !slices.Equal(c.Repos.Self, []string{"cfg-public", "cfg-public-state"}) {
+		t.Fatalf("self %q err %v", c.Repos.Self, err)
+	}
+	if _, err := Load(write(t, gitOK+"repos:\n  self: [a/b]\n")); err == nil || !strings.Contains(err.Error(), "repos.self") {
+		t.Fatalf("owner/name accepted: %v", err)
+	}
+	_, err = Load(write(t, gitOK+"repos:\n  visibility: public\n  self: [x]\n"))
+	if err == nil || !strings.Contains(err.Error(), "repos.self") || strings.Contains(err.Error(), "\"x\"") {
+		t.Fatalf("public scope with self: %v", err)
 	}
 }

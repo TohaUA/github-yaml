@@ -48,6 +48,15 @@
             "all"
           ],
           "default": "all"
+        },
+        "self": {
+          "description": "More repositories of the owner that are config or state repositories (another config repo and its state repository managed from here); --classify marks any change to one unsafe. Refused when visibility is public.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[-A-Za-z0-9_.]{1,100}$"
+          }
         }
       }
     },

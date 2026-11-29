@@ -73,6 +73,7 @@ Complete, validated config repos for a user and an organization are in
 | `kind` | yes | `user` or `org` |
 | `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
 | `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)) |
+| `repos.self` | no | names of other config and state repositories of the owner that this config repo manages; `--classify` marks any change to one `unsafe(self)`, as it does for this config repo (`GITHUB_REPOSITORY`) and its state repository. Refused with `repos.visibility: public`, where the state repository name stays secret |
 | `backend.bucket` | s3 only | S3 state bucket |
 | `backend.endpoint` | s3 only | S3 endpoint URL |
 | `backend.region` | s3 only | S3 region |

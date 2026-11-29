@@ -283,6 +283,42 @@ func TestPlan_NoClassifyNoClass(t *testing.T) {
 	}
 }
 
+// repos.self adds self repositories that are neither this config repo nor
+// its state repository (another config repo and its state repository,
+// managed from here), compared case-insensitively.
+func TestPlan_ClassifySelfFromConfig(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		self   []string
+		unsafe bool
+	}{
+		{"listed", []string{"other", "A"}, true},
+		{"not listed", []string{"other"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t)
+			t.Setenv("GITHUB_REPOSITORY", "jdoe/cfg")
+			t.Setenv("GITHUB_YAML_STATE_REPO", "")
+			shows(t, e, map[string]string{"a.json": jsonUpdateRepo, "a.txt": txtUpdateRepo})
+			cfg := userTree(t, "a")
+			cfg.Repos.Self = c.self
+			opt := DefaultOptions()
+			opt.Classify = true
+			res, err := Plan(cfg, RepoStack("a"), opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := txtUpdateRepo[:len(txtUpdateRepo)-1] + " class=safe"
+			if c.unsafe {
+				want = txtUpdateRepo[:len(txtUpdateRepo)-1] + " class=unsafe(self)"
+			}
+			if res.Summary != want {
+				t.Fatalf("summary %q, want %q", res.Summary, want)
+			}
+		})
+	}
+}
+
 // self comes from GITHUB_REPOSITORY and GITHUB_YAML_STATE_REPO, for the
 // config's owner only; the reason never names the repository.
 func TestPlan_ClassifySelfFromEnv(t *testing.T) {

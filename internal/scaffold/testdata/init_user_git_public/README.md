@@ -577,8 +577,8 @@ state branch. Then finish the rotation (step 3).
   only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
   replaces, forgets, a shrinking label set, a lowered or removed ruleset,
   archiving, a visibility change, a removed collaborator, a loosened
-  `community` value, and any change to this config repo or its state
-  repository are unsafe.
+  `community` value, and any change to a config or state repository are
+  unsafe: this config repo, its state repository.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in
   environment `apply`. An unsafe plan applies in environment `apply-review` once
   this repository is public (its required reviewer is the owner); while it
@@ -597,7 +597,8 @@ state branch. Then finish the rotation (step 3).
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state").
 
-`rotate-state-key.yml` is described in "Rotate the state key".
+`rotate-state-key.yml` starts with the same collaborator preflight and is
+described in "Rotate the state key".
 
 The owner sets up, once (owner go): the repository secrets
 `GHYAML_READ_TOKEN` and `GHYAML_STATE_KEY` and

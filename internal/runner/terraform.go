@@ -662,7 +662,8 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 // selfRepos is ClassifyStack's self: the names of the config repository
 // (GITHUB_REPOSITORY, or the origin remote) and of the state repository
 // (GITHUB_YAML_STATE_REPO), each owner/name, kept only when its owner is the
-// config's owner (compared case-insensitively, as GitHub does).
+// config's owner (compared case-insensitively, as GitHub does), then the
+// names in repos.self (other config and state repositories of the owner).
 func selfRepos(ctx context.Context, cfg config.Config, dir string) []string {
 	var out []string
 	for _, r := range []string{statestore.SelfRepo(ctx, dir, gitRunner), os.Getenv(statestore.EnvStateRepo)} {
@@ -671,7 +672,7 @@ func selfRepos(ctx context.Context, cfg config.Config, dir string) []string {
 			out = append(out, name)
 		}
 	}
-	return out
+	return append(out, cfg.Repos.Self...)
 }
 
 // stateBlob is the blob ID of the stack's state file in git mode, before
