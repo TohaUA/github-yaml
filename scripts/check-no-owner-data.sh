@@ -11,6 +11,11 @@
 # expression matched case-insensitively (a CI secret; never committed, so the
 # list itself does not publish what it protects).
 #
+# GitHub writes Co-authored-by trailers into squash merges, naming each
+# commit author's GitHub account (profile name and noreply address). Those
+# identities are public on GitHub already, so a trailer line whose address is
+# a users.noreply.github.com one is not a hit. Any other trailer still is.
+#
 # Exit: 0 clean, 1 hits found (printed), 2 usage error, shallow clone or
 # OWNER_DATA_PATTERN unset.
 set -u
@@ -31,7 +36,9 @@ if [ $? -gt 1 ]; then
   exit 2
 fi
 
-filter() { grep -niE -e "$PATTERN" | grep -vE "$ALLOW"; }
+NOREPLY_COAUTHOR='^co-authored-by: [^<]*<[^<>@]+@users\.noreply\.github\.com>[[:space:]]*$'
+
+filter() { grep -viE "$NOREPLY_COAUTHOR" | grep -niE -e "$PATTERN" | grep -vE "$ALLOW"; }
 
 case "${1:-}" in
 "")
