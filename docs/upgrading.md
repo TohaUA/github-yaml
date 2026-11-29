@@ -64,6 +64,40 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.3 to v0.2.4
 
+- `validate` refuses plain (unquoted) scalars, keys and values, that
+  OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
+  `validate` checks with: `yes`/`no`/`on`/`off`/`y`/`n` in any case,
+  timestamps such as `2024-01-01`, numbers with a leading `0` (`017`) or an
+  underscore (`1_000`), `0b101`, integers OpenTofu reads as strings
+  (`0X1F`, `+0x1F`, `0B1`, `0O17`, `+0o17`: write them in decimal), and as
+  keys `null`, `~`, `True`/`FALSE`
+  (any case but `true`/`false`) and numbers other than plain integers
+  (`1.0`, `+12`). The error names `file:path` and says
+  "quote it": quote such values (`description: "yes"`). This can fail a
+  hand-written file v0.2.3 accepted, although a patch release keeps
+  existing YAML valid: such a file was already planned wrongly
+  (`description: yes` planned `"true"`, a label key `no:` planned a label
+  `false` and deleted the live `no` label), so refusing it is the fix. The
+  one exception is `fork.sync: off`, which plans nothing yet: a warning
+  until v0.3.0, then an error. Files written by `export` are already
+  quoted, except a label named `<<`, which `export` before v0.2.4 wrote
+  plain (OpenTofu reads it as a merge key): quote it by hand.
+- `validate` refuses `archived: true`, `fork` and `template` in
+  `defaults.yaml` (`archived: false` and `null` pass). The engine reads
+  `archived` from the repo file only, so a defaults `archived: true`
+  archived every repository while `defaults.yaml` still applied; a defaults
+  `fork` or `template` made every new repository a copy of one source. Move
+  such keys to `repos/<repo>.yaml`.
+- `validate` checks the repository module's cross-field rules on the
+  effective config (`defaults.yaml` layered under the repo file), so a file
+  that passes `validate` no longer fails at plan: `rulesets.*.rules.required_checks`
+  without `checks`, `actions.selected` while the effective `actions.allowed`
+  is not `selected`, `pages.build_type: legacy` without `source_branch`,
+  `access.teams` for a user owner, an environment with `branch_policy: custom`
+  and no `environment_branch_patterns` entry, and an
+  `environment_branch_patterns` entry for an environment that is missing or
+  not `custom`. Each failed every plan before, so no working config changes.
+
 - `export` fails when a rate limit outlasts the wait cap or the retry
   budget, instead of recording the endpoint as "not readable with this
   token" in `unsupported.txt`. Rerun the export once the limit resets.

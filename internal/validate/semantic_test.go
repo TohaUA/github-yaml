@@ -290,3 +290,38 @@ func TestSemantic_ForkPrivate(t *testing.T) {
 		}
 	}
 }
+
+// archived, fork and template belong to one repository: load.tf and
+// repofile read archived from the repo file only, so archived: true in
+// defaults.yaml archived every repository while defaults.yaml still applied,
+// and a defaults fork or template would make every new repository a copy of
+// one source. A non-null value in defaults.yaml is an error (archived: false
+// and null change nothing and pass).
+func TestSemantic_RepoOnlyKeysInDefaults(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml": header("repo") + "visibility: public\narchived: true\nfork: {owner: example-user, repo: widget}\ntemplate: {owner: example-user, repo: starter}\n",
+		"repos/a.yaml":  header("repo") + "description: a\nfork: null\ntemplate: null\n",
+	}))
+	got, probs := problemStrings(t, dir)
+	want := []string{
+		"defaults.yaml:/archived: archived is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+		"defaults.yaml:/fork: fork is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+		"defaults.yaml:/template: template is per repository and not allowed in defaults.yaml; set it in repos/<repo>.yaml",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+	for _, p := range probs {
+		if p.Warning {
+			t.Errorf("%s: a warning, want an error", p)
+		}
+	}
+
+	ok := writeDir(t, withCfg(map[string]string{
+		"defaults.yaml": header("repo") + "archived: false\nfork: null\ntemplate: null\n",
+		"repos/a.yaml":  header("repo") + "description: a\n",
+	}))
+	if got, _ := problemStrings(t, ok); len(got) != 0 {
+		t.Fatalf("unexpected: %q", got)
+	}
+}
