@@ -164,7 +164,13 @@ func copyEmbedded(t *testing.T, dst string) {
 
 func mustValidate(t *testing.T, dir, version, when string) {
 	t.Helper()
-	probs, err := validate.TreeOptions(dir, githubyaml.FS, validate.Options{RunningVersion: version})
+	mustValidateScope(t, dir, version, "", when)
+}
+
+// mustValidateScope is mustValidate with repos.visibility scope.
+func mustValidateScope(t *testing.T, dir, version, scope, when string) {
+	t.Helper()
+	probs, err := validate.TreeOptions(dir, githubyaml.FS, validate.Options{RunningVersion: version, Scope: scope})
 	if err != nil {
 		t.Fatalf("validate %s: %v", when, err)
 	}

@@ -1,5 +1,12 @@
-# Saved plans and Terraform working data (github-yaml)
+# Saved plans and OpenTofu working data (github-yaml)
 .plans/
 .terraform-data/
 # Git state clone (state.mode git; github-yaml)
 .state/
+{{- if eq .Visibility "public"}}
+# A public config repo commits no op:// references (vault and item names)
+# and no unsupported baseline (it names Actions secrets and webhooks); the
+# baseline lives in the state repository (README "State in git").
+op.env
+unsupported.txt
+{{- end}}

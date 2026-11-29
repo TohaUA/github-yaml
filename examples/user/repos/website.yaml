@@ -2,7 +2,6 @@
 # A public site with a protected default branch.
 description: Personal website
 homepage: https://www.example.test
-visibility: public          # public is never a default; it must be explicit
 topics: [website]
 default_branch: main
 features:

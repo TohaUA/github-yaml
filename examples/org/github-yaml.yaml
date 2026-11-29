@@ -1,9 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/config.schema.json
 owner: example-org
 kind: org
-backend:
-  bucket: state
-  endpoint: https://s3.example.test
-  region: main
-  key_prefix: github/example-org
+state:
+  mode: git
 env_file: op.env

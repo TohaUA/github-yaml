@@ -16,14 +16,17 @@ env:
 # command, so nothing falls back to another token.
 {{- if $org}}
 # plan, plan-all, refresh and forget use it too: op.env holds only the
-# GitHub App, which only Terraform uses, so the CLI's own GitHub reads
+# GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
 # (preflight, import resolution, forget's checks) need the gh token.
 {{- else}}
 # plan, plan-all, refresh and forget keep the PAT from op.env, so preflight
-# and import resolution use the token Terraform uses; GH_TOKEN is removed
+# and import resolution use the token OpenTofu uses; GH_TOKEN is removed
 # for them, since the CLI would prefer it over GITHUB_TOKEN.
 {{- end}}
-# validate, apply, apply-all, rename and upgrade never take it.
+# validate, apply, apply-all, rename, rekey, state-push and upgrade never
+# take it. The gh token is for local runs only: the CI workflows
+# (.github/workflows/, state.mode git) call go tool github-yaml with their own
+# tokens and never run task.
 #
 # A task with several commands stops at the first one that fails. `task`
 # reports a failing command as exit 201; `task -x` passes its own code
@@ -74,6 +77,14 @@ tasks:
     desc: "Rename a label on GitHub (issues keep it), then its key in repos/R.yaml: task label-rename -- --repo R --from A --to B"
     cmds:
       - {{$p}}go tool github-yaml label-rename {{$a}}
+  rekey:
+    desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git; README \"Rotate the state key\")"
+    cmds:
+      - go tool github-yaml rekey {{$a}}
+  state-push:
+    desc: "Commit and push the state a failed run left in .state/ (state.mode git; README \"After exit 75\")"
+    cmds:
+      - go tool github-yaml state push {{$a}}
   upgrade:
     desc: "Move to another engine release, then run task verify: task upgrade -- vX.Y.Z"
     preconditions:

@@ -1,0 +1,26 @@
+version: 2
+# The engine is a private Go module. Dependabot fetches it only with a token
+# that can read it: store one as the Dependabot secret ENGINE_READ_TOKEN,
+# then uncomment this block and the gomod entry's `registries` lines.
+# registries:
+#   engine:
+#     type: git
+#     url: https://github.com
+#     username: x-access-token
+#     password: ${{secrets.ENGINE_READ_TOKEN}}
+updates:
+  # The engine is a tool dependency; `go get -tool` records it as
+  # `// indirect`, which Dependabot skips unless every dependency type is
+  # allowed.
+  - package-ecosystem: gomod
+    directory: /
+    # registries:
+    #   - engine
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

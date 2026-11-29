@@ -1,0 +1,529 @@
+package scaffold
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/validate"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	ciWorkflow     = ".github/workflows/github-as-code.yml"
+	rotateWorkflow = ".github/workflows/rotate-state-key.yml"
+)
+
+// gitOpts is a user config repo in git state mode with scope vis.
+func gitOpts(vis string) InitOptions {
+	return InitOptions{Owner: "example-user", Kind: "user", State: "git", Visibility: vis, EngineVersion: "v0.1.0"}
+}
+
+func scaffoldedWith(t *testing.T, o InitOptions) map[string][]byte {
+	t.Helper()
+	useFakeGo(t)
+	dir := filepath.Join(t.TempDir(), "github-config")
+	if err := Init(dir, o); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	return tree(t, dir)
+}
+
+// workflow is the part of a workflow file the tests read.
+type workflow struct {
+	On          map[string]any    `yaml:"on"`
+	Permissions map[string]string `yaml:"permissions"`
+	Concurrency struct {
+		Group            string `yaml:"group"`
+		CancelInProgress bool   `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
+	Jobs map[string]struct {
+		If          string            `yaml:"if"`
+		Needs       any               `yaml:"needs"`
+		Environment string            `yaml:"environment"`
+		Env         map[string]string `yaml:"env"`
+		Steps       []struct {
+			Name string            `yaml:"name"`
+			ID   string            `yaml:"id"`
+			If   string            `yaml:"if"`
+			Uses string            `yaml:"uses"`
+			Run  string            `yaml:"run"`
+			Env  map[string]string `yaml:"env"`
+			With map[string]any    `yaml:"with"`
+		} `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+func parseWorkflow(t *testing.T, b []byte) workflow {
+	t.Helper()
+	var w workflow
+	if err := yaml.Unmarshal(b, &w); err != nil {
+		t.Fatalf("workflow: %v\n%s", err, b)
+	}
+	return w
+}
+
+// realOpRef is an op:// reference other than the placeholder
+// op://<vault>/<item>/<field> (design "Decisions during implementation" 3);
+// prose that names the scheme (`op://` references) is not one.
+var realOpRef = regexp.MustCompile("op://[^<\\s`'\"]")
+
+// A public config repo names nothing private: no state repository name
+// (neither a configured one nor the one the owner uses, literally) and no
+// real op:// reference. Placeholders and file names such as
+// rotate-state-key.yml are fine. The owner's vault and endpoint names are
+// kept out of every template by scripts/check-no-owner-data.sh, which scans
+// this repository (templates included) and forbids naming them here too.
+func TestInit_PublicScopeWorkflowHasNoStateRepoName(t *testing.T) {
+	const configured = "example-user/private-state-store"
+	t.Setenv("GITHUB_YAML_STATE_REPO", configured)
+	got := scaffoldedWith(t, gitOpts("public"))
+	if _, ok := got[ciWorkflow]; !ok {
+		t.Fatalf("no %s in a user git-state config repo", ciWorkflow)
+	}
+	for p, b := range got {
+		s := string(b)
+		for _, bad := range []string{configured, "private-state-store", "github-as-code-public-state"} {
+			if strings.Contains(strings.ToLower(s), strings.ToLower(bad)) {
+				t.Errorf("%s contains %q", p, bad)
+			}
+		}
+		if m := realOpRef.FindString(s); m != "" {
+			t.Errorf("%s contains a real op:// reference %q", p, m)
+		}
+	}
+	// The state repository reaches the workflow only as a secret.
+	w := parseWorkflow(t, got[ciWorkflow])
+	for name, job := range w.Jobs {
+		for k, v := range job.Env {
+			if k == "GITHUB_YAML_STATE_REPO" && v != "${{ secrets.GHYAML_STATE_REPO }}" {
+				t.Errorf("job %s: GITHUB_YAML_STATE_REPO = %q, want the GHYAML_STATE_REPO secret", name, v)
+			}
+		}
+	}
+	if !strings.Contains(string(got[ciWorkflow]), "GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}") {
+		t.Error("public-scope workflow does not map GHYAML_STATE_REPO")
+	}
+	// A private config repo keeps its state on its own branch: no state repo.
+	priv := scaffoldedWith(t, gitOpts("private"))
+	if strings.Contains(string(priv[ciWorkflow]), "STATE_REPO") {
+		t.Error("private-scope workflow names a state repository")
+	}
+}
+
+var pinnedUses = regexp.MustCompile(`^uses: [^@\s]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
+
+func TestInit_WorkflowsPinActionsBySHA(t *testing.T) {
+	got := scaffoldedWith(t, gitOpts("public"))
+	for _, p := range []string{ciWorkflow, rotateWorkflow} {
+		n := 0
+		for _, line := range strings.Split(string(got[p]), "\n") {
+			l := strings.TrimPrefix(strings.TrimSpace(line), "- ")
+			if !strings.HasPrefix(l, "uses:") {
+				continue
+			}
+			n++
+			if !pinnedUses.MatchString(l) {
+				t.Errorf("%s: %q is not pinned by commit SHA with a # vX.Y.Z comment", p, l)
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s uses no action", p)
+		}
+	}
+}
+
+func TestInit_WorkflowNeverPullRequestTarget(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		got := scaffoldedWith(t, gitOpts(vis))
+		for _, p := range []string{ciWorkflow, rotateWorkflow} {
+			w := parseWorkflow(t, got[p])
+			if _, ok := w.On["pull_request_target"]; ok {
+				t.Errorf("%s (%s) triggers on pull_request_target", p, vis)
+			}
+		}
+	}
+}
+
+// The engine prefers GH_TOKEN; the workflows export only GITHUB_TOKEN.
+func TestInit_WorkflowNeverSetsGHToken(t *testing.T) {
+	for _, vis := range []string{"public", "private"} {
+		got := scaffoldedWith(t, gitOpts(vis))
+		for _, p := range []string{ciWorkflow, rotateWorkflow} {
+			w := parseWorkflow(t, got[p])
+			for jn, job := range w.Jobs {
+				if _, ok := job.Env["GH_TOKEN"]; ok {
+					t.Errorf("%s (%s) job %s sets GH_TOKEN", p, vis, jn)
+				}
+				for _, s := range job.Steps {
+					if _, ok := s.Env["GH_TOKEN"]; ok || strings.Contains(s.Run, "GH_TOKEN") {
+						t.Errorf("%s (%s) job %s step %q sets GH_TOKEN", p, vis, jn, s.Name)
+					}
+				}
+			}
+			var top struct {
+				Env map[string]string `yaml:"env"`
+			}
+			if err := yaml.Unmarshal(got[p], &top); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := top.Env["GH_TOKEN"]; ok {
+				t.Errorf("%s (%s) sets GH_TOKEN for every job", p, vis)
+			}
+		}
+	}
+}
+
+// pushCtx is the expression context of a run on main.
+func runCtx(event, visibility, ref string, inputs map[string]any, plan map[string]any) map[string]any {
+	return map[string]any{
+		"github": map[string]any{
+			"event_name": event,
+			"ref":        ref,
+			"repository": "example-user/github-config",
+			"event":      map[string]any{"repository": map[string]any{"visibility": visibility}},
+		},
+		"inputs": inputs,
+		"needs":  map[string]any{"plan": map[string]any{"outputs": plan}},
+	}
+}
+
+// The apply job's `if` and `environment` decide who may apply what. An
+// unsafe plan never applies on its own in a private repository (required
+// reviewers work only in public repositories on Free/Pro/Team): only a
+// workflow_dispatch with apply_unsafe does, in environment apply; in a
+// public repository it goes to apply-review. A safe plan applies in apply.
+func TestInit_UnsafeApplyNeedsDispatchWhileRepoPrivate(t *testing.T) {
+	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
+	apply, ok := w.Jobs["apply"]
+	if !ok {
+		t.Fatal("no apply job")
+	}
+	notice, ok := w.Jobs["apply-skipped"]
+	if !ok {
+		t.Fatal("no apply-skipped job (the ::notice:: for a skipped unsafe apply)")
+	}
+	if !strings.Contains(strings.Join(func() []string {
+		var r []string
+		for _, s := range notice.Steps {
+			r = append(r, s.Run)
+		}
+		return r
+	}(), "\n"), "::notice::") {
+		t.Error("apply-skipped prints no ::notice::")
+	}
+	main := "refs/heads/main"
+	safe := map[string]any{"changes": "true", "class": "safe", "plan_digest": "d"}
+	unsafe := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": "d"}
+	none := map[string]any{"changes": "false", "class": "safe", "plan_digest": "d"}
+	dispatch := map[string]any{"apply_unsafe": true}
+	noDispatch := map[string]any{"apply_unsafe": false}
+	for name, tc := range map[string]struct {
+		ctx    map[string]any
+		runs   bool
+		env    string
+		notice bool
+	}{
+		"private push safe":                {runCtx("push", "private", main, nil, safe), true, "apply", false},
+		"private push unsafe":              {runCtx("push", "private", main, nil, unsafe), false, "", true},
+		"private dispatch unsafe no input": {runCtx("workflow_dispatch", "private", main, noDispatch, unsafe), false, "", true},
+		"private dispatch unsafe input":    {runCtx("workflow_dispatch", "private", main, dispatch, unsafe), true, "apply", false},
+		"public push unsafe":               {runCtx("push", "public", main, nil, unsafe), true, "apply-review", false},
+		"public push safe":                 {runCtx("push", "public", main, nil, safe), true, "apply", false},
+		"public dispatch unsafe input":     {runCtx("workflow_dispatch", "public", main, dispatch, unsafe), true, "apply-review", false},
+		"no changes":                       {runCtx("push", "private", main, nil, none), false, "", false},
+		"pull request":                     {runCtx("pull_request", "public", "refs/pull/1/merge", nil, safe), false, "", false},
+		"schedule":                         {runCtx("schedule", "private", main, nil, safe), false, "", false},
+		"dispatch off main":                {runCtx("workflow_dispatch", "private", "refs/heads/x", dispatch, unsafe), false, "", false},
+	} {
+		v, err := evalExpr(apply.If, tc.ctx)
+		if err != nil {
+			t.Fatalf("apply if: %v", err)
+		}
+		if truthy(v) != tc.runs {
+			t.Errorf("%s: apply runs = %v, want %v", name, truthy(v), tc.runs)
+		}
+		if tc.runs {
+			env, err := evalExpr(apply.Environment, tc.ctx)
+			if err != nil {
+				t.Fatalf("apply environment: %v", err)
+			}
+			if env != tc.env {
+				t.Errorf("%s: environment %v, want %s", name, env, tc.env)
+			}
+		}
+		n, err := evalExpr(notice.If, tc.ctx)
+		if err != nil {
+			t.Fatalf("apply-skipped if: %v", err)
+		}
+		if truthy(n) != tc.notice {
+			t.Errorf("%s: apply-skipped runs = %v, want %v", name, truthy(n), tc.notice)
+		}
+	}
+	// The write token is used only inside the apply job (an environment).
+	for jn, job := range w.Jobs {
+		for _, s := range job.Steps {
+			for _, v := range s.Env {
+				if strings.Contains(v, "GHYAML_WRITE_TOKEN") && jn != "apply" {
+					t.Errorf("job %s step %q uses the write token", jn, s.Name)
+				}
+			}
+		}
+		for _, v := range job.Env {
+			if strings.Contains(v, "GHYAML_WRITE_TOKEN") {
+				t.Errorf("job %s puts the write token in job env", jn)
+			}
+		}
+	}
+}
+
+// The shape design section 6 fixes: triggers, read-only default token, one
+// state concurrency group that never cancels a run.
+func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
+	got := scaffoldedWith(t, gitOpts("private"))
+	w := parseWorkflow(t, got[ciWorkflow])
+	for _, ev := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
+		if _, ok := w.On[ev]; !ok {
+			t.Errorf("github-as-code.yml does not trigger on %s", ev)
+		}
+	}
+	push, _ := w.On["push"].(map[string]any)
+	if br, _ := push["branches"].([]any); len(br) != 1 || br[0] != "main" {
+		t.Errorf("push branches = %v, want [main]", push["branches"])
+	}
+	wd, _ := w.On["workflow_dispatch"].(map[string]any)
+	in, _ := wd["inputs"].(map[string]any)
+	au, _ := in["apply_unsafe"].(map[string]any)
+	if au["type"] != "boolean" || au["default"] != false {
+		t.Errorf("apply_unsafe input = %v, want boolean default false", au)
+	}
+	r := parseWorkflow(t, got[rotateWorkflow])
+	if len(r.On) != 1 {
+		t.Errorf("rotate-state-key.yml triggers = %v, want workflow_dispatch only", r.On)
+	}
+	rd, _ := r.On["workflow_dispatch"].(map[string]any)
+	rin, _ := rd["inputs"].(map[string]any)
+	ph, _ := rin["purge_history"].(map[string]any)
+	if ph["type"] != "boolean" || ph["default"] != false {
+		t.Errorf("purge_history input = %v, want boolean default false", ph)
+	}
+	for name, wf := range map[string]workflow{"github-as-code.yml": w, "rotate-state-key.yml": r} {
+		if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
+			t.Errorf("%s permissions = %v, want contents: read", name, wf.Permissions)
+		}
+		if wf.Concurrency.Group != "state" || wf.Concurrency.CancelInProgress {
+			t.Errorf("%s concurrency = %+v, want group state, no cancel", name, wf.Concurrency)
+		}
+	}
+	// The purge is the one force push, named so, and runs only on request.
+	var purge bool
+	for _, s := range r.Jobs["rekey"].Steps {
+		if strings.Contains(s.Run, "--force") {
+			purge = true
+			if !strings.Contains(s.Name, "FORCE PUSH tfstate") || s.If != "inputs.purge_history" {
+				t.Errorf("force-push step %q (if %q) is not the named, opt-in purge", s.Name, s.If)
+			}
+		}
+	}
+	if !purge {
+		t.Error("rotate-state-key.yml has no purge step")
+	}
+	for _, vis := range []struct{ v, env string }{{"public", "apply-review"}, {"private", "apply"}} {
+		env, err := evalExpr(r.Jobs["rekey"].Environment, runCtx("workflow_dispatch", vis.v, "refs/heads/main", nil, nil))
+		if err != nil || env != vis.env {
+			t.Errorf("rotate in a %s repo: environment %v (%v), want %s", vis.v, env, err, vis.env)
+		}
+	}
+}
+
+// stepRun returns the run script of the step named name in job.
+func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]string) {
+	t.Helper()
+	for _, s := range w.Jobs[job].Steps {
+		if s.Name == name {
+			return s.Run, s.Env
+		}
+	}
+	t.Fatalf("job %s has no step %q", job, name)
+	return "", nil
+}
+
+// The collaborator preflight runs as written, with a fake gh that serves
+// pages of collaborators: the repository owner alone passes (GitHub lists
+// the owner of a personal repository as a direct collaborator); anyone else,
+// or a failing API call, fails.
+func TestInit_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
+	}
+	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
+	script, env := stepRun(t, w, "preflight", "No collaborators besides the owner")
+	if strings.Contains(script, "${{") {
+		t.Fatalf("preflight script interpolates an expression; it must read env only:\n%s", script)
+	}
+	if env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
+		t.Errorf("preflight token = %q, want the read token", env["GITHUB_TOKEN"])
+	}
+	bin := t.TempDir()
+	jq, _ := exec.LookPath("jq")
+	if err := os.Symlink(jq, filepath.Join(bin, "jq")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(ghBody string) error {
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+ghBody+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "REPO=example-user/github-config", "OWNER=example-user", "GITHUB_TOKEN=x"}
+		out, err := cmd.CombinedOutput()
+		if strings.Contains(string(out), "friend-user") {
+			t.Errorf("preflight printed a collaborator login:\n%s", out)
+		}
+		return err
+	}
+	if err := run(`echo '[{"login":"example-user"}]'`); err != nil {
+		t.Errorf("owner only: %v", err)
+	}
+	if err := run(`echo '[{"login":"Example-User"}]'; echo '[]'`); err != nil {
+		t.Errorf("owner only, other case, two pages: %v", err)
+	}
+	if err := run(`echo '[{"login":"example-user"}]'; echo '[{"login":"friend-user"}]'`); err == nil {
+		t.Error("a second collaborator on page 2 passed")
+	}
+	if err := run(`exit 1`); err == nil {
+		t.Error("a failing API call passed")
+	}
+}
+
+func TestInit_GitignoreHasStateDirAndPublicUnsupported(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		gi := string(scaffoldedWith(t, gitOpts(vis))[".gitignore"])
+		lines := map[string]bool{}
+		for _, l := range strings.Split(gi, "\n") {
+			lines[strings.TrimSpace(l)] = true
+		}
+		if !lines[".state/"] {
+			t.Errorf("%s: .gitignore lacks .state/:\n%s", vis, gi)
+		}
+		for _, f := range []string{"op.env", "unsupported.txt"} {
+			if lines[f] != (vis == "public") {
+				t.Errorf("%s: .gitignore has %s = %v:\n%s", vis, f, lines[f], gi)
+			}
+		}
+	}
+}
+
+// Workflows are written for kind user with state git only (design
+// "Decisions during implementation" 4); org CI is not built yet, and init
+// says so.
+func TestInit_WorkflowsOnlyForUserGitState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		o    InitOptions
+		want bool
+	}{
+		"user git": {gitOpts("all"), true},
+		"user s3":  {opts("user"), false},
+		"org s3":   {opts("org"), false},
+		"org git":  {InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"}, false},
+	} {
+		got := scaffoldedWith(t, tc.o)
+		for _, p := range []string{ciWorkflow, rotateWorkflow} {
+			if _, ok := got[p]; ok != tc.want {
+				t.Errorf("%s: %s written = %v, want %v", name, p, ok, tc.want)
+			}
+		}
+		notes := strings.Join(Notes(tc.o), "\n")
+		wantNote := tc.o.Kind == "org" && tc.o.State == "git"
+		if strings.Contains(notes, "not built yet") != wantNote {
+			t.Errorf("%s: notes %q", name, notes)
+		}
+	}
+}
+
+// op.env in git mode has no S3 lines; it names the state key, and in scope
+// public the state repository, as commented placeholders.
+func TestInit_OpEnvGitMode(t *testing.T) {
+	for _, vis := range []string{"public", "private"} {
+		env := string(scaffoldedWith(t, gitOpts(vis))["op.env"])
+		if strings.Contains(env, "AWS_") {
+			t.Errorf("%s: git-mode op.env has AWS lines:\n%s", vis, env)
+		}
+		if !strings.Contains(env, "\n# GITHUB_YAML_STATE_KEY=op://<vault>/<item>/<field>\n") {
+			t.Errorf("%s: op.env lacks the state key placeholder:\n%s", vis, env)
+		}
+		if strings.Contains(env, "# GITHUB_YAML_STATE_REPO=op://<vault>/<item>/<field>") != (vis == "public") {
+			t.Errorf("%s: op.env state repo line:\n%s", vis, env)
+		}
+	}
+	if env := string(scaffolded(t, "user")["op.env"]); !strings.Contains(env, "AWS_ACCESS_KEY_ID") {
+		t.Errorf("s3 op.env lost the AWS lines:\n%s", env)
+	}
+}
+
+// Every scaffolded variant validates in its own scope.
+func TestInit_GitVariantsValidate(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		useFakeGo(t)
+		dir := filepath.Join(t.TempDir(), "github-config")
+		if err := Init(dir, gitOpts(vis)); err != nil {
+			t.Fatal(err)
+		}
+		probs, err := validate.TreeOptions(dir, githubyaml.FS, validate.Options{RunningVersion: "v0.1.0", Scope: vis})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range probs {
+			t.Errorf("%s: validate: %s", vis, p)
+		}
+	}
+}
+
+// The runbook in a config repo names OpenTofu, never terraform, for the
+// commands an operator types.
+func TestReadme_RunbookSaysTofu(t *testing.T) {
+	for name, o := range map[string]InitOptions{"user s3": opts("user"), "org s3": opts("org"), "user git": gitOpts("public"), "org git": {Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"}} {
+		readme := string(scaffoldedWith(t, o)["README.md"])
+		for _, bad := range []string{"terraform force-unlock", "terraform -chdir", "Terraform plans"} {
+			if strings.Contains(readme, bad) {
+				t.Errorf("%s README contains %q", name, bad)
+			}
+		}
+	}
+}
+
+func TestReadme_GitStateSections(t *testing.T) {
+	readme := string(scaffoldedWith(t, gitOpts("public"))["README.md"])
+	for _, h := range []string{"CI", "State in git", "Rotate the state key", "After a suspected key leak", "Flip a repository's visibility", "Repositories excluded from adoption"} {
+		if _, ok := section(readme, h); !ok {
+			t.Errorf("git README lacks ### %s", h)
+		}
+	}
+	s75, _ := section(readme, "After exit 75")
+	for _, w := range []string{"state not pushed", "task -x state-push", "201"} {
+		if !strings.Contains(s75, w) {
+			t.Errorf("git README After exit 75 lacks %q:\n%s", w, s75)
+		}
+	}
+	pat, _ := section(readme, "PAT rotation")
+	for _, w := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN"} {
+		if !strings.Contains(pat, w) {
+			t.Errorf("git README PAT rotation lacks %q:\n%s", w, pat)
+		}
+	}
+	org := string(scaffoldedWith(t, InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"})["README.md"])
+	ci, ok := section(org, "CI")
+	if !ok || !strings.Contains(ci, "not built yet") {
+		t.Errorf("org git README CI section does not say org CI is not built yet:\n%s", ci)
+	}
+}
+
+// The public-scope user config repo in git mode, the shape a public config
+// repo starts from, as a golden tree (go test -update rewrites it).
+func TestInitScaffold_UserGitPublic(t *testing.T) {
+	got := scaffoldedWith(t, gitOpts("public"))
+	compareTree(t, got, filepath.Join("testdata", "init_user_git_public"))
+}

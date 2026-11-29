@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/repo.schema.json
+# A fork of a public repository, with its own labels and outside-contributor
+# settings. fork is create-only: the plan forks acme-org/widget when widget
+# does not exist yet, and an existing fork stays a fork.
+description: Our fork of widget
+fork:
+  owner: acme-org
+  repo: widget
+# Authoritative: apply deletes a live label not listed here.
+labels:
+  bug:
+    color: d73a4a
+    description: Something is not working
+  enhancement:
+    color: a2eeef
+community:
+  fork_pr_approval: all_external_contributors   # merged with defaults.yaml's community
+  code_scanning_default_setup: configured

@@ -490,6 +490,9 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	fmt.Fprintf(stdout, "created config repository in %s (engine %s); next: fill in op.env, then export\n", *dir, o.EngineVersion)
+	for _, n := range scaffold.Notes(o) {
+		fmt.Fprintln(stdout, n)
+	}
 	return 0
 }
 

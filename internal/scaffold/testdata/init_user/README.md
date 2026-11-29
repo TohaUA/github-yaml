@@ -2,11 +2,11 @@
 
 This repository describes the GitHub account `jdoe` in YAML. The
 [github-yaml](https://github.com/TohaUA/github-yaml) engine turns it into
-Terraform plans; the repository itself holds no `.tf` files.
+OpenTofu plans; the repository itself holds no `.tf` files.
 
 | Path | What |
 |---|---|
-| `github-yaml.yaml` | owner, kind and the S3 state backend |
+| `github-yaml.yaml` | owner, kind, `state.mode` (s3) and the S3 state backend, and `repos.visibility` (all: the repositories this config repo manages) |
 | `op.env` | `op://` references for the credentials, never values |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
@@ -61,6 +61,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` | `refresh` (a refresh-only plan) | 1 |
 | `task rename -- --from A --to B` | `rename` | 1 |
+| `task label-rename -- --repo R --from A --to B` | `label-rename` | 0 |
 | `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify` | 0 |
 | `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | 1 |
 | `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
@@ -69,12 +70,12 @@ and stops at the first one that fails, so its exit status is the result.
 | `task adopt-roundtrip` | `export --check` (adoption only, see below) | 0 |
 | `task accept -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
 
-`export`, `unmanaged` and `new` read GitHub with your own `gh auth token`,
+`export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
 for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
-Terraform uses. Each prompting task plays a sound before
+OpenTofu uses. Each prompting task plays a sound before
 its 1Password prompt; be at the machine to approve it.
 
 ### Exit codes
@@ -192,8 +193,9 @@ task verify
 
 ### Upgrade the engine
 
-The `tool` line in `go.mod` is the only version pin: the CLI, the Terraform
-modules, the provider lock and the schemas move together. By hand:
+The `tool` line in `go.mod` is the only version pin: the CLI, the OpenTofu
+modules, the provider lock, the OpenTofu version (`.opentofu-version`, which
+CI installs) and the schemas move together. By hand:
 
 ```sh
 task upgrade -- v0.2.0               # go get, go mod tidy, YAML migrations, validate
@@ -301,7 +303,7 @@ task verify
 ### After exit 75
 
 Exit 75 is seen with `task -x`; plain `task` reports 201. The stderr line
-tells the two cases apart.
+tells the cases apart.
 
 - `stopped mid-way`: an apply was interrupted after GitHub writes began, so
   GitHub may be partly changed. It is never retried blind. Single stack:
@@ -327,13 +329,13 @@ tells the two cases apart.
   plan: the owner confirms that no other github-yaml run is active (a
   co-admin's too). If one is, wait for it to end and rerun the same command.
   If none is, the lock is stale, and the owner, and only the owner, runs the
-  `terraform force-unlock <ID>` that the message names, from this
-  repository's root, in the stack's own Terraform data directory (the failed
+  `tofu force-unlock <ID>` that the message names, from this
+  repository's root, in the stack's own OpenTofu data directory (the failed
   run left it initialised on the stack's state key). For repository `web`:
 
   ```sh
   op run --env-file=op.env -- env TF_DATA_DIR="$PWD/.terraform-data/repos/web" \
-    terraform -chdir="${XDG_CACHE_HOME:-$HOME/.cache}/github-yaml/$(go tool github-yaml version)/terraform/root/repo" \
+    tofu -chdir="${XDG_CACHE_HOME:-$HOME/.cache}/github-yaml/$(go tool github-yaml version)-s3/terraform/root/repo" \
     force-unlock <ID>
   ```
 
@@ -393,3 +395,51 @@ task adopt-roundtrip                 # export --check: re-export equals the comm
 It is valid only between the adoption apply and the first edit; never after
 an edit, `new-repo`, archive, slimming into `defaults.yaml` or an
 upgrade. The day-2 gate is `task verify`.
+
+### Repositories excluded from adoption
+
+An empty repository (one with no first commit) stays out of this config repo
+until it has a commit: `export` reports it as `empty repository: push a
+first commit before adopting`. When `task adopt` prints that line for `R`,
+delete what it wrote for `R` before the owner go:
+
+```sh
+rm repos/R.yaml                      # and delete the `repos/R: ` lines from unsupported.txt
+task plan-all -- --require adopt-clean
+```
+
+Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
+Until then `task verify` fails at `unmanaged`, which lists `R`; run its
+other two steps (`task plan-all -- --require no-changes`, `task export --
+--check-unsupported`) to check the rest.
+
+### Flip a repository's visibility
+
+This config repo manages every repository whatever its visibility, so a flip
+is an ordinary setting change: set `visibility` in `repos/web.yaml`, then
+"Change a setting". The steps below are for an owner with one config repo
+per visibility (`repos.visibility: public` and `private`). The flip itself is done outside the engine, then the repository
+moves from the source config repo to the target one:
+
+```sh
+# owner go
+gh repo edit jdoe/web --visibility <public|private> --accept-visibility-change-consequences
+# in the target config repo:
+task adopt-repo -- web               # an import-only plan
+# owner go
+task -x apply -- --repo web
+git add repos/web.yaml && git commit -m "repos: adopt web"
+# in the source config repo (its plan now refuses web: live visibility out of scope):
+task forget -- --repo web --reason moved
+git add -A repos forgotten && git commit -m "repos: web moved to the other config repo"
+task verify                          # in both config repos
+```
+
+`forget --reason moved` checks that the live visibility is outside the
+source's scope, instead of checking that the repository is gone. In a
+`public` config repo it writes no tombstone and no `forgotten/` state copy.
+
+### CI
+
+The CI workflows are scaffolded only for `state.mode: git` (kind user);
+this config repo keeps its state in S3 and runs locally.

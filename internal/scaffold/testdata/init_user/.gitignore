@@ -1,4 +1,4 @@
-# Saved plans and Terraform working data (github-yaml)
+# Saved plans and OpenTofu working data (github-yaml)
 .plans/
 .terraform-data/
 # Git state clone (state.mode git; github-yaml)

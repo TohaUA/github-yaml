@@ -1,21 +1,33 @@
 {{- $org := eq .Kind "org" -}}
+{{- $git := eq .State "git" -}}
+{{- $pub := eq .Visibility "public" -}}
 # GitHub configuration for {{.Owner}}
 
 This repository describes the GitHub {{if $org}}organization{{else}}account{{end}} `{{.Owner}}` in YAML. The
 [github-yaml](https://github.com/TohaUA/github-yaml) engine turns it into
-Terraform plans; the repository itself holds no `.tf` files.
+OpenTofu plans; the repository itself holds no `.tf` files.
 
 | Path | What |
 |---|---|
-| `github-yaml.yaml` | owner, kind and the S3 state backend |
-| `op.env` | `op://` references for the credentials, never values |
+| `github-yaml.yaml` | owner, kind, `state.mode` ({{.State}}){{if not $git}} and the S3 state backend{{end}}, and `repos.visibility` ({{.Visibility}}: the repositories this config repo manages) |
+| `op.env` | `op://` references for the credentials, never values{{if $pub}}; git-ignored here, so no vault or item name is ever committed{{end}} |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
 {{- if $org}}
 | `org/` | `org.yaml`, `members.yaml`, `teams.yaml`, `runner-groups.yaml` |
 {{- end}}
+{{- if $pub}}
+| `.state/unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub. It names Actions secrets and webhooks, so it lives in the private state repository, never here |
+{{- else}}
 | `unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub |
+{{- end}}
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
+{{- if $git}}
+| `.state/` | the clone of the state branch (git-ignored; see "State in git") |
+{{- end}}
+{{- if and $git (not $org)}}
+| `.github/workflows/` | `github-as-code.yml` (plan and apply) and `rotate-state-key.yml` (see "CI") |
+{{- end}}
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
 editors complete and check keys once they can fetch the schema (see
@@ -65,6 +77,11 @@ and stops at the first one that fails, so its exit status is the result.
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R`{{if $org}} / `-- --org`{{end}} | `refresh` (a refresh-only plan) | 1 |
 | `task rename -- --from A --to B` | `rename` | 1 |
+| `task label-rename -- --repo R --from A --to B` | `label-rename` | 0 |
+{{- if $git}}
+| `task rekey` | `rekey` (see "Rotate the state key") | 1 |
+| `task state-push` | `state push` (see "After exit 75") | 1 |
+{{- end}}
 | `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify` | 0 |
 | `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | 1 |
 | `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean`{{if $org}} → `plan --org --require no-changes`{{end}} | {{if $org}}2{{else}}1{{end}} |
@@ -76,17 +93,17 @@ and stops at the first one that fails, so its exit status is the result.
 | `task accept-org` | `export --org` → `plan --org --require adopt-clean` | 1 |
 {{- end}}
 
-`export`, `unmanaged` and `new` read GitHub with your own `gh auth token`,
+`export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
 for the command and fails when `gh auth token` fails.
 {{- if $org}} So do `plan`, `plan-all`, `refresh` and `forget`
 for the CLI's own reads (preflight, import resolution, forget's checks), so
-the token needs `read:org` (and `admin:org_hook` for `export --org`); Terraform itself authenticates only as the
+the token needs `read:org` (and `admin:org_hook` for `export --org`); OpenTofu itself authenticates only as the
 organization's GitHub App from `op.env`.
 {{- else}} `plan`, `plan-all`, `refresh` and `forget` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
-Terraform uses.
+OpenTofu uses.
 {{- end}} Each prompting task plays a sound before
 its 1Password prompt; be at the machine to approve it.
 
@@ -240,8 +257,9 @@ task verify
 
 ### Upgrade the engine
 
-The `tool` line in `go.mod` is the only version pin: the CLI, the Terraform
-modules, the provider lock and the schemas move together. By hand:
+The `tool` line in `go.mod` is the only version pin: the CLI, the OpenTofu
+modules, the provider lock, the OpenTofu version (`.opentofu-version`, which
+CI installs) and the schemas move together. By hand:
 
 ```sh
 task upgrade -- v0.2.0               # go get, go mod tidy, YAML migrations, validate
@@ -277,7 +295,7 @@ something has been applied with the newer one.
 task adopt-repo -- web               # refuses if repos/web.yaml exists
 # owner go
 task -x apply -- --repo web
-git add repos/web.yaml unsupported.txt && git commit -m "repos: adopt web"
+git add repos/web.yaml{{if not $pub}} unsupported.txt{{end}} && git commit -m "repos: adopt web"
 task verify
 ```
 
@@ -293,7 +311,7 @@ task -x apply -- --repo web
 task plan -- --org
 # owner go
 task -x apply -- --org
-git add repos/web.yaml unsupported.txt && git commit -m "repos: adopt web"
+git add repos/web.yaml{{if not $pub}} unsupported.txt{{end}} && git commit -m "repos: adopt web"
 task verify
 ```
 
@@ -427,10 +445,11 @@ task verify
 ### After exit 75
 
 Exit 75 is seen with `task -x`; plain `task` reports 201. The stderr line
-tells the two cases apart.
+tells the cases apart.
 
 - `stopped mid-way`: an apply was interrupted after GitHub writes began, so
-  GitHub may be partly changed. It is never retried blind. Single stack:
+  GitHub may be partly changed. It is never retried blind.{{if $git}} If the same
+  run also printed `state not pushed`, follow that entry first.{{end}} Single stack:
 
   ```sh
   task plan -- --repo web
@@ -447,19 +466,66 @@ tells the two cases apart.
   task -x apply-all
   task verify
   ```
+{{- if $git}}
 
-- `state locked by another run`: nothing was changed. Clearing a lock is the
+- `state not pushed`: GitHub was changed and the new state is committed in
+  `.state/`, but the push to the state branch failed. Never delete or edit
+  `.state/` now, and never plan or apply again first: a fresh clone would
+  read the old state. Push the commit as it is, without applying anything:
+
+  ```sh
+  task -x state-push                   # retries the push of what .state/ holds
+  task verify
+  ```
+
+  If the push is refused with `state moved`, another run pushed the same
+  state file in between; that needs the owner's judgment (compare both runs
+  before going on).
+{{- if not $org}}
+
+  In CI the apply job's "Push state" step failed, and the job uploaded the
+  encrypted state files as the artifact `encrypted-state` (kept 7 days,
+  paths relative to the state branch root). Rerunning the job does not help:
+  a new runner has no `.state/`. Push the files from the artifact instead
+  (owner go), outside this repository:
+
+  ```sh
+  tmp=$(mktemp -d)
+  gh run download <run-id> -n encrypted-state -D "$tmp/files"
+  git clone --quiet --branch tfstate https://github.com/<state-repo>.git "$tmp/state"
+  cp -R "$tmp/files/." "$tmp/state/"
+  git -C "$tmp/state" add -A -- '*.tfstate'
+  git -C "$tmp/state" commit -m "state: push after a failed CI push"
+  git -C "$tmp/state" push
+  rm -rf "$tmp"
+  task verify
+  ```
+
+  `<state-repo>` is this repository{{if $pub}}'s state repository (the
+  `GHYAML_STATE_REPO` secret){{end}}.
+{{- end}}
+{{- end}}
+
+- `state locked by another run`: nothing was changed.
+{{- if $git}} The state is a local file in
+  `.state/`, and OpenTofu's lock on it is an operating-system file lock held
+  only while the process that took it runs (a `.lock.info` file left behind
+  by a killed run does not block). So another github-yaml run on this
+  machine is active: wait for it to end and rerun the same command. Never
+  remove the lock by hand. In CI the `state` concurrency group runs one
+  workflow at a time, so CI never sees this.
+{{- else}} Clearing a lock is the
   one step in this runbook that needs the owner's judgment beyond reading a
   plan: the owner confirms that no other github-yaml run is active (a
   co-admin's too). If one is, wait for it to end and rerun the same command.
   If none is, the lock is stale, and the owner, and only the owner, runs the
-  `terraform force-unlock <ID>` that the message names, from this
-  repository's root, in the stack's own Terraform data directory (the failed
+  `tofu force-unlock <ID>` that the message names, from this
+  repository's root, in the stack's own OpenTofu data directory (the failed
   run left it initialised on the stack's state key). For repository `web`:
 
   ```sh
   op run --env-file=op.env -- env TF_DATA_DIR="$PWD/.terraform-data/repos/web" \
-    terraform -chdir="${XDG_CACHE_HOME:-$HOME/.cache}/github-yaml/$(go tool github-yaml version)/terraform/root/repo" \
+    tofu -chdir="${XDG_CACHE_HOME:-$HOME/.cache}/github-yaml/$(go tool github-yaml version)-s3/terraform/root/repo" \
     force-unlock <ID>
   ```
 {{- if $org}}
@@ -468,6 +534,7 @@ tells the two cases apart.
 {{- end}}
 
   Then rerun the command that failed. No task runs force-unlock.
+{{- end}}
 
 ### An object was recreated in the UI
 
@@ -498,17 +565,54 @@ The expiry gate checks your own `gh` token; the organization's GitHub App
 does not expire. Renew the token with `gh auth login` (or regenerate the PAT
 `gh` uses, with `read:org` and `admin:org_hook`). `op.env` does not change.
 Then:
+{{- else if $git}}
+
+This config repo has two fine-grained PATs, never one token for both jobs:
+
+- **read**: the repository secret `GHYAML_READ_TOKEN`, used by the
+  preflight, plan and drift jobs, and to fetch the engine while it is
+  private. Read-only permissions.
+- **write**: the environment secret `GHYAML_WRITE_TOKEN` of each apply
+  environment, and the 1Password field the `GITHUB_TOKEN` line of `op.env`
+  references (local runs apply with it).
+
+Each PAT's repository selection is set on GitHub, never in this repository.
+The owner regenerates each PAT with the same permissions and selection, then
+stores it (owner go):
+
+```sh
+gh secret set GHYAML_READ_TOKEN                     # prompts for the value
+gh secret set GHYAML_WRITE_TOKEN --env apply
+{{- if $pub}}
+gh secret set GHYAML_WRITE_TOKEN --env apply-review
+{{- end}}
+# write PAT: also into the 1Password field op.env references; op.env does not change
+# read PAT, if Dependabot uses the same token: gh secret set ENGINE_READ_TOKEN --app dependabot
+```
+
+GitHub reports each new expiry date itself. Then:
+
+```sh
+task verify                          # the write PAT: must exit 0 with no expiry warning
+gh workflow run github-as-code.yml   # the read PAT: its plan job must pass
+```
 {{- else}}
 
 The owner regenerates the fine-grained PAT with the same permissions and
 writes it into the 1Password field that the `GITHUB_TOKEN` line of `op.env`
 references. `op.env` does not change. GitHub reports the new expiry date
 itself, and `verify` checks it. Then:
-{{- end}}
 
 ```sh
 task verify                          # must exit 0 with no expiry warning
 ```
+{{- end}}
+{{- if $org}}
+
+```sh
+task verify                          # must exit 0 with no expiry warning
+```
+{{- end}}
 
 ### Unsupported baseline changed
 
@@ -517,7 +621,11 @@ task verify                          # must exit 0 with no expiry warning
 
 ```sh
 task export -- --check-unsupported --update
+{{- if $pub}}
+task -x state-push                   # the baseline lives in the state repository
+{{- else}}
 git commit -am "unsupported: <what changed>"
+{{- end}}
 task verify
 ```
 
@@ -532,3 +640,206 @@ task adopt-roundtrip                 # export --check: re-export equals the comm
 It is valid only between the adoption apply and the first edit; never after
 an edit, `new-repo`, archive, slimming into `defaults.yaml` or an
 upgrade. The day-2 gate is `task verify`.
+
+### Repositories excluded from adoption
+
+An empty repository (one with no first commit) stays out of this config repo
+until it has a commit: `export` reports it as `empty repository: push a
+first commit before adopting`. When `task adopt` prints that line for `R`,
+delete what it wrote for `R` before the owner go:
+
+```sh
+rm repos/R.yaml                      # and delete the `repos/R: ` lines from {{if $pub}}.state/{{end}}unsupported.txt
+task plan-all -- --require adopt-clean
+```
+
+Once `R` has a commit, adopt it with "Adopt a repository created in the UI".
+Until then `task verify` fails at `unmanaged`, which lists `R`; run its
+other two steps (`task plan-all -- --require no-changes`, `task export --
+--check-unsupported`) to check the rest.
+
+### Flip a repository's visibility
+
+This config repo manages {{if eq .Visibility "all"}}every repository whatever its visibility, so a flip
+is an ordinary setting change: set `visibility` in `repos/web.yaml`, then
+"Change a setting". The steps below are for an owner with one config repo
+per visibility (`repos.visibility: public` and `private`){{else}}{{.Visibility}} repositories only
+(`repos.visibility: {{.Visibility}}`); the other visibility belongs to the owner's other config
+repo{{end}}. The flip itself is done outside the engine, then the repository
+moves from the source config repo to the target one:
+
+```sh
+# owner go
+gh repo edit {{.Owner}}/web --visibility <public|private> --accept-visibility-change-consequences
+# in the target config repo:
+task adopt-repo -- web               # an import-only plan
+# owner go
+task -x apply -- --repo web
+git add repos/web.yaml && git commit -m "repos: adopt web"
+# in the source config repo (its plan now refuses web: live visibility out of scope):
+task forget -- --repo web --reason moved
+git add -A repos forgotten && git commit -m "repos: web moved to the other config repo"
+task verify                          # in both config repos
+```
+
+`forget --reason moved` checks that the live visibility is outside the
+source's scope, instead of checking that the repository is gone. In a
+`public` config repo it writes no tombstone and no `forgotten/` state copy.
+{{- if $git}}
+
+### State in git
+
+State is in git (`state.mode: git`), encrypted, and never on disk in
+plaintext outside a temporary directory the engine removes.
+
+- **Where.** {{if $pub}}A separate private repository, named only by
+  `GITHUB_YAML_STATE_REPO` (the `GHYAML_STATE_REPO` secret in CI, an `op://`
+  reference in `op.env` locally), never by a file here; branch `tfstate`.
+  The engine refuses a state repository that is this repository or is
+  public. The unsupported baseline lives there too (`.state/unsupported.txt`)
+  and is pushed with the state.{{else}}The `tfstate` branch of this repository
+  (`GITHUB_YAML_STATE_REPO` unset means this repository).{{end}}
+  `GITHUB_YAML_STATE_BRANCH` and `GITHUB_YAML_STATE_PATH` override the branch
+  and the directory inside it. A missing branch is started as an orphan
+  branch with a README on the first run and pushed with the first state
+  write.
+- **The clone.** Every command that reads state clones the branch into the
+  git-ignored `.state/`. A command that wrote state commits only the state
+  files it changed{{if $pub}} and the baseline{{end}}, on success and on
+  failure, and pushes; it never force-pushes. `plan` never pushes.
+- **Encryption.** Always on: `GITHUB_YAML_STATE_KEY` is `<key-id>:<passphrase>`
+  (`key-id` is 1 to 32 of `a-z`, `0-9` and `-`; the passphrase at least 32
+  characters, for example from `openssl rand -base64 33`), kept in
+  1Password. The engine builds OpenTofu's encryption settings from it at
+  run time; no key material is in any file. Keep every retired key: old
+  state commits need it.
+- **Locking.** There is no state lock to clear: CI runs one workflow at a
+  time (concurrency group `state`), and `apply` refuses a stack whose state
+  file changed since its plan (`state moved since plan: repos/<r>`; plan
+  again). `--lock-timeout` and `backend.lock` are for S3 state only.
+- **History** is the state backup. It is purged only after a suspected key
+  leak.
+
+### Rotate the state key
+
+Yearly, or on suspicion of a leak. Reads try the next key, then the current
+one; every write uses the next key.
+
+1. The owner creates the next key, `<new-key-id>:<passphrase>` with a new
+   id, in 1Password.
+{{- if not $org}}
+2. In CI (owner go): set it as `GHYAML_STATE_KEY_NEXT`, then run the
+   rotation from `main`:
+
+   ```sh
+   gh secret set GHYAML_STATE_KEY_NEXT
+   gh workflow run rotate-state-key.yml
+   ```
+
+   It prints only `rekeyed=<n> failed=<n>` and fails when any file failed.
+   Locally instead: uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env`, then
+   `task -x rekey`.
+{{- else}}
+2. Uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env` with its reference,
+   then (owner go) `task -x rekey`. It prints only `rekeyed=<n> failed=<n>`
+   and fails when any file failed.
+{{- end}}
+3. Finish: `GITHUB_YAML_STATE_KEY` becomes the next value (the id moves
+   with the key){{if not $org}}: `gh secret set GHYAML_STATE_KEY` with the
+   next value, `gh secret delete GHYAML_STATE_KEY_NEXT`, and the same in
+   1Password for `op.env`{{else}}, in 1Password for `op.env`; comment out
+   `GITHUB_YAML_STATE_KEY_NEXT` again{{end}}. Keep the retired key.
+4. `task verify` reads every state file with the new key alone.
+5. Write the rotation date in {{if $pub}}the state repository's README{{else}}this README{{end}}.
+
+### After a suspected key leak
+
+Rotate the state key, and while the next key is still separate, replace
+the state branch history with one commit of the current files, so old
+commits encrypted with the leaked key are gone from the branch. The owner's
+explicit go is needed each time.
+{{- if $org}}
+
+Organization config repos have no rotation workflow yet (see "CI"); the
+purge is not built for them.
+{{- else}}
+
+In step 2 of "Rotate the state key", run the rotation with the purge:
+
+```sh
+# owner go: the one force push in this runbook, on the state branch only
+gh workflow run rotate-state-key.yml -f purge_history=true
+```
+
+After the rekey, its step `FORCE PUSH tfstate` pushes one commit of the
+state files, {{if $pub}}`unsupported.txt`, {{end}}`README.md` and `.gitignore` over the
+state branch. Then finish the rotation (step 3).
+{{- end}}
+{{- end}}
+
+### CI
+{{- if and $git (not $org)}}
+
+`.github/workflows/github-as-code.yml` plans every pull request and applies
+`main`, on GitHub-hosted runners, with every action pinned by commit SHA:
+
+- **Preflight**, every run: a pull request must come from this repository,
+  and the repository may have no collaborator besides its owner (the owner
+  is the only write principal). Dependabot runs get no Actions secrets, so
+  they only validate; their plan runs after the merge.
+- **Plan** (read PAT): `validate`, then `plan-all --secrets env --log summary
+  --classify`. The log shows stack names, counts, class and gate results
+  only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
+  replaces, forgets, a shrinking label set, a lowered or removed ruleset,
+  archiving, a visibility change, a removed collaborator, a loosened
+  `community` value, and any change to this config repo or its state
+  repository are unsafe.
+- **Apply** (`main` only, when the plan has changes): a safe plan applies in
+  environment `apply`.
+{{- if $pub}} An unsafe plan applies in environment `apply-review` once
+  this repository is public (its required reviewer is the owner); while it
+  is still private, required reviewers do not work, so an unsafe plan
+  applies only through a run started by hand with `apply_unsafe`, as below.
+{{- else}} An unsafe plan is never applied on push (the run shows a
+  notice); the owner reads it locally (`task plan-all`), then starts the
+  apply by hand:
+{{- end}}
+
+  ```sh
+  gh workflow run github-as-code.yml -f apply_unsafe=true   # owner go
+  ```
+
+  The apply job plans again with the read PAT and applies only when that
+  plan matches the plan job's, then runs `apply-all` with the write PAT. It
+  pushes the state in a final step that always runs; see "After exit 75"
+  (`state not pushed`) when that step fails.
+- **Drift**: a daily run plans with `--require no-changes` and never
+  applies; any change fails it ("Drift: revert" or "Drift: accept live
+  state").
+
+`rotate-state-key.yml` is described in "Rotate the state key".
+
+The owner sets up, once (owner go): the repository secrets
+`GHYAML_READ_TOKEN` and `GHYAML_STATE_KEY`{{if $pub}} and
+`GHYAML_STATE_REPO`{{end}}; the environment{{if $pub}}s `apply` and
+`apply-review` (required reviewer: the owner){{else}} `apply`{{end}},
+deployable from `main` only, each with the secret `GHYAML_WRITE_TOKEN`. GitHub
+refuses secret names that start with `GITHUB_`, so each secret is mapped
+onto the variable the engine reads (`GITHUB_TOKEN`, `GITHUB_YAML_STATE_KEY`,
+`GITHUB_YAML_STATE_KEY_NEXT`{{if $pub}}, `GITHUB_YAML_STATE_REPO`{{end}}).
+The read PAT must be able to list this repository's collaborators (the
+preflight fails closed otherwise). While the engine is private, it must also
+read `github.com/TohaUA/github-yaml`, and Dependabot runs fetch the engine
+with the Dependabot secret `ENGINE_READ_TOKEN` (see `.github/dependabot.yml`);
+delete the workflows' "Engine read access" steps once the engine is public.
+{{- else if $git}}
+
+CI workflows and state-repository auth for organizations are
+not built yet: `init` writes no workflows for an organization, and this
+config repo runs locally only. A later engine release covers organization state auth
+before an organization's CI.
+{{- else}}
+
+The CI workflows are scaffolded only for `state.mode: git` (kind user);
+this config repo keeps its state in S3 and runs locally.
+{{- end}}

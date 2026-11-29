@@ -285,6 +285,8 @@ func wantTasks(kind string) map[string][]string {
 		"refresh":      {o + cli + " refresh " + args},
 		"rename":       {cli + " rename " + args},
 		"label-rename": {p + cli + " label-rename " + args},
+		"rekey":        {cli + " rekey " + args},
+		"state-push":   {cli + " state push " + args},
 		"upgrade": {
 			"go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@" + args,
 			"go mod tidy",
@@ -373,7 +375,7 @@ func TestTaskfileTokens(t *testing.T) {
 					case "plan", "plan-all", "refresh", "forget":
 						want = kind == "org"
 						wantNo = kind == "user"
-					case "validate", "apply", "apply-all", "rename", "upgrade":
+					case "validate", "apply", "apply-all", "rename", "upgrade", "rekey", "state":
 						want = false
 					default:
 						t.Errorf("%s task %s: unclassified line %q", kind, name, line)
@@ -579,7 +581,7 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 			t.Errorf("%s README: mentions accept-org = %v", kind, strings.Contains(readme, "accept-org"))
 		}
 		s75, _ := section(readme, "After exit 75")
-		for _, w := range []string{"stopped mid-way", "state locked by another run", "task -x", "201", "terraform force-unlock <ID>", "TF_DATA_DIR=", "owner's judgment"} {
+		for _, w := range []string{"stopped mid-way", "state locked by another run", "task -x", "201", "tofu force-unlock <ID>", "TF_DATA_DIR=", "owner's judgment"} {
 			if !strings.Contains(s75, w) {
 				t.Errorf("%s README After exit 75 lacks %q:\n%s", kind, w, s75)
 			}

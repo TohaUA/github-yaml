@@ -3,7 +3,8 @@
 ## One pin
 
 The config repo's `go.mod` `tool` line is the only version pin. The CLI,
-Terraform modules, provider lock and schemas travel together in that version.
+the HCL modules OpenTofu runs, the provider lock, the OpenTofu version
+(`.opentofu-version`) and the schemas travel together in that version.
 The committed `go.sum` makes a re-pointed tag fail. Go's checksum database
 adds a second check only for modules outside `GONOSUMDB`. While the engine is
 private it is in `GONOSUMDB` (set directly, or through `GOPRIVATE` while
@@ -53,7 +54,7 @@ private](../README.md#install-while-the-engine-is-private)), so `go.sum` is the 
 
 ## Breaking changes cost config repos little
 
-The engine owns the Terraform roots, so `moved` blocks fix state addresses on
+The engine owns the OpenTofu roots, so `moved` blocks fix state addresses on
 the next apply. `github-yaml upgrade` runs registered YAML migrations (an old
 key is accepted with a warning for one release, then removed) and rewrites
 `$schema` headers.
@@ -75,13 +76,54 @@ planned resource values in `compat/<v>/expected.json`. `TestCompat`
 A difference names the resource address. The test never writes the committed
 fixture, except `expected.json` under `-update`. Each minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
-the commit diff; patch releases add none. The test skips when `terraform` is
+the commit diff; patch releases add none. The test skips when `tofu` is
 not on `PATH`; CI has it.
 
 ## Version checks
 
-The CLI refuses to run if the installed Terraform is outside the engine's
-`required_version`.
+The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
+the engine's `required_version`. It never runs `terraform`.
+
+## v0.1 to v0.2
+
+v0.2 runs OpenTofu (`tofu`) instead of Terraform and adds optional keys;
+every v0.1 file stays valid.
+
+- Install OpenTofu at the version in the engine's `.opentofu-version`
+  (`required_version` is `>= 1.13`). A machine needs no `terraform`.
+- `state.mode` absent means `s3`: a v0.1 config repo keeps its S3 backend
+  and its `backend:` block unchanged. Its state may stay unencrypted, or set
+  `GITHUB_YAML_STATE_KEY` to encrypt state and plans from then on.
+- New optional keys, absent meaning "not managed" or the GitHub default:
+  `state.mode`, `repos.visibility` (default `all`), and in repo files
+  `labels`, `community` and `fork`.
+- New commands: `state push`, `rekey`, `label-rename`; new flags
+  `--classify`, `--log summary` and `--secrets env`. Run `task upgrade -- v0.2.0`;
+  the scaffolded Taskfile, `.gitignore`, `op.env` and README of a v0.1 config
+  repo are not rewritten. Compare them with a fresh `init` and copy the new
+  tasks (`rekey`, `state-push`, `label-rename`) and runbook sections by hand.
+
+### Switch a config repo that never applied to git state
+
+There is nothing to migrate when no apply has run: no state exists yet.
+
+1. In `github-yaml.yaml`, replace the `backend:` block with
+   `state: {mode: git}` (and set `repos.visibility` if the owner splits
+   repositories over two config repos).
+2. In `op.env`, drop the `AWS_*` lines and add
+   `GITHUB_YAML_STATE_KEY=op://<vault>/<item>/<field>` (and, for scope
+   `public`, `GITHUB_YAML_STATE_REPO=op://<vault>/<item>/<field>` naming a
+   separate private repository). The owner creates the key in 1Password:
+   `<key-id>:<passphrase>`, passphrase at least 32 characters.
+3. Add `.state/` to `.gitignore` (for scope `public`, also `op.env` and
+   `unsupported.txt`; move an existing `unsupported.txt` into the state
+   repository's root instead of committing it).
+4. `task validate`, then `task plan-all`: the first run starts an orphan
+   `tfstate` branch in `.state/` (pushed with the first state write) and
+   plans as before.
+
+A config repo that has applied with S3 state is not switched this way; its
+state would have to be moved first, which the engine does not do.
 
 ## Rollback
 

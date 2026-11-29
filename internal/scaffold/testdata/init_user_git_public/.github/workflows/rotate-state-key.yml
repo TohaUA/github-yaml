@@ -1,0 +1,94 @@
+# Rotate the state key (github-yaml; README "Rotate the state key").
+#
+# Needs GHYAML_STATE_KEY_NEXT (<new-key-id>:<passphrase>) set next to
+# GHYAML_STATE_KEY. rekey rewrites every state file with the next key and
+# prints counts only. Then set GHYAML_STATE_KEY to the next value and delete
+# GHYAML_STATE_KEY_NEXT. purge_history (after a suspected key leak only)
+# replaces the state branch with one commit of the current files.
+name: rotate-state-key
+
+on:
+  workflow_dispatch:
+    inputs:
+      purge_history:
+        description: "After a suspected key leak: FORCE PUSH the state branch as one commit of the current files"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The engine is a private module while github-yaml is private.
+  GOPRIVATE: github.com/TohaUA/github-yaml
+  GONOPROXY: github.com/TohaUA/github-yaml
+  GONOSUMDB: github.com/TohaUA/github-yaml
+
+jobs:
+  rekey:
+    # A public repository gets a required reviewer; in a private one only a
+    # write principal (the owner) can dispatch this workflow.
+    environment: ${{ github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GITHUB_YAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
+      GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Delete this step when github-yaml is public.
+      - name: Engine read access
+        env:
+          TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+        run: |
+          echo "::add-mask::$TOKEN"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/TohaUA/github-yaml".insteadOf "https://github.com/TohaUA/github-yaml"
+      - name: OpenTofu version from the engine
+        id: tofu
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' github.com/TohaUA/github-yaml)/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      - name: Rekey
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+        run: go tool github-yaml rekey --secrets env
+      - name: FORCE PUSH tfstate (purge the state branch history)
+        if: inputs.purge_history
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd .state
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git checkout --quiet --orphan purged
+          git rm -r --cached --quiet .
+          find . -path ./.git -prune -o -type f \( -name '*.tfstate' -o -name unsupported.txt \) -print0 |
+            xargs -0 git add --
+          for f in README.md .gitignore; do
+            if [ -e "$f" ]; then git add -- "$f"; fi
+          done
+          git -c user.name=github-yaml -c user.email=github-yaml@localhost commit --quiet -m "state: purge history"
+          git -c credential.helper= push --quiet --force origin HEAD:refs/heads/tfstate
+          echo "state branch replaced by one commit"

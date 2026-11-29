@@ -5,14 +5,14 @@ Two complete config repositories with made-up owners. Both pass
 
 | Directory | Owner kind | Shows |
 |---|---|---|
-| [`user/`](user/) | user account (`example-user`) | defaults, a minimal repo, a public repo with a ruleset, a collaborator, a deploy key and a variable, an archived repo |
+| [`user/`](user/) | user account (`example-user`), public repositories only (`repos.visibility: public`) | defaults with `community` settings, a minimal repo, a repo with a ruleset, a collaborator, a deploy key and a variable, a fork with its own labels and `community` values, an archived repo |
 | [`org/`](org/) | organization (`example-org`) | org settings and Actions policy, members, nested teams, a runner group joined via `defaults.yaml`, team access, environments with branch patterns, a public repo opting out of the runner group |
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `github-yaml.yaml` | owner, kind and the S3 state backend |
+| `github-yaml.yaml` | owner, kind, `state.mode` (both use `git`: encrypted state on a git branch) and, for `user/`, `repos.visibility` |
 | `op.env` | `op://` references only, never values; each line is commented until filled in |
 | `defaults.yaml` | keys every `repos/<repo>.yaml` inherits (archived repos ignore it) |
 | `repos/<repo>.yaml` | one file per repository; the file name is the repository name |
@@ -22,14 +22,17 @@ Two complete config repositories with made-up owners. Both pass
 | `org/runner-groups.yaml` | self-hosted runner groups |
 
 A real config repository also has `go.mod`, `go.sum`, `Taskfile.yml`,
-`.gitignore`, `.github/dependabot.yml` and a runbook `README.md`. `init`
+`.gitignore`, `.github/dependabot.yml`, a runbook `README.md` and, for a
+user in git state mode, the CI workflows in `.github/workflows/`. `init`
 writes all of them:
 
 ```sh
 go run github.com/TohaUA/github-yaml/cmd/github-yaml@<version> init \
-  --owner <owner> --kind user|org --state s3 --bucket <bucket> \
-  --endpoint <https://s3...> --region <region> --key-prefix github/<owner>
+  --owner <owner> --kind user|org [--visibility public|private|all]
 ```
+
+`--state s3 --bucket <bucket> --endpoint <https://s3...> --region <region>
+--key-prefix github/<owner>` keeps the state in S3 instead.
 
 ## Starting from existing GitHub state
 

@@ -27,6 +27,49 @@ const ToolPackage = "github.com/TohaUA/github-yaml/cmd/github-yaml"
 //go:embed templates/*.tmpl
 var templates embed.FS
 
+// workflowPrefix names the config-repo workflow templates. They are parsed
+// with the delimiters {% %}, so GitHub's ${{ }} expressions stay literal.
+const workflowPrefix = "workflow-"
+
+// Actions pins the GitHub Actions the scaffolded workflows use, each by the
+// full commit SHA its release tag points to, with the tag as a comment.
+// Read on 2026-11-29 with `gh api repos/<action>/git/ref/tags/<tag>` (every
+// one a lightweight tag, object type commit); the same pins as the engine's
+// own CI, plus upload-artifact v7.0.2 (released 2026-10-07).
+var Actions = map[string]string{
+	"checkout":        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+	"setup-go":        "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+	"setup-opentofu":  "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"upload-artifact": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+}
+
+// Uses is the pinned `uses:` value of action a (a key of Actions).
+func (o InitOptions) Uses(a string) (string, error) {
+	u, ok := Actions[a]
+	if !ok {
+		return "", fmt.Errorf("no pinned action %q", a)
+	}
+	return u, nil
+}
+
+// EnginePath is the engine's Go module path, as the workflows fetch it.
+func (o InitOptions) EnginePath() string { return strings.TrimSuffix(ToolPackage, "/cmd/github-yaml") }
+
+// Workflows reports whether init writes the config-repo CI workflows: only
+// for kind user with state git (design "Decisions during implementation"
+// 4). Org CI and org state-repo auth are not built yet.
+func (o InitOptions) Workflows() bool {
+	return o.Kind == "user" && (o.State == config.StateGit || o.State == "")
+}
+
+// Notes are the lines init prints after a successful run.
+func Notes(o InitOptions) []string {
+	if o.Kind == "org" && (o.State == config.StateGit || o.State == "") {
+		return []string{"note: CI workflows and state-repository auth for organizations are not built yet; this config repo runs locally only (README \"CI\")"}
+	}
+	return nil
+}
+
 // CommandRunner runs name with args in dir. Errors should carry the
 // command's output.
 type CommandRunner func(dir, name string, args ...string) error
@@ -60,7 +103,8 @@ type InitOptions struct {
 var ownerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
 // files maps each template to its path in the config repo; kind limits a
-// file to user or org config repos.
+// file to user or org config repos, and a workflow template is written only
+// when InitOptions.Workflows.
 var files = []struct{ tmpl, path, kind string }{
 	{"github-yaml.yaml.tmpl", "github-yaml.yaml", ""},
 	{"op.env.tmpl", "op.env", ""},
@@ -69,6 +113,8 @@ var files = []struct{ tmpl, path, kind string }{
 	{"Taskfile.yml.tmpl", "Taskfile.yml", ""},
 	{"README.md.tmpl", "README.md", ""},
 	{"dependabot.yml.tmpl", ".github/dependabot.yml", ""},
+	{"workflow-github-as-code.yml.tmpl", ".github/workflows/github-as-code.yml", "user"},
+	{"workflow-rotate-state-key.yml.tmpl", ".github/workflows/rotate-state-key.yml", "user"},
 	{"", "repos/.gitkeep", ""},
 	{"", "org/.gitkeep", "org"},
 }
@@ -169,28 +215,38 @@ func Init(dir string, opts InitOptions) error {
 	if err := opts.check(); err != nil {
 		return err
 	}
-	for _, p := range append([]string{"go.mod", "go.sum"}, paths(opts.Kind)...) {
+	for _, p := range append([]string{"go.mod", "go.sum"}, paths(opts)...) {
 		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p))); err == nil {
 			return fmt.Errorf("init: %s already exists in %s; init only creates new config repositories", p, dir)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/*.tmpl")
+	// Every template but the workflow-* ones (a template missing from either
+	// set fails ExecuteTemplate below, so none is skipped silently).
+	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/[^w]*.tmpl")
+	if err != nil {
+		return err
+	}
+	wf, err := template.New("").Option("missingkey=error").Delims("{%", "%}").ParseFS(templates, "templates/"+workflowPrefix+"*.tmpl")
 	if err != nil {
 		return err
 	}
 	rendered := map[string][]byte{}
 	for _, f := range files {
-		if f.kind != "" && f.kind != opts.Kind {
+		if !writes(opts, f.tmpl, f.kind) {
 			continue
 		}
 		if f.tmpl == "" {
 			rendered[f.path] = nil
 			continue
 		}
+		t := tmpl
+		if strings.HasPrefix(f.tmpl, workflowPrefix) {
+			t = wf
+		}
 		var b bytes.Buffer
-		if err := tmpl.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
+		if err := t.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
 			return fmt.Errorf("init: %s: %w", f.path, err)
 		}
 		rendered[f.path] = b.Bytes()
@@ -221,10 +277,18 @@ func Init(dir string, opts InitOptions) error {
 	return nil
 }
 
-func paths(kind string) []string {
+// writes reports whether Init writes the file of template tmpl and kind.
+func writes(o InitOptions, tmpl, kind string) bool {
+	if kind != "" && kind != o.Kind {
+		return false
+	}
+	return !strings.HasPrefix(tmpl, workflowPrefix) || o.Workflows()
+}
+
+func paths(o InitOptions) []string {
 	var out []string
 	for _, f := range files {
-		if f.kind == "" || f.kind == kind {
+		if writes(o, f.tmpl, f.kind) {
 			out = append(out, f.path)
 		}
 	}

@@ -55,8 +55,9 @@ Until the first release tag, pin a commit: `@<commit-sha>` (see
 [Status](#status)).
 
 The operator runbook (adding, renaming and retiring repositories, drift,
-"After exit 75", "PAT rotation", "Upgrade the engine") lives in the `README.md`
-that `init` writes into the config repo. The CLI's messages refer to its
+"After exit 75", "PAT rotation", "Upgrade the engine", "CI", "State in git",
+"Rotate the state key", "Flip a repository's visibility") lives in the
+`README.md` that `init` writes into the config repo. The CLI's messages refer to its
 sections by name.
 
 ## Configuration
@@ -70,15 +71,18 @@ Complete, validated config repos for a user and an organization are in
 |---|---|---|
 | `owner` | yes | GitHub user or organization login |
 | `kind` | yes | `user` or `org` |
-| `backend.bucket` | yes | S3 state bucket |
-| `backend.endpoint` | yes | S3 endpoint URL |
-| `backend.region` | yes | S3 region |
-| `backend.key_prefix` | yes | state key prefix, no leading or trailing `/` |
+| `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
+| `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)) |
+| `backend.bucket` | s3 only | S3 state bucket |
+| `backend.endpoint` | s3 only | S3 endpoint URL |
+| `backend.region` | s3 only | S3 region |
+| `backend.key_prefix` | s3 only | state key prefix, no leading or trailing `/` |
 | `backend.lock` | no | S3 state locking (`use_lockfile`); default `false`, see [State locking](#plan-all-and-apply-all) |
 | `env_file` | no | env file for `op run --env-file`, relative to the config repo; default `op.env` |
 
-State keys are `<key_prefix>/repos/<repo>.tfstate` and
-`<key_prefix>/org.tfstate`. Stacks are named `repos/<repo>` and `org` in
+`backend` is required for `state.mode: s3` and refused for `git`. State keys
+are `repos/<repo>.tfstate` and `org.tfstate`, under `<key_prefix>/` in S3 and
+under the state path on the state branch in git mode. Stacks are named `repos/<repo>` and `org` in
 `.plans/summary.txt`, `unsupported.txt` and every log line.
 
 Every config file starts with a `$schema` header that names the engine
@@ -108,7 +112,10 @@ uses the schemas embedded in the engine.
 | `unmanaged` | repos on GitHub without a YAML file |
 | `export` | live GitHub to YAML |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
-| `forget --repo R --reason transferred\|other [--new-location O/R]` | retire a repo that left this owner |
+| `forget --repo R --reason transferred\|other\|moved [--new-location O/R]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
+| `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
+| `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
 | `init` | scaffold a new config repo |
 | `upgrade` | run YAML migrations to the running engine version |
 | `version` | engine version from Go build info |
@@ -192,9 +199,13 @@ reads a secret value.
 [--engine-version vX.Y.Z] [--dir D]` creates a config repository. `--state`
 defaults to `git` and `--visibility` to `all`; the four S3 flags are required
 with `--state s3` and refused otherwise. It writes `github-yaml.yaml`, `op.env`
-(commented `op://<vault>/<item>/<field>` placeholders only), `defaults.yaml`,
-`repos/`, `org/` (orgs), `.gitignore`, `Taskfile.yml`,
-`README.md` and `.github/dependabot.yml`. `go.mod` and `go.sum` come from
+(commented `op://<vault>/<item>/<field>` placeholders only; no S3 lines in
+git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
+`.state/`, and for `--visibility public` also `op.env` and
+`unsupported.txt`), `Taskfile.yml`, `README.md`, `.github/dependabot.yml`
+and, for `--kind user` with `--state git` only, the CI workflows (see
+[CI](#ci)). For an organization in git mode it prints that organization CI
+and state-repository auth are not built yet. `go.mod` and `go.sum` come from
 `go mod init <module>` (`--module`, default `github.com/<owner>/github-config`)
 and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
 `init` pins the version the binary reports. A `go build` from a checkout
@@ -211,14 +222,17 @@ name `main` (pass `--from vX.Y.Z`).
 
 ## Running OpenTofu
 
-`plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename` and `forget` run inside
-exactly one `op run --env-file=<env_file> --`: unless `GITHUB_YAML_IN_OP`
+`plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
+`state push` and `rekey` run inside exactly one `op run --env-file=<env_file> --`
+(unless credentials come from the environment, see [1Password](#1password)): unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
 the same on every OS), and every `tofu` child inherits that environment.
 With `GITHUB_YAML_SOUND=1` it plays `afplay /System/Library/Sounds/Glass.aiff`
 first, when `afplay` exists.
 
-The embedded modules and roots are extracted to `$XDG_CACHE_HOME/github-yaml/<version>/`
+The embedded modules and roots, with a `backend.tf` for the state mode
+(`local` for git, `s3` for s3), are extracted to
+`$XDG_CACHE_HOME/github-yaml/<version>-<mode>/`
 (`~/.cache` when unset); a `(devel)` build re-extracts on every run. Each
 extraction is written to a temporary directory beside the target and renamed
 into place, so concurrent runs never see or remove a half-written tree. The
@@ -393,7 +407,11 @@ within 30 days also adds `# warning: …` to `summary.txt`.
 ### State moves
 
 `rename` and `forget` move state only through OpenTofu: `tofu state
-pull` / `state push` from a throwaway root that holds only the S3 backend.
+pull` / `state push` from a throwaway root that holds only the backend (S3,
+or in git mode the local backend on the state clone, encrypted with the
+state key). Plaintext copies live only in a `0700` temporary directory
+removed when the command ends. In git mode both commit and push the state
+files they wrote, like any state write.
 They refuse to push onto a key that holds managed resources and pull each
 write back to check it. After a verified copy, the source object is
 **emptied**: a state with no resources, the same lineage and a higher serial
@@ -426,8 +444,110 @@ is pushed over it.
   object). `repos/<repo>.yaml`, its plan and its `unsupported.txt` lines are
   removed.
 
+- `forget --reason moved` is for a repository whose visibility was flipped
+  out of this config repo's `repos.visibility`: instead of the two "gone"
+  checks, the repository must still resolve under this owner with a live
+  visibility outside the scope (it is refused in scope `all`). In scope
+  `public` it writes no tombstone and no `forgotten/` state copy.
+
 Original state objects are emptied, never deleted. Deleting an emptied
-object from the bucket is a manual step for the operator.
+object from the bucket (or file from the state branch) is a manual step for
+the operator.
+
+## Visibility scope
+
+`repos.visibility: public` or `private` splits one owner over two config
+repos. `validate` refuses a repo file whose effective visibility is outside
+the scope, and listing, export, adoption and preflight skip out-of-scope
+repositories. A `public` config repo lists repositories with
+`/users/{owner}/repos`, so private names are never fetched, prints counts
+instead of out-of-scope names, keeps `unsupported.txt` in the state
+repository, and forces `--log summary` when `CI` is set. Flipping a
+repository's visibility moves it between the two (config repo runbook "Flip
+a repository's visibility").
+
+## State in git
+
+With `state.mode: git`, each stack's state is a file on a branch of a git
+repository; there is no backend service.
+
+- Location, from the environment: `GITHUB_YAML_STATE_REPO` (owner/name;
+  unset means the config repository itself, from `GITHUB_REPOSITORY` or the
+  `origin` remote), `GITHUB_YAML_STATE_BRANCH` (default `tfstate`) and
+  `GITHUB_YAML_STATE_PATH` (default `.`). A `public` config repo requires
+  `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository or
+  is public; no error prints its name.
+- Before `init` the engine clones the branch into the git-ignored `.state/`
+  (mode `0700`); a missing branch is started as an orphan with a README and a
+  `.gitignore`, pushed with the first state write. Git runs quiet with no credential helper, and the token from
+  `GITHUB_TOKEN` reaches it only as an HTTP header in its environment.
+- A command that wrote state commits only the `*.tfstate` files it changed
+  (and, in scope `public`, `unsupported.txt`) in one `state: <stacks>
+  (<config-repo>@<sha>)` commit, on success and on failure, then pushes,
+  rebasing and retrying up to 3 times on a non-fast-forward. It never
+  force-pushes. A conflict on the same file is `state moved`; a failed push
+  is `state not pushed`, and `state push` pushes the kept commit later.
+- `plan` records each stack's state blob in `.plans/state-blobs.json`;
+  `apply` and `apply-all` refuse a stack whose state file changed since
+  (`state moved since plan: repos/<r>`) before any write.
+- Locking is the CI concurrency group plus that check. OpenTofu's local lock
+  on a state file is held only while its process runs. `--lock-timeout` and
+  `backend.lock` matter for S3 only.
+
+## Encryption
+
+Git mode always encrypts state and plans; S3 mode does when
+`GITHUB_YAML_STATE_KEY` is set. The key is `<key-id>:<passphrase>` (`key-id`
+matches `[a-z0-9-]{1,32}`, the passphrase has at least 32 characters). The
+engine builds `TF_ENCRYPTION` from it for every `tofu` child, with `pbkdf2`
+key derivation and `aes_gcm`, `enforced = true` for state and plan, and the
+key provider and method named after `key-id`. No key material is in any file
+or argument. A malformed key fails with `state key: …` before any OpenTofu
+call; a wrong one with "cannot decrypt state with key `<id>`". The
+passphrase is never printed.
+
+`rekey` rotates the key: with `GITHUB_YAML_STATE_KEY_NEXT` primary and the
+current key as fallback it pulls each `*.tfstate` (stacks and `forgotten/`)
+and pushes it back with the serial raised by one, then reopens every file
+with the next key alone; one `state: rekey` commit. It refuses a next key
+with the current key's id. The owner then makes the next key the current
+one.
+
+## CI
+
+For a user config repo in git mode, `init` writes
+`.github/workflows/github-as-code.yml` and `rotate-state-key.yml`. They run
+on GitHub-hosted runners with every action pinned by commit SHA, never use
+`pull_request_target`, never set `GH_TOKEN`, and serialize on one
+concurrency group `state`. Actions secrets `GHYAML_READ_TOKEN`,
+`GHYAML_WRITE_TOKEN` (an environment secret of the apply environments),
+`GHYAML_STATE_KEY`, `GHYAML_STATE_KEY_NEXT` and, in scope `public`,
+`GHYAML_STATE_REPO` are mapped onto `GITHUB_TOKEN` and the
+`GITHUB_YAML_STATE_*` variables (GitHub refuses secret names that start with
+`GITHUB_`).
+
+- A preflight fails unless a pull request comes from the same repository and
+  the repository has no collaborator besides its owner. Dependabot runs only
+  validate.
+- The plan job runs `plan-all --secrets env --log summary --classify` with
+  the read token and outputs whether any stack changes, whether any is
+  `class=unsafe`, and a digest of the summary lines.
+- The apply job (`main` only) runs in environment `apply` for a safe plan;
+  an unsafe one needs environment `apply-review` (a public repository) or a
+  `workflow_dispatch` with `apply_unsafe` (a private one). It plans again,
+  refuses when the digest differs, runs `apply-all` with the write token,
+  and always runs `state push`; if that fails, it uploads the encrypted
+  state files as the artifact `encrypted-state` (7 days).
+- A daily run plans with `--require no-changes` and never applies.
+
+`--classify` ends each stack's summary line in `class=safe` or
+`class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
+label set; a ruleset removed or its enforcement lowered; `archived` turned
+on; a visibility change; a collaborator removed; a `community` value made
+looser; any change to the config repository or the state repository. Plans
+are never removed for being unsafe.
+
+Organization CI and organization state-repository auth are not built yet.
 
 ## Limits
 
@@ -491,7 +611,9 @@ failed command is rerun:
   <k>/<max>)`; after the last, `failed after <n> attempts on <marker>`.
 
 The S3 backend also gets `-backend-config=max_retries=10`, and every plan and
-apply carries `-lock-timeout=<--lock-timeout>`.
+apply carries `-lock-timeout=<--lock-timeout>`. In git mode a failed push of
+the state branch is never retried beyond the rebase loop: it is `state not
+pushed`.
 
 ### Flags
 
@@ -503,7 +625,15 @@ apply carries `-lock-timeout=<--lock-timeout>`.
 - `--max-attempts` (default `6`): attempts per tofu call on transient
   errors (rate-limit waits do not count);
 - `--lock-timeout` (default `5m`): passed to every plan and apply; it only
-  has an effect with `backend.lock: true`.
+  has an effect with `backend.lock: true` (S3 state);
+- `--log full|summary` (default `full`; also on `unmanaged`): `summary`
+  prints stack names, counts, class and gate results only, never OpenTofu
+  output, plan text or attribute values. It is forced in a `public` config
+  repo when `CI` is set;
+- `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
+
+`plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
+`state push` and `rekey` take `--secrets op|env` (see [1Password](#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and
 prints `retries: <n>, waited: <d>`.
@@ -525,7 +655,11 @@ apart by their stderr line (prefixed `github-yaml: `):
   `task apply-all`.
 - `state locked by another run`: `Error acquiring the state lock`, never
   retried. If no other run is active, the owner runs `tofu force-unlock
-  <ID>` for that stack; the CLI never runs it.
+  <ID>` for that stack (S3 state; a git-mode lock ends with its process);
+  the CLI never runs it.
+
+In git mode, `state not pushed` means GitHub was changed and the
+state commit is kept in `.state/`: run `state push` before anything else.
 
 go-task reports 201 for any failing command: read the stderr line, or run
 `task -x …` to get the CLI's own exit code.
@@ -536,6 +670,10 @@ Each invocation runs one interactive `op run`. Its failures (a denied
 authorization or a timeout) need the owner, and a retry would only raise
 another prompt, so they are never retried: `op`'s stderr is passed through
 and the command fails once.
+
+`--secrets env` (the default when `CI=true` and the env file is absent)
+takes the credentials from the environment instead and never runs `op`. CI
+uses it.
 
 ## Status
 
