@@ -62,11 +62,10 @@ var yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true,
 var floatLike = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
 
 // strNode is s as a string scalar, quoted where a plain scalar would read
-// as something else. "<<" is quoted too: yaml.v3 leaves it plain, and a
-// plain "<<" is a merge key, which validate refuses (and decodes as one).
+// as something else (yaml11Words, which include "<<", and floatLike).
 func strNode(s string) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s}
-	if s == "<<" || yaml11Words[strings.ToLower(s)] || floatLike.MatchString(s) {
+	if yaml11Words[strings.ToLower(s)] || floatLike.MatchString(s) {
 		n.Style = yaml.DoubleQuotedStyle
 	}
 	return n
