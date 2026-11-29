@@ -62,6 +62,34 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.3 to v0.2.4
+
+- The scaffolded `github-as-code.yml` plan job could report `class=safe` or
+  `changes=false` for a summary larger than a pipe buffer (about 64 KB):
+  `grep -q` stopped at its first match, `printf` got SIGPIPE, and `pipefail`
+  failed the `if`. `upgrade` does not rewrite workflows; in
+  `.github/workflows/github-as-code.yml`, step `Plan`, replace
+
+  ```sh
+  changes=false
+  if printf '%s\n' "$body" | grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' | grep -q .; then
+    changes=true
+  fi
+  class=safe
+  if printf '%s\n' "$body" | grep -q 'class=unsafe'; then class=unsafe; fi
+  ```
+
+  with
+
+  ```sh
+  changes=false
+  n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+  if [ "$n" -gt 0 ]; then changes=true; fi
+  class=safe
+  n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+  if [ "$n" -gt 0 ]; then class=unsafe; fi
+  ```
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
