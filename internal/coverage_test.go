@@ -15,12 +15,17 @@ import (
 // non-computed argument and every block of its provider schema, at every
 // depth, must be set by the module (from YAML or a module constant), sit
 // under a path in its lifecycle ignore_changes, or be listed in left with the
-// reason it is deliberately left to the provider. Paths are dot-separated
-// names, list indexes dropped: rules.pull_request.required_reviewers.
+// reason it is deliberately left to the provider. A path in ignore_changes
+// must not also be set by the module (itself or under it), since the YAML
+// value would then never be applied after create, unless createOnly lists it
+// with the reason it only matters when the resource is created. Paths are
+// dot-separated names, list indexes dropped:
+// rules.pull_request.required_reviewers.
 type moduleResource struct {
-	file string // under terraform/modules
-	typ  string
-	left map[string]string
+	file       string // under terraform/modules
+	typ        string
+	left       map[string]string
+	createOnly map[string]string
 }
 
 var moduleResources = []moduleResource{
@@ -33,6 +38,12 @@ var moduleResources = []moduleResource{
 		"security_and_analysis.code_security":                         "Read never sets it (flattenSecurityAndAnalysis)",
 		"security_and_analysis.secret_scanning_ai_detection":          "Read never sets it (flattenSecurityAndAnalysis)",
 		"security_and_analysis.secret_scanning_non_provider_patterns": "Read never sets it (flattenSecurityAndAnalysis)",
+	}, createOnly: map[string]string{
+		"template":     "used by Create only; GitHub reports the template back, so a later change must not plan",
+		"auto_init":    "used by Create only; Read never sets it",
+		"fork":         "used by Create only; a change from a non-empty value replaces the repository (ForceNewIfChange)",
+		"source_owner": "used by Create only; a change from a non-empty value replaces the repository (ForceNewIfChange)",
+		"source_repo":  "used by Create only; a change from a non-empty value replaces the repository (ForceNewIfChange)",
 	}},
 	{file: "repository/main.tf", typ: "github_branch_default", left: map[string]string{
 		"rename":          "selects rename instead of switch; not a GitHub setting (Default false)",
@@ -158,6 +169,21 @@ func TestModuleArgumentsSetOrIgnored(t *testing.T) {
 			for _, p := range ignored {
 				if !seen[p] {
 					t.Errorf("ignore_changes lists %s, which is not in the %s schema", p, mr.typ)
+				}
+				// An ignored argument or block the module also sets (itself or
+				// under it) never applies its YAML value after create.
+				if mr.createOnly[p] != "" {
+					continue
+				}
+				for s := range set {
+					if s == p || strings.HasPrefix(s, p+".") {
+						t.Errorf("ignore_changes lists %s, which the module also sets (%s); its YAML value would never be applied", p, s)
+					}
+				}
+			}
+			for p := range mr.createOnly {
+				if !set[p] || !slices.Contains(ignored, p) {
+					t.Errorf("createOnly lists %s, which the module does not both set and ignore", p)
 				}
 			}
 		})
