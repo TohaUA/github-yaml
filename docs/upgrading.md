@@ -95,6 +95,14 @@ that showed such an update shows `No changes.` after the upgrade.
 - With `actions.enabled_repositories: none` the org module no longer sends
   `allowed_actions`; until v0.2.4 every plan showed `allowed_actions` going
   from `""` to `"all"`.
+- Org export fails when GitHub does not return a setting whose provider
+  default is `true` or `read` (`has_*_projects`,
+  `default_repository_permission`, `members_can_create_*` except internal
+  repositories), usually because the token is not an org owner's. Until
+  v0.2.4 it left the key out and the plan applied the default over the live
+  value. If an org.yaml from a v0.2.3 export lacks such a key and
+  `unsupported.txt` lists it as `not returned for this token`, export
+  again with an owner's token.
 
 ## v0.2.2 to v0.2.3
 

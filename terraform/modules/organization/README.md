@@ -64,7 +64,14 @@ key; the slug and name checks above keep that re-keying unambiguous.
 `$defs.settings`; `internal/schema_test.go` fails when a provider bump adds or
 removes one). An absent key is sent as null, so the provider default applies.
 That default may differ from the live value and show as drift, so
-`github-yaml export` writes every key.
+`github-yaml export` writes every key GitHub returns. When GitHub does not
+return a setting whose provider default is `true` or `read`
+(`has_*_projects`, `default_repository_permission`, `members_can_create_*`
+except internal repositories), export fails instead of leaving the key out:
+Read stores `false` or `""` for it, and the plan would apply the default
+over a value the token cannot see. Other missing settings are reported in
+`unsupported.txt`; their default is the value Read stores, so no change is
+planned.
 
 `prevent_destroy`: the provider's delete removes nothing. It PATCHes the
 organization with `billing_email = "email@example.com"`

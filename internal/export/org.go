@@ -31,36 +31,43 @@ import (
 // org.yaml settings: github_organization_settings argument <- GET /orgs/{org}
 // field. The provider's Read (resource_github_organization_settings.go,
 // v6.13.0) sets each from the same field with go-github's GetX, so a null
-// string reads back as "". Every name is identical on both sides:
+// string reads back as "" and a field GitHub does not return (one the token
+// may not see) as false or "". A key export leaves out is null, which the
+// provider plans as its Default: harmless where that Default is the same
+// zero value (no change is planned), but where it is not (defaulted), the
+// apply would send the Default over a value nobody read. Export therefore
+// fails for a defaulted field GitHub does not return, and reports the
+// others. Every name is identical on both sides:
 var orgSettingFields = []struct {
-	key    string // provider argument = org.schema.json $defs.settings key
-	isText bool   // string attribute: null -> ""
+	key       string // provider argument = org.schema.json $defs.settings key
+	isText    bool   // string attribute: null -> ""
+	defaulted bool   // provider Default is true or "read", not the zero value
 }{
-	{"advanced_security_enabled_for_new_repositories", false},
-	{"blog", true},
-	{"company", true},
-	{"default_repository_permission", false},
-	{"dependabot_alerts_enabled_for_new_repositories", false},
-	{"dependabot_security_updates_enabled_for_new_repositories", false},
-	{"dependency_graph_enabled_for_new_repositories", false},
-	{"description", true},
-	{"email", true},
-	{"has_organization_projects", false},
-	{"has_repository_projects", false},
-	{"location", true},
-	{"members_can_create_internal_repositories", false},
-	{"members_can_create_pages", false},
-	{"members_can_create_private_pages", false},
-	{"members_can_create_private_repositories", false},
-	{"members_can_create_public_pages", false},
-	{"members_can_create_public_repositories", false},
-	{"members_can_create_repositories", false},
-	{"members_can_fork_private_repositories", false},
-	{"name", true},
-	{"secret_scanning_enabled_for_new_repositories", false},
-	{"secret_scanning_push_protection_enabled_for_new_repositories", false},
-	{"twitter_username", true},
-	{"web_commit_signoff_required", false},
+	{"advanced_security_enabled_for_new_repositories", false, false},
+	{"blog", true, false},
+	{"company", true, false},
+	{"default_repository_permission", false, true},
+	{"dependabot_alerts_enabled_for_new_repositories", false, false},
+	{"dependabot_security_updates_enabled_for_new_repositories", false, false},
+	{"dependency_graph_enabled_for_new_repositories", false, false},
+	{"description", true, false},
+	{"email", true, false},
+	{"has_organization_projects", false, true},
+	{"has_repository_projects", false, true},
+	{"location", true, false},
+	{"members_can_create_internal_repositories", false, false},
+	{"members_can_create_pages", false, true},
+	{"members_can_create_private_pages", false, true},
+	{"members_can_create_private_repositories", false, true},
+	{"members_can_create_public_pages", false, true},
+	{"members_can_create_public_repositories", false, true},
+	{"members_can_create_repositories", false, true},
+	{"members_can_fork_private_repositories", false, false},
+	{"name", true, false},
+	{"secret_scanning_enabled_for_new_repositories", false, false},
+	{"secret_scanning_push_protection_enabled_for_new_repositories", false, false},
+	{"twitter_username", true, false},
+	{"web_commit_signoff_required", false, false},
 }
 
 type orgExport struct {
@@ -119,6 +126,9 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 			case bool, string:
 				settings.set(s.key, x)
 			default:
+				if s.defaulted {
+					return nil, fmt.Errorf("export: GET /orgs/%s returned no %s (the token may not see it); a missing key would apply the provider default over the live value, so nothing is written (export with an org owner's token)", e.org, s.key)
+				}
 				e.report("org setting %s: not returned for this token", s.key)
 			}
 		}
