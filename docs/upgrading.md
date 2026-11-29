@@ -62,6 +62,12 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.3 to v0.2.4
+
+- `export` fails when a rate limit outlasts the wait cap or the retry
+  budget, instead of recording the endpoint as "not readable with this
+  token" in `unsupported.txt`. Rerun the export once the limit resets.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
