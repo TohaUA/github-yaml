@@ -178,11 +178,12 @@ func (e *orgExport) actions() (obj, error) {
 	if err := e.f.get(e.base+"/actions/permissions", &p); err != nil {
 		return nil, err
 	}
-	a := obj{}
+	// selected is written: without the key the module's default all would
+	// apply over it. Its repository list is not modeled; the module keeps
+	// GitHub's (enabled_repositories_config in ignore_changes).
+	a := obj{{"enabled_repositories", p.EnabledRepositories}}
 	if p.EnabledRepositories == "selected" {
-		e.report("org actions: enabled_repositories selected is not supported (no repository list in the contract); key omitted")
-	} else {
-		a.set("enabled_repositories", p.EnabledRepositories)
+		e.report("org actions: enabled_repositories selected: the repository list is not modeled (kept as GitHub has it)")
 	}
 	if p.AllowedActions != "" {
 		a.set("allowed_actions", p.AllowedActions)

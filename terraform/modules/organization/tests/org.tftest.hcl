@@ -204,6 +204,44 @@ run "actions_selected_maps_allow_list" {
   }
 }
 
+# With Actions disabled GitHub returns no allowed_actions and Read stores "",
+# so the module's "all" default would plan a change on every run.
+run "actions_none_sends_no_allowed_actions" {
+  command = plan
+
+  variables {
+    actions = { enabled_repositories = "none" }
+  }
+
+  assert {
+    condition     = github_actions_organization_permissions.this.enabled_repositories == "none"
+    error_message = "enabled_repositories must map"
+  }
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions == null
+    error_message = "allowed_actions must be null when Actions is disabled"
+  }
+}
+
+# selected is accepted; its repository list is not modeled and stays as
+# GitHub has it (enabled_repositories_config in ignore_changes).
+run "actions_selected_repositories_accepted" {
+  command = plan
+
+  variables {
+    actions = { enabled_repositories = "selected" }
+  }
+
+  assert {
+    condition     = github_actions_organization_permissions.this.enabled_repositories == "selected"
+    error_message = "enabled_repositories selected must map"
+  }
+  assert {
+    condition     = length(github_actions_organization_permissions.this.enabled_repositories_config) == 0
+    error_message = "the module must not send a repository list"
+  }
+}
+
 run "actions_selected_requires_allowed_selected" {
   command = plan
 

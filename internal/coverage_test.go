@@ -53,6 +53,7 @@ var moduleResources = []moduleResource{
 	{file: "repository/variables_env.tf", typ: "github_repository_environment_deployment_policy", left: map[string]string{
 		"tag_pattern": "ExactlyOneOf with branch_pattern; tag policies are never imported (internal/imports Environments skips them) and export reports them",
 	}},
+	{file: "organization/actions.tf", typ: "github_actions_organization_permissions"},
 	{file: "organization/members.tf", typ: "github_membership"},
 	{file: "organization/runner_groups.tf", typ: "github_actions_runner_group"},
 	{file: "organization/settings.tf", typ: "github_organization_settings"},

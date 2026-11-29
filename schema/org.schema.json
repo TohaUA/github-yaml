@@ -109,14 +109,15 @@
       }
     },
     "actions": {
-      "description": "github_actions_organization_permissions. enabled_repositories: selected is not supported (the file has no repository list). allowed_actions: selected requires selected.",
+      "description": "github_actions_organization_permissions. enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled_repositories": {
           "enum": [
             "all",
-            "none"
+            "none",
+            "selected"
           ]
         },
         "allowed_actions": {

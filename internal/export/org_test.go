@@ -94,3 +94,18 @@ func TestExportOrg_ReportsUnmodeled(t *testing.T) {
 		}
 	}
 }
+
+// Without the key the module's default all would apply over a live selected.
+// The repository list is not modeled: GitHub's list stays (the module
+// ignores enabled_repositories_config) and export reports it.
+func TestExportOrg_ActionsSelectedRepositories(t *testing.T) {
+	files, uns := exportOrg(t, "org_actions_selected", []string{"Admin1"})
+	actions, _ := files["org/org.yaml"]["actions"].(map[string]any)
+	if actions["enabled_repositories"] != "selected" {
+		t.Errorf("actions.enabled_repositories = %v, want selected", actions["enabled_repositories"])
+	}
+	want := "org actions: enabled_repositories selected: the repository list is not modeled (kept as GitHub has it)"
+	if !contains(uns, want) {
+		t.Errorf("unsupported %q lacks %q", uns, want)
+	}
+}

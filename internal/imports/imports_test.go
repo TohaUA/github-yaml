@@ -117,7 +117,7 @@ var repoCases = map[string][3]string{
 	"wildcard_protection": {"acme-org", "org", "repo_base"},
 }
 
-var orgCases = []string{"org_members", "org_unmodeled"}
+var orgCases = []string{"org_actions_selected", "org_members", "org_unmodeled"}
 
 func TestRepo_Goldens(t *testing.T) {
 	union := map[string]bool{}
@@ -171,8 +171,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 21 {
-		t.Errorf("%d golden cases, want 21", len(got))
+	if len(got) != 22 {
+		t.Errorf("%d golden cases, want 22", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {

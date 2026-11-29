@@ -142,9 +142,16 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 
 ## Actions
 
-- `enabled_repositories` is `all` (the default) or `none`. `selected` is not
-  supported, because the contract has no repository list for it.
-- `allowed_actions` is `all` (the default), `local_only` or `selected`.
+- `enabled_repositories` is `all` (the default), `none` or `selected`. The
+  repository list of `selected` is not modeled: `enabled_repositories_config`
+  is in `ignore_changes`, so the list stays as GitHub has it (Read fills it
+  and the update sends it back). Switching to `selected` is done on GitHub:
+  from another value there is no list in state, and the provider's update
+  fails asking for `enabled_repositories_config`.
+- `allowed_actions` is `all` (the default), `local_only` or `selected`. With
+  `enabled_repositories: none` the module passes null: GitHub returns no
+  `allowed_actions` then and Read stores `""`, so `all` would plan a change
+  on every run.
 - `selected` (`github_owned_allowed`, `verified_allowed`, `patterns_allowed`)
   maps to `allowed_actions_config`. It is allowed only with
   `allowed_actions: selected`, and `allowed_actions: selected` requires it.
