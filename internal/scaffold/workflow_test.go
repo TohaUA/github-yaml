@@ -233,6 +233,29 @@ func TestInit_StateSecretsOnlyInStepEnv(t *testing.T) {
 	}
 }
 
+// Every job has a timeout below GitHub's 6 h default, so a hung tofu or git
+// call cannot hold the state group for hours; the engine jobs' timeout stays
+// above the CLI's default retry budget (2h) for each engine command it runs,
+// so the budget runs out first.
+func TestInit_EveryJobHasATimeout(t *testing.T) {
+	engine := map[string]bool{"plan": true, "apply": true, "rekey": true}
+	got := scaffoldedWith(t, gitOpts("public"))
+	for _, p := range []string{ciWorkflow, rotateWorkflow} {
+		for jn, job := range parseWorkflow(t, got[p]).Jobs {
+			m := job.TimeoutMinutes
+			switch {
+			case m <= 0 || m >= 360:
+				t.Errorf("%s job %s timeout-minutes = %d, want 1..359", p, jn, m)
+			case engine[jn] && m <= 120:
+				t.Errorf("%s job %s timeout-minutes = %d, want more than the 2h retry budget", p, jn, m)
+			case jn == "apply" && m <= 240:
+				// plan-all and apply-all each get the budget.
+				t.Errorf("%s job apply timeout-minutes = %d, want more than two 2h retry budgets", p, m)
+			}
+		}
+	}
+}
+
 // pushCtx is the expression context of a run on main.
 func runCtx(event, visibility, ref string, inputs map[string]any, plan map[string]any) map[string]any {
 	return map[string]any{

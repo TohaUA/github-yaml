@@ -49,6 +49,7 @@ env:
 jobs:
   preflight:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       validate_only: ${{ github.actor == 'dependabot[bot]' }}
     steps:
@@ -81,6 +82,9 @@ jobs:
   plan:
     needs: preflight
     runs-on: ubuntu-latest
+    # Above the CLI's 2h retry budget (--retry-budget), so the budget runs
+    # out first.
+    timeout-minutes: 150
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
       class: ${{ steps.plan.outputs.class }}
@@ -158,6 +162,7 @@ jobs:
       github.event.repository.visibility != 'public' &&
       !(inputs.apply_unsafe == true)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Unsafe plan not applied
         run: echo "::notice::the plan is unsafe and was not applied; read it locally, then run this workflow from main with apply_unsafe"
@@ -171,6 +176,10 @@ jobs:
       (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.apply_unsafe == true)
     environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ubuntu-latest
+    # plan-all and apply-all each get the 2h retry budget. Push state and
+    # Keep the unpushed state are if: always(), so they also run in a job
+    # cancelled by this timeout.
+    timeout-minutes: 300
     # The jobs that write state (apply in github-as-code.yml, rekey in
     # rotate-state-key.yml) run one at a time.
     concurrency:

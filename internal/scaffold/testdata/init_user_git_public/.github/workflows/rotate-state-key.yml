@@ -40,6 +40,7 @@ jobs:
   # token and the purge force-pushes the state branch.
   preflight:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: No collaborators besides the owner
         env:
@@ -61,6 +62,7 @@ jobs:
     # write principal (the owner) can dispatch this workflow.
     environment: ${{ github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     # The jobs that write state (apply in github-as-code.yml, rekey in
     # rotate-state-key.yml) run one at a time.
     concurrency:
