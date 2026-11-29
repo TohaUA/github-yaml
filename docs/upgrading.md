@@ -92,9 +92,28 @@ that never worked, it now fails early instead of late:
 - `repos.visibility: public` needs `state.mode: git`. With S3 state (set,
   or by default with no `state` key) every command now refuses the config
   at load, and `init --visibility public` needs `--state git`. In v0.2.0 the
-  combination failed late: `export` refused it, because a public config
-  repo keeps `unsupported.txt` in the state repository, which needs git
-  state. Switch to git state as described below, or drop the scope.
+  combination failed late: `export`, `forget` and `rename` refused it,
+  because a public config repo keeps `unsupported.txt` in the state
+  repository, which needs git state. The v0.2.0 `plan` and `apply` did not
+  check the combination, so a config repo with hand-written repo files may
+  have applied with it.
+  - A config repo that never applied: switch to git state as described in
+    [Switch a config repo that never applied to git
+    state](#switch-a-config-repo-that-never-applied-to-git-state), or drop
+    the scope.
+  - A config repo that has applied with S3 state: that recipe does not
+    cover it. Its state would have to be moved to git state first, which
+    the engine does not do. Otherwise set `repos.visibility` to `all` (or
+    remove it; `all` is the default) to keep S3 state.
+- `community.private_vulnerability_reporting` applies to public
+  repositories only, like `fork_pr_approval` and `pull_request_creation`.
+  `validate` now refuses a non-null value on a repository whose effective
+  visibility is not public, also when the value comes from `defaults.yaml`.
+  On 2026-11-29 `GET /repos/{owner}/{repo}/private-vulnerability-reporting`
+  answered 404 Not Found for a private repository; the GitHub docs say only
+  that owners and administrators of public repositories can allow it. Remove
+  the key from such a repo file, or set it to `null` there to opt out of
+  `defaults.yaml`.
 
 ## v0.1 to v0.2
 
