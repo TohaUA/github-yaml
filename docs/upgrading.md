@@ -73,6 +73,33 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   v0.2.4 refuses such a key as current or next, so rotate to a passphrase
   without them (`openssl rand -base64 33` never makes one) with v0.2.3
   before upgrading.
+- The scaffolded `rotate-state-key.yml` purge step force-pushed without a
+  lease, so a state commit pushed between the rekey and the purge was
+  lost. `upgrade` does not rewrite workflows; in
+  `.github/workflows/rotate-state-key.yml`, step `FORCE PUSH tfstate`,
+  add after `b=$(git symbolic-ref --short HEAD)`
+
+  ```sh
+  tip=$(git rev-parse HEAD)
+  ```
+
+  and replace
+
+  ```sh
+  git -c credential.helper= push --quiet --force origin "HEAD:refs/heads/$b"
+  ```
+
+  with
+
+  ```sh
+  if ! git -c credential.helper= push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then
+    echo "::error::the state branch moved after the rekey (or the push failed); nothing was purged. Run the rotation with purge_history again"
+    exit 1
+  fi
+  ```
+
+  In README.md, "After a suspected key leak" may say the purge is leased
+  and fails, purging nothing, when another run pushed state since.
 
 ## v0.2.2 to v0.2.3
 

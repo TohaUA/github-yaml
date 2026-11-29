@@ -444,7 +444,7 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	if read < 0 || orphan < 0 || read > orphan {
 		t.Errorf("purge does not read the clone's branch before the orphan checkout:\n%s", purgeRun)
 	}
-	if !strings.Contains(purgeRun, `push --quiet --force origin "HEAD:refs/heads/$b"`+"\n") || strings.Contains(purgeRun, "GITHUB_YAML_STATE_BRANCH") || strings.Contains(purgeRun, "refs/heads/tfstate") {
+	if !strings.Contains(purgeRun, `push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then`+"\n") || strings.Contains(purgeRun, "GITHUB_YAML_STATE_BRANCH") || strings.Contains(purgeRun, "refs/heads/tfstate") {
 		t.Errorf("purge does not push to the clone's branch alone:\n%s", purgeRun)
 	}
 	for _, vis := range []struct{ v, env string }{{"public", "apply-review"}, {"private", "apply"}} {
@@ -452,6 +452,83 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 		if err != nil || env != vis.env {
 			t.Errorf("rotate in a %s repo: environment %v (%v), want %s", vis.v, env, err, vis.env)
 		}
+	}
+}
+
+// The purge step runs as written, with real git against a local bare
+// remote, in a .state/ clone of the branch the rekey step pushed. A state
+// commit another run pushed after the rekey must survive: the force push is
+// leased on the commit the clone pushed, and a rejected lease fails the step.
+// Without that commit the branch becomes one commit of the current files.
+func TestInit_PurgeLeasesTheRekeyedTip(t *testing.T) {
+	r := parseWorkflow(t, scaffoldedWith(t, gitOpts("private"))[rotateWorkflow])
+	script, _ := stepRun(t, r, "rekey", "FORCE PUSH tfstate (purge the state branch history)")
+	for name, concurrent := range map[string]bool{"concurrent push": true, "quiet remote": false} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull,
+				"GIT_CONFIG_NOSYSTEM=1", "GITHUB_TOKEN=x"}
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+				cmd.Dir, cmd.Env = dir, env
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			commitPush := func(file string) {
+				w := t.TempDir()
+				git(w, "clone", "--quiet", "--branch", "tfstate", "file://"+filepath.Join(tmp, "remote.git"), ".")
+				if err := os.WriteFile(filepath.Join(w, file), []byte("{}"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git(w, "add", "--", file)
+				git(w, "commit", "--quiet", "-m", "state: "+file)
+				git(w, "push", "--quiet", "origin", "HEAD:refs/heads/tfstate")
+			}
+			bare := filepath.Join(tmp, "remote.git")
+			git(tmp, "init", "--quiet", "--bare", "--initial-branch=tfstate", bare)
+			seed := t.TempDir()
+			git(seed, "init", "--quiet", "--initial-branch=tfstate")
+			if err := os.WriteFile(filepath.Join(seed, "a.tfstate"), []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(seed, "add", "--", "a.tfstate")
+			git(seed, "commit", "--quiet", "-m", "state: rekey")
+			git(seed, "push", "--quiet", "file://"+bare, "HEAD:refs/heads/tfstate")
+			cfg := filepath.Join(tmp, "cfg")
+			git(tmp, "clone", "--quiet", "--branch", "tfstate", "file://"+bare, cfg+"/.state")
+			if concurrent {
+				commitPush("b.tfstate")
+			}
+			before := git(bare, "rev-parse", "refs/heads/tfstate")
+			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
+			cmd.Dir, cmd.Env = cfg, env
+			out, err := cmd.CombinedOutput()
+			if concurrent {
+				if err == nil {
+					t.Fatalf("purge passed over a state commit pushed after the rekey:\n%s", out)
+				}
+				if got := git(bare, "rev-parse", "refs/heads/tfstate"); got != before {
+					t.Errorf("remote tip %s, want the concurrent commit %s kept", got, before)
+				}
+				if !strings.Contains(string(out), "::error::") {
+					t.Errorf("rejected purge has no ::error:: line:\n%s", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("purge: %v\n%s", err, out)
+			}
+			if got := git(bare, "rev-list", "--count", "refs/heads/tfstate"); got != "1" {
+				t.Errorf("%s commits on the purged branch, want 1", got)
+			}
+			if got := git(bare, "ls-tree", "--name-only", "refs/heads/tfstate"); got != "a.tfstate" {
+				t.Errorf("purged tree %q, want a.tfstate", got)
+			}
+		})
 	}
 }
 

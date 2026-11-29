@@ -809,7 +809,9 @@ gh workflow run rotate-state-key.yml -f purge_history=true
 
 After the rekey, its step `FORCE PUSH tfstate` pushes one commit of the
 state files, {{if $pub}}`unsupported.txt`, {{end}}`README.md` and `.gitignore` over the
-state branch. Then finish the rotation (step 3).
+state branch. It is leased on the commit the rekey pushed: when another run
+pushed state since, it fails and purges nothing; run it again. Then finish
+the rotation (step 3).
 
 After the purge, delete `.state/` in every local checkout of this config
 repo: it holds the old history, encrypted with the leaked key, and the next
