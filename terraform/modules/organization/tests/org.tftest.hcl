@@ -117,6 +117,26 @@ run "removed_member_leaves_plan" {
   }
 }
 
+# State from seed_member holds user2. Instances are keyed by the YAML
+# spelling, so User2 is a new address: the plan deletes user2 (revoking the
+# membership) and creates User2. The engine fails such a plan
+# (internal/runner caseOnlyRekeys) before it can be applied.
+run "case_only_change_is_a_new_address" {
+  command = plan
+
+  variables {
+    members = {
+      admin1 = "admin"
+      User2  = "member"
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_membership.this)) == toset(["admin1", "User2"])
+    error_message = "members must stay keyed by the YAML spelling (existing state addresses)"
+  }
+}
+
 run "settings_map_with_billing_email" {
   command = plan
 
@@ -201,6 +221,44 @@ run "actions_selected_maps_allow_list" {
   assert {
     condition     = github_actions_organization_permissions.this.allowed_actions_config[0].patterns_allowed == toset(["acme-org/*"])
     error_message = "patterns_allowed must map"
+  }
+}
+
+# With Actions disabled GitHub returns no allowed_actions and Read stores "",
+# so the module's "all" default would plan a change on every run.
+run "actions_none_sends_no_allowed_actions" {
+  command = plan
+
+  variables {
+    actions = { enabled_repositories = "none" }
+  }
+
+  assert {
+    condition     = github_actions_organization_permissions.this.enabled_repositories == "none"
+    error_message = "enabled_repositories must map"
+  }
+  assert {
+    condition     = github_actions_organization_permissions.this.allowed_actions == null
+    error_message = "allowed_actions must be null when Actions is disabled"
+  }
+}
+
+# selected is accepted; its repository list is not modeled and stays as
+# GitHub has it (enabled_repositories_config in ignore_changes).
+run "actions_selected_repositories_accepted" {
+  command = plan
+
+  variables {
+    actions = { enabled_repositories = "selected" }
+  }
+
+  assert {
+    condition     = github_actions_organization_permissions.this.enabled_repositories == "selected"
+    error_message = "enabled_repositories selected must map"
+  }
+  assert {
+    condition     = length(github_actions_organization_permissions.this.enabled_repositories_config) == 0
+    error_message = "the module must not send a repository list"
   }
 }
 

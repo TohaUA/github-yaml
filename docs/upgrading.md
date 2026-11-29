@@ -147,6 +147,56 @@ the engine's `required_version`. It never runs `terraform`.
   scaffolded `README.md` lists them in its "CI" section; copy that sentence
   from a fresh `init` render if wanted. No other file changes.
 
+v0.2.4 is a patch release: every v0.2.3 file stays valid. Several settings
+that are not modeled (export lists them in `unsupported.txt`) were not
+ignored by the modules either, so a plan reverted them on GitHub. A plan
+that showed such an update shows `No changes.` after the upgrade.
+
+- Environment required reviewers, `prevent_self_review` and
+  `can_admins_bypass` are in `ignore_changes`; GitHub's values stay (until
+  v0.2.4: reviewers removed, `can_admins_bypass` back to `true`).
+- Classic branch protection `require_conversation_resolution`,
+  `lock_branch`, `force_push_bypassers`, `restrict_pushes`, review
+  dismissal restrictions and pull request bypassers are in
+  `ignore_changes`; GitHub's values stay (until v0.2.4: a locked branch was
+  unlocked, push restrictions and bypassers removed).
+- Ruleset rules the contract has no keys for (merge queue, patterns, file
+  restrictions, Copilot review, required deployments, required code
+  scanning), `pull_request` required reviewers and `required_status_checks`
+  `do_not_enforce_on_create` are in `ignore_changes`; GitHub's values stay
+  (until v0.2.4: removed from the ruleset).
+- Export no longer writes a ruleset whose `required_status_checks` rule has
+  no checks; it reports it with `not exported`, and it is not imported, so
+  the plan does not count it in `live-not-in-yaml`. Until v0.2.4 export wrote
+  the ruleset without that rule, and the plan deleted the rule. A ruleset
+  that a v0.2.3 export wrote so still plans the rule away: before applying,
+  add the checks it should require under `rules.required_checks`.
+- org.yaml `actions.enabled_repositories` accepts `selected`; its repository
+  list is not modeled and stays as GitHub has it. Until v0.2.4 export left
+  the key out for a live `selected` and the default `all` applied over it.
+  If a v0.2.3 export wrote such an org.yaml, set
+  `enabled_repositories: selected` before applying. Switching to `selected`
+  from YAML is refused at plan time (the provider would set `selected` on
+  GitHub, then fail without a repository list): set it in GitHub, then
+  re-export.
+- With `actions.enabled_repositories: none` the org module no longer sends
+  `allowed_actions`; until v0.2.4 every plan showed `allowed_actions` going
+  from `""` to `"all"`. Switching an org to enabled_repositories none sends
+  an empty allowed_actions; not yet checked against the live API.
+- Org export fails when GitHub does not return a setting whose provider
+  default is `true` or `read` (`has_*_projects`,
+  `default_repository_permission`, `members_can_create_*` except internal
+  repositories), usually because the token is not an org owner's. Until
+  v0.2.4 it left the key out and the plan applied the default over the live
+  value. If an org.yaml from a v0.2.3 export lacks such a key and
+  `unsupported.txt` lists it as `not returned for this token`, export
+  again with an owner's token.
+- `plan` fails for an org stack when a member login, team slug or runner
+  group name in the YAML changed in case alone. The module keys them by the
+  YAML spelling, so until v0.2.4 such a plan revoked the membership or
+  deleted the team or runner group and created it again. Keep the spelling
+  the state has; state addresses are unchanged.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
