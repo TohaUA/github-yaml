@@ -238,7 +238,7 @@ func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
 		Type       string                     `json:"type"`
 		Parameters map[string]json.RawMessage `json:"parameters"`
 	}{"update", map[string]json.RawMessage{"update_allows_fetch_and_merge": json.RawMessage("true")}})
-	rules, _ := e.ruleset(rs)
+	rules := e.ruleset(rs)
 	var got any
 	for _, f := range rules {
 		if f.key == "rules" {
@@ -262,21 +262,22 @@ func TestExportRepo_UpdateAllowsFetchAndMerge(t *testing.T) {
 // make the next plan delete it from the live ruleset. The whole ruleset is
 // left out (live, not in the YAML: never planned) and reported.
 func TestExportRepo_RulesetEmptyChecksNotExported(t *testing.T) {
-	e := &repoExport{}
-	rs := imports.Ruleset{Name: "r", Target: "branch", Enforcement: "active"}
-	rs.Rules = append(rs.Rules, struct {
-		Type       string                     `json:"type"`
-		Parameters map[string]json.RawMessage `json:"parameters"`
-	}{"required_status_checks", map[string]json.RawMessage{
-		"strict_required_status_checks_policy": json.RawMessage("true"),
-		"required_status_checks":               json.RawMessage("[]"),
-	}})
-	if _, ok := e.ruleset(rs); ok {
-		t.Error("ruleset with an empty required_status_checks rule exported; the next plan would delete the rule")
+	_, c := newFake(t, map[string]json.RawMessage{
+		"/repos/o/demo/rulesets?includes_parents=false": json.RawMessage(`[{"id":4,"name":"r","source_type":"Repository"}]`),
+		"/repos/o/demo/rulesets/4": json.RawMessage(`{"id":4,"name":"r","target":"branch","enforcement":"active","source_type":"Repository",
+			"rules":[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"required_status_checks":[]}}]}`),
+	})
+	e := &repoExport{f: fetcher{c: c, ctx: context.Background()}, owner: "o", repo: "demo"}
+	out, err := e.rulesets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 0 {
+		t.Errorf("rulesets = %v: a ruleset with an empty required_status_checks rule exported; the next plan would delete the rule", out)
 	}
 	want := "ruleset r: required_status_checks without checks is not modeled; not exported"
-	if !slices.Contains(e.uns, want) {
-		t.Errorf("unsupported = %q, want %q", e.uns, want)
+	if !slices.Equal(e.uns, []string{want}) {
+		t.Errorf("unsupported = %q, want [%q]", e.uns, want)
 	}
 }
 

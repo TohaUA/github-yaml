@@ -83,7 +83,8 @@ that showed such an update shows `No changes.` after the upgrade.
   `do_not_enforce_on_create` are in `ignore_changes`; GitHub's values stay
   (until v0.2.4: removed from the ruleset).
 - Export no longer writes a ruleset whose `required_status_checks` rule has
-  no checks; it reports it with `not exported`. Until v0.2.4 export wrote
+  no checks; it reports it with `not exported`, and it is not imported, so
+  the plan does not count it in `live-not-in-yaml`. Until v0.2.4 export wrote
   the ruleset without that rule, and the plan deleted the rule. A ruleset
   that a v0.2.3 export wrote so still plans the rule away: before applying,
   add the checks it should require under `rules.required_checks`.

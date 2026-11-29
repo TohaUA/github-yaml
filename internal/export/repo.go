@@ -431,18 +431,16 @@ func (e *repoExport) rulesets() (obj, error) {
 			e.report("%s", rs.Unsupported)
 			continue
 		}
-		if o, ok := e.ruleset(rs); ok {
-			out.set(rs.Name, o)
-		}
+		out.set(rs.Name, e.ruleset(rs))
 	}
 	return out, nil
 }
 
-// ruleset maps one ruleset. ok is false for a ruleset the contract cannot
-// hold without losing a rule: it is reported and not exported, so it stays
-// live and unmanaged instead of being planned without that rule.
-func (e *repoExport) ruleset(rs imports.Ruleset) (o obj, ok bool) {
-	o = obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
+// ruleset maps one ruleset. A ruleset the contract cannot hold without
+// losing a rule (a required_status_checks rule with no checks) arrives with
+// Skip set from imports.Rulesets and is reported, not mapped.
+func (e *repoExport) ruleset(rs imports.Ruleset) obj {
+	o := obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
 	var ref struct {
 		Include []string `json:"include"`
 		Exclude []string `json:"exclude"`
@@ -527,12 +525,6 @@ func (e *repoExport) ruleset(rs imports.Ruleset) (o obj, ok bool) {
 				}
 				list = append(list, ch)
 			}
-			// The provider requires at least one required_check, and leaving
-			// the rule out of an exported ruleset would plan it away.
-			if len(list) == 0 {
-				e.report("ruleset %s: required_status_checks without checks is not modeled; not exported", rs.Name)
-				return nil, false
-			}
 			checks = obj{{"strict", p.Strict}, {"checks", list}}
 		default:
 			e.report("ruleset %s: rule %s is not modeled", rs.Name, rule.Type)
@@ -552,7 +544,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) (o obj, ok bool) {
 		rules.set("required_checks", checks)
 	}
 	o.set("rules", rules)
-	return o, true
+	return o
 }
 
 func remarshal(m map[string]json.RawMessage, out any) error {
