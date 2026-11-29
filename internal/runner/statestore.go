@@ -22,6 +22,7 @@ type stateStore interface {
 	BlobID(key string) (string, error)
 	StateKeys() ([]string, error)
 	CommitAndPush(ctx context.Context, msg string, paths []string) error
+	Unpushed(ctx context.Context) (bool, error)
 }
 
 // gitRunner runs every git command of the state store.

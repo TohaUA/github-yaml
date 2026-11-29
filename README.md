@@ -528,7 +528,8 @@ passphrase is never printed.
 current key as fallback it pulls each `*.tfstate` (stacks and `forgotten/`)
 and pushes it back with the serial raised by one, then reopens every file
 with the next key alone; one `state: rekey` commit. It refuses a next key
-with the current key's id. The owner then makes the next key the current
+with the current key's id, and a `.state/` clone that holds commits the
+remote lacks (run `state push` first). The owner then makes the next key the current
 one.
 
 ## CI

@@ -332,7 +332,9 @@ func TestRekey_RealTofu_FinishThenReadWithNewKeyAlone(t *testing.T) {
 
 // A rekey commit that conflicts with the remote was never pushed, and a
 // local rerun would rebase the same commit into the same conflict: the
-// advice is to remove .state/ and rekey again. It names no state file and
+// advice is to remove .state/ and rekey again. That loses nothing because
+// Rekey refuses a clone with earlier unpushed commits
+// (TestRekey_RefusesUnpushedCommitInClone). It names no state file and
 // no key.
 func TestRekeyCommitErr_StateMovedAdvisesRemovingClone(t *testing.T) {
 	t.Setenv(EnvStateKey, testStateKey)
@@ -352,5 +354,40 @@ func TestRekeyCommitErr_StateMovedAdvisesRemovingClone(t *testing.T) {
 		if strings.Contains(msg, bad) {
 			t.Errorf("advice contains %q: %s", bad, msg)
 		}
+	}
+}
+
+// A local clone that holds a commit an earlier failed push left (an apply
+// whose state push failed) is refused before any OpenTofu call: rekeying on
+// top of it would make removing .state/ after a conflict lose that commit.
+// The advice is `state push` first; the unpushed commit stays as it was.
+func TestRekey_RefusesUnpushedCommitInClone(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "demo")
+	r := gitMode(t, e, &cfg)
+	t.Setenv(EnvStateKeyNext, testStateKeyNext)
+	r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
+	if _, err := Rekey(cfg); err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(cfg.Dir, statestore.Dir)
+	if err := os.WriteFile(filepath.Join(clone, "repos", "demo.tfstate"), []byte(stateEmptied), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitQ(t, clone, "commit", "--quiet", "-am", "state: apply (unpushed)")
+	head := gitQ(t, clone, "rev-parse", "HEAD")
+	before := countSub(t, e, "state")
+	_, err := Rekey(cfg)
+	if err == nil || !strings.Contains(err.Error(), "github-yaml state push") || strings.Contains(err.Error(), "demo") {
+		t.Fatalf("err = %v, want a refusal that says to run state push first and names no stack", err)
+	}
+	if n := countSub(t, e, "state") - before; n != 0 {
+		t.Errorf("%d tofu state calls after the refusal, want none", n)
+	}
+	if got := gitQ(t, clone, "rev-parse", "HEAD"); got != head {
+		t.Errorf("clone HEAD moved from %s to %s", head, got)
+	}
+	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: rekey (jdoe/cfg@0123abc)" {
+		t.Errorf("remote head %q, want the first rekey commit", got)
 	}
 }

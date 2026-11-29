@@ -547,6 +547,11 @@ func rejected(out []byte) bool {
 	return strings.Contains(t, "[rejected]") || strings.Contains(t, "non-fast-forward") || strings.Contains(t, "fetch first")
 }
 
+// Unpushed reports commits in the clone that the remote branch does not
+// have (a commit an earlier failed push left, or a bootstrap never pushed),
+// judged from the remote-tracking ref without network access.
+func (s *Store) Unpushed(ctx context.Context) (bool, error) { return s.ahead(ctx) }
+
 // ahead reports local commits the remote branch does not have, judged from
 // the remote-tracking ref (no network): none means never pushed.
 func (s *Store) ahead(ctx context.Context) (bool, error) {

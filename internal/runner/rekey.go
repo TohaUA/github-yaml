@@ -36,6 +36,8 @@ type RekeyResult struct{ Rekeyed, Failed int }
 //
 // It refuses, before any OpenTofu call or clone, outside state mode git,
 // without a valid next key, or when the next key has the current key's id.
+// It refuses, before any OpenTofu call, a clone that holds commits the
+// remote does not have (run `state push` first).
 func Rekey(cfg config.Config) (res RekeyResult, err error) {
 	if cfg.StateMode() != config.StateGit {
 		return res, errors.New("rekey: only for state.mode git")
@@ -62,6 +64,14 @@ func Rekey(cfg config.Config) (res RekeyResult, err error) {
 	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
 		return res, err
+	}
+	// A commit an earlier failed push left would ride along with the rekey
+	// commit, and removing the clone after a conflict would lose it: push it
+	// first, so the clone holds nothing but the rekey commit.
+	if unpushed, err := e.store.Unpushed(e.opt.ctx()); err != nil {
+		return res, fmt.Errorf("rekey: %w", err)
+	} else if unpushed {
+		return res, fmt.Errorf("rekey: %s/ holds state commits the remote does not have; run github-yaml state push first, then rekey", statestore.Dir)
 	}
 	keys, err := e.store.StateKeys()
 	if err != nil {
@@ -106,8 +116,9 @@ func rekeyKey(name string) (StateKey, error) {
 func rekeyCommitErr(err error) error {
 	switch {
 	case errors.Is(err, statestore.ErrStateMoved):
-		// A local rerun would rebase the same commit into the same conflict;
-		// the clone holds only that unpushed commit, so removing it loses
+		// A local rerun would rebase the same commit into the same conflict.
+		// Rekey refuses a clone with unpushed commits before it starts, so
+		// the clone holds only the rekey commit and removing it loses
 		// nothing.
 		return fmt.Errorf("rekey: %w: a state file changed on the remote during the rekey; nothing was pushed; remove %s/ (it holds only the unpushed rekey commit, and the remote state still opens with %s) and run rekey again", statestore.ErrStateMoved, statestore.Dir, EnvStateKey)
 	case errors.Is(err, statestore.ErrNotPushed):
