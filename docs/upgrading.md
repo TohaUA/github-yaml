@@ -67,6 +67,11 @@ the engine's `required_version`. It never runs `terraform`.
 - `export` fails when a rate limit outlasts the wait cap or the retry
   budget, instead of recording the endpoint as "not readable with this
   token" in `unsupported.txt`. Rerun the export once the limit resets.
+- For a user config repo outside `repos.visibility: public`, `unmanaged`
+  and a full or `--missing` export check `GET /user` and exit 2 when the
+  token belongs to another account (before, they listed that account's
+  repositories, found none of the owner's and reported clean). Use the
+  owner's own token.
 
 ## v0.2.2 to v0.2.3
 

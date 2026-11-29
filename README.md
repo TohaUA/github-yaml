@@ -316,7 +316,10 @@ running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
-token OpenTofu uses. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
+token OpenTofu uses. For a user outside `repos.visibility: public`,
+`unmanaged` and a full or `--missing` export list the token holder's own
+repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
+/user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
 child of an organization, so OpenTofu still authenticates only as the App.
 
 ### Import resolution

@@ -189,7 +189,8 @@ type repoInfo struct {
 //     public repositories only, so it lists /user/repos?affiliation=owner
 //     (the authenticated user's own repositories, private ones too) and
 //     keeps those whose owner is cfg.Owner; the token must therefore belong
-//     to that user.
+//     to that user, and GET /user is checked first (another account's
+//     token is an error, not an empty listing).
 //   - private: the same listings, without what GitHub reports as public.
 //   - public: /users/{u}/repos?type=owner for a user ("Lists public
 //     repositories for the specified user", GitHub REST docs) or
@@ -208,6 +209,17 @@ func listRepos(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]strin
 		path = "/orgs/" + cfg.Owner + "/repos?type=public&per_page=100"
 	case cfg.Kind == "user":
 		path = "/user/repos?affiliation=owner&per_page=100"
+		// /user/repos lists the token holder's repositories: another
+		// account's token would list none of the owner's and read as clean.
+		var me struct {
+			Login string `json:"login"`
+		}
+		if err := c.Get(ctx, "/user", &me); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(me.Login, cfg.Owner) {
+			return nil, fmt.Errorf("the token belongs to %s, not %s: a user's repositories (private ones too) are listed through /user/repos, so the token must be %s's", me.Login, cfg.Owner, cfg.Owner)
+		}
 	}
 	repos, err := ghapi.GetAll[repoInfo](ctx, c, path)
 	if err != nil {

@@ -84,6 +84,7 @@ func TestListRepos_PublicScopeUsesUsersEndpoint(t *testing.T) {
 // scope all keeps everything.
 func TestListRepos_PrivateScopeDropsPublic(t *testing.T) {
 	c, _ := listServer(t, map[string]string{
+		"/user": `{"login":"example-user"}`,
 		"/user/repos?affiliation=owner": `[{"name":"pub","owner":{"login":"example-user"},"visibility":"public"},
 			{"name":"priv","owner":{"login":"example-user"},"visibility":"private"},
 			{"name":"theirs","owner":{"login":"someone-else"},"visibility":"private"}]`,
@@ -105,6 +106,73 @@ func TestListRepos_PrivateScopeDropsPublic(t *testing.T) {
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s scope %q: %q, %v; want %q", tc.kind, tc.scope, got, err, tc.want)
 		}
+	}
+}
+
+// /user/repos lists the token holder's repositories, so a user config repo
+// outside scope public refuses a token of another account (that listing
+// would hold none of the owner's repositories and read as clean). The login
+// compares ignoring case; scope public lists /users/{u}/repos and needs no
+// check.
+func TestListRepos_UserKindRefusesOtherAccountsToken(t *testing.T) {
+	for _, tc := range []struct {
+		login, scope string
+		wantErr      bool
+	}{
+		{"someone-else", config.ScopePrivate, true},
+		{"someone-else", config.ScopeAll, true},
+		{"Example-User", config.ScopePrivate, false},
+		{"someone-else", config.ScopePublic, false},
+	} {
+		c, seen := listServer(t, map[string]string{
+			"/user":                                `{"login":"` + tc.login + `"}`,
+			"/user/repos?affiliation=owner":        `[{"name":"theirs","owner":{"login":"someone-else"},"visibility":"private"},{"name":"mine","owner":{"login":"example-user"},"visibility":"private"}]`,
+			"/users/example-user/repos?type=owner": `[{"name":"pub","owner":{"login":"example-user"},"visibility":"public"}]`,
+		})
+		cfg := config.Config{Owner: "example-user", Kind: "user", Repos: config.Repos{Visibility: tc.scope}}
+		got, err := listRepos(context.Background(), c, cfg)
+		if !tc.wantErr {
+			if err != nil || len(got) != 1 {
+				t.Errorf("%s/%s: %q, %v", tc.login, tc.scope, got, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "the token belongs to someone-else, not example-user") {
+			t.Errorf("%s/%s: %q, err %v; want the token owner refused", tc.login, tc.scope, got, err)
+		}
+		if s := seen(); slices.Contains(s, "/user/repos?affiliation=owner") {
+			t.Errorf("%s/%s: listed %q after the token check failed", tc.login, tc.scope, s)
+		}
+	}
+}
+
+// unmanaged and export --missing refuse another account's token with exit 2
+// and write nothing.
+func TestUserKind_OtherAccountsTokenRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			fmt.Fprint(w, `{"login":"someone-else"}`)
+		case "/user/repos":
+			fmt.Fprint(w, `[{"name":"theirs","owner":{"login":"someone-else"},"visibility":"private"}]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	dir := writeTree(t, map[string]string{})
+	os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(strings.NewReplacer("kind: org", "kind: user", "acme-org", "jdoe").Replace(cfgBody)), 0o644)
+	for _, args := range [][]string{{"unmanaged"}, {"export", "--missing"}, {"export"}} {
+		code, out, errs := do(append(args, "--dir", dir)...)
+		if code != exitError || !strings.Contains(errs, "the token belongs to someone-else, not jdoe") {
+			t.Errorf("%q: code %d stdout %q stderr %q; want exit 2 naming the token owner", args, code, out, errs)
+		}
+	}
+	if e, _ := os.ReadDir(filepath.Join(dir, "repos")); len(e) != 0 {
+		t.Errorf("repos/ written: %v", e)
 	}
 }
 
