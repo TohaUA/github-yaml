@@ -3,8 +3,9 @@
 //
 // Go's yaml.v3 and Terraform's yamldecode may disagree on anchors, aliases,
 // merge keys, explicit tags and duplicate keys, so those are refused outright.
-// Booleans are the schema's job: YAML 1.1 words such as yes/no decode as
-// strings and fail the schema's boolean type.
+// So are plain (unquoted) scalars that OpenTofu's YAML 1.1 resolver reads
+// differently from yaml.v3: yes/no/on/off words, timestamps, numbers with a
+// leading 0 or an underscore, and (as keys) null and non-canonical numbers.
 package validate
 
 import (
@@ -235,11 +236,22 @@ func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Pr
 	}
 	var doc any = map[string]any{} // comment-only file
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
-		restrictions := restrict(root.Content[0], "")
-		for _, r := range restrictions {
-			probs = append(probs, prob(r.path, r.msg))
+		blocking := false
+		for _, r := range restrict(root.Content[0], "") {
+			p := prob(r.path, r.msg)
+			// fork.sync is the one schema enum holding a YAML 1.1 word (off).
+			// v0.2.0 accepted it plain, and a patch release keeps existing
+			// YAML valid; nothing reads sync yet, so OpenTofu's "false" plans
+			// nothing. A warning until the next minor release.
+			if t.schema == "repo" && r.path == "/fork/sync" && strings.HasPrefix(r.msg, "plain scalar") {
+				p.Warning = true
+				p.Message += "; a warning until v0.3.0, then an error"
+			} else {
+				blocking = true
+			}
+			probs = append(probs, p)
 		}
-		if len(restrictions) > 0 {
+		if blocking {
 			return probs // the tree is not trustworthy enough to validate
 		}
 		v, vp := toValue(root.Content[0], "")
@@ -337,6 +349,9 @@ func restrict(n *yaml.Node, path string) []finding {
 				continue
 			}
 			out = append(out, restrict(k, ptr(path, k.Value))...)
+			if why := yaml11Key(k); why != "" {
+				out = append(out, finding{ptr(path, k.Value), plainMsg("key", k.Value, why)})
+			}
 			if seen[k.Value] {
 				out = append(out, finding{path, "duplicate key " + strconv.Quote(k.Value)})
 			}
@@ -347,8 +362,70 @@ func restrict(n *yaml.Node, path string) []finding {
 		for i, c := range n.Content {
 			out = append(out, restrict(c, path+"/"+strconv.Itoa(i))...)
 		}
+	case yaml.ScalarNode:
+		if why := yaml11Value(n); why != "" {
+			out = append(out, finding{path, plainMsg("scalar", n.Value, why)})
+		}
 	}
 	return out
+}
+
+// OpenTofu's yamldecode (go-cty-yaml) resolves plain scalars by YAML 1.1
+// rules and yaml.v3 by YAML 1.2, so a plain scalar the two read differently
+// would be validated as one value and planned as another. yaml11Value and
+// yaml11Key name the reason such a plain scalar is refused, or return "".
+// Quoted scalars mean the same to both and are never refused.
+//
+// yaml11Words and floatLike are the export package's quoting rules (export
+// quotes these strings when it writes a file).
+var (
+	yaml11Words = map[string]bool{"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true}
+	floatLike   = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
+	// leadingZero is 017 (yaml.v3: octal 15; OpenTofu: 17) and 0b101 (yaml.v3:
+	// 5; OpenTofu: the string "0b101").
+	leadingZero = regexp.MustCompile(`^[-+]?0(b[0-9_]+|[0-9_]+)$`)
+	// canonicalInt is the only number form a key may take: OpenTofu turns a
+	// number key into its canonical decimal string (1.0 -> "1", +12 -> "12").
+	canonicalInt = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+)
+
+func yaml11Value(n *yaml.Node) string {
+	if n.Kind != yaml.ScalarNode || n.Style != 0 {
+		return ""
+	}
+	tag := n.ShortTag()
+	switch {
+	case yaml11Words[strings.ToLower(n.Value)]:
+		return "a YAML 1.1 boolean"
+	case tag == "!!timestamp":
+		return "a timestamp, which OpenTofu rewrites as RFC 3339"
+	case leadingZero.MatchString(n.Value):
+		return "a number OpenTofu and yaml.v3 read differently"
+	case (tag == "!!int" || tag == "!!float") && strings.Contains(n.Value, "_"):
+		return "a number here but a string in OpenTofu"
+	case tag == "!!str" && floatLike.MatchString(n.Value):
+		return "a string here but a number in OpenTofu"
+	}
+	return ""
+}
+
+// yaml11Key adds the key-only reasons; a reason yaml11Value gives is
+// reported by restrict's scalar case already.
+func yaml11Key(n *yaml.Node) string {
+	if n.Kind != yaml.ScalarNode || n.Style != 0 || yaml11Value(n) != "" {
+		return ""
+	}
+	switch tag := n.ShortTag(); {
+	case tag == "!!null":
+		return "null, which OpenTofu refuses as a mapping key"
+	case (tag == "!!int" || tag == "!!float") && !canonicalInt.MatchString(n.Value):
+		return "a number OpenTofu rewrites as a different key"
+	}
+	return ""
+}
+
+func plainMsg(what, value, why string) string {
+	return fmt.Sprintf("plain %s %q is %s; quote it", what, value, why)
 }
 
 // toValue converts a restriction-free node into JSON-schema-validatable data.

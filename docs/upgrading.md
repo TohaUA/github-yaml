@@ -62,6 +62,22 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.3 to v0.2.4
+
+- `validate` refuses plain (unquoted) scalars, keys and values, that
+  OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
+  `validate` checks with: `yes`/`no`/`on`/`off`/`y`/`n` in any case,
+  timestamps such as `2024-01-01`, numbers with a leading `0` (`017`) or an
+  underscore (`1_000`), `0b101`, and as keys `null`, `~` and numbers other
+  than plain integers (`1.0`, `+12`). The error names `file:path` and says
+  "quote it": quote such values (`description: "yes"`). This can fail a
+  hand-written file v0.2.3 accepted, although a patch release keeps
+  existing YAML valid: such a file was already planned wrongly
+  (`description: yes` planned `"true"`, a label key `no:` planned a label
+  `false` and deleted the live `no` label), so refusing it is the fix. The
+  one exception is `fork.sync: off`, which plans nothing yet: a warning
+  until v0.3.0, then an error. Files written by `export` are already quoted.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the
