@@ -102,8 +102,7 @@ func (c Config) Scope() string {
 }
 
 // Load reads dir/github-yaml.yaml and applies the env_file default. The
-// backend.* keys are required in state mode s3 and refused in git mode, and
-// repos.visibility public requires state mode git.
+// backend.* keys are required in state mode s3 and refused in git mode.
 func Load(dir string) (Config, error) {
 	var c Config
 	var raw struct {
@@ -134,9 +133,6 @@ func Load(dir string) (Config, error) {
 	case ScopeAll, ScopePublic, ScopePrivate:
 	default:
 		return Config{}, fmt.Errorf("config: %s: repos.visibility must be %q, %q or %q, got %q", FileName, ScopePublic, ScopePrivate, ScopeAll, c.Repos.Visibility)
-	}
-	if c.Scope() == ScopePublic && c.StateMode() != StateGit {
-		return Config{}, fmt.Errorf("config: %s: repos.visibility public needs state.mode git (state.mode is %s): a public config repo keeps its state in a separate private repository", FileName, c.StateMode())
 	}
 	if len(c.Repos.Self) > 0 && c.Scope() == ScopePublic {
 		return Config{}, errors.New("config: " + FileName + ": repos.self is refused in repos.visibility public (the state repository name must stay secret)")

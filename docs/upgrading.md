@@ -86,17 +86,15 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.2.0 to v0.2.1
 
-v0.2.1 is a patch release. Where a v0.2.0 config repo used a combination
-that never worked, it now fails early instead of late:
+v0.2.1 is a patch release: every v0.2.0 file stays valid. Two combinations
+that cannot fully work now warn in `validate`; v0.3.0 will refuse them.
 
-- `repos.visibility: public` needs `state.mode: git`. With S3 state (set,
-  or by default with no `state` key) every command now refuses the config
-  at load, and `init --visibility public` needs `--state git`. In v0.2.0 the
-  combination failed late: `export`, `forget` and `rename` refused it,
-  because a public config repo keeps `unsupported.txt` in the state
-  repository, which needs git state. The v0.2.0 `plan` and `apply` did not
-  check the combination, so a config repo with hand-written repo files may
-  have applied with it.
+- `repos.visibility: public` with S3 state (set, or by default with no
+  `state` key). `validate` prints `warning: repos.visibility public needs
+  state.mode git`, and `init --visibility public` needs `--state git`. A
+  public config repo keeps `unsupported.txt` in the state repository, so
+  `export`, `forget` and `rename` already refuse the combination; `plan` and
+  `apply` do not check it.
   - A config repo that never applied: switch to git state as described in
     [Switch a config repo that never applied to git
     state](#switch-a-config-repo-that-never-applied-to-git-state), or drop
@@ -106,14 +104,20 @@ that never worked, it now fails early instead of late:
     the engine does not do. Otherwise set `repos.visibility` to `all` (or
     remove it; `all` is the default) to keep S3 state.
 - `community.private_vulnerability_reporting` applies to public
-  repositories only, like `fork_pr_approval` and `pull_request_creation`.
-  `validate` now refuses a non-null value on a repository whose effective
-  visibility is not public, also when the value comes from `defaults.yaml`.
-  On 2026-11-29 `GET /repos/{owner}/{repo}/private-vulnerability-reporting`
-  answered 404 Not Found for a private repository; the GitHub docs say only
-  that owners and administrators of public repositories can allow it. Remove
-  the key from such a repo file, or set it to `null` there to opt out of
+  repositories only, like `fork_pr_approval` and `pull_request_creation`
+  (which `validate` already refuses on non-public repositories). `validate`
+  warns on a non-null value on a repository whose effective visibility is
+  not public, also when the value comes from `defaults.yaml`. On 2026-11-29
+  `GET /repos/{owner}/{repo}/private-vulnerability-reporting` answered 404
+  Not Found for a private repository; the GitHub docs say only that owners
+  and administrators of public repositories can allow it. Remove the key
+  from such a repo file, or set it to `null` there to opt out of
   `defaults.yaml`.
+- `export` no longer writes `fork` for a non-public fork; it reports the
+  fork source in `unsupported.txt` instead, so the exported file passes
+  `validate`.
+- With `--log summary`, a visibility change prints
+  `warning: visibility-change (<n> stack(s))` without the repository.
 
 ## v0.1 to v0.2
 

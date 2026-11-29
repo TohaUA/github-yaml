@@ -177,22 +177,17 @@ func TestLoad_ReposSelf(t *testing.T) {
 	}
 }
 
-// A public-scope config repo keeps its state in git (the state repository
-// stays private); repos.visibility public with S3 state, explicit or by
-// default, is refused at load, before any run.
-func TestLoad_PublicScopeNeedsGitState(t *testing.T) {
+// v0.2.0 loaded repos.visibility public with S3 state, and a patch release
+// keeps existing YAML valid (docs/upgrading.md), so Load still accepts it;
+// validate warns (cmd/github-yaml) and init refuses it for a new repo.
+func TestLoad_PublicScopeWithS3StillLoads(t *testing.T) {
 	for name, body := range map[string]string{
 		"s3 by default": ok + "repos:\n  visibility: public\n",
 		"s3 explicit":   ok + "state:\n  mode: s3\nrepos:\n  visibility: public\n",
 	} {
-		_, err := Load(write(t, body))
-		if err == nil || !strings.Contains(err.Error(), "repos.visibility public needs state.mode git") {
-			t.Errorf("%s: err = %v", name, err)
-		}
-	}
-	for _, v := range []string{ScopeAll, ScopePrivate} {
-		if _, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil {
-			t.Errorf("s3 %s: %v", v, err)
+		c, err := Load(write(t, body))
+		if err != nil || c.Scope() != ScopePublic || c.StateMode() != StateS3 {
+			t.Errorf("%s: scope %q mode %q err %v", name, c.Scope(), c.StateMode(), err)
 		}
 	}
 }

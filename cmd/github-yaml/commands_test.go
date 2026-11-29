@@ -218,3 +218,19 @@ func TestUsage_V02Forms(t *testing.T) {
 		t.Fatalf("rekey usage %q", errs)
 	}
 }
+
+// v0.2.0 accepted repos.visibility public with S3 state, so v0.2.1 warns
+// instead of refusing it (a patch keeps existing YAML valid); v0.3.0 makes
+// it an error. export, forget and rename already refuse it at run time.
+func TestValidateWarnsPublicScopeWithS3State(t *testing.T) {
+	dir := writeTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"})
+	cfg := fmt.Sprintf(hdr, "config") + cfgBody + "repos: {visibility: public}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("validate", "--dir", dir)
+	want := "github-yaml.yaml:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is s3)"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Fatalf("code %d out %q err %q, want a warning %q", code, out, errs, want)
+	}
+}

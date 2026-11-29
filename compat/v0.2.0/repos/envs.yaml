@@ -15,5 +15,3 @@ environments:
     branch_policy: protected
 environment_branch_patterns:
   production: [main, release/*]
-community:
-  private_vulnerability_reporting: null

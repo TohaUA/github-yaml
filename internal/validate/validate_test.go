@@ -288,8 +288,6 @@ func TestConfigStateAndScope(t *testing.T) {
 		"unknown state key":   "state: {mode: git, branch: x}\n",
 		"unknown scope":       "state: {mode: git}\nrepos: {visibility: internal}\n",
 		"unknown repos key":   "state: {mode: git}\nrepos: {visibility: all, x: 1}\n",
-		"s3 public":           "state: {mode: s3}\nrepos: {visibility: public}\n" + backend,
-		"default s3 public":   "repos: {visibility: public}\n" + backend,
 	} {
 		probs := tree(t, cfgTree(body))
 		if len(probs) == 0 {
