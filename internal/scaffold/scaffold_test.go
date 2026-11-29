@@ -580,6 +580,13 @@ func TestReadmeRunbookHeadings(t *testing.T) {
 		if strings.Contains(readme, "accept-org") != (kind == "org") {
 			t.Errorf("%s README: mentions accept-org = %v", kind, strings.Contains(readme, "accept-org"))
 		}
+		// The engine runs OpenTofu: no runbook section may tell the owner to
+		// run a terraform command.
+		for _, w := range []string{"terraform force-unlock", "terraform -chdir"} {
+			if strings.Contains(readme, w) {
+				t.Errorf("%s README names %q; the runbook uses tofu", kind, w)
+			}
+		}
 		s75, _ := section(readme, "After exit 75")
 		for _, w := range []string{"stopped mid-way", "state locked by another run", "task -x", "201", "tofu force-unlock <ID>", "TF_DATA_DIR=", "owner's judgment"} {
 			if !strings.Contains(s75, w) {
