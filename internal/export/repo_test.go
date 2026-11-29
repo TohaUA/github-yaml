@@ -551,3 +551,24 @@ func TestExportRepo_PrivateFork(t *testing.T) {
 		t.Errorf("unsupported %q, want %q", uns, want)
 	}
 }
+
+// The org stack derives each selected runner group's repositories from
+// repos/*.yaml runner_group, so a runner group listing the token cannot
+// read (403/404) fails the export: writing no runner_group would plan the
+// repository's removal from its group.
+func TestExportRepo_RunnerGroupUnreadableFails(t *testing.T) {
+	for _, tc := range []struct{ path, status string }{
+		{"/orgs/acme-org/actions/runner-groups", "403"},
+		{"/orgs/acme-org/actions/runner-groups", "404"},
+		{"/orgs/acme-org/actions/runner-groups/7/repositories", "403"},
+		{"/orgs/acme-org/actions/runner-groups/7/repositories", "404"},
+	} {
+		routes := loadRoutes(t, "repo_base", "full")
+		routes[tc.path] = json.RawMessage(`{"$status":` + tc.status + `}`)
+		_, c := newFake(t, routes)
+		y, uns, err := Repo(c, "acme-org", "org", "demo")
+		if err == nil || !strings.Contains(err.Error(), "runner") || !strings.Contains(err.Error(), tc.status) {
+			t.Errorf("%s %s: err %v, want a hard error; file:\n%s\nunsupported %q", tc.path, tc.status, err, y, uns)
+		}
+	}
+}

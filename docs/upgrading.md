@@ -75,6 +75,12 @@ the engine's `required_version`. It never runs `terraform`.
 - `new` writes `visibility: public` in a config repo with
   `repos.visibility: public` (before, it wrote `private`, which that
   config repo's `validate` refuses). Other scopes still get `private`.
+- An organization's repository export fails when the token cannot read
+  the org's runner groups (`/orgs/{o}/actions/runner-groups` or a selected
+  group's repositories answers 403/404). Before, it wrote no
+  `runner_group` and only reported it, so the next org apply removed the
+  repository from its runner group. Export with a token that reads runner
+  groups (an org owner's).
 
 ## v0.2.2 to v0.2.3
 
