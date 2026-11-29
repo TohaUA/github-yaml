@@ -607,6 +607,78 @@ func testCollaboratorPreflight(t *testing.T, w workflow) {
 	}
 }
 
+// The plan job's Plan step and the apply job's Plan again step run as
+// written, under bash -e -o pipefail like GitHub's run shell, with a fake
+// `go` that writes .plans/summary.txt. A config repo that manages no stack
+// yet (a fresh init) writes only the "# retries" comment line; both steps
+// must pass on it, and Plan again must accept the digest the Plan step
+// produced for the same summary and refuse another one.
+func TestInit_PlanStepsRunOnEmptySummary(t *testing.T) {
+	sha, err := exec.LookPath("sha256sum")
+	if err != nil {
+		t.Skip("sha256sum not on PATH (GitHub-hosted runners have it)")
+	}
+	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
+	plan, _ := stepRun(t, w, "plan", "Plan")
+	again, _ := stepRun(t, w, "apply", "Plan again")
+	bin := t.TempDir()
+	if err := os.Symlink(sha, filepath.Join(bin, "sha256sum")); err != nil {
+		t.Fatal(err)
+	}
+	fakeGo := "#!/bin/sh\nmkdir -p .plans\nprintf '%s' \"$SUMMARY\" > .plans/summary.txt\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(script, summary string, env ...string) (string, error) {
+		dir := t.TempDir()
+		out := filepath.Join(dir, "github_output")
+		cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "SUMMARY=" + summary, "GITHUB_OUTPUT=" + out, "EVENT=push"}, env...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return "", &exec.ExitError{ProcessState: cmd.ProcessState, Stderr: b}
+		}
+		b, _ := os.ReadFile(out)
+		return string(b), nil
+	}
+	digestOf := func(t *testing.T, outputs string) string {
+		t.Helper()
+		for _, l := range strings.Split(outputs, "\n") {
+			if d, ok := strings.CutPrefix(l, "plan_digest="); ok && len(d) == 64 {
+				return d
+			}
+		}
+		t.Fatalf("no plan_digest in outputs:\n%s", outputs)
+		return ""
+	}
+	for name, summary := range map[string]string{
+		"no stacks":  "# retries: 0, waited: 0s\n",
+		"one stack":  "repos/a: No changes. class=safe\n# retries: 0, waited: 0s\n",
+		"one change": "repos/a: 1 to change. class=safe\n# retries: 0, waited: 0s\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			outputs, err := run(plan, summary)
+			if err != nil {
+				t.Fatalf("Plan step failed: %v\n%s", err, err.(*exec.ExitError).Stderr)
+			}
+			want := "changes=false"
+			if name == "one change" {
+				want = "changes=true"
+			}
+			if !strings.Contains(outputs, want+"\n") {
+				t.Errorf("outputs lack %s:\n%s", want, outputs)
+			}
+			d := digestOf(t, outputs)
+			if _, err := run(again, summary, "WANT="+d); err != nil {
+				t.Errorf("Plan again refused the same summary: %v\n%s", err, err.(*exec.ExitError).Stderr)
+			}
+			if _, err := run(again, "repos/b: 1 to add. class=safe\n", "WANT="+d); err == nil {
+				t.Error("Plan again accepted a different summary")
+			}
+		})
+	}
+}
+
 func TestInit_GitignoreHasStateDirAndPublicUnsupported(t *testing.T) {
 	for _, vis := range []string{"public", "private", "all"} {
 		gi := string(scaffoldedWith(t, gitOpts(vis))[".gitignore"])
