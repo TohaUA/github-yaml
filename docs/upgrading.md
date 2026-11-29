@@ -91,7 +91,10 @@ that showed such an update shows `No changes.` after the upgrade.
   list is not modeled and stays as GitHub has it. Until v0.2.4 export left
   the key out for a live `selected` and the default `all` applied over it.
   If a v0.2.3 export wrote such an org.yaml, set
-  `enabled_repositories: selected` before applying.
+  `enabled_repositories: selected` before applying. Switching to `selected`
+  from YAML is refused at plan time (the provider would set `selected` on
+  GitHub, then fail without a repository list): set it in GitHub, then
+  re-export.
 - With `actions.enabled_repositories: none` the org module no longer sends
   `allowed_actions`; until v0.2.4 every plan showed `allowed_actions` going
   from `""` to `"all"`.

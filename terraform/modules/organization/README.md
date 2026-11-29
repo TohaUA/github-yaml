@@ -161,7 +161,13 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
   is in `ignore_changes`, so the list stays as GitHub has it (Read fills it
   and the update sends it back). Switching to `selected` is done on GitHub:
   from another value there is no list in state, and the provider's update
-  fails asking for `enabled_repositories_config`.
+  first sets `selected` on GitHub, then fails asking for
+  `enabled_repositories_config`, leaving the org on `selected` with whatever
+  list GitHub holds (maybe none). The engine therefore fails an org plan
+  that switches to `selected`, or that changes the setting while it is on
+  `selected` with no repositories: switching org Actions to selected
+  repositories is not supported from YAML; set it in GitHub, then
+  re-export. An org already on `selected` with repositories plans as usual.
 - `allowed_actions` is `all` (the default), `local_only` or `selected`. With
   `enabled_repositories: none` the module passes null: GitHub returns no
   `allowed_actions` then and Read stores `""`, so `all` would plan a change

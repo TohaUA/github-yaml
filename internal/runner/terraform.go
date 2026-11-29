@@ -642,6 +642,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := caseOnlyRekeys(pc); err != nil {
 			return res, err
 		}
+		if err := orgActionsSelectedSwitch(pc); err != nil {
+			return res, err
+		}
 	}
 	// The suffixes are part of the summary itself, so summary.txt, the CLI's
 	// result line and the progress line all carry them.

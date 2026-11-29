@@ -187,6 +187,50 @@ func caseOnlyRekeys(p planJSON) error {
 	return errors.New(strings.Join(parts, "; "))
 }
 
+// orgActionsAddress is the org module's Actions permissions resource.
+const orgActionsAddress = "module.organization.github_actions_organization_permissions.this"
+
+// orgActionsSelectedSwitch fails an org plan that creates or updates the
+// Actions permissions on enabled_repositories selected without a repository
+// list GitHub already holds: a switch to selected from another value, or
+// selected whose enabled_repositories_config is empty. The module does not
+// model the list (ignore_changes), and provider v6.13.0's update PUTs
+// enabled_repositories selected first, then fails asking for
+// enabled_repositories_config, leaving GitHub on selected with whatever list
+// it holds (maybe none: Actions off in every repository). An org already on
+// selected with repositories (adopted) is not refused.
+func orgActionsSelectedSwitch(p planJSON) error {
+	for _, rc := range p.ResourceChanges {
+		if rc.Address != orgActionsAddress {
+			continue
+		}
+		if !slices.Contains(rc.Change.Actions, "create") && !slices.Contains(rc.Change.Actions, "update") {
+			continue
+		}
+		if rc.Change.After["enabled_repositories"] != "selected" {
+			continue
+		}
+		if rc.Change.Before["enabled_repositories"] == "selected" && hasRepositoryIDs(rc.Change.After["enabled_repositories_config"]) {
+			continue
+		}
+		return errors.New("org/org.yaml actions.enabled_repositories: switching org Actions to selected repositories is not supported from YAML; set it in GitHub, then re-export")
+	}
+	return nil
+}
+
+// hasRepositoryIDs reports an enabled_repositories_config value (a list of
+// blocks) with at least one repository_ids entry.
+func hasRepositoryIDs(v any) bool {
+	blocks, _ := v.([]any)
+	for _, b := range blocks {
+		m, _ := b.(map[string]any)
+		if ids, _ := m["repository_ids"].([]any); len(ids) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // GateError is a --require gate that failed: Failed names the stacks (and
 // "token" for the token gate) in plan order. It maps to exit 1.
 type GateError struct {

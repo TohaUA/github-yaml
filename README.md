@@ -301,7 +301,12 @@ any OpenTofu call:
   `plan.filled_seats` of `plan.seats` (a paid seat). A live member, team or
   runner group that YAML does not list fails the org plan after OpenTofu
   planned it, unless the plan deletes it (it is still in state, so removing
-  it from YAML removes it on GitHub).
+  it from YAML removes it on GitHub). A plan that would switch org Actions
+  (`actions.enabled_repositories`) to `selected`, or change them while they
+  are on `selected` with no repositories, also fails the org plan:
+  switching org Actions to selected repositories is not supported from
+  YAML; set it in GitHub, then re-export (an org already on `selected` with
+  repositories plans as usual).
 - repo stack: fails when the effective visibility is `public` and either the
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
