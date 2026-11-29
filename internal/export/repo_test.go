@@ -600,3 +600,29 @@ func TestExportRepo_RunnerGroupUnreadableFails(t *testing.T) {
 		}
 	}
 }
+
+// yaml.v3 leaves "<<" plain, and a plain "<<" key is a merge key, which
+// validate refuses. A label named "<<" (or a label description or a
+// variable value "<<") is exported quoted, so the file validates and reads
+// back as the string.
+func TestExportRepo_MergeKeyStringsQuoted(t *testing.T) {
+	routes := loadRoutes(t, "repo_base", "full")
+	routes["/repos/acme-org/demo/labels"] = json.RawMessage(`[{"id":1,"name":"<<","color":"ededed","description":"<<"}]`)
+	routes["/repos/acme-org/demo/actions/variables"] = json.RawMessage(`{"total_count":1,"variables":[{"name":"MERGE","value":"<<"}]}`)
+	_, c := newFake(t, routes)
+	y, _, err := Repo(c, "acme-org", "org", "demo")
+	if err != nil {
+		t.Fatalf("Repo: %v", err)
+	}
+	mustValidate(t, "acme-org", "org", map[string][]byte{"repos/demo.yaml": y})
+	var doc struct {
+		Labels    map[string]map[string]string `yaml:"labels"`
+		Variables map[string]string            `yaml:"variables"`
+	}
+	if err := yaml.Unmarshal(y, &doc); err != nil {
+		t.Fatalf("%v\n%s", err, y)
+	}
+	if doc.Labels["<<"]["description"] != "<<" || doc.Variables["MERGE"] != "<<" {
+		t.Errorf("labels %v variables %v; file:\n%s", doc.Labels, doc.Variables, y)
+	}
+}
