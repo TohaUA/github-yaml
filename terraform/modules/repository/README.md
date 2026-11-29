@@ -150,7 +150,9 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `environment_branch_patterns.<env>` is one
   `github_repository_environment_deployment_policy`, keyed `<env>/<pattern>`.
   Patterns are allowed only for a `custom` environment, and a `custom`
-  environment needs at least one.
+  environment needs at least one. Required reviewers, `prevent_self_review`
+  and `can_admins_bypass` are not modeled and are in `ignore_changes`:
+  whatever GitHub has stays (export reports them as unsupported).
 - **Labels.** One authoritative `github_issue_labels` per repository: a live
   label the map does not declare is deleted at apply. The map key is the
   label name, `color` six hex digits without `#`, `description` optional.

@@ -62,6 +62,17 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.3 to v0.2.4
+
+v0.2.4 is a patch release: every v0.2.3 file stays valid and nothing needs
+editing. Environment required reviewers, `prevent_self_review` and
+`can_admins_bypass` are not modeled (export lists them in
+`unsupported.txt`), but until v0.2.4 the module did not ignore them, so a
+plan reverted them: reviewers removed, `can_admins_bypass` back to `true`.
+They are now in `ignore_changes`; GitHub's values stay. A plan that showed
+such an update on `github_repository_environment` shows `No changes.` after
+the upgrade.
+
 ## v0.2.2 to v0.2.3
 
 v0.2.3 is a patch release: every v0.2.2 file stays valid. It fixes the

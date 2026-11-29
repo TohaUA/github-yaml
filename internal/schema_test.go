@@ -25,11 +25,15 @@ const providerAddr = "registry.opentofu.org/integrations/github"
 // resource ID (Optional+Computed in the SDK schema, never configured).
 var settingsExcluded = []string{"billing_email", "id"}
 
-// org.schema.json settings must list every argument of
-// github_organization_settings for the provider version locked in
-// terraform/root/org (settings_cover_provider_schema), so an argument added
-// or removed by a provider bump fails here.
-func TestSettingsCoverProviderSchema(t *testing.T) {
+// providerSchema returns the arguments (attributes that are required or
+// optional) and the nested block types of resource in the provider version
+// locked in terraform/root/org. The provider is fixed by versions.tf and the
+// lock file alone, so those two files are copied into a temporary directory
+// and the schema is read there, with nothing else of the root (`providers
+// schema` refuses to run on a root whose backend is not initialised, and the
+// extracted roots carry a generated backend.tf). It skips without tofu.
+func providerSchema(t *testing.T, resource string) (args map[string]bool, blocks []string) {
+	t.Helper()
 	tf, err := exec.LookPath("tofu")
 	if err != nil {
 		t.Skip("tofu not on PATH")
@@ -39,11 +43,6 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The provider is fixed by versions.tf and the lock file alone, so those
-	// two files are copied into a temporary directory and the schema is read
-	// there, with nothing else of the root (`providers schema` refuses to run
-	// on a root whose backend is not initialised, and the extracted roots
-	// carry a generated backend.tf).
 	dir := t.TempDir()
 	for _, f := range []string{"versions.tf", ".terraform.lock.hcl"} {
 		b, err := os.ReadFile(filepath.Join(root, "terraform", "root", "org", f))
@@ -79,7 +78,9 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 					Attributes map[string]struct {
 						Required bool `json:"required"`
 						Optional bool `json:"optional"`
+						Computed bool `json:"computed"`
 					} `json:"attributes"`
+					BlockTypes map[string]json.RawMessage `json:"block_types"`
 				} `json:"block"`
 			} `json:"resource_schemas"`
 		} `json:"provider_schemas"`
@@ -87,18 +88,41 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 	if err := json.Unmarshal(out, &ps); err != nil {
 		t.Fatal(err)
 	}
-	res, ok := ps.ProviderSchemas[providerAddr].ResourceSchemas["github_organization_settings"]
+	res, ok := ps.ProviderSchemas[providerAddr].ResourceSchemas[resource]
 	if !ok {
-		t.Fatalf("github_organization_settings not in the %s schema", providerAddr)
+		t.Fatalf("%s not in the %s schema", resource, providerAddr)
 	}
-	var want []string
+	args = map[string]bool{}
 	for name, a := range res.Block.Attributes {
-		if (a.Required || a.Optional) && !slices.Contains(settingsExcluded, name) {
+		if a.Required || a.Optional {
+			args[name] = a.Computed
+		}
+	}
+	for name := range res.Block.BlockTypes {
+		blocks = append(blocks, name)
+	}
+	slices.Sort(blocks)
+	return args, blocks
+}
+
+// org.schema.json settings must list every argument of
+// github_organization_settings for the provider version locked in
+// terraform/root/org (settings_cover_provider_schema), so an argument added
+// or removed by a provider bump fails here.
+func TestSettingsCoverProviderSchema(t *testing.T) {
+	args, _ := providerSchema(t, "github_organization_settings")
+	var want []string
+	for name := range args {
+		if !slices.Contains(settingsExcluded, name) {
 			want = append(want, name)
 		}
 	}
 	slices.Sort(want)
 
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(filepath.Join(root, "schema", "org.schema.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +153,78 @@ func TestSettingsCoverProviderSchema(t *testing.T) {
 	}
 	if len(want) == 0 {
 		t.Fatal("provider schema listed no arguments")
+	}
+}
+
+// Every argument and block of github_repository_environment is either set by
+// the repository module or in its ignore_changes. An argument the module
+// leaves out (an optional, non-computed one) is planned back to null or the
+// provider default whenever it differs live, so a reviewer, prevent_self_review
+// or can_admins_bypass set in the UI (export reports them as not modeled) would
+// be removed by the next apply. A provider bump that adds an argument fails
+// here until it is modeled or ignored.
+func TestEnvironmentArgumentsSetOrIgnored(t *testing.T) {
+	args, blocks := providerSchema(t, "github_repository_environment")
+	const f = "../terraform/modules/repository/variables_env.tf"
+	file, diags := hclparse.NewParser().ParseHCLFile(f)
+	if diags.HasErrors() {
+		t.Fatalf("%s: %s", f, diags)
+	}
+	var res *hclsyntax.Block
+	for _, b := range file.Body.(*hclsyntax.Body).Blocks {
+		if b.Type == "resource" && len(b.Labels) == 2 && b.Labels[0] == "github_repository_environment" && b.Labels[1] == "this" {
+			res = b
+		}
+	}
+	if res == nil {
+		t.Fatalf("%s: no resource github_repository_environment.this", f)
+	}
+	covered := map[string]string{}
+	for name := range res.Body.Attributes {
+		covered[name] = "set"
+	}
+	for _, b := range res.Body.Blocks {
+		switch {
+		case b.Type == "dynamic" && len(b.Labels) == 1:
+			covered[b.Labels[0]] = "set"
+		case b.Type == "lifecycle":
+			attr, ok := b.Body.Attributes["ignore_changes"]
+			if !ok {
+				continue
+			}
+			tuple, ok := attr.Expr.(*hclsyntax.TupleConsExpr)
+			if !ok {
+				t.Fatalf("%s: ignore_changes is not a list", f)
+			}
+			for _, e := range tuple.Exprs {
+				tr, ok := e.(*hclsyntax.ScopeTraversalExpr)
+				if !ok {
+					t.Fatalf("%s: ignore_changes entry is not a plain name", f)
+				}
+				covered[tr.Traversal.RootName()] = "ignored"
+			}
+		default:
+			covered[b.Type] = "set"
+		}
+	}
+	var missing []string
+	for name, computed := range args {
+		// id is Optional+Computed in the SDK schema and never configured.
+		if name == "id" || computed {
+			continue
+		}
+		if covered[name] == "" {
+			missing = append(missing, name)
+		}
+	}
+	for _, name := range blocks {
+		if covered[name] == "" {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	if len(missing) > 0 {
+		t.Errorf("github_repository_environment.this neither sets nor ignores %v; the next apply would revert them on GitHub", missing)
 	}
 }
 
