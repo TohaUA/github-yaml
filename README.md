@@ -600,9 +600,16 @@ header `X-Accepted-GitHub-Permissions`.
 
 `--classify` ends each stack's summary line in `class=safe` or
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
-label set; a ruleset removed or its enforcement lowered; `archived` turned
-on; a visibility change; a collaborator removed; a `community` value made
-looser; any change to the config repository or the state repository,
+label set; a ruleset removed or its enforcement lowered, or, while it stays
+active, a rule removed or loosened, a condition narrowed or a bypass actor
+added (`ruleset-weakened`); a branch protection loosened in place: a
+required setting turned off, deletions or force pushes allowed, fewer
+required approvals, a status check or review block removed, any other
+protection field changed (`protection-weakened`); `archived` turned on; a
+visibility change; a collaborator removed; an organization member made
+admin, a team member made maintainer, or a collaborator or team raised to
+`maintain`, `admin` or a custom role, creates included
+(`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

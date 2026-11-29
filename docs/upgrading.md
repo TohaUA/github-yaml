@@ -136,6 +136,16 @@ the engine's `required_version`. It never runs `terraform`.
   prints `validate failed; nothing planned: <n> problems: <file>:<path>, …`,
   still without the messages (they can quote a YAML value); run `validate`
   locally for them. No file changes.
+- `--classify` marks more loosening changes unsafe, so some plans that were
+  `class=safe` are now `class=unsafe(<reasons>)` and need review: new
+  reasons `protection-weakened` (a classic branch protection loosened in
+  place) and `permission-raised` (an organization admin, a team maintainer,
+  or a collaborator or team at `maintain`, `admin` or a custom role, new or
+  raised), and `ruleset-weakened` now also covers an active ruleset whose
+  rules loosen, whose conditions narrow or whose bypass list grows. Anything
+  that reads the reason tokens should accept the two new ones. The
+  scaffolded `README.md` lists them in its "CI" section; copy that sentence
+  from a fresh `init` render if wanted. No other file changes.
 
 ## v0.2.2 to v0.2.3
 

@@ -858,9 +858,12 @@ rm -rf .state
 - **Plan** (read PAT): `validate`, then `plan-all --secrets env --log summary
   --classify`. The log shows stack names, counts, class and gate results
   only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
-  replaces, forgets, a shrinking label set, a lowered or removed ruleset,
-  archiving, a visibility change, a removed collaborator, a loosened
-  `community` value, and any change to a config or state repository are
+  replaces, forgets, a shrinking label set, a lowered or removed ruleset or
+  one whose rules, conditions or bypass list loosen, a loosened branch
+  protection, archiving, a visibility change, a removed collaborator, a
+  grant raised to admin or maintain (member, team maintainer,
+  collaborator), a loosened `community` value, and any change to a config
+  or state repository are
   unsafe: this config repo, its state repository{{if not $pub}}, and every
   name in `repos.self` in `github-yaml.yaml` (list there each other config
   repo and state repository this repo manages){{end}}.
