@@ -197,8 +197,10 @@ func (e *engine) checkStateBlob(s Stack, blobs map[string]string) error {
 }
 
 // StatePush commits and pushes every *.tfstate file (and, in scope public,
-// the unsupported baseline) in the existing state clone (.state/) as it is, without fetching first: the recovery after a run
-// whose state push failed. Nothing is planned or applied.
+// the unsupported baseline) in the existing state clone (.state/) as it is,
+// without fetching first: the recovery after a run whose state push failed.
+// The state repository is checked first, as before every push
+// (checkStateRepo). Nothing is planned or applied.
 func StatePush(cfg config.Config) error {
 	if cfg.StateMode() != config.StateGit {
 		return errors.New("state push: only for state.mode git")
@@ -208,8 +210,16 @@ func StatePush(cfg config.Config) error {
 		return fmt.Errorf("state push: %w", err)
 	}
 	ctx := context.Background()
-	loc, err := statestore.LocationFromEnv(cfg, statestore.SelfRepo(ctx, dir, gitRunner))
+	self := statestore.SelfRepo(ctx, dir, gitRunner)
+	loc, err := statestore.LocationFromEnv(cfg, self)
 	if err != nil {
+		return err
+	}
+	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
+	if err != nil {
+		return fmt.Errorf("state: a GitHub token is needed to check the state repository: %w", err)
+	}
+	if err := checkStateRepo(c, cfg, loc, self); err != nil {
 		return err
 	}
 	st, err := statestore.Attach(ctx, loc, dir, gitRunner)

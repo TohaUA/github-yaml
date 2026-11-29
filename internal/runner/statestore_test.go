@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,6 +310,31 @@ func TestStatePush_PushesLeftState(t *testing.T) {
 	}
 	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: push (jdoe/cfg@0123abc)" {
 		t.Errorf("commit message %q", got)
+	}
+}
+
+// state push checks the state repository like every other push: one that
+// became public since the clone was made gets nothing.
+func TestStatePush_RefusesPublicStateRepo(t *testing.T) {
+	e := setup(t)
+	cfg := userTree(t, "a")
+	r := gitMode(t, e, &cfg)
+	r.push(t, map[string]string{"repos/a.tfstate": "before"})
+	loc := statestore.Location{Repo: "jdoe/cfg", Branch: "tfstate", Path: "."}
+	st, err := statestore.Open(context.Background(), loc, cfg.Dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.File("repos/a.tfstate"), []byte("left"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.gh.routes["/repos/jdoe/cfg"] = `{"full_name":"jdoe/cfg","visibility":"public","private":false}`
+	err = StatePush(cfg)
+	if !errors.Is(err, errStateRepo) {
+		t.Fatalf("err = %v, want errStateRepo", err)
+	}
+	if got := r.show(t, "repos/a.tfstate"); got != "before" {
+		t.Fatalf("remote repos/a.tfstate = %q, want it untouched", got)
 	}
 }
 
