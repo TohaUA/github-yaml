@@ -608,7 +608,8 @@ required approvals, a status check or review block removed, any other
 protection field changed (`protection-weakened`); `archived` turned on; a
 visibility change; a collaborator removed; an organization member made
 admin, a team member made maintainer, or a collaborator or team raised to
-`maintain`, `admin` or a custom role, creates included
+`maintain`, `admin` or a custom role, creates included, so a new
+repository whose access grants `admin` or `maintain` is held for review
 (`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.

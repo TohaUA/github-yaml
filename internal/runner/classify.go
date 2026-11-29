@@ -504,7 +504,10 @@ var forkPRApprovalStrictness = map[string]int{
 //     (a runner group's selected repositories) is not self.
 //
 // terraform_data.schema and terraform_data.guard and data sources never
-// count. Creates, imports and in-place updates not listed are safe.
+// count. Imports are safe, and so are creates and in-place updates that no
+// reason above names. A create is not always safe: permission-raised names
+// one that grants admin or maintain, so a new repository whose access grants
+// either is held for review.
 // Unparseable plan JSON is unsafe with ReasonUnreadable.
 func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool, reasons []string) {
 	p, err := parsePlan(planJSON)
