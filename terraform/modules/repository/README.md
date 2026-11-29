@@ -155,8 +155,11 @@ Mapping from YAML to the provider (v6.13.0 schema):
   label the map does not declare is deleted at apply. The map key is the
   label name, `color` six hex digits without `#`, `description` optional.
   v6.13.0 compares name, color and description with GitHub's values exactly
-  (`resource_github_issue_labels.go`), so the color's case matters. `null`
-  (unset) means not managed; `{}` means managed and empty. Leaving label
+  (`resource_github_issue_labels.go`), so the color's case matters. In the
+  effective config, `null` (unset) means not managed and `{}` means managed
+  and empty; a repo file's `labels: {}` merges by key with `defaults.yaml`
+  like any keyed section, so it is empty only when `defaults.yaml` declares
+  no labels. Leaving label
   management goes through a root copy without `labels.tf` and with a
   `removed { lifecycle { destroy = false } }` block
   (`internal/runner/stackroot.go`), because deleting the resource deletes
