@@ -47,6 +47,42 @@ func TestNew_WritesPrivateRepoFile(t *testing.T) {
 	}
 }
 
+// In scope public the file says visibility: public (private would fail
+// validate's scope rule); scopes private and all keep private.
+func TestNew_VisibilityFollowsScope(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	newFake(t, map[string]string{"/users/jdoe": `{"login":"jdoe"}`, "/repos/jdoe/a": `{"$status":404}`})
+	dir, _ := publicGitTree(t, map[string]string{})
+	if code, out, errs := do("new", "--dir", dir, "--repo", "a"); code != 0 {
+		t.Fatalf("public: code %d out %q err %q", code, out, errs)
+	}
+	want := validate.Header("repo", "v0.1.0") + "\nvisibility: public\n"
+	if got, err := os.ReadFile(filepath.Join(dir, "repos", "a.yaml")); err != nil || string(got) != want {
+		t.Fatalf("public: repos/a.yaml %q %v, want %q", got, err, want)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("public: written file does not validate: %s", out)
+	}
+	for _, scope := range []string{"private", "all"} {
+		dir := userTree(t)
+		cfgPath := filepath.Join(dir, "github-yaml.yaml")
+		b, _ := os.ReadFile(cfgPath)
+		if err := os.WriteFile(cfgPath, append(b, []byte("repos: {visibility: "+scope+"}\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errs := do("new", "--dir", dir, "--repo", "a"); code != 0 {
+			t.Fatalf("%s: code %d out %q err %q", scope, code, out, errs)
+		}
+		want := validate.Header("repo", "v0.1.0") + "\nvisibility: private\n"
+		if got, err := os.ReadFile(filepath.Join(dir, "repos", "a.yaml")); err != nil || string(got) != want {
+			t.Errorf("%s: repos/a.yaml %q %v, want %q", scope, got, err, want)
+		}
+		if code, out, _ := do("validate", "--dir", dir); code != 0 {
+			t.Errorf("%s: written file does not validate: %s", scope, out)
+		}
+	}
+}
+
 func TestNew_OrgOwner(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	f := newFake(t, map[string]string{"/orgs/acme-org": `{"login":"acme-org"}`, "/repos/acme-org/a": `{"$status":404}`})

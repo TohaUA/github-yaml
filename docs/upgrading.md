@@ -72,6 +72,9 @@ the engine's `required_version`. It never runs `terraform`.
   token belongs to another account (before, they listed that account's
   repositories, found none of the owner's and reported clean). Use the
   owner's own token.
+- `new` writes `visibility: public` in a config repo with
+  `repos.visibility: public` (before, it wrote `private`, which that
+  config repo's `validate` refuses). Other scopes still get `private`.
 
 ## v0.2.2 to v0.2.3
 

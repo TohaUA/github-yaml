@@ -16,7 +16,8 @@ import (
 )
 
 // cmdNew writes repos/R.yaml for a repository that does not exist yet
-// (visibility private; the first plan must say CREATES REPOSITORY). It runs
+// (visibility private, or public in scope public; the first plan must say
+// CREATES REPOSITORY). It runs
 // outside op run with the token from GH_TOKEN and only reads GitHub:
 //
 //  1. GET /users/<owner> (kind user) or /orgs/<owner> (kind org) must be 200,
@@ -90,7 +91,13 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "new:", err)
 		return exitError
 	}
-	body := validate.Header("repo", engineVersion()) + "\nvisibility: private\n"
+	// A public config repo manages only public repositories (validate's
+	// scope rule); every other scope starts private.
+	vis := "private"
+	if cfg.Scope() == config.ScopePublic {
+		vis = "public"
+	}
+	body := validate.Header("repo", engineVersion()) + "\nvisibility: " + vis + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		fmt.Fprintln(stderr, "new:", err)
 		return exitError
