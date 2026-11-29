@@ -561,8 +561,11 @@ personal access tokens" for git push (Contents write):
 | Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml`, the engine while it is private |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
-| Secrets | none | read | `export` lists Actions secret names |
-| Webhooks | none | read | `export` lists webhooks |
+
+Neither PAT needs Secrets or Webhooks: no CI job runs `export`, the only
+command that lists Actions secret names and webhooks, and the scaffolded
+Taskfile runs it with the operator's gh token as `GH_TOKEN`, which the CLI
+prefers over `GITHUB_TOKEN`.
 
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
