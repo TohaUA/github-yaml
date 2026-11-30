@@ -260,6 +260,31 @@ func TestClassify(t *testing.T) {
 			t.Fatalf("clean %v off %q", clean, off)
 		}
 	})
+	// GitHub leaves security_and_analysis out of a private repository on a
+	// plan without Advanced Security, and provider 6.13.0 reads
+	// vulnerability_alerts only when it is there, so an import leaves it null
+	// and the plan sets the value export read from the dedicated endpoint.
+	unread := func(importing, before, after string) []byte {
+		return []byte(`{"resource_changes":[{"address":"module.repository.github_repository.this","type":"github_repository","name":"this","change":{"actions":["update"],` +
+			`"importing":` + importing + `,"before":{"name":"r"` + before + `},"after":{"name":"r","vulnerability_alerts":` + after + `},"after_unknown":{}}}]}`)
+	}
+	t.Run("unread vulnerability_alerts on import is clean", func(t *testing.T) {
+		for _, c := range []struct{ before, after string }{{``, `false`}, {`,"vulnerability_alerts":null`, `false`}, {``, `true`}} {
+			if clean, off := Classify(unread(`{"id":"r"}`, c.before, c.after), base); !clean {
+				t.Errorf("before %q after %s: clean %v off %q", c.before, c.after, clean, off)
+			}
+		}
+	})
+	t.Run("vulnerability_alerts read and changed is offending", func(t *testing.T) {
+		if clean, off := Classify(unread(`{"id":"r"}`, `,"vulnerability_alerts":false`, `true`), base); clean || !slices.Equal(off, []string{"module.repository.github_repository.this.vulnerability_alerts"}) {
+			t.Fatalf("clean %v off %q", clean, off)
+		}
+	})
+	t.Run("null vulnerability_alerts outside an import is offending", func(t *testing.T) {
+		if clean, _ := Classify(unread(`null`, ``, `false`), base); clean {
+			t.Fatal("an update that is not an import counted as clean")
+		}
+	})
 	t.Run("invalid json is not clean", func(t *testing.T) {
 		if clean, off := Classify([]byte("{"), base); clean || len(off) == 0 {
 			t.Fatalf("clean %v off %q", clean, off)
