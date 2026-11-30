@@ -73,16 +73,48 @@ the engine's `required_version`. It never runs `terraform`.
 v0.3.0 is a minor release: the CI workflows move into the engine.
 
 - **Upgrade:** `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@v0.3.0`,
-  then `go tool github-yaml upgrade`; no hand edits. `upgrade` adds `ci:` to
-  `github-yaml.yaml` (a user config repo in git mode: `runner:
-  ubuntu-latest`, `watch: []`), recognises the v0.2.6 workflows (a
-  self-hosted `runs-on` there is written back into `ci.runner`) and replaces
-  them with thin callers of the engine's reusable workflows, adds
-  `adopt.yml` outside scope `public`, and writes `README.md.patch`: apply it
-  (`git apply README.md.patch`) in the same commit. A workflow edited by hand
-  beyond `runs-on` is not overwritten: `upgrade` writes `<file>.new` and
-  exits 1; merge your change into `ci:` or drop it, then run `upgrade`
-  again. See [docs/ci.md](ci.md).
+  then `go tool github-yaml upgrade`. For a user config repo in git mode it
+  needs the network (it resolves the commit of the v0.3.0 tag through the Go
+  proxy and `git ls-remote`; when that fails it exits 2 with the YAML
+  files already migrated, and a second run finishes the job), and it:
+  - adds `ci:` to `github-yaml.yaml` (`runner: ubuntu-latest`, `watch: []`);
+  - replaces the v0.2.6 workflows with thin callers of the engine's reusable
+    workflows, adds `adopt.yml` outside scope `public`, and rewrites
+    `.github/dependabot.yml`;
+  - writes `README.md.patch`: apply it (`git apply README.md.patch`), delete
+    it, and commit the result with the rest.
+
+  See [docs/ci.md](ci.md).
+- **The runner.** Without a `ci.runner` of your own, `upgrade` takes it from
+  the `runs-on` lines of the v0.2.6 workflows. They must all name the same
+  single label, which becomes `ci.runner`. Otherwise (two different labels,
+  a list, a block, an expression, `self-hosted`) `upgrade` lists every line,
+  writes nothing and exits 2: make the lines agree, or set `ci.runner`. A
+  `ci.runner` set in `github-yaml.yaml` before the upgrade wins over
+  `runs-on`, and `upgrade` prints `note: ci.runner <r> in github-yaml.yaml
+  is used; runs-on <v> of the v0.2.6 workflows (<files>) is not carried
+  over` for each value it drops. With `repos.visibility: public` the runner,
+  from either source, must be a GitHub-hosted label (`ubuntu-latest`,
+  `ubuntu-slim`, `ubuntu-NN.NN`, `ubuntu-NN.NN-arm`); any other is refused
+  the same way (exit 2, nothing written): change every `runs-on` to such a
+  label, or set `ci.runner` to one.
+- **A hand-edited workflow.** `upgrade` replaces a v0.2.6 workflow that
+  differs from the v0.2.6 render only in `runs-on` values and in the commit
+  and tag of step pins, and a `.github/dependabot.yml` that is byte-identical
+  to the v0.2.6 one. Any other edit is a conflict: `upgrade` leaves the file, writes the new
+  render as `<file>.new`, prints `conflict: <file>: hand-edited; wrote
+  <file>.new` and exits 1 after writing every other file. A caller cannot
+  keep a hand edit, so:
+
+  ```sh
+  # a caller holds no steps: put the runner into ci.runner in github-yaml.yaml; any other edit is dropped
+  mv .github/workflows/github-as-code.yml.new .github/workflows/github-as-code.yml
+  go tool github-yaml upgrade            # exit 0; re-renders the callers when ci: changed
+  ```
+
+  Running `upgrade` again without replacing the file gives the same
+  conflict, and so does copying the new content in while keeping the edit:
+  the file's header records the hash of the render.
 - **Dependabot:** the rendered `.github/dependabot.yml` keeps `gomod` only
   (the engine ref is the callers' only action, and it moves with `upgrade`).
   A Dependabot `gomod` bump of the engine alone fails CI's engine-version
