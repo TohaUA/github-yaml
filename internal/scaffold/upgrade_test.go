@@ -1,0 +1,452 @@
+package scaffold
+
+import (
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+)
+
+// upgradeVersion is the engine release the upgrade tests move a config to.
+const upgradeVersion = "v0.3.0"
+
+// seedV026 copies the v0.2.6 init render of scope (testdata/v0.2.6, made by
+// the v0.2.6 binary) into a temp config repo and returns its directory.
+func seedV026(t *testing.T, scope string) string {
+	t.Helper()
+	src := filepath.Join("testdata", "v0.2.6", scope)
+	dir := filepath.Join(t.TempDir(), "github-config")
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(full, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func loadCfg(t *testing.T, dir string) config.Config {
+	t.Helper()
+	c, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func upgradeOpts() UpgradeOptions {
+	return UpgradeOptions{Version: upgradeVersion, ResolveSHA: fakeResolveSHA}
+}
+
+func runUpgrade(t *testing.T, dir string) UpgradeReport {
+	t.Helper()
+	r, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	return r
+}
+
+// freshRender is what Init writes for scope and runner at upgradeVersion.
+func freshRender(t *testing.T, scope, runner string) map[string][]byte {
+	t.Helper()
+	o := gitOpts(scope)
+	o.EngineVersion = upgradeVersion
+	o.Runner = runner
+	return scaffoldedWith(t, o)
+}
+
+func readFile(t *testing.T, dir, rel string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func writeFile(t *testing.T, dir, rel string, b []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(rel)), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// editFile replaces old with new in dir/rel, n times (-1: all), and fails
+// the test when old is not there.
+func editFile(t *testing.T, dir, rel, old, new string, n int) {
+	t.Helper()
+	b := string(readFile(t, dir, rel))
+	if !strings.Contains(b, old) {
+		t.Fatalf("%s has no %q", rel, old)
+	}
+	writeFile(t, dir, rel, []byte(strings.Replace(b, old, new, n)))
+}
+
+// newFiles lists every *.new file under dir.
+func newFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".new") {
+			rel, _ := filepath.Rel(dir, p)
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	return out
+}
+
+// assertManagedMatch checks that every managed file in dir equals the fresh
+// Init render, and that a managed file Init does not write is absent.
+func assertManagedMatch(t *testing.T, dir string, fresh map[string][]byte) {
+	t.Helper()
+	for _, p := range managedFiles {
+		want, ok := fresh[p]
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		switch {
+		case !ok && err == nil:
+			t.Errorf("%s written, but Init does not write it for this scope", p)
+		case ok && err != nil:
+			t.Errorf("%s: %v", p, err)
+		case ok && string(got) != string(want):
+			t.Errorf("%s differs from a fresh Init render:\n--- got\n%s\n--- want\n%s", p, got, want)
+		}
+	}
+}
+
+// A v0.2.6 public config repo (byte-identical to the v0.2.6 render) becomes
+// the v0.3.0 callers with no conflict, and the runner it ran on stays.
+func TestUpgrade_V026Public(t *testing.T) {
+	dir := seedV026(t, "public")
+	r := runUpgrade(t, dir)
+	if len(r.Conflicts) != 0 {
+		t.Fatalf("conflicts %v", r.Conflicts)
+	}
+	if r.Runner != "ubuntu-latest" {
+		t.Errorf("Runner = %q, want ubuntu-latest", r.Runner)
+	}
+	assertManagedMatch(t, dir, freshRender(t, "public", ""))
+	for _, p := range []string{ciWorkflow, rotateWorkflow, ".github/dependabot.yml"} {
+		if !slices.Contains(r.Written, p) {
+			t.Errorf("Written %v lacks %s", r.Written, p)
+		}
+	}
+	if n := newFiles(t, dir); len(n) != 0 {
+		t.Errorf(".new files %v", n)
+	}
+}
+
+// The private repo's v0.2.6 workflows run on a scale set (every runs-on
+// edited to one value): upgrade moves that value into ci.runner, renders the
+// callers with it and adds adopt.yml.
+func TestUpgrade_V026PrivateEditedRunsOn(t *testing.T) {
+	dir := seedV026(t, "private")
+	for _, f := range []string{ciWorkflow, rotateWorkflow} {
+		editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+	}
+	r := runUpgrade(t, dir)
+	if len(r.Conflicts) != 0 {
+		t.Fatalf("conflicts %v", r.Conflicts)
+	}
+	if r.Runner != "example-runner-set" {
+		t.Errorf("Runner = %q, want example-runner-set", r.Runner)
+	}
+	if !slices.Contains(r.Written, adoptWorkflow) || !slices.Contains(r.Written, config.FileName) {
+		t.Errorf("Written %v lacks adopt.yml or github-yaml.yaml", r.Written)
+	}
+	if got := loadCfg(t, dir).CI.Runner; got != "example-runner-set" {
+		t.Errorf("ci.runner = %q, want example-runner-set", got)
+	}
+	// The edit keeps the file's comments: the $schema header stays line 1.
+	if y := string(readFile(t, dir, config.FileName)); !strings.HasPrefix(y, "# yaml-language-server: $schema=") {
+		t.Errorf("github-yaml.yaml lost its $schema header:\n%s", y)
+	}
+	fresh := freshRender(t, "private", "example-runner-set")
+	assertManagedMatch(t, dir, fresh)
+	if !strings.Contains(string(readFile(t, dir, ciWorkflow)), "runner: example-runner-set\n") {
+		t.Errorf("caller does not carry the runner:\n%s", readFile(t, dir, ciWorkflow))
+	}
+}
+
+// A step pin bumped by Dependabot's github-actions entry before the
+// migration (another SHA, another tag comment) is tolerated: the callers
+// drop every step.
+func TestUpgrade_V026BumpedStepPinTolerated(t *testing.T) {
+	dir := seedV026(t, "private")
+	checkout := Actions["checkout"]
+	bumped := "actions/checkout@89abcdef0123456789abcdef0123456789abcdef # v9.9.9"
+	editFile(t, dir, ciWorkflow, checkout, bumped, 1)
+	editFile(t, dir, rotateWorkflow, checkout, bumped, -1)
+	r := runUpgrade(t, dir)
+	if len(r.Conflicts) != 0 {
+		t.Fatalf("conflicts %v", r.Conflicts)
+	}
+	assertManagedMatch(t, dir, freshRender(t, "private", ""))
+}
+
+// Any other difference from the v0.2.6 render is a hand edit: upgrade
+// writes <file>.new with the new render and leaves the file alone.
+func TestUpgrade_OtherEditConflicts(t *testing.T) {
+	cases := []struct {
+		name  string
+		edit  func(t *testing.T, dir string)
+		files []string
+	}{
+		{"cron", func(t *testing.T, dir string) {
+			editFile(t, dir, ciWorkflow, `cron: "23 5 * * *"`, `cron: "0 1 * * *"`, 1)
+		}, []string{ciWorkflow}},
+		{"mixed runs-on in one file", func(t *testing.T, dir string) {
+			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", 1)
+		}, []string{ciWorkflow}},
+		{"different runs-on across files", func(t *testing.T, dir string) {
+			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+			editFile(t, dir, rotateWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-two", -1)
+		}, []string{ciWorkflow, rotateWorkflow}},
+		{"runs-on not one label", func(t *testing.T, dir string) {
+			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: [self-hosted, linux]", -1)
+		}, []string{ciWorkflow}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := seedV026(t, "private")
+			c.edit(t, dir)
+			before := map[string][]byte{}
+			for _, f := range c.files {
+				before[f] = readFile(t, dir, f)
+			}
+			r := runUpgrade(t, dir)
+			slices.Sort(c.files)
+			if got := slices.Sorted(slices.Values(r.Conflicts)); !slices.Equal(got, c.files) {
+				t.Fatalf("Conflicts = %v, want %v", got, c.files)
+			}
+			fresh := freshRender(t, "private", "")
+			for _, f := range c.files {
+				if got := readFile(t, dir, f); string(got) != string(before[f]) {
+					t.Errorf("%s was overwritten", f)
+				}
+				if got := readFile(t, dir, f+".new"); string(got) != string(fresh[f]) {
+					t.Errorf("%s.new is not the new render:\n%s", f, got)
+				}
+				if slices.Contains(r.Written, f) {
+					t.Errorf("Written %v lists the conflicting %s", r.Written, f)
+				}
+			}
+		})
+	}
+}
+
+// A managed file whose body no longer matches its render hash was edited by
+// hand: .new, never an overwrite.
+func TestUpgrade_ManagedHandEditConflicts(t *testing.T) {
+	dir := seedV026(t, "private")
+	runUpgrade(t, dir)
+	stamped := readFile(t, dir, rotateWorkflow)
+	edited := strings.Replace(string(stamped), "name: rotate-state-key", "name: rotate-state-keY", 1)
+	if edited == string(stamped) {
+		t.Fatal("edit did not apply")
+	}
+	writeFile(t, dir, rotateWorkflow, []byte(edited))
+	r := runUpgrade(t, dir)
+	if !slices.Equal(r.Conflicts, []string{rotateWorkflow}) {
+		t.Fatalf("Conflicts = %v, want [%s]", r.Conflicts, rotateWorkflow)
+	}
+	if got := readFile(t, dir, rotateWorkflow); string(got) != edited {
+		t.Error("the hand-edited file was overwritten")
+	}
+	if got := readFile(t, dir, rotateWorkflow+".new"); string(got) != string(stamped) {
+		t.Errorf(".new is not the render:\n%s", got)
+	}
+}
+
+// Review Focus 4: a second upgrade writes nothing, reports no conflict and
+// leaves no .new file; so does an upgrade of a fresh Init at the same
+// version.
+func TestUpgrade_Idempotent(t *testing.T) {
+	for _, scope := range []string{"public", "private"} {
+		t.Run("v0.2.6 "+scope, func(t *testing.T) {
+			dir := seedV026(t, scope)
+			runUpgrade(t, dir)
+			r := runUpgrade(t, dir)
+			if len(r.Written) != 0 || len(r.Conflicts) != 0 || r.ReadmePatch != nil {
+				t.Errorf("second run: Written %v Conflicts %v ReadmePatch %d bytes", r.Written, r.Conflicts, len(r.ReadmePatch))
+			}
+			if n := newFiles(t, dir); len(n) != 0 {
+				t.Errorf(".new files %v", n)
+			}
+		})
+	}
+	t.Run("fresh init", func(t *testing.T) {
+		useFakeGo(t)
+		dir := filepath.Join(t.TempDir(), "github-config")
+		o := gitOpts("private")
+		o.EngineVersion = upgradeVersion
+		if err := Init(dir, o); err != nil {
+			t.Fatal(err)
+		}
+		before := tree(t, dir)
+		r := runUpgrade(t, dir)
+		if len(r.Written) != 0 || len(r.Conflicts) != 0 || r.ReadmePatch != nil {
+			t.Errorf("Written %v Conflicts %v ReadmePatch %d bytes", r.Written, r.Conflicts, len(r.ReadmePatch))
+		}
+		after := tree(t, dir)
+		if len(after) != len(before) {
+			t.Errorf("files %d -> %d", len(before), len(after))
+		}
+		for p, b := range before {
+			if string(after[p]) != string(b) {
+				t.Errorf("%s changed", p)
+			}
+		}
+	})
+}
+
+// dependabot.yml is recognised only as the exact v0.2.6 render.
+func TestUpgrade_DependabotRecognised(t *testing.T) {
+	const f = ".github/dependabot.yml"
+	dir := seedV026(t, "private")
+	r := runUpgrade(t, dir)
+	if !slices.Contains(r.Written, f) || len(r.Conflicts) != 0 {
+		t.Fatalf("exact v0.2.6 dependabot.yml: Written %v Conflicts %v", r.Written, r.Conflicts)
+	}
+	fresh := freshRender(t, "private", "")
+	if got := readFile(t, dir, f); string(got) != string(fresh[f]) {
+		t.Errorf("dependabot.yml is not the new render:\n%s", got)
+	}
+
+	dir = seedV026(t, "private")
+	edited := string(readFile(t, dir, f)) + "# local note\n"
+	writeFile(t, dir, f, []byte(edited))
+	r = runUpgrade(t, dir)
+	if !slices.Equal(r.Conflicts, []string{f}) {
+		t.Fatalf("edited dependabot.yml: Conflicts %v", r.Conflicts)
+	}
+	if got := readFile(t, dir, f); string(got) != edited {
+		t.Error("edited dependabot.yml was overwritten")
+	}
+	if got := readFile(t, dir, f+".new"); string(got) != string(fresh[f]) {
+		t.Errorf("dependabot.yml.new is not the new render:\n%s", got)
+	}
+}
+
+// gitApply runs git apply --check, then git apply, of patch in dir.
+func gitApply(t *testing.T, dir string, patch []byte) {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "README.md.patch")
+	if err := os.WriteFile(f, patch, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"apply", "--check", f}, {"apply", f}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s\n%s", args, err, out, patch)
+		}
+	}
+}
+
+// README.md is not managed: upgrade hands back a patch from the v0.2.6
+// README to the v0.3.0 one, which git apply takes cleanly; none when the
+// two renders are equal, and none on a second run.
+func TestUpgrade_ReadmePatch(t *testing.T) {
+	for _, scope := range []string{"public", "private"} {
+		t.Run(scope, func(t *testing.T) {
+			dir := seedV026(t, scope)
+			old := readFile(t, dir, "README.md")
+			fresh := freshRender(t, scope, "")["README.md"]
+			r := runUpgrade(t, dir)
+			if string(old) == string(fresh) {
+				// The README template has not changed since v0.2.6.
+				if r.ReadmePatch != nil {
+					t.Errorf("README unchanged since v0.2.6, but a patch was made:\n%s", r.ReadmePatch)
+				}
+			} else {
+				if len(r.ReadmePatch) == 0 {
+					t.Fatal("no README patch")
+				}
+				gitApply(t, dir, r.ReadmePatch)
+				if got := readFile(t, dir, "README.md"); string(got) != string(fresh) {
+					t.Errorf("patched README differs from the v0.3.0 Init README:\n%s", got)
+				}
+			}
+			if r := runUpgrade(t, dir); r.ReadmePatch != nil {
+				t.Errorf("second run patched README again:\n%s", r.ReadmePatch)
+			}
+
+			// The patch itself, whatever the templates hold today: from the
+			// v0.2.6 render to a README that differs from it.
+			dir = seedV026(t, scope)
+			o := gitOpts(scope)
+			want := append(slices.Clone(fresh), "\nA line the v0.3.0 README adds.\n"...)
+			want = []byte(strings.Replace(string(want), "# ", "# Changed: ", 1))
+			patch, err := readmePatch(dir, o, want)
+			if err != nil || len(patch) == 0 {
+				t.Fatalf("readmePatch = %d bytes, %v", len(patch), err)
+			}
+			gitApply(t, dir, patch)
+			if got := readFile(t, dir, "README.md"); string(got) != string(want) {
+				t.Errorf("patched README is not the new one:\n%s", got)
+			}
+			if patch, err := readmePatch(dir, o, want); patch != nil || err != nil {
+				t.Errorf("README already new: readmePatch = %q, %v", patch, err)
+			}
+		})
+	}
+}
+
+// Org and S3 config repos have no callers: Upgrade leaves them alone.
+func TestUpgrade_NoCallersNoop(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Config{Owner: "acme-org", Kind: "org", State: config.State{Mode: config.StateGit}}
+	r, err := Upgrade(dir, cfg, UpgradeOptions{Version: upgradeVersion, ResolveSHA: func(string) (string, error) {
+		t.Error("resolver called for a config without callers")
+		return placeholderSHA, nil
+	}})
+	if err != nil || len(r.Written) != 0 || len(r.Conflicts) != 0 || r.ReadmePatch != nil {
+		t.Errorf("Upgrade = %+v, %v", r, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("wrote %v", entries)
+	}
+}
+
+// A public config repo runs CI on GitHub-hosted runners only: v0.2.6
+// workflows edited to a scale set cannot move into ci.runner, and upgrade
+// refuses before it writes anything.
+func TestUpgrade_PublicScaleSetRefused(t *testing.T) {
+	dir := seedV026(t, "public")
+	for _, f := range []string{ciWorkflow, rotateWorkflow} {
+		editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+	}
+	before := tree(t, dir)
+	_, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err == nil || !strings.Contains(err.Error(), "GitHub-hosted") {
+		t.Fatalf("Upgrade error = %v, want the GitHub-hosted rule", err)
+	}
+	after := tree(t, dir)
+	if len(after) != len(before) {
+		t.Errorf("files %d -> %d", len(before), len(after))
+	}
+	for p, b := range before {
+		if string(after[p]) != string(b) {
+			t.Errorf("%s changed", p)
+		}
+	}
+}

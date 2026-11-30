@@ -318,6 +318,101 @@ func TestUpgradeCommand(t *testing.T) {
 	}
 }
 
+// copyTree copies the files under src into a new temp dir.
+func copyTree(t *testing.T, src string) string {
+	t.Helper()
+	dir := t.TempDir()
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(full, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A release candidate upgrades a v0.2.6 config repo offline (the resolver
+// seam stands in for the proxy, before the RC tag exists): the callers pin
+// the RC, README.md.patch is written, and a hand edit then gives .new and
+// exit 1.
+func TestCmdUpgrade_RCVersion(t *testing.T) {
+	setEngineVersion(t, "v0.3.0-rc.1")
+	var asked []string
+	setResolveEngineSHA(t, func(v string) (string, error) {
+		asked = append(asked, v)
+		return placeholderSHA, nil
+	})
+	dir := copyTree(t, filepath.Join("..", "..", "internal", "scaffold", "testdata", "v0.2.6", "private"))
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if len(asked) == 0 || asked[0] != "v0.3.0-rc.1" {
+		t.Errorf("resolver asked for %v, want v0.3.0-rc.1", asked)
+	}
+	for _, f := range []string{".github/workflows/github-as-code.yml", ".github/workflows/rotate-state-key.yml", ".github/workflows/adopt.yml"} {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "@"+placeholderSHA+" # v0.3.0-rc.1\n") {
+			t.Errorf("%s does not pin the RC:\n%s", f, b)
+		}
+		if !strings.Contains(out, "updated "+f+"\n") {
+			t.Errorf("out does not report %s: %q", f, out)
+		}
+	}
+	if strings.Count(out, "updated github-yaml.yaml\n") != 1 {
+		t.Errorf("github-yaml.yaml not reported exactly once: %q", out)
+	}
+	// README.md.patch is written only when the README template changed
+	// since v0.2.6 (scaffold's TestUpgrade_ReadmePatch covers the patch);
+	// either way the message and the file go together.
+	reported := strings.Contains(out, "wrote README.md.patch: apply it with git apply README.md.patch (README.md is not managed), then delete it\n")
+	if _, err := os.Stat(filepath.Join(dir, "README.md.patch")); (err == nil) != reported {
+		t.Errorf("README.md.patch reported %v, stat %v", reported, err)
+	}
+
+	// A second run changes nothing.
+	os.Remove(filepath.Join(dir, "README.md.patch"))
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || strings.Contains(out, "updated") || strings.Contains(out, "README.md.patch") {
+		t.Errorf("second run: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "README.md.patch")); !os.IsNotExist(err) {
+		t.Error("second run wrote README.md.patch")
+	}
+
+	// A hand edit below the managed header: .new and exit 1.
+	f := filepath.Join(dir, ".github", "workflows", "github-as-code.yml")
+	b, _ := os.ReadFile(f)
+	edited := strings.Replace(string(b), "name: github-as-code", "name: github-as-cod3", 1)
+	os.WriteFile(f, []byte(edited), 0o644)
+	code, _, errs = do("upgrade", "--dir", dir)
+	want := "conflict: .github/workflows/github-as-code.yml: hand-edited; wrote .github/workflows/github-as-code.yml.new — merge it, delete the .new, and run upgrade again\n"
+	if code != 1 || !strings.Contains(errs, want) {
+		t.Errorf("hand edit: code %d err %q", code, errs)
+	}
+	if got, _ := os.ReadFile(f); string(got) != edited {
+		t.Error("hand-edited caller was overwritten")
+	}
+	if _, err := os.Stat(f + ".new"); err != nil {
+		t.Error(err)
+	}
+}
+
 // tree hashes: every file under dir (path -> content).
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()

@@ -613,7 +613,38 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	for _, c := range changed {
 		fmt.Fprintln(stdout, "updated", c)
 	}
-	if len(changed) == 0 {
+	// The managed files (the CI callers and dependabot.yml) of a config
+	// repo with callers, re-rendered from the migrated github-yaml.yaml.
+	cfg, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
+	rep, err := scaffold.Upgrade(*dir, cfg, scaffold.UpgradeOptions{Version: to, ResolveSHA: resolveEngineSHA})
+	for _, w := range rep.Written {
+		if !slices.Contains(changed, w) {
+			changed = append(changed, w)
+			fmt.Fprintln(stdout, "updated", w)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	for _, c := range rep.Conflicts {
+		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new — merge it, delete the .new, and run upgrade again\n", c, c)
+	}
+	if rep.ReadmePatch != nil {
+		if err := os.WriteFile(filepath.Join(*dir, "README.md.patch"), rep.ReadmePatch, 0o644); err != nil {
+			fmt.Fprintln(stderr, "upgrade:", err)
+			return exitError
+		}
+		fmt.Fprintln(stdout, "wrote README.md.patch: apply it with git apply README.md.patch (README.md is not managed), then delete it")
+	}
+	if len(rep.Conflicts) > 0 {
+		return 1
+	}
+	if len(changed) == 0 && rep.ReadmePatch == nil {
 		fmt.Fprintf(stdout, "config is already at %s\n", to)
 	}
 	return 0

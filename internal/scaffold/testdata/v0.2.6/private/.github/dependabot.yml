@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # The engine is a tool dependency; `go get -tool` records it as
+  # `// indirect`, which Dependabot skips unless every dependency type is
+  # allowed.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

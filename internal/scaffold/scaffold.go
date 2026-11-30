@@ -289,38 +289,9 @@ func Init(dir string, opts InitOptions) error {
 		}
 		o.EngineSHA = sha
 	}
-	// Every template but the workflow-* ones (a template missing from either
-	// set fails ExecuteTemplate below, so none is skipped silently).
-	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/[^w]*.tmpl")
+	rendered, err := render(opts)
 	if err != nil {
-		return err
-	}
-	wf, err := template.New("").Option("missingkey=error").Delims("{%", "%}").ParseFS(templates, "templates/"+workflowPrefix+"*.tmpl")
-	if err != nil {
-		return err
-	}
-	rendered := map[string][]byte{}
-	for _, f := range files {
-		if !writes(opts, f) {
-			continue
-		}
-		if f.tmpl == "" {
-			rendered[f.path] = nil
-			continue
-		}
-		t := tmpl
-		if strings.HasPrefix(f.tmpl, workflowPrefix) {
-			t = wf
-		}
-		var b bytes.Buffer
-		if err := t.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
-			return fmt.Errorf("init: %s: %w", f.path, err)
-		}
-		out := b.Bytes()
-		if opts.managed(f.path) {
-			out = stampHeader(out, opts.EngineVersion)
-		}
-		rendered[f.path] = out
+		return fmt.Errorf("init: %w", err)
 	}
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -346,6 +317,46 @@ func Init(dir string, opts InitOptions) error {
 		}
 	}
 	return nil
+}
+
+// render renders every file Init writes for opts (EngineSHA set when it
+// renders callers), keyed by path; an empty file maps to nil. Managed files
+// carry the managed header.
+func render(opts InitOptions) (map[string][]byte, error) {
+	// Every template but the workflow-* ones (a template missing from either
+	// set fails ExecuteTemplate below, so none is skipped silently).
+	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/[^w]*.tmpl")
+	if err != nil {
+		return nil, err
+	}
+	wf, err := template.New("").Option("missingkey=error").Delims("{%", "%}").ParseFS(templates, "templates/"+workflowPrefix+"*.tmpl")
+	if err != nil {
+		return nil, err
+	}
+	rendered := map[string][]byte{}
+	for _, f := range files {
+		if !writes(opts, f) {
+			continue
+		}
+		if f.tmpl == "" {
+			rendered[f.path] = nil
+			continue
+		}
+		t := tmpl
+		if strings.HasPrefix(f.tmpl, workflowPrefix) {
+			t = wf
+		}
+		var b bytes.Buffer
+		if err := t.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
+			return nil, fmt.Errorf("render %s: %w", f.path, err)
+		}
+		out := b.Bytes()
+		if opts.managed(f.path) {
+			out = stampHeader(out, opts.EngineVersion)
+		}
+		rendered[f.path] = out
+	}
+	return rendered, nil
 }
 
 // writes reports whether Init writes file f.

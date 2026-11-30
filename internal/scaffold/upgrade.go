@@ -1,0 +1,382 @@
+package scaffold
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"text/template"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/validate"
+	"gopkg.in/yaml.v3"
+)
+
+// legacyTemplates are the v0.2.6 templates of the files upgrade recognises,
+// copied byte for byte from the v0.2.6 tag (design §8.4: one-time v0.2.6
+// recognition), plus its README for the README patch.
+//
+//go:embed legacy/v0.2.6/*.tmpl
+var legacyTemplates embed.FS
+
+// legacyDir is the directory of legacyTemplates.
+const legacyDir = "legacy/v0.2.6/"
+
+// legacyActions is the v0.2.6 Actions map, frozen. Recognition normalises
+// every step pin, so these values only have to render.
+var legacyActions = map[string]string{
+	"checkout":        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+	"setup-go":        "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+	"setup-opentofu":  "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"upload-artifact": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+}
+
+// legacyOptions renders the v0.2.6 templates: InitOptions with the frozen
+// step pins.
+type legacyOptions struct{ InitOptions }
+
+// Uses is the v0.2.6 pinned `uses:` value of action a.
+func (o legacyOptions) Uses(a string) (string, error) {
+	u, ok := legacyActions[a]
+	if !ok {
+		return "", fmt.Errorf("no v0.2.6 pinned action %q", a)
+	}
+	return u, nil
+}
+
+// legacyTemplate maps each managed file v0.2.6 wrote to its v0.2.6
+// template. adopt.yml is new in v0.3.0.
+var legacyTemplate = map[string]string{
+	".github/workflows/github-as-code.yml":   "workflow-github-as-code.yml.tmpl",
+	".github/workflows/rotate-state-key.yml": "workflow-rotate-state-key.yml.tmpl",
+	".github/dependabot.yml":                 "dependabot.yml.tmpl",
+}
+
+// renderLegacy renders the v0.2.6 template name for o.
+func renderLegacy(name string, o InitOptions) ([]byte, error) {
+	t := template.New("").Option("missingkey=error")
+	if strings.HasPrefix(name, workflowPrefix) {
+		t = t.Delims("{%", "%}")
+	}
+	t, err := t.ParseFS(legacyTemplates, legacyDir+name)
+	if err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	if err := t.ExecuteTemplate(&b, name, legacyOptions{o}); err != nil {
+		return nil, fmt.Errorf("render v0.2.6 %s: %w", name, err)
+	}
+	return b.Bytes(), nil
+}
+
+var (
+	// runsOnRe is a runs-on line; group 2 is its value.
+	runsOnRe = regexp.MustCompile(`(?m)^([ \t]*runs-on:)[ \t]+(.*)$`)
+	// stepPinRe is a step pin, `uses: <action>@<40 hex> # <tag>`.
+	stepPinRe = regexp.MustCompile(`(?m)(uses: [^@\s]+)@[0-9a-f]{40} # \S+$`)
+)
+
+// normaliseV026 replaces what recognition tolerates (design §8.4): every
+// runs-on value, and the SHA and tag comment of every step pin.
+func normaliseV026(b []byte) []byte {
+	b = runsOnRe.ReplaceAll(b, []byte("$1 <R>"))
+	return stepPinRe.ReplaceAll(b, []byte("$1@<PIN>"))
+}
+
+// recognizeV026 reports whether got is the v0.2.6 render of the workflow
+// template tmpl for o's scope, up to its runs-on values and step pins, and
+// returns the runner: every runs-on in got must carry the same value, and
+// that value must be one ci.runner can hold.
+func recognizeV026(got []byte, tmpl string, o InitOptions) (runner string, ok bool) {
+	want, err := renderLegacy(tmpl, o)
+	if err != nil {
+		return "", false
+	}
+	if !bytes.Equal(normaliseV026(got), normaliseV026(want)) {
+		return "", false
+	}
+	for _, m := range runsOnRe.FindAllSubmatch(got, -1) {
+		v := string(m[2])
+		if runner != "" && v != runner {
+			return "", false
+		}
+		runner = v
+	}
+	if runner == "" || config.ValidRunner(runner) != nil {
+		return "", false
+	}
+	return runner, true
+}
+
+// UpgradeOptions configures Upgrade.
+type UpgradeOptions struct {
+	// Version is the engine release the callers pin and the headers name.
+	Version string
+	// ResolveSHA resolves the commit Version's tag points to; nil means
+	// ResolveEngineSHA.
+	ResolveSHA func(string) (string, error)
+}
+
+// UpgradeReport is what Upgrade did.
+type UpgradeReport struct {
+	// Written are the files Upgrade wrote (slash paths): managed files and,
+	// when the runner moved into ci.runner, github-yaml.yaml.
+	Written []string
+	// Conflicts are managed files Upgrade left alone because they were
+	// edited by hand; each has a <file>.new with the new render.
+	Conflicts []string
+	// Runner is the ci.runner the callers carry.
+	Runner string
+	// ReadmePatch, when not nil, is a unified diff from the v0.2.6 README to
+	// the new one, for a config repo Upgrade converted from v0.2.6.
+	ReadmePatch []byte
+}
+
+// fileState is how Upgrade found a managed file.
+type fileState int
+
+const (
+	stateMissing  fileState = iota // not there: written
+	stateIntact                    // managed header with a matching hash: rewritten if it differs
+	stateLegacy                    // a recognised v0.2.6 render: rewritten
+	stateConflict                  // edited by hand: <file>.new
+)
+
+// Upgrade re-renders the managed files of the config repo at dir for
+// o.Version (design §8.4). A file whose render hash matches, a recognised
+// v0.2.6 render and a missing file are (re)written; anything else is a hand
+// edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
+// that ran on one runs-on value move it into ci.runner. A config repo
+// without callers (org, S3) is left alone.
+func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
+	var rep UpgradeReport
+	opts := InitOptions{
+		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
+		EngineVersion: o.Version, Runner: cfg.Runner(),
+	}
+	if !opts.Workflows() {
+		return rep, nil
+	}
+
+	var paths []string
+	for _, f := range files {
+		if writes(opts, f) && opts.managed(f.path) {
+			paths = append(paths, f.path)
+		}
+	}
+	states := map[string]fileState{}
+	runners := map[string]string{} // recognised v0.2.6 workflow -> its runs-on
+	sawLegacy := false
+	for _, p := range paths {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		if errors.Is(err, os.ErrNotExist) {
+			states[p] = stateMissing
+			continue
+		}
+		if err != nil {
+			return rep, fmt.Errorf("upgrade: %w", err)
+		}
+		managed, intact := checkHeader(b)
+		switch {
+		case intact:
+			states[p] = stateIntact
+		case managed:
+			states[p] = stateConflict
+		default:
+			sawLegacy = true
+			states[p] = stateConflict
+			tmpl, ok := legacyTemplate[p]
+			if !ok {
+				break
+			}
+			if strings.HasPrefix(tmpl, workflowPrefix) {
+				if r, ok := recognizeV026(b, tmpl, opts); ok {
+					states[p], runners[p] = stateLegacy, r
+				}
+				break
+			}
+			if want, err := renderLegacy(tmpl, opts); err == nil && bytes.Equal(b, want) {
+				states[p] = stateLegacy
+			}
+		}
+	}
+
+	// The v0.2.6 workflows must agree on one runs-on value; it becomes
+	// ci.runner.
+	distinct := map[string]bool{}
+	for _, r := range runners {
+		distinct[r] = true
+	}
+	switch len(distinct) {
+	case 0:
+	case 1:
+		for r := range distinct {
+			opts.Runner = r
+		}
+		c := cfg
+		c.CI.Runner = opts.Runner
+		if probs := validate.CIProblems(c); len(probs) > 0 {
+			return rep, fmt.Errorf("upgrade: the v0.2.6 workflows run on %q, which cannot be ci.runner: %s", opts.Runner, probs[0].Message)
+		}
+	default:
+		for p := range runners {
+			states[p] = stateConflict
+		}
+	}
+	rep.Runner = opts.Runner
+
+	resolve := o.ResolveSHA
+	if resolve == nil {
+		resolve = ResolveEngineSHA
+	}
+	sha, err := resolve(o.Version)
+	if err != nil {
+		return rep, fmt.Errorf("upgrade: %w", err)
+	}
+	opts.EngineSHA = sha
+	rendered, err := render(opts)
+	if err != nil {
+		return rep, fmt.Errorf("upgrade: %w", err)
+	}
+
+	if opts.Runner != cfg.Runner() {
+		if err := setCIRunner(dir, opts.Runner); err != nil {
+			return rep, err
+		}
+		rep.Written = append(rep.Written, config.FileName)
+	}
+	for _, p := range paths {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		want := rendered[p]
+		switch states[p] {
+		case stateIntact:
+			if got, err := os.ReadFile(full); err == nil && bytes.Equal(got, want) {
+				continue
+			}
+			fallthrough
+		case stateMissing, stateLegacy:
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return rep, err
+			}
+			if err := os.WriteFile(full, want, 0o644); err != nil {
+				return rep, err
+			}
+			rep.Written = append(rep.Written, p)
+		case stateConflict:
+			if err := os.WriteFile(full+".new", want, 0o644); err != nil {
+				return rep, err
+			}
+			rep.Conflicts = append(rep.Conflicts, p)
+		}
+	}
+
+	if sawLegacy {
+		if rep.ReadmePatch, err = readmePatch(dir, opts, rendered["README.md"]); err != nil {
+			return rep, err
+		}
+	}
+	return rep, nil
+}
+
+// readmePatch is the diff from the v0.2.6 README render to want, or nil
+// when README.md is absent or already equals want. README.md is not
+// managed, so upgrade hands it back as a patch rather than writing it.
+func readmePatch(dir string, o InitOptions, want []byte) ([]byte, error) {
+	cur, err := os.ReadFile(filepath.Join(dir, "README.md"))
+	if errors.Is(err, os.ErrNotExist) || (err == nil && bytes.Equal(cur, want)) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("upgrade: %w", err)
+	}
+	old, err := renderLegacy("README.md.tmpl", o)
+	if err != nil {
+		return nil, fmt.Errorf("upgrade: %w", err)
+	}
+	if bytes.Equal(old, want) {
+		return nil, nil
+	}
+	tmp, err := os.MkdirTemp("", "github-yaml-readme-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	a, b := filepath.Join(tmp, "old"), filepath.Join(tmp, "new")
+	if err := os.WriteFile(a, old, 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(b, want, 0o644); err != nil {
+		return nil, err
+	}
+	out, err := exec.Command("diff", "-u", "-L", "a/README.md", "-L", "b/README.md", a, b).Output()
+	// diff exits 1 when the files differ: that is the answer, not an error.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("upgrade: README patch: diff: %w", err)
+	}
+	return nil, nil
+}
+
+// setCIRunner sets ci.runner in dir's github-yaml.yaml, adding the ci block
+// when it is absent. It edits the YAML node tree, so comments (the $schema
+// header among them) stay.
+func setCIRunner(dir, runner string) error {
+	path := filepath.Join(dir, config.FileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("upgrade: %w", err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("upgrade: %s: %w", config.FileName, err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("upgrade: %s: top level is not a mapping", config.FileName)
+	}
+	str := func(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v} }
+	root := doc.Content[0]
+	ci := mappingValue(root, "ci")
+	switch {
+	case ci == nil:
+		root.Content = append(root.Content, str("ci"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+			str("runner"), str(runner),
+			str("watch"), {Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle},
+		}})
+	case ci.Kind != yaml.MappingNode:
+		return fmt.Errorf("upgrade: %s: ci is not a mapping", config.FileName)
+	default:
+		if r := mappingValue(ci, "runner"); r != nil {
+			*r = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: runner, LineComment: r.LineComment, HeadComment: r.HeadComment, FootComment: r.FootComment}
+		} else {
+			ci.Content = append(ci.Content, str("runner"), str(runner))
+		}
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return fmt.Errorf("upgrade: %s: %w", config.FileName, err)
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, out.Bytes(), 0o644)
+}
+
+// mappingValue returns the value node of key in mapping m, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
