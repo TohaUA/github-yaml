@@ -1035,3 +1035,50 @@ func TestCmdUpgrade_PublicExplicitScaleSetRefused(t *testing.T) {
 		t.Error("files were written before the refusal")
 	}
 }
+
+// runs-on edited in one job only: the v0.2.6 workflows name two runners and
+// the config has no ci.runner. upgrade exits 2 with the repo untouched (no
+// migrated config, no <file>.new rendered with a runner nobody chose) and
+// names each line; setting ci.runner is the way on.
+func TestCmdUpgrade_DisagreeingRunsOnRefusedBeforeAnyWrite(t *testing.T) {
+	dir := v026(t, "private")
+	ci := filepath.Join(dir, filepath.FromSlash(ciCaller))
+	if err := os.WriteFile(ci, []byte(strings.Replace(readFile(t, ci), "runs-on: ubuntu-latest", "runs-on: example-runner-set", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || out != "" {
+		t.Fatalf("code %d out %q err %q, want 2 and no output", code, out, errs)
+	}
+	if !maps.Equal(before, snapshot(t, dir)) {
+		t.Error("files were written before the refusal")
+	}
+	for _, want := range []string{
+		"  " + ciCaller + ":43: runs-on: example-runner-set\n",
+		"  " + ciCaller + ":76: runs-on: ubuntu-latest\n",
+		"  " + rotateCaller + ":36: runs-on: ubuntu-latest\n",
+		"nothing was written", "set ci.runner in github-yaml.yaml", "run upgrade again",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("err lacks %q:\n%s", want, errs)
+		}
+	}
+
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || errs != "" {
+		t.Fatalf("with ci.runner set: code %d out %q err %q", code, out, errs)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry ci.runner:\n%s", f, got)
+		}
+	}
+	if !strings.Contains(out, "note: ci.runner example-runner-set in github-yaml.yaml is used; runs-on ubuntu-latest of the v0.2.6 workflows ("+ciCaller+", "+rotateCaller+") is not carried over\n") {
+		t.Errorf("out does not note the value left behind: %q", out)
+	}
+}

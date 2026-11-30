@@ -5,7 +5,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,8 +76,9 @@ func renderLegacy(name string, o InitOptions) ([]byte, error) {
 }
 
 var (
-	// runsOnRe is a runs-on line; group 2 is its value.
-	runsOnRe = regexp.MustCompile(`(?m)^([ \t]*runs-on:)[ \t]+(.*)$`)
+	// runsOnRe is a runs-on line; group 2 is its value, empty when the value
+	// is a block on the lines below.
+	runsOnRe = regexp.MustCompile(`(?m)^([ \t]*runs-on:)[ \t]*(.*)$`)
 	// stepPinRe is a step pin, `uses: <action>@<40 hex> # <tag>`.
 	stepPinRe = regexp.MustCompile(`(?m)(uses: [^@\s]+)@[0-9a-f]{40} # \S+$`)
 )
@@ -91,28 +91,54 @@ func normaliseV026(b []byte) []byte {
 }
 
 // recognizeV026 reports whether got is the v0.2.6 render of the workflow
-// template tmpl for o's scope, up to its runs-on values and step pins, and
-// returns the runner: every runs-on in got must carry the same value, and
-// that value must be one ci.runner can hold.
-func recognizeV026(got []byte, tmpl string, o InitOptions) (runner string, ok bool) {
+// template tmpl for o's scope, up to the value of its runs-on lines and its
+// step pins. Which runner those lines name is runsOnLines' matter.
+func recognizeV026(got []byte, tmpl string, o InitOptions) bool {
 	want, err := renderLegacy(tmpl, o)
-	if err != nil {
-		return "", false
+	return err == nil && bytes.Equal(normaliseV026(got), normaliseV026(want))
+}
+
+// runsOnLine is one runs-on line of a v0.2.6 workflow.
+type runsOnLine struct {
+	file  string // slash path in the config repo
+	line  int    // 1-based
+	value string // the text after `runs-on:`, trimmed
+	// label is the runner the line names, or "" when it is not one label
+	// ci.runner can hold: a list, a block, an expression, self-hosted.
+	label string
+}
+
+// String is the line as the messages show it.
+func (l runsOnLine) String() string {
+	s := fmt.Sprintf("%s:%d: runs-on:", l.file, l.line)
+	if l.value != "" {
+		s += " " + l.value
 	}
-	if !bytes.Equal(normaliseV026(got), normaliseV026(want)) {
-		return "", false
+	if l.label == "" {
+		s += " (not one runner label)"
 	}
-	for _, m := range runsOnRe.FindAllSubmatch(got, -1) {
-		v := string(m[2])
-		if runner != "" && v != runner {
-			return "", false
+	return s
+}
+
+// runsOnLines lists the runs-on lines of workflow file b. A value is read as
+// YAML, so a quoted label and one with a trailing comment are the label.
+func runsOnLines(file string, b []byte) []runsOnLine {
+	var out []runsOnLine
+	for i, l := range strings.Split(string(b), "\n") {
+		m := runsOnRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
 		}
-		runner = v
+		rl := runsOnLine{file: file, line: i + 1, value: strings.TrimSpace(m[2])}
+		var n yaml.Node
+		if err := yaml.Unmarshal([]byte(rl.value), &n); err == nil && n.Kind == yaml.DocumentNode && len(n.Content) == 1 {
+			if v := n.Content[0]; v.Kind == yaml.ScalarNode && v.ShortTag() == "!!str" && config.ValidRunner(v.Value) == nil {
+				rl.label = v.Value
+			}
+		}
+		out = append(out, rl)
 	}
-	if runner == "" || config.ValidRunner(runner) != nil {
-		return "", false
-	}
-	return runner, true
+	return out
 }
 
 // UpgradeOptions configures Upgrade.
@@ -182,7 +208,7 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 			pl.paths = append(pl.paths, f.path)
 		}
 	}
-	runners := map[string]string{} // recognised v0.2.6 workflow -> its runs-on
+	var lines []runsOnLine // every runs-on line of the v0.2.6 workflows
 	for _, p := range pl.paths {
 		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
 		if errors.Is(err, os.ErrNotExist) {
@@ -206,8 +232,10 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 				break
 			}
 			if strings.HasPrefix(tmpl, workflowPrefix) {
-				if r, ok := recognizeV026(b, tmpl, opts); ok {
-					pl.states[p], runners[p] = stateLegacy, r
+				// A workflow edited beyond runs-on still says where CI ran.
+				lines = append(lines, runsOnLines(p, b)...)
+				if recognizeV026(b, tmpl, opts) {
+					pl.states[p] = stateLegacy
 				}
 				break
 			}
@@ -217,36 +245,33 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 		}
 	}
 
-	// The v0.2.6 workflows must agree on one runs-on value. It becomes
-	// ci.runner only when the owner has not set one: an explicit ci.runner
-	// wins over the workflows it replaces.
+	// Where the v0.2.6 workflows ran becomes ci.runner only when the owner
+	// has not set one: an explicit ci.runner wins over the workflows it
+	// replaces, with a note for each value it does not carry over.
 	explicit := cfg.CI.Runner != "" && !o.RunnerDefaulted
-	legacyFiles := strings.Join(slices.Sorted(maps.Keys(runners)), ", ")
 	seeded := false
-	distinct := map[string]bool{}
-	for _, r := range runners {
-		distinct[r] = true
-	}
-	switch len(distinct) {
-	case 0:
-	case 1:
-		var legacy string
-		for r := range distinct {
-			legacy = r
-		}
-		if explicit {
-			if legacy != cfg.CI.Runner {
-				pl.notes = append(pl.notes, fmt.Sprintf("ci.runner %s in %s is used; runs-on %s of the v0.2.6 workflows (%s) is not carried over",
-					cfg.CI.Runner, config.FileName, legacy, legacyFiles))
-			}
-			break
-		}
-		pl.opts.Runner, seeded = legacy, true
+	switch {
+	case len(lines) == 0:
+	case explicit:
+		pl.notes = append(pl.notes, runnerNotes(cfg.CI.Runner, lines)...)
 	default:
-		for p := range runners {
-			pl.states[p] = stateConflict
+		// Nothing to choose from but the workflows: they must name one
+		// runner. A guess here would end up in every caller (and in the
+		// <file>.new of a conflict), moving CI without a word.
+		for _, l := range lines {
+			if l.label == "" || l.label != lines[0].label {
+				return pl, disagreeingRunsOn(lines)
+			}
+		}
+		pl.opts.Runner, seeded = lines[0].label, true
+	}
+	var legacy []string
+	for _, l := range lines {
+		if !slices.Contains(legacy, l.file) {
+			legacy = append(legacy, l.file)
 		}
 	}
+	legacyFiles := strings.Join(legacy, ", ")
 
 	// The runner the callers will carry must be one validate accepts for
 	// this scope, wherever it comes from.
@@ -261,6 +286,48 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 		return pl, fmt.Errorf("upgrade: %s: %s; nothing was written. Set ci.runner to a GitHub-hosted label and run upgrade again", config.FileName, probs[0].Message)
 	}
 	return pl, nil
+}
+
+// disagreeingRunsOn is the refusal for v0.2.6 workflows that do not name
+// one runner while the config has no ci.runner to use instead.
+func disagreeingRunsOn(lines []runsOnLine) error {
+	var b strings.Builder
+	b.WriteString("upgrade: the v0.2.6 workflows do not run on one runner, so ci.runner cannot be taken from them:\n")
+	for _, l := range lines {
+		b.WriteString("  " + l.String() + "\n")
+	}
+	fmt.Fprintf(&b, "nothing was written. Either make every runs-on above the same single runner label, or set ci.runner in %s (it then wins over runs-on), and run upgrade again", config.FileName)
+	return errors.New(b.String())
+}
+
+// runnerNotes says, for each runs-on value of the v0.2.6 workflows that is
+// not the explicit ci.runner, that it is not carried over, and where it was.
+func runnerNotes(runner string, lines []runsOnLine) []string {
+	var values []string
+	where := map[string][]string{}
+	for _, l := range lines {
+		if l.label == runner {
+			continue
+		}
+		v := l.label
+		if v == "" {
+			if v = l.value; v == "" {
+				v = "(a block)"
+			}
+		}
+		if _, ok := where[v]; !ok {
+			values = append(values, v)
+		}
+		if !slices.Contains(where[v], l.file) {
+			where[v] = append(where[v], l.file)
+		}
+	}
+	var notes []string
+	for _, v := range values {
+		notes = append(notes, fmt.Sprintf("ci.runner %s in %s is used; runs-on %s of the v0.2.6 workflows (%s) is not carried over",
+			runner, config.FileName, v, strings.Join(where[v], ", ")))
+	}
+	return notes
 }
 
 // CheckUpgrade makes every refusal Upgrade can decide from the config repo

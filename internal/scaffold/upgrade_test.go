@@ -213,16 +213,6 @@ func TestUpgrade_OtherEditConflicts(t *testing.T) {
 		{"cron", func(t *testing.T, dir string) {
 			editFile(t, dir, ciWorkflow, `cron: "23 5 * * *"`, `cron: "0 1 * * *"`, 1)
 		}, []string{ciWorkflow}},
-		{"mixed runs-on in one file", func(t *testing.T, dir string) {
-			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", 1)
-		}, []string{ciWorkflow}},
-		{"different runs-on across files", func(t *testing.T, dir string) {
-			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
-			editFile(t, dir, rotateWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-two", -1)
-		}, []string{ciWorkflow, rotateWorkflow}},
-		{"runs-on not one label", func(t *testing.T, dir string) {
-			editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: [self-hosted, linux]", -1)
-		}, []string{ciWorkflow}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -449,4 +439,161 @@ func TestUpgrade_PublicScaleSetRefused(t *testing.T) {
 			t.Errorf("%s changed", p)
 		}
 	}
+}
+
+// sameTree fails the test for every file under dir that differs from before
+// (a tree(t, dir) taken earlier), was added or is gone.
+func sameTree(t *testing.T, dir string, before map[string][]byte) {
+	t.Helper()
+	after := tree(t, dir)
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			t.Errorf("%s was written", p)
+		}
+	}
+	for p, b := range before {
+		if got, ok := after[p]; !ok || string(got) != string(b) {
+			t.Errorf("%s changed", p)
+		}
+	}
+}
+
+// runsOnEdits are v0.2.6 workflows whose runs-on values do not name one
+// runner: edited in one job, in one workflow, to two values, or to a form
+// that is not one label. want are the lines the refusal must name;
+// conflicts are the workflows that differ from v0.2.6 in more than the
+// value of a runs-on line, so an upgrade that goes on leaves them alone.
+var runsOnEdits = []struct {
+	name      string
+	edit      func(t *testing.T, dir string)
+	want      []string
+	conflicts []string
+}{
+	{"one job of one workflow", func(t *testing.T, dir string) {
+		editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", 1)
+	}, []string{ciWorkflow + ":43: runs-on: example-runner-set", ciWorkflow + ":76: runs-on: ubuntu-latest", rotateWorkflow + ":36: runs-on: ubuntu-latest"}, nil},
+	{"one workflow of two", func(t *testing.T, dir string) {
+		editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+	}, []string{ciWorkflow + ":165: runs-on: example-runner-set", rotateWorkflow + ":58: runs-on: ubuntu-latest"}, nil},
+	{"another value in each workflow", func(t *testing.T, dir string) {
+		editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+		editFile(t, dir, rotateWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-two", -1)
+	}, []string{ciWorkflow + ":43: runs-on: example-runner-set", rotateWorkflow + ":36: runs-on: example-runner-two"}, nil},
+	{"a list", func(t *testing.T, dir string) {
+		for _, f := range []string{ciWorkflow, rotateWorkflow} {
+			editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: [self-hosted, linux]", -1)
+		}
+	}, []string{ciWorkflow + ":43: runs-on: [self-hosted, linux] (not one runner label)", rotateWorkflow + ":58: runs-on: [self-hosted, linux] (not one runner label)"}, nil},
+	{"an expression", func(t *testing.T, dir string) {
+		for _, f := range []string{ciWorkflow, rotateWorkflow} {
+			editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: ${{ vars.RUNNER }}", -1)
+		}
+	}, []string{ciWorkflow + ":43: runs-on: ${{ vars.RUNNER }} (not one runner label)"}, nil},
+	{"the generic self-hosted label", func(t *testing.T, dir string) {
+		for _, f := range []string{ciWorkflow, rotateWorkflow} {
+			editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: self-hosted", -1)
+		}
+	}, []string{ciWorkflow + ":43: runs-on: self-hosted (not one runner label)"}, nil},
+	{"a block in one job", func(t *testing.T, dir string) {
+		editFile(t, dir, rotateWorkflow, "    runs-on: ubuntu-latest\n", "    runs-on:\n      - self-hosted\n      - linux\n", 1)
+	}, []string{rotateWorkflow + ":36: runs-on: (not one runner label)", rotateWorkflow + ":60: runs-on: ubuntu-latest"}, []string{rotateWorkflow}},
+	{"another hand edit, and a runner in that workflow only", func(t *testing.T, dir string) {
+		editFile(t, dir, ciWorkflow, `cron: "23 5 * * *"`, `cron: "0 1 * * *"`, 1)
+		editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+	}, []string{ciWorkflow + ":43: runs-on: example-runner-set", rotateWorkflow + ":36: runs-on: ubuntu-latest"}, []string{ciWorkflow}},
+}
+
+// v0.2.6 workflows that do not run on one runner give upgrade no ci.runner
+// to take: without an explicit one it refuses before it writes anything
+// (no <file>.new rendered with a runner the owner never chose), names every
+// runs-on line and both ways out.
+func TestUpgrade_DisagreeingRunsOnRefused(t *testing.T) {
+	for _, c := range runsOnEdits {
+		t.Run(c.name, func(t *testing.T) {
+			dir := seedV026(t, "private")
+			c.edit(t, dir)
+			before := tree(t, dir)
+			cfg := loadCfg(t, dir)
+			for name, err := range map[string]error{
+				"CheckUpgrade": CheckUpgrade(dir, cfg, upgradeOpts()),
+				"Upgrade":      func() error { _, err := Upgrade(dir, cfg, upgradeOpts()); return err }(),
+			} {
+				if err == nil {
+					t.Fatalf("%s accepted workflows that do not run on one runner", name)
+				}
+				for _, want := range append([]string{"nothing was written", "the same", "set ci.runner in " + config.FileName, "run upgrade again"}, c.want...) {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s error lacks %q:\n%v", name, want, err)
+					}
+				}
+			}
+			sameTree(t, dir, before)
+		})
+	}
+}
+
+// The same workflows with an explicit ci.runner: upgrade goes on with it.
+// A workflow that differs from v0.2.6 in runs-on only is replaced, the
+// callers carry ci.runner, and a note names what was not carried over.
+func TestUpgrade_DisagreeingRunsOnWithExplicitRunner(t *testing.T) {
+	for _, c := range runsOnEdits {
+		t.Run(c.name, func(t *testing.T) {
+			dir := seedV026(t, "private")
+			c.edit(t, dir)
+			writeFile(t, dir, config.FileName, append(readFile(t, dir, config.FileName), "ci:\n  runner: example-runner-three\n"...))
+			cfg := loadCfg(t, dir)
+			if err := CheckUpgrade(dir, cfg, upgradeOpts()); err != nil {
+				t.Fatalf("CheckUpgrade: %v", err)
+			}
+			r, err := Upgrade(dir, cfg, upgradeOpts())
+			if err != nil {
+				t.Fatalf("Upgrade: %v", err)
+			}
+			if r.Runner != "example-runner-three" || loadCfg(t, dir).CI.Runner != "example-runner-three" {
+				t.Errorf("Runner = %q, ci.runner = %q, want example-runner-three", r.Runner, loadCfg(t, dir).CI.Runner)
+			}
+			fresh := freshRender(t, "private", "example-runner-three")
+			wantConflicts := c.conflicts
+			if !slices.Equal(r.Conflicts, wantConflicts) {
+				t.Fatalf("Conflicts = %v, want %v", r.Conflicts, wantConflicts)
+			}
+			for _, f := range []string{ciWorkflow, rotateWorkflow} {
+				got := f
+				if slices.Contains(wantConflicts, f) {
+					got += ".new"
+				}
+				if string(readFile(t, dir, got)) != string(fresh[f]) {
+					t.Errorf("%s is not the render with ci.runner:\n%s", got, readFile(t, dir, got))
+				}
+			}
+			notes := strings.Join(r.Notes, "\n")
+			if !strings.Contains(notes, "ci.runner example-runner-three") {
+				t.Errorf("Notes %q do not say that ci.runner won", r.Notes)
+			}
+			// Each value the workflows ran on is named.
+			for _, w := range c.want {
+				_, v, _ := strings.Cut(w, ": runs-on:")
+				v = strings.TrimSpace(strings.TrimSuffix(v, " (not one runner label)"))
+				if v != "" && !strings.Contains(notes, v) {
+					t.Errorf("Notes %q do not name %q", r.Notes, v)
+				}
+			}
+		})
+	}
+}
+
+// A quoted runs-on and one with a trailing comment are still one label: it
+// moves into ci.runner as the plain label.
+func TestUpgrade_RunsOnQuotedOrCommented(t *testing.T) {
+	dir := seedV026(t, "private")
+	editFile(t, dir, ciWorkflow, "runs-on: ubuntu-latest", `runs-on: "example-runner-set"`, -1)
+	editFile(t, dir, rotateWorkflow, "runs-on: ubuntu-latest", "runs-on: example-runner-set # the scale set", -1)
+	r := runUpgrade(t, dir)
+	if len(r.Conflicts) != 0 || r.Runner != "example-runner-set" {
+		t.Fatalf("Conflicts %v Runner %q, want none and example-runner-set", r.Conflicts, r.Runner)
+	}
+	if got := loadCfg(t, dir).CI.Runner; got != "example-runner-set" {
+		t.Errorf("ci.runner = %q, want example-runner-set", got)
+	}
+	assertManagedMatch(t, dir, freshRender(t, "private", "example-runner-set"))
 }
