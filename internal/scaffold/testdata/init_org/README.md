@@ -61,7 +61,11 @@ the token needs `read:org` (and `admin:org_hook` for `export --org`). Exporting
 the organization's repositories also reads its runner groups, which needs
 `admin:org` on a classic PAT or OAuth token, or the organization "Self-hosted
 runners" read permission on a fine-grained token or GitHub App. OpenTofu itself authenticates only as the
-organization's GitHub App from `op.env`. Each prompting task plays a sound before
+organization's GitHub App from `op.env`. GitHub shows a repository's merge
+settings only to a token with Contents read and write, so the App needs the
+repository permission Contents: read and write (a fine-grained `gh` token
+too; a classic one with `repo` sees them); without it every plan updates
+every repository's merge settings. Each prompting task plays a sound before
 its 1Password prompt; be at the machine to approve it.
 
 ### Exit codes

@@ -62,6 +62,77 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.5 to v0.2.6
+
+v0.2.6 is a patch release: every v0.2.5 file stays valid.
+
+GitHub's "Get a repository" returns a repository's merge settings
+(`allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge`,
+`allow_auto_merge`, `allow_update_branch`, `delete_branch_on_merge`, the
+merge and squash commit title and message, and
+`use_squash_pr_title_as_default`) only to a token with Contents read and
+write (<https://docs.github.com/en/rest/repos/repos#get-a-repository>). A
+plan token with Contents read only reads them as unset, so every
+non-archived repository planned an update of
+`module.repository.github_repository.this` although GitHub matched the
+state: the CI plan showed changes, the daily drift run failed, and a merge
+with a real change failed the apply job's digest check ("the plan changed
+since the plan job; nothing was applied"). The apply sent the values GitHub
+already had, so nothing wrong was applied.
+
+- Preflight now reads each repo stack's live repository in every scope (one
+  `GET /repos/{owner}/{repo}`, before only in scope `public` or `private`)
+  and fails a live, non-archived repository that comes back without
+  `allow_squash_merge`: `preflight: repo <r>: the token cannot see merge
+  settings (GitHub shows them only with Contents read and write); give the
+  plan token Contents: read and write`. Archived repositories and
+  repositories GitHub does not have yet pass.
+- Give the read PAT (`GHYAML_READ_TOKEN`) the repository permission
+  Contents: **Read and write** (owner go): on GitHub, Settings, Developer
+  settings, Fine-grained tokens, edit the token and change only Contents.
+  The selection, expiry and other permissions stay; the token value does
+  not change, so the Actions secret and 1Password stay as they are. The
+  write PAT already has it. For an organization, the GitHub App (and a
+  fine-grained `gh` token used for preflight) needs Contents: read and write
+  as well.
+- `upgrade` does not rewrite `README.md`; edit it by hand and compare with a
+  fresh `init`. In a user config repo with CI, in "PAT rotation":
+  - in the **read** bullet, replace `Read-only permissions.` with
+
+    ```markdown
+    Read permissions, except Contents: read
+    and write, which GitHub requires to show merge settings.
+    ```
+
+  - replace the Contents row of the permission table with
+
+    ```markdown
+    | Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings, the state branch (the write PAT pushes it), `.github/dependabot.yml` |
+    ```
+
+  - append to the paragraph that starts `A missing permission fails a call
+    with 403`:
+
+    ```markdown
+    Contents
+    write is the exception: without it GitHub answers 200 but leaves out the
+    merge settings, so the plan would update every repository; the preflight
+    fails instead with `the token cannot see merge settings`.
+    ```
+
+  In an organization config repo, insert after the sentence
+  ``OpenTofu itself authenticates only as the organization's GitHub App from
+  `op.env`.`` (in the introduction, before `Each prompting task plays a
+  sound`):
+
+  ```markdown
+  GitHub shows a repository's merge
+  settings only to a token with Contents read and write, so the App needs the
+  repository permission Contents: read and write (a fine-grained `gh` token
+  too; a classic one with `repo` sees them); without it every plan updates
+  every repository's merge settings.
+  ```
+
 ## v0.2.4 to v0.2.5
 
 v0.2.5 is a patch release. The state key id (before the first `:` of
