@@ -15,11 +15,22 @@ The engine repository holds three reusable workflows, triggered only by
 | `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch`; not rendered in scope `public`) | `preflight`, `export-plan`, `open-pr` |
 
 The config repository keeps only the callers. `init` writes them and
-`upgrade` owns them: each starts with a `# Managed by github-yaml <version>
-(render sha256:…)` header, and `upgrade` refuses to overwrite a caller whose
-content no longer matches its recorded hash (it writes `<file>.new` and exits
-1). Change `ci:` in `github-yaml.yaml` and run `go tool github-yaml upgrade`
-instead of editing a caller.
+`upgrade` owns them, together with `.github/dependabot.yml`: each managed
+file starts with a `# Managed by github-yaml <version> (render sha256:…)`
+header. Change `ci:` in `github-yaml.yaml` and run `go tool github-yaml
+upgrade` instead of editing a caller. On each run `upgrade`:
+
+- rewrites a managed file whose content matches its recorded hash, and
+  writes one that is missing (a deleted caller comes back);
+- leaves a managed file that was edited by hand, writes the new render
+  beside it as `<file>.new` and exits 1. A caller cannot keep a hand edit:
+  replace it with the render (`mv <file>.new <file>`) and run `upgrade`
+  again. Editing the file and deleting `<file>.new` gives the same conflict
+  on the next run;
+- removes `adopt.yml` when `repos.visibility` is now `public` (`removed
+  .github/workflows/adopt.yml`); a hand-edited one is left and reported
+  (exit 1) until the owner deletes it. A file at that path without the
+  managed header is not touched.
 
 Each caller pins its engine workflow by the commit of the engine release in
 the config repository's `go.mod` (`uses: <owner>/github-yaml/.github/workflows/<file>@<sha> # <version>`).
@@ -32,12 +43,21 @@ github-yaml upgrade`.
 # github-yaml.yaml
 ci:
   runner: ubuntu-latest          # or a self-hosted label set, e.g. example-runner-set
-  watch: []                      # workflows the drift run checks, e.g. [example-user/other-config/github-as-code.yml]
+  watch: []                      # workflows the drift run checks, e.g. [other-config/github-as-code.yml]
 ```
 
-A public config repository must use a GitHub-hosted runner (`validate`
-refuses a self-hosted one): a self-hosted runner must never run a public
-repository's jobs. Runners need `bash`, `git`, `gh` and `jq`; Go and OpenTofu
+A `ci.watch` entry is `<repo>/<workflow file>` (`.yml` or `.yaml`), a
+repository of the same owner; an entry with the owner in front
+(`<owner>/<repo>/<file>`) is refused.
+
+With `repos.visibility: public`, `ci.runner` must be one of GitHub's hosted
+Ubuntu labels: `ubuntu-latest`, `ubuntu-slim`, `ubuntu-NN.NN` or
+`ubuntu-NN.NN-arm` (for example `ubuntu-24.04-arm`). `validate`, `init
+--runner` and `upgrade` refuse any other value there: a self-hosted runner
+must never run a public repository's jobs. The rule compares the name only,
+so do not give a self-hosted runner set one of those names. In every scope
+`ci.runner` is one label (letters, digits, `.`, `_`, `-`), never
+`self-hosted`. Runners need `bash`, `git`, `gh` and `jq`; Go and OpenTofu
 are installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 `.opentofu-version`).
 
@@ -46,7 +66,7 @@ are installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | Workflow | Input | Type | Meaning |
 |---|---|---|---|
 | all | `runner` | string, required | `ci.runner` |
-| all | `scope` | string, required | `repos.visibility`; checked against `github-yaml.yaml` |
+| all | `scope` | string, required | `repos.visibility`; see below |
 | plan-apply | `approve_digest` | string, default empty | the digest of a held unsafe plan (64 lowercase hex, no `sha256:` prefix) |
 | rotate | `purge_history` | boolean, default false | squash the state branch's history after the rekey |
 | adopt | `repos` | string, required | repository names separated by spaces, or `missing`; at most 20 |
@@ -58,6 +78,20 @@ are installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | `GHYAML_WRITE_TOKEN` | required | required | — | environment secret of `apply` (and `apply-review`) |
 | `GHYAML_STATE_KEY_NEXT` | — | required | — | repository secret, during a rotation only |
 | `GHYAML_STATE_REPO` | scope `public` | scope `public` | — | repository secret |
+
+What each workflow does with `scope`:
+
+- **plan-apply**: the `plan` job runs `validate --ci-scope <scope>`, which
+  fails when `scope` differs from `repos.visibility` in `github-yaml.yaml`;
+  no apply job runs without that job. In scope `public`,
+  `GHYAML_STATE_REPO` must be set, the plan job does not list the held
+  changes, and a failed state push uploads nothing.
+- **adopt**: `preflight` refuses scope `public` (and a config repository
+  that is public, whatever the scope); `export-plan` runs `validate
+  --ci-scope <scope>`.
+- **rotate**: `scope` is not compared with `github-yaml.yaml`. It only
+  decides whether `GHYAML_STATE_REPO` must be set (scope `public`). `rekey`
+  itself reads `repos.visibility` from `github-yaml.yaml`.
 
 Secrets are passed by name (never `secrets: inherit`); an environment secret
 resolves inside the called job that sets `environment:`. A secret the caller
@@ -74,7 +108,7 @@ outputs `changes`, `class` (`safe` or `unsafe`) and `plan_digest`.
 | pull request (same repository) | PR | changes | plan only |
 | pull request from a fork | — | — | refused in preflight |
 | push, dispatch without `approve_digest` | `main` | safe | `apply` runs in environment `apply` |
-| push, dispatch without `approve_digest` | `main` | unsafe, private repository | `apply-skipped` prints the digest and the dispatch command; nothing applies |
+| push, dispatch without `approve_digest` | `main` | unsafe, private repository | `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
 | push, dispatch | `main` | unsafe, public repository | `apply` runs in environment `apply-review` (required reviewer: the owner) |
 | dispatch with `approve_digest` | `main` | any | `apply` runs only if `approve_digest` equals the plan job's digest; otherwise it fails before applying |
 | any | not `main` | — | no apply job |
@@ -87,6 +121,12 @@ did not see is never applied. The owner applies a held unsafe plan with:
 ```sh
 gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>
 ```
+
+Where the scope and the repository are both not public, the plan job's
+summary lists the held changes (`.plans/changes.txt`) and `apply-skipped`
+prints them, up to 96 KiB; above that `apply-skipped` prints `changes.txt is
+too large for a job output; see the plan job summary` instead. Elsewhere
+neither job shows them.
 
 **Prevent self-review** on `apply-review`: leave it off. The owner is the one
 who triggers and approves; with it on, a public repository's unsafe apply
@@ -117,12 +157,19 @@ adopt.yml -f repos="web api"`):
    names (valid, not already in `repos/` in any case spelling, owned by this
    owner, in this config repository's scope; `missing` resolves to every
    unmanaged repository, empty ones skipped), `export --repo` each, then
-   `plan-all --only <names> --require adopt-clean --classify`. The files and
-   the summary go to an artifact.
+   `plan-all --only <names> --require adopt-clean --classify` (`plan-all`
+   refuses an empty `--only`, exit 2, rather than plan every stack). The
+   files and the summary go to an artifact.
 3. **open-pr** (`contents: write`, `pull-requests: write`, no PAT): commits the
-   files on branch `adopt/<run id>` and opens a pull request whose body is
-   the plan summary. Without "Allow GitHub Actions to create and approve pull
-   requests" (Settings, Actions), it prints a compare link instead.
+   files on branch `adopt/<run id>-<run attempt>` (a re-run pushes its own
+   branch; nothing deletes the earlier one) and opens a pull request whose
+   body lists every name and the plan summary. The title is `adopt: <names>`,
+   cut to at most 120 characters as `adopt: <first names> and <n> more`.
+   When `gh pr create` fails, the job still succeeds: the branch stays
+   pushed, and a warning and the job summary carry gh's error and a compare
+   link to open the pull request by hand. `gh pr create` fails this way
+   while "Allow GitHub Actions to create and approve pull requests"
+   (Settings, Actions, General) is off.
 
 A pull request opened with the workflow's `GITHUB_TOKEN` gets its CI in an
 approval-required state: select **Approve workflows to run** on it. If the
@@ -133,7 +180,9 @@ repository is `unsafe(self)`).
 
 The read PAT runs `export` here. What it cannot read (Actions secret names,
 webhooks) is recorded as `unreadable`, never as a change; `export
---check-unsupported` treats such a line as unknown. `missing` lists the
+--check-unsupported` treats such a line as unknown, leaves it out of the
+comparison and names it on stderr (`export: <stack>: <item>: not readable,
+not compared`). `missing` lists the
 repositories the read PAT can see: give it "All repositories" to adopt by
 `missing`.
 
@@ -151,9 +200,14 @@ The daily run plans with `--require no-changes`. GitHub disables a public
 repository's scheduled workflows after 60 days without activity, silently.
 With `ci.watch` listing such workflows (for example the public config
 repository's `github-as-code.yml`), the private config repository's drift run
-runs `watch-workflows` and fails when one is `disabled_inactivity` or
-`disabled_manually`; re-enable it in that repository's Actions tab. The
-engine does not re-enable it (that would need Actions write).
+runs `watch-workflows --secrets env` and fails (exit 1, one `error:` line
+per workflow) when one is not `active`: for `disabled_inactivity` or
+`disabled_manually` the line ends in the command that enables it again (`gh
+workflow enable <file> -R <owner>/<repo>`), and a workflow that is not found
+or not readable is an error too (the read PAT needs Actions: read on that
+repository). The engine does not re-enable it (that would need Actions
+write). The step passes only the read PAT: with `--secrets env`,
+`watch-workflows` needs the token and nothing else (no state key).
 
 ## For engine maintainers
 
