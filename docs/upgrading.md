@@ -68,6 +68,42 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.6 to v0.3.0
+
+v0.3.0 is a minor release: the CI workflows move into the engine.
+
+- **Upgrade:** `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@v0.3.0`,
+  then `go tool github-yaml upgrade`; no hand edits. `upgrade` adds `ci:` to
+  `github-yaml.yaml` (a user config repo in git mode: `runner:
+  ubuntu-latest`, `watch: []`), recognises the v0.2.6 workflows (a
+  self-hosted `runs-on` there is written back into `ci.runner`) and replaces
+  them with thin callers of the engine's reusable workflows, adds
+  `adopt.yml` outside scope `public`, and writes `README.md.patch`: apply it
+  (`git apply README.md.patch`) in the same commit. A workflow edited by hand
+  beyond `runs-on` is not overwritten: `upgrade` writes `<file>.new` and
+  exits 1; merge your change into `ci:` or drop it, then run `upgrade`
+  again. See [docs/ci.md](ci.md).
+- **Dependabot:** the rendered `.github/dependabot.yml` keeps `gomod` only
+  (the engine ref is the callers' only action, and it moves with `upgrade`).
+  A Dependabot `gomod` bump of the engine alone fails CI's engine-version
+  check until `go tool github-yaml upgrade` is run on that branch.
+- **Unsafe applies in a private repository:** the `apply_unsafe` dispatch is
+  gone. A held plan prints its digest; apply it with `gh workflow run
+  github-as-code.yml --ref main -f approve_digest=<hex>`.
+- **v0.3.0 refuses three things that v0.2.x only warned about.** Run `go tool
+  github-yaml validate` before `upgrade` to see them:
+  - `repos.visibility: public` with a state mode other than git is refused
+    at load: a public config repo needs `state.mode: git`, with its state in
+    a separate private repository.
+  - `community.private_vulnerability_reporting` on a repository whose
+    effective visibility is not public is an error: remove the key, or set
+    it to `null` there to opt out of `defaults.yaml`.
+  - a plain `fork.sync: off` is an error (YAML 1.1 reads it as a boolean):
+    quote it as `sync: "off"`.
+- **New commands:** `adopt-check`, `watch-workflows`, `plan-all --only`,
+  `validate --ci-scope`. `plan-all` also writes `.plans/changes.txt` and
+  ends `summary.txt` with `# digest: sha256:<hex>`.
+
 ## v0.2.5 to v0.2.6
 
 v0.2.6 is a patch release: every v0.2.5 file stays valid.
@@ -244,6 +280,14 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
 
   ```sh
   git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+  ```
+
+  with
+
+  ```sh
+  git -C .state status --short
+  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
+  ```
 
 - `validate` refuses plain (unquoted) scalars, keys and values, that
   OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
@@ -356,10 +400,6 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   with
 
   ```sh
-  git -C .state status --short
-  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
-  ```
-
   changes=false
   n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
   if [ "$n" -gt 0 ]; then changes=true; fi

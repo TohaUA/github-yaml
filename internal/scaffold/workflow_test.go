@@ -930,3 +930,40 @@ func TestScaffold_NoPrivateEngineAssumptions(t *testing.T) {
 		}
 	}
 }
+
+// The v0.3.0 README (git user config repos): the CI section points at the
+// engine's docs/ci.md at the pinned release and at ci.runner; PAT rotation
+// says CI adopt runs export with the read PAT; apply-review keeps Prevent
+// self-review off (an owner-only repository would deadlock otherwise).
+func TestReadme_CIReusableWorkflows(t *testing.T) {
+	for _, vis := range []string{"private", "public"} {
+		readme := string(scaffoldedWith(t, gitOpts(vis))["README.md"])
+		ci, ok := section(readme, "CI")
+		if !ok {
+			t.Fatalf("%s: no ### CI", vis)
+		}
+		ci = strings.Join(strings.Fields(ci), " ")
+		for _, w := range []string{
+			"https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md",
+			"on the runner in `ci.runner`",
+			"approve_digest",
+		} {
+			if !strings.Contains(ci, w) {
+				t.Errorf("%s CI section lacks %q", vis, w)
+			}
+		}
+		if strings.Contains(ci, "apply_unsafe") {
+			t.Errorf("%s CI section still names apply_unsafe", vis)
+		}
+		pat, _ := section(readme, "PAT rotation")
+		if strings.Contains(pat, "no CI job runs `export`") {
+			t.Errorf("%s PAT rotation keeps the pre-v0.3.0 export sentence", vis)
+		}
+		if want := "Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with the READ PAT, and what that token cannot read is recorded as `unreadable`, never as a change."; vis == "private" && !strings.Contains(strings.Join(strings.Fields(pat), " "), want) {
+			t.Errorf("%s PAT rotation lacks %q", vis, want)
+		}
+		if flat := strings.Join(strings.Fields(readme), " "); !strings.Contains(flat, "Prevent self-review") || !strings.Contains(flat, "leave it off") {
+			t.Errorf("%s README does not say to leave Prevent self-review off", vis)
+		}
+	}
+}

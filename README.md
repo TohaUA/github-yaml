@@ -579,10 +579,18 @@ with the next key first and falls back to the current one).
 
 ## CI
 
-For a user config repo in git mode, `init` writes
-`.github/workflows/github-as-code.yml` and `rotate-state-key.yml`. They run
-on GitHub-hosted runners with every action pinned by commit SHA, never use
-`pull_request_target`, and never set `GH_TOKEN`. Each workflow's runs wait
+For a user config repo in git mode, `init` writes thin callers
+(`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and, outside
+scope `public`, `adopt.yml`) of the engine's reusable workflows
+`.github/workflows/ghyaml-plan-apply.yml`, `ghyaml-rotate.yml` and
+`ghyaml-adopt.yml`, each pinned to the commit of the engine release in the
+config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
+`ci:` in `github-yaml.yaml` (`ci.runner`: the runner the jobs use,
+`ubuntu-latest` or a self-hosted label set; `ci.watch`: workflows the drift
+run checks for being disabled). The reference, with inputs, secrets, the
+gating table and the adopt flow, is [docs/ci.md](docs/ci.md). Every action
+is pinned by commit SHA; no workflow uses `pull_request_target`,
+`secrets: inherit` or `GH_TOKEN`. Each workflow's runs wait
 for earlier runs on the same ref (group `<workflow>-<ref>`), and the two
 state-writing jobs, apply and rekey, share the job concurrency group
 `state`; plans stay out of it. Actions secrets `GHYAML_READ_TOKEN`,
@@ -620,31 +628,51 @@ get the secret (fork pull requests are refused, Dependabot gets no secrets,
 and the preflight refuses other collaborators), so the added risk is a
 stolen token or a bad change in the owner's own pull request.
 
-Neither PAT needs Secrets or Webhooks: no CI job runs `export`, the only
-command that lists Actions secret names and webhooks, and the scaffolded
-Taskfile runs it with the operator's gh token as `GH_TOKEN`, which the CLI
-prefers over `GITHUB_TOKEN`.
+Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
+the READ PAT, and what that token cannot read (Actions secret names,
+webhooks) is recorded as `unreadable`, never as a change (`export
+--check-unsupported` treats it as unknown). The scaffolded Taskfile runs
+`export` with the operator's gh token as `GH_TOKEN`, which the CLI prefers
+over `GITHUB_TOKEN`.
 
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
 header `X-Accepted-GitHub-Permissions`. A missing Contents write on the plan
 token is the exception: GitHub answers 200 without the merge settings.
 
-- A preflight fails unless a pull request comes from the same repository and
+- A preflight fails unless a pull request comes from the same repository, a
+  run started by hand was started by the owner, the engine version in
+  `go.mod` matches the workflow's `ENGINE_VERSION`, every secret is set, and
   the repository has no collaborator besides its owner. Dependabot runs only
   validate.
 - The plan job runs `plan-all --secrets env --log summary --classify` with
   the read token and outputs whether any stack changes, whether any is
-  `class=unsafe`, and a digest of the summary lines.
+  `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line
+  `plan-all` writes, a hash of `changes.txt` (each change's address, action
+  and a redacted hash of its new values) and of the state it planned
+  against, so two plans with equal counts but different changes differ.
 - The apply job (`main` only) runs in environment `apply` for a safe plan;
-  an unsafe one needs environment `apply-review` (a public repository) or a
-  `workflow_dispatch` with `apply_unsafe` (a private one). It plans again,
-  refuses when the digest differs, runs `apply-all` with the write token,
+  an unsafe one needs environment `apply-review` (a public repository) or,
+  in a private one, a `workflow_dispatch` from `main` with `approve_digest`
+  set to the digest the held run printed (the owner reads the plan first;
+  `task plan-all -- --classify` prints the same digest locally). It plans
+  again, refuses when the digest differs from the plan job's or the
+  approved one, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
   state files as the artifact `encrypted-state` (7 days), except in scope
   `public`, where the repository's artifacts are public: there it uploads
   nothing and points to the runbook entry "After exit 75".
-- A daily run plans with `--require no-changes` and never applies.
+- A daily run plans with `--require no-changes` and never applies; with
+  `ci.watch` it also runs `watch-workflows` and fails when a watched
+  workflow is disabled (a public repository's scheduled workflows stop
+  after 60 days without activity; re-enable it in the Actions tab).
+- `adopt.yml` (not in scope `public`), started by hand by the owner with
+  repository names or `missing`, checks the names (`adopt-check`), exports
+  them with the read token, plans them with `plan-all --only <names>
+  --require adopt-clean --classify`, and opens a pull request with the files
+  and the plan summary from a separate job that holds only a write
+  `GITHUB_TOKEN`. GitHub holds that pull request's CI until the owner
+  selects "Approve workflows to run".
 - GitHub keeps one pending run or job per concurrency group and cancels the
   older pending one when a newer one queues (`cancel-in-progress: false`
   protects only the running one). A pending push-to-main run replaced by a

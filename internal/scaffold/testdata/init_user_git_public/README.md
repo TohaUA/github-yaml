@@ -13,7 +13,7 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `.state/<GITHUB_YAML_STATE_PATH>/unsupported.txt` (default `.state/unsupported.txt`) | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub. It names Actions secrets and webhooks, so it lives in the private state repository, never here |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
-| `.github/workflows/` | `github-as-code.yml` (plan and apply) and `rotate-state-key.yml` (see "CI") |
+| `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml`: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
 editors complete and check keys from the published schema; `task validate`
@@ -407,10 +407,11 @@ personal access tokens" for git push (Contents write):
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
 
-Neither PAT needs Secrets or Webhooks: no CI job runs `export`, the only
-command that lists Actions secret names and webhooks, and the scaffolded
-Taskfile runs it with the operator's gh token as `GH_TOKEN`, which the CLI
-prefers over `GITHUB_TOKEN`.
+Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
+the READ PAT, and what that token cannot read is recorded as `unreadable`,
+never as a change. The scaffolded Taskfile runs `export` with the
+operator's gh token as `GH_TOKEN`, which the CLI prefers over
+`GITHUB_TOKEN`, and that token sees Actions secret names and webhooks.
 
 A missing permission fails a call with 403, and GitHub names the permission
 it wanted in the response header `X-Accepted-GitHub-Permissions`. Contents
@@ -534,7 +535,7 @@ plaintext outside a temporary directory the engine removes.
   pending apply or rekey job is replaced by the next one. A cancelled
   push-to-main run is re-run with `gh workflow run github-as-code.yml`, and
   a cancelled run started by hand is started again with the same inputs
-  (`apply_unsafe`, or `gh workflow run rotate-state-key.yml` with
+  (`approve_digest`, or `gh workflow run rotate-state-key.yml` with
   `purge_history`); until the merged change is applied, the daily drift run
   fails on it.
   `--lock-timeout` and `backend.lock` are for S3 state only.
@@ -614,61 +615,71 @@ rm -rf .state
 
 ### CI
 
-`.github/workflows/github-as-code.yml` plans every pull request and applies
-`main`, on GitHub-hosted runners, with every action pinned by commit SHA:
+The workflows in `.github/workflows/` are thin callers that `upgrade`
+renders and owns (do not edit them: change `ci:` in `github-yaml.yaml` and
+run `go tool github-yaml upgrade`). The jobs run in the engine's reusable
+workflows, pinned to the commit of the engine release in `go.mod`, on the
+runner in `ci.runner`. The full reference (inputs, secrets, the gating
+table, the adopt flow, the digest) is
+[docs/ci.md](https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md).
 
-- **Preflight**, every run: a pull request must come from this repository,
-  and the repository may have no collaborator besides its owner (the owner
-  is the only write principal). The preflight does not see GitHub App
-  installations: no GitHub App with Contents or Workflows write may be
-  installed on this repository or the state repository. Dependabot runs
-  get no Actions secrets, so they only validate; their plan runs after the
-  merge.
-- **Plan** (read PAT): `validate`, then `plan-all --secrets env --log summary
-  --classify`. The log shows stack names, counts, class and gate results
-  only. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
+- **Preflight**, every run: a pull request must come from this repository, a
+  run started by hand must be started by the owner, the engine version in
+  `go.mod` must match the workflow's, every secret must be set, and the
+  repository may have no collaborator besides its owner. The preflight does
+  not see GitHub App installations: no GitHub App with Contents or Workflows
+  write may be installed on this repository or the state repository.
+  Dependabot runs get no Actions secrets, so they only validate.
+- **Plan** (read PAT): `validate`, then `plan-all --classify`. The log shows
+  stack names, counts, class and gate results only, and ends with
+  `# digest: sha256:<hex>`: a hash of what each stack changes (address,
+  action, a redacted hash of the new values) and of the state it planned
+  against. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
   replaces, forgets, a shrinking label set, a lowered or removed ruleset or
   one whose rules, conditions or bypass list loosen, a loosened branch
   protection, archiving, a visibility change, a removed collaborator, a
-  grant raised to admin or maintain (member, team maintainer,
-  collaborator), a loosened `community` value, and any change to a config
-  or state repository are
-  unsafe: this config repo, its state repository.
+  grant raised to admin or maintain, a loosened `community` value, and any
+  change to a config or state repository are unsafe: this config repo, its
+  state repository.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in
   environment `apply`. An unsafe plan applies in environment `apply-review` once
-  this repository is public (its required reviewer is the owner); while it
-  is still private, required reviewers do not work, so an unsafe plan
-  applies only through a run started by hand with `apply_unsafe`, as below.
+  this repository is public (its required reviewer is the owner; leave
+  Prevent self-review off, or the owner can never approve); while it is
+  still private, it is held like in a private repository: the run prints its
+  digest and the command below.
 
   ```sh
-  gh workflow run github-as-code.yml -f apply_unsafe=true   # owner go
+  gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
   ```
 
-  The apply job plans again with the read PAT and applies only when that
-  plan matches the plan job's, then runs `apply-all` with the write PAT. It
-  pushes the state in a final step that always runs; see "After exit 75"
-  (`state not pushed`) when that step fails.
+  The apply job plans again and applies only when that plan's digest equals
+  the one approved (and, for any run, the plan job's), then runs
+  `apply-all` with the write PAT. It pushes the state in a final step that
+  always runs; see "After exit 75" (`state not pushed`) when that step fails.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
-  state").
+  state"). With `ci.watch`, it also reports a watched workflow that GitHub
+  disabled (a public repository's schedule stops after 60 days without
+  activity).
 - **Queueing**: runs on the same ref wait for each other, and the apply and
   rekey jobs wait for each other; a pending run or job can be cancelled by a
   newer one, so check that a merge's run applied (see "State in git",
   Locking).
 
-`rotate-state-key.yml` starts with the same collaborator preflight and is
-described in "Rotate the state key".
+`rotate-state-key.yml` starts with the same preflight and is described in
+"Rotate the state key".
 
 The owner sets up, once (owner go): the repository secrets
 `GHYAML_READ_TOKEN` and `GHYAML_STATE_KEY` and
 `GHYAML_STATE_REPO`; the environments `apply` and
-`apply-review` (required reviewer: the owner),
-deployable from `main` only, each with the secret `GHYAML_WRITE_TOKEN`. GitHub
-refuses secret names that start with `GITHUB_`, so each secret is mapped
-onto the variable the engine reads (`GITHUB_TOKEN`, `GITHUB_YAML_STATE_KEY`,
-`GITHUB_YAML_STATE_KEY_NEXT`, `GITHUB_YAML_STATE_REPO`).
-The read PAT must be able to list this repository's collaborators (the
-preflight fails closed otherwise). Whenever the owner checks collaborators,
-they also check the GitHub App installations (Settings, GitHub Apps) of this
-repository and the state repository: none may have Contents or Workflows
-write.
+`apply-review` (required reviewer: the owner; for Prevent self-review,
+leave it off), deployable from `main` only, each with the
+secret `GHYAML_WRITE_TOKEN`.
+GitHub refuses secret names that start with `GITHUB_`, so each secret is
+mapped onto the variable the engine reads (`GITHUB_TOKEN`,
+`GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`,
+`GITHUB_YAML_STATE_REPO`). The read PAT must be able to list this
+repository's collaborators (the preflight fails closed otherwise). Whenever
+the owner checks collaborators, they also check the GitHub App
+installations (Settings, GitHub Apps) of this repository and the state
+repository: none may have Contents or Workflows write.
