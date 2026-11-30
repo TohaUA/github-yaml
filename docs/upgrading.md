@@ -52,7 +52,13 @@ planned resource values in `compat/<v>/expected.json`. `TestCompat`
    values with `expected.json`.
 
 A difference names the resource address. The test never writes the committed
-fixture, except `expected.json` under `-update`. Each minor release adds its own `compat/<v>/`, generated
+fixture, except `expected.json` under `-update`. A committed fixture is
+not edited by hand either, with one owner-approved exception: for v0.3.0,
+which turned three v0.2.x warnings into errors, `compat/v0.2.0` quotes
+`fork.sync: "off"` in `repos/forked.yaml` and sets
+`community.private_vulnerability_reporting: null` in `repos/envs.yaml` (a
+private repository), so it validates against v0.3.0; its `expected.json`
+did not change. Each minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
 the commit diff; patch releases add none. The test skips when `tofu` is
 not on `PATH`; CI has it.
@@ -253,8 +259,8 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   existing YAML valid: such a file was already planned wrongly
   (`description: yes` planned `"true"`, a label key `no:` planned a label
   `false` and deleted the live `no` label), so refusing it is the fix. The
-  one exception is `fork.sync: off`, which plans nothing yet: a warning
-  until v0.3.0, then an error. Files written by `export` are already
+  one exception was `fork.sync: off`, which plans nothing yet: a warning
+  in v0.2.x, an error since v0.3.0. Files written by `export` are already
   quoted, except a label named `<<`, which `export` before v0.2.4 wrote
   plain (OpenTofu reads it as a merge key): quote it by hand.
 - `validate` refuses `archived: true`, `fork` and `template` in
@@ -521,7 +527,7 @@ On each machine, remove `github.com/TohaUA/github-yaml` from `GOPRIVATE`,
 ## v0.2.0 to v0.2.1
 
 v0.2.1 is a patch release: every v0.2.0 file stays valid. Two combinations
-that cannot fully work now warn in `validate`; v0.3.0 will refuse them.
+that cannot fully work now warn in `validate`; since v0.3.0 they are errors.
 
 - `repos.visibility: public` with S3 state (set, or by default with no
   `state` key). `validate` prints `warning: repos.visibility public needs

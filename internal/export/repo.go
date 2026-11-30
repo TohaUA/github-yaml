@@ -762,9 +762,9 @@ func (e *repoExport) labels() (obj, error) {
 // vulnerability reporting the GitHub docs say only that owners and
 // administrators of public repositories can allow it, and on 2026-11-29
 // GET /repos/{owner}/{repo}/private-vulnerability-reporting answered 404
-// Not Found for a private repository. Validate refuses the first two on a
-// repository whose effective visibility is not public and warns on the
-// third (an error from v0.3.0), so a private
+// Not Found for a private repository. Validate refuses all three on a
+// repository whose effective visibility is not public (the third since
+// v0.3.0; v0.2.x only warned), so a private
 // repository reads only the code scanning default setup state. An endpoint
 // that answers 403 or 404 (plan or token) is reported as unsupported and its
 // key is not written; so is a value outside the contract's enum.

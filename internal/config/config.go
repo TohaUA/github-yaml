@@ -205,6 +205,11 @@ func Load(dir string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("config: %s: repos.visibility must be %q, %q or %q, got %q", FileName, ScopePublic, ScopePrivate, ScopeAll, c.Repos.Visibility)
 	}
+	if c.Scope() == ScopePublic && c.StateMode() != StateGit {
+		// A public config repo keeps its state, and unsupported.txt, in a
+		// separate private repository (an error since v0.3.0).
+		return Config{}, fmt.Errorf("config: %s: repos.visibility public needs state.mode git (state.mode is %s): a public config repo keeps its state in a separate private repository", FileName, c.StateMode())
+	}
 	if len(c.Repos.Self) > 0 && c.Scope() == ScopePublic {
 		return Config{}, errors.New("config: " + FileName + ": repos.self is refused in repos.visibility public (the state repository name must stay secret)")
 	}

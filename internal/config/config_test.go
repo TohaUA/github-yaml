@@ -177,17 +177,26 @@ func TestLoad_ReposSelf(t *testing.T) {
 	}
 }
 
-// v0.2.0 loaded repos.visibility public with S3 state, and a patch release
-// keeps existing YAML valid (docs/upgrading.md), so Load still accepts it;
-// validate warns (cmd/github-yaml) and init refuses it for a new repo.
-func TestLoad_PublicScopeWithS3StillLoads(t *testing.T) {
+// repos.visibility public needs state.mode git: a public config repo keeps
+// its state (and unsupported.txt) in a separate private repository. v0.2.x
+// only warned in validate; v0.3.0 refuses it at load.
+func TestLoad_PublicNeedsGitState(t *testing.T) {
 	for name, body := range map[string]string{
 		"s3 by default": ok + "repos:\n  visibility: public\n",
 		"s3 explicit":   ok + "state:\n  mode: s3\nrepos:\n  visibility: public\n",
 	} {
-		c, err := Load(write(t, body))
-		if err != nil || c.Scope() != ScopePublic || c.StateMode() != StateS3 {
-			t.Errorf("%s: scope %q mode %q err %v", name, c.Scope(), c.StateMode(), err)
+		_, err := Load(write(t, body))
+		if err == nil || !strings.Contains(err.Error(), "repos.visibility public needs state.mode git (state.mode is s3)") {
+			t.Errorf("%s: err %v", name, err)
+		}
+	}
+	// Git state loads, and S3 state loads in the other scopes.
+	if c, err := Load(write(t, userGitOK+"repos:\n  visibility: public\n")); err != nil || c.Scope() != ScopePublic {
+		t.Errorf("public with git state: scope %q err %v", c.Scope(), err)
+	}
+	for _, v := range []string{ScopePrivate, ScopeAll} {
+		if _, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil {
+			t.Errorf("%s with s3 state: %v", v, err)
 		}
 	}
 }

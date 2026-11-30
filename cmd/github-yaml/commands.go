@@ -110,13 +110,6 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	code := 0
-	if cfg, err := config.Load(*dir); err == nil && cfg.Scope() == config.ScopePublic && cfg.StateMode() != config.StateGit {
-		// v0.2.0 loaded this, and a patch release keeps existing YAML valid,
-		// so it is a warning until v0.3.0 refuses it at load. A public config
-		// repo keeps unsupported.txt in the state repository, so export,
-		// forget and rename already refuse it.
-		fmt.Fprintf(stdout, "%s:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is %s): a public config repo keeps its state in a separate private repository; a warning until v0.3.0, then an error\n", config.FileName, cfg.StateMode())
-	}
 	cfg, loadErr := config.Load(*dir)
 	if loadErr != nil && !hasError(probs, config.FileName) {
 		// The schema passed a config Load refuses (Load checks more, such as

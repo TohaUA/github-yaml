@@ -206,20 +206,19 @@ func TestSemantic_PublicOnlyKeysOnPrivateRepo(t *testing.T) {
 	got, probs := problemStrings(t, dir)
 	want := []string{
 		"repos/frozen.yaml:/community: community is ignored for an archived repository",
-		"repos/inherit.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml); a warning until v0.3.0, then an error",
+		"repos/inherit.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/inherit.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/priv.yaml:/community/fork_pr_approval: community.fork_pr_approval applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
-		"repos/priv.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml); a warning until v0.3.0, then an error",
+		"repos/priv.yaml:/community/private_vulnerability_reporting: community.private_vulnerability_reporting applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 		"repos/priv.yaml:/community/pull_request_creation: community.pull_request_creation applies to public repositories only; this repository's effective visibility is private (set it to null here to opt out of defaults.yaml)",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems\n %q\nwant\n %q", got, want)
 	}
 	for _, p := range probs {
-		// A patch release keeps existing YAML valid (docs/upgrading.md):
-		// private_vulnerability_reporting on a non-public repo is a warning
-		// until the next minor release makes it an error.
-		wantWarning := p.File == "repos/frozen.yaml" || p.Path == "/community/private_vulnerability_reporting"
+		// v0.2.x warned on private_vulnerability_reporting on a non-public
+		// repo; since v0.3.0 it is an error like the other public-only keys.
+		wantWarning := p.File == "repos/frozen.yaml"
 		if p.Warning != wantWarning {
 			t.Errorf("%s: Warning = %v", p, p.Warning)
 		}
