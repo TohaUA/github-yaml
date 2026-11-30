@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
 	"github.com/TohaUA/github-yaml/internal/validate"
@@ -40,7 +41,8 @@ func (e adoptRuntimeError) Unwrap() error { return e.err }
 // most adoptMax are taken (over it, GitHub is not asked). Every refusal is
 // reported (errors.Join); a name that fails a local check is never sent to
 // GitHub.
-func adoptNames(ctx context.Context, c *ghapi.Client, cfg config.Config, dir, arg string) ([]string, error) {
+// warn receives a note for each empty repository missing leaves out.
+func adoptNames(ctx context.Context, c *ghapi.Client, cfg config.Config, dir, arg string, warn io.Writer) ([]string, error) {
 	words := strings.Fields(arg)
 	if len(words) == 0 {
 		return nil, adoptUsageError{"--repos is empty"}
@@ -53,7 +55,7 @@ func adoptNames(ctx context.Context, c *ghapi.Client, cfg config.Config, dir, ar
 		if len(words) > 1 {
 			return nil, errors.New("missing must be the only word")
 		}
-		return adoptMissing(ctx, c, cfg, existing)
+		return adoptMissing(ctx, c, cfg, existing, warn)
 	}
 	slices.Sort(words)
 	names := slices.Compact(words)
@@ -94,13 +96,36 @@ func adoptNames(ctx context.Context, c *ghapi.Client, cfg config.Config, dir, ar
 	return local, nil
 }
 
-// adoptMissing is adoptNames for the word missing.
-func adoptMissing(ctx context.Context, c *ghapi.Client, cfg config.Config, existing []string) ([]string, error) {
-	listed, err := listRepos(ctx, c, cfg)
+// adoptMissing is adoptNames for the word missing. An empty repository (no
+// first commit) is left out with a note on warn, as unmanaged lists it
+// apart: export --repo refuses one, so it would fail the run. The listing's
+// size is 0 for one; only those are probed (export.Empty).
+func adoptMissing(ctx context.Context, c *ghapi.Client, cfg config.Config, existing []string, warn io.Writer) ([]string, error) {
+	infos, err := listRepoInfo(ctx, c, cfg)
 	if err != nil {
 		return nil, adoptRuntimeError{err}
 	}
-	missing, mismatch := unmanaged.Diff(listed, existing)
+	var listed []string
+	size := map[string]*int64{}
+	for _, r := range infos {
+		listed = append(listed, r.Name)
+		size[r.Name] = r.Size
+	}
+	all, mismatch := unmanaged.Diff(listed, existing)
+	var missing []string
+	for _, m := range all {
+		if s := size[m]; s != nil && *s == 0 {
+			isEmpty, err := export.Empty(c, cfg.Owner, m)
+			if err != nil {
+				return nil, adoptRuntimeError{fmt.Errorf("%s: %w", m, err)}
+			}
+			if isEmpty {
+				fmt.Fprintf(warn, "adopt-check: %s: empty repository, skipped (push a first commit before adopting)\n", m)
+				continue
+			}
+		}
+		missing = append(missing, m)
+	}
 	var errs []error
 	for _, m := range mismatch {
 		errs = append(errs, fmt.Errorf("%s: repos/%s.yaml already names it (names compare ignoring case)", m[0], m[1]))
@@ -187,7 +212,7 @@ func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usage(err.Error())
 	}
-	names, err := adoptNames(context.Background(), client, cfg, *dir, *repos)
+	names, err := adoptNames(context.Background(), client, cfg, *dir, *repos, stderr)
 	if err != nil {
 		parts := []error{err}
 		if j, ok := err.(interface{ Unwrap() []error }); ok {

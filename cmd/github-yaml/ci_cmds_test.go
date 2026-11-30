@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,7 +40,11 @@ func adoptServer(t *testing.T, listing []string, repos map[string]string) func()
 				if n == "pub" {
 					vis = "public"
 				}
-				items = append(items, fmt.Sprintf(`{"name":%q,"owner":{"login":"example-user"},"visibility":%q}`, n, vis))
+				size := ""
+				if strings.HasPrefix(n, "empty") {
+					size = `,"size":0` // GitHub lists an empty repository with size 0
+				}
+				items = append(items, fmt.Sprintf(`{"name":%q,"owner":{"login":"example-user"},"visibility":%q%s}`, n, vis, size))
 			}
 			fmt.Fprint(w, "["+strings.Join(items, ",")+"]")
 			return
@@ -155,7 +161,7 @@ func TestAdoptNames_InvalidNameNotRequested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := adoptNames(context.Background(), c, cfg, dir, "../x web"); err == nil {
+	if _, err := adoptNames(context.Background(), c, cfg, dir, "../x web", io.Discard); err == nil {
 		t.Fatal("no error")
 	}
 	for _, p := range seen() {
@@ -354,5 +360,22 @@ func TestWatchWorkflowsCommand(t *testing.T) {
 	}
 	if code, _, _ := do("watch-workflows", "--secrets", "env", "--dir", privateUserTree(t, map[string]string{}, ""), "extra"); code != 2 {
 		t.Errorf("stray argument: code %d, want 2", code)
+	}
+}
+
+// missing leaves out an empty repository (no first commit): export --repo
+// refuses one, so adopting it would fail the whole run. It is named on
+// stderr, as unmanaged lists it apart.
+func TestAdoptCheck_MissingSkipsEmpty(t *testing.T) {
+	live := maps.Clone(adoptLive)
+	live["empty-new"] = `{"name":"empty-new","owner":{"login":"example-user"},"visibility":"private","size":0}`
+	adoptServer(t, []string{"existing", "web", "empty-new"}, live)
+	dir := privateUserTree(t, map[string]string{"repos/existing.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}, "")
+	code, out, errs := do("adopt-check", "--dir", dir, "--repos", "missing")
+	if code != 0 || out != "web\n" {
+		t.Fatalf("code %d stdout %q stderr %q; want 0 and only web", code, out, errs)
+	}
+	if !strings.Contains(errs, "adopt-check: empty-new: empty repository, skipped") {
+		t.Errorf("stderr %q does not name the skipped empty repository", errs)
 	}
 }
