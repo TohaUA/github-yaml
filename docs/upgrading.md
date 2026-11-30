@@ -62,6 +62,18 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.2.4 to v0.2.5
+
+v0.2.5 is a patch release. The state key id (before the first `:` of
+`GITHUB_YAML_STATE_KEY`) must now start with a lower-case letter:
+`^[a-z][a-z0-9-]{0,31}$`. The id names a key provider and a method in
+`TF_ENCRYPTION`, and OpenTofu reads it as an identifier, so an id that
+started with a digit or `-` (for example `2026-11`) passed the engine's check
+and then failed every OpenTofu run with "A single static variable reference
+is required". No state can have been written with such an id. Prefix the id
+with a letter (for example `k2026-11`) in the key and in every copy of it
+(1Password, `GHYAML_STATE_KEY`).
+
 ## v0.2.3 to v0.2.4
 
 v0.2.4 is a patch release: every v0.2.3 file stays valid.
