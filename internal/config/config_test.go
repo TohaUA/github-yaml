@@ -114,9 +114,12 @@ func TestLoad_GitModeNeedsNoBackend(t *testing.T) {
 }
 
 func TestLoad_GitModeRefusesBackend(t *testing.T) {
-	_, err := Load(write(t, gitOK+"backend:\n  bucket: state\n"))
-	if err == nil || !strings.Contains(err.Error(), "config: backend is only for state.mode s3") {
-		t.Fatalf("err = %v", err)
+	// A bare `backend:` (null) is a present backend key, as `backend: {}` is.
+	for _, body := range []string{"backend:\n  bucket: state\n", "backend: {}\n", "backend:\n", "backend: ~\n"} {
+		_, err := Load(write(t, gitOK+body))
+		if err == nil || !strings.Contains(err.Error(), "config: backend is only for state.mode s3") {
+			t.Errorf("%q: err = %v", body, err)
+		}
 	}
 }
 

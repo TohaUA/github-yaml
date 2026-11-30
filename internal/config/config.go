@@ -177,11 +177,11 @@ func (c Config) checkCI() error {
 func Load(dir string) (Config, error) {
 	var c Config
 	var raw struct {
-		Backend *yaml.Node `yaml:"backend"`
-		// Not a pointer: a pointer stays nil for a bare `ci:` (null), which
+		// Not pointers: a pointer stays nil for a bare `ci:` (null), which
 		// would then pass where `ci: {}` is refused. A Node is filled for
-		// any present key, so Kind is zero only when ci is absent.
-		CI yaml.Node `yaml:"ci"`
+		// any present key, so Kind is zero only when the key is absent.
+		Backend yaml.Node `yaml:"backend"`
+		CI      yaml.Node `yaml:"ci"`
 	}
 	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
@@ -222,7 +222,7 @@ func Load(dir string) (Config, error) {
 			return Config{}, fmt.Errorf("config: %s: repos.self: %w", FileName, err)
 		}
 	}
-	if c.StateMode() == StateGit && raw.Backend != nil {
+	if c.StateMode() == StateGit && raw.Backend.Kind != 0 {
 		return Config{}, errors.New("config: backend is only for state.mode s3 (" + FileName + " sets state.mode git)")
 	}
 	required := map[string]string{"owner": c.Owner, "kind": c.Kind}
