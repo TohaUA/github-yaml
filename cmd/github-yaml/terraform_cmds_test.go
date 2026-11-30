@@ -755,4 +755,18 @@ func TestCmdPlanAll_OnlyParses(t *testing.T) {
 			t.Errorf("--only %q: code %d ran %v stderr %q", bad, code, ran, errs)
 		}
 	}
+	// An --only given with an empty value is an error, not "no filter": a
+	// caller whose list came out empty must not plan every stack.
+	for _, args := range [][]string{{"--only", ""}, {"--only="}} {
+		ran = false
+		code, _, errs := do(append([]string{"plan-all", "--dir", user}, args...)...)
+		if code != 2 || ran || !strings.Contains(errs, "plan-all: --only is empty") {
+			t.Errorf("%q: code %d ran %v stderr %q, want 2 and no run", args, code, ran, errs)
+		}
+	}
+	// Without the flag every stack is planned.
+	ran, got = false, []string{"unset"}
+	if code, _, errs := do("plan-all", "--dir", user); code != 0 || !ran || got != nil {
+		t.Errorf("no --only: code %d ran %v stderr %q Only %q, want a run with no filter", code, ran, errs, got)
+	}
 }

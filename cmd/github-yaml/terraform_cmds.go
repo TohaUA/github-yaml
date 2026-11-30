@@ -319,10 +319,15 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 }
 
 // parseOnly splits plan-all's --only value into stack names: each is org or
-// repos/<r> with a valid repository name. An empty value is no filter.
-func parseOnly(v string) ([]string, error) {
-	if v == "" {
+// repos/<r> with a valid repository name. given is whether the flag was on
+// the command line: absent it is no filter, while an empty value is an
+// error, so a caller whose list came out empty does not plan every stack.
+func parseOnly(v string, given bool) ([]string, error) {
+	if !given {
 		return nil, nil
+	}
+	if v == "" {
+		return nil, errors.New("--only is empty; name at least one stack (repos/<repo> or org), or leave the flag out to plan every stack")
 	}
 	var out []string
 	for _, n := range strings.Split(v, ",") {
@@ -354,7 +359,9 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
 	}
-	onlyStacks, err := parseOnly(*only)
+	onlyGiven := false
+	fl.Visit(func(f *flag.Flag) { onlyGiven = onlyGiven || f.Name == "only" })
+	onlyStacks, err := parseOnly(*only, onlyGiven)
 	if err != nil {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
