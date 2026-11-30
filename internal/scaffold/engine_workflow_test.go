@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/TohaUA/github-yaml/internal/export"
 )
 
 // The engine's reusable workflows (.github/workflows/ghyaml-*.yml), called
@@ -24,6 +26,7 @@ import (
 const (
 	planApplyFile = "ghyaml-plan-apply.yml"
 	rotateFile    = "ghyaml-rotate.yml"
+	adoptFile     = "ghyaml-adopt.yml"
 	testOwner     = "example-user"
 	testRunner    = "example-runner-set"
 )
@@ -336,6 +339,9 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 		rotateFile: {
 			"rekey": {"Secrets present", "Rekey"},
 		},
+		adoptFile: {
+			"export-plan": {"Secrets present", "Plan"},
+		},
 	}
 	for _, f := range engineWorkflows(t) {
 		jobs, ok := want[f.name]
@@ -371,7 +377,7 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 // Every job has a timeout below GitHub's 6 h default; the engine jobs stay
 // above the CLI's 2h retry budget for each engine command they run.
 func TestEngine_EveryJobHasATimeout(t *testing.T) {
-	engine := map[string]bool{"plan": true, "apply": true, "rekey": true}
+	engine := map[string]bool{"plan": true, "apply": true, "rekey": true, "export-plan": true}
 	for _, f := range engineWorkflows(t) {
 		for jn, j := range f.w.Jobs {
 			m := j.TimeoutMinutes
@@ -403,7 +409,7 @@ func TestEngine_JobPermissionsExplicit(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
 		for jn, j := range f.w.Jobs {
 			want := map[string]any{"contents": "read"}
-			if f.name == "ghyaml-adopt.yml" && jn == "open-pr" {
+			if f.name == adoptFile && jn == "open-pr" {
 				want = map[string]any{"contents": "write", "pull-requests": "write"}
 			}
 			got, _ := j.Permissions.(map[string]any)
@@ -418,7 +424,7 @@ func TestEngine_JobPermissionsExplicit(t *testing.T) {
 // sets no workflow-level concurrency; the state group stays on the jobs
 // that write state (apply, rekey) and never cancels the job holding it.
 func TestEngine_NoWorkflowConcurrency(t *testing.T) {
-	stateJob := map[string]string{planApplyFile: "apply", rotateFile: "rekey", "ghyaml-adopt.yml": ""}
+	stateJob := map[string]string{planApplyFile: "apply", rotateFile: "rekey", adoptFile: ""}
 	for _, f := range engineWorkflows(t) {
 		var top map[string]any
 		if err := yaml.Unmarshal(f.raw, &top); err != nil {
@@ -463,6 +469,12 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_STATE_REPO", "GHYAML_WRITE_TOKEN"},
 			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_WRITE_TOKEN"},
 		},
+		adoptFile: {
+			inputs:     []string{"repos", "runner", "scope"},
+			required:   []string{"repos", "runner", "scope"},
+			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
+			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
+		},
 	}
 	keys := func(m map[string]any, onlyRequired bool) []string {
 		var out []string
@@ -500,6 +512,12 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			ph, _ := in["purge_history"].(map[string]any)
 			if ph["type"] != "boolean" || ph["default"] != false {
 				t.Errorf("purge_history input = %v, want boolean default false", ph)
+			}
+		}
+		if f.name == adoptFile {
+			r, _ := in["repos"].(map[string]any)
+			if r["type"] != "string" {
+				t.Errorf("repos input = %v, want a string", r)
 			}
 		}
 		if f.name == planApplyFile {
@@ -1010,16 +1028,38 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 				}
 				for _, c := range combos {
 					ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, c.vis, callInputs(c.scope, ""), nil)
-					ctx["steps"] = map[string]any{"push": map[string]any{"outcome": "failure"}}
+					ctx["steps"] = map[string]any{
+						"push":   map[string]any{"outcome": "failure"},
+						"export": map[string]any{"outputs": map[string]any{"names": "web"}},
+					}
 					if got := runsIn(t, s.If, ctx); got != c.upload {
 						t.Errorf("%s job %s step %q scope %s live %s: uploads = %v, want %v", f.name, jn, s.Name, c.scope, c.vis, got, c.upload)
 					}
 				}
 			}
 		}
-		if uploads == 0 && f.name == planApplyFile {
-			t.Errorf("%s uploads no encrypted state", f.name)
+		if uploads == 0 && (f.name == planApplyFile || f.name == adoptFile) {
+			t.Errorf("%s uploads nothing", f.name)
 		}
+	}
+	// The adopt upload: the adopted files of this run only, for one day,
+	// and only when a name is left to adopt.
+	a := engineWorkflow(t, adoptFile)
+	var au wfStep
+	for _, s := range a.w.Jobs["export-plan"].Steps {
+		if strings.Contains(s.Uses, "upload-artifact") {
+			au = s
+		}
+	}
+	for k, want := range map[string]string{"name": "adopt-${{ github.run_id }}", "path": "${{ runner.temp }}/adopt", "retention-days": "1"} {
+		if fmt.Sprint(au.With[k]) != want {
+			t.Errorf("adopt upload %s = %v, want %s", k, au.With[k], want)
+		}
+	}
+	ctx := callCtx(t, a.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", callInputs("private", ""), nil)
+	ctx["steps"] = map[string]any{"export": map[string]any{"outputs": map[string]any{"names": ""}}}
+	if runsIn(t, au.If, ctx) {
+		t.Errorf("adopt upload runs with no name left (if %q)", au.If)
 	}
 	f := engineWorkflow(t, planApplyFile)
 	var pointer *wfStep
@@ -1556,5 +1596,475 @@ func TestEngine_RotateBase64NoWrap(t *testing.T) {
 	}
 	if string(dec) != "x-access-token:"+token {
 		t.Errorf("auth header decodes to %q", dec)
+	}
+}
+
+// adoptRefusal is the design §6.1.3 message for a public-scope adopt.
+const adoptRefusal = "CI adoption is not available for public scope yet; use `task adopt-repo`"
+
+// adoptChecks are the adopt preflight's check steps: every step before its
+// first uses: step (checkout).
+func adoptChecks(t *testing.T, w workflow) []wfStep {
+	t.Helper()
+	pre, ok := w.Jobs["preflight"]
+	if !ok {
+		t.Fatal("adopt has no preflight job")
+	}
+	var out []wfStep
+	for _, s := range pre.Steps {
+		if s.Uses != "" {
+			break
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		t.Fatal("adopt preflight has no check step before checkout")
+	}
+	return out
+}
+
+// The adopt preflight (design §6.4 step 2): only a workflow_dispatch on
+// main by the owner (actor and triggering_actor, ignoring case) passes; the
+// job condition is false or a check script exits 1 otherwise. export-plan
+// needs preflight and open-pr needs export-plan.
+func TestEngine_AdoptPreflight(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	checks := adoptChecks(t, f.w)
+	pre := f.w.Jobs["preflight"]
+	if !slices.Equal(needsOf(f.w.Jobs["export-plan"].Needs), []string{"preflight"}) {
+		t.Errorf("export-plan needs %v, want [preflight]", f.w.Jobs["export-plan"].Needs)
+	}
+	if !slices.Equal(needsOf(f.w.Jobs["open-pr"].Needs), []string{"export-plan"}) || !dependsOn(f.w, "open-pr", "preflight") {
+		t.Errorf("open-pr needs %v, want [export-plan]", f.w.Jobs["open-pr"].Needs)
+	}
+	if want := stepByName(t, engineWorkflow(t, planApplyFile).w, "preflight", "Dispatched by the owner").Run; stepByName(t, f.w, "preflight", "Dispatched by the owner").Run != want {
+		t.Error("the adopt actor check script differs from the plan-apply one")
+	}
+	main := "refs/heads/main"
+	for _, tc := range []struct {
+		name, event, ref, actor, triggering string
+		pass                                bool
+	}{
+		{"owner dispatch on main", "workflow_dispatch", main, testOwner, testOwner, true},
+		{"owner dispatch on main, other case", "workflow_dispatch", main, "Example-User", "EXAMPLE-USER", true},
+		{"owner dispatch on a feature branch", "workflow_dispatch", "refs/heads/feature", testOwner, testOwner, false},
+		{"push to main", "push", main, testOwner, testOwner, false},
+		{"schedule on main", "schedule", main, testOwner, testOwner, false},
+		{"pull request", "pull_request", "refs/pull/1/merge", testOwner, testOwner, false},
+		{"dispatch by another actor", "workflow_dispatch", main, "friend-user", "friend-user", false},
+		{"re-run by another actor", "workflow_dispatch", main, testOwner, "friend-user", false},
+		{"dispatch by another actor, re-run by the owner", "workflow_dispatch", main, "friend-user", testOwner, false},
+	} {
+		ctx := callCtx(t, f.w, tc.event, tc.ref, tc.actor, "private", map[string]any{"runner": testRunner, "scope": "private", "repos": "web"}, nil)
+		ctx["github"].(map[string]any)["triggering_actor"] = tc.triggering
+		pass := runsIn(t, pre.If, ctx)
+		var outs []string
+		for _, s := range checks {
+			if !pass || !runsIn(t, s.If, ctx) {
+				continue
+			}
+			out, code := runStepScript(t, s, "", envIn(t, s, ctx), nil)
+			if code != 0 {
+				pass = false
+				outs = append(outs, out)
+				if !strings.Contains(out, "::error::") {
+					t.Errorf("%s: step %q refused without an ::error:: line:\n%s", tc.name, s.Name, out)
+				}
+			}
+		}
+		if pass != tc.pass {
+			t.Errorf("%s: passes = %v, want %v\n%s", tc.name, pass, tc.pass, strings.Join(outs, "\n"))
+		}
+	}
+}
+
+// Public scope gets no CI adoption in 0.3.0 (design §6.1.3): the first
+// step refuses it, and also a config repository whose live visibility is
+// public (its artifact and logs would be public).
+func TestEngine_AdoptPublicScopeRefused(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	first := f.w.Jobs["preflight"].Steps[0]
+	if first.If != "" {
+		t.Errorf("the first adopt step has if %q, want none", first.If)
+	}
+	if first.Env["SCOPE"] != "${{ inputs.scope }}" || first.Env["VIS"] != "${{ github.event.repository.visibility }}" {
+		t.Errorf("the first adopt step env = %v", first.Env)
+	}
+	for _, tc := range []struct {
+		scope, vis string
+		code       int
+		msg        string
+	}{
+		{"public", "public", 1, adoptRefusal},
+		{"public", "private", 1, adoptRefusal},
+		{"private", "public", 1, "::error::"},
+		{"all", "public", 1, "::error::"},
+		{"private", "private", 0, ""},
+		{"all", "private", 0, ""},
+	} {
+		out, code := runStepScript(t, first, "", map[string]string{"SCOPE": tc.scope, "VIS": tc.vis}, nil)
+		if code != tc.code {
+			t.Errorf("scope %s live %s: exit %d, want %d\n%s", tc.scope, tc.vis, code, tc.code, out)
+		}
+		if tc.msg != "" && !strings.Contains(out, tc.msg) {
+			t.Errorf("scope %s live %s: output lacks %q:\n%s", tc.scope, tc.vis, tc.msg, out)
+		}
+	}
+}
+
+// open-pr holds the write GITHUB_TOKEN and no PAT (design §6.4 step 4).
+func TestEngine_OpenPRHasNoPAT(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	j, ok := f.w.Jobs["open-pr"]
+	if !ok {
+		t.Fatal("no open-pr job")
+	}
+	if j.If != "needs.export-plan.outputs.names != ''" {
+		t.Errorf("open-pr if = %q, want it to run only with a name left", j.If)
+	}
+	b, err := yaml.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "secrets.") {
+		t.Errorf("open-pr references a secret:\n%s", b)
+	}
+	co := j.Steps[0]
+	if !strings.Contains(co.Uses, "actions/checkout@") || fmt.Sprint(co.With["persist-credentials"]) != "false" {
+		t.Errorf("open-pr first step %q with %v, want checkout without persisted credentials", co.Uses, co.With)
+	}
+	allow := stepIndex(j, "Allowed files only")
+	push := stepIndex(j, "Push the adopt branch")
+	pr := stepIndex(j, "Open the pull request")
+	dl := slices.IndexFunc(j.Steps, func(s wfStep) bool { return strings.Contains(s.Uses, "download-artifact") })
+	if dl < 0 || allow < dl || push < allow || pr < push {
+		t.Errorf("open-pr steps: download %d, allowlist %d, push %d, PR %d; want that order", dl, allow, push, pr)
+	}
+	if dl >= 0 && fmt.Sprint(j.Steps[dl].With["name"]) != "adopt-${{ github.run_id }}" {
+		t.Errorf("download name = %v", j.Steps[dl].With["name"])
+	}
+	for _, i := range []int{push, pr} {
+		if i >= 0 && j.Steps[i].Env["GITHUB_TOKEN"] != "${{ github.token }}" {
+			t.Errorf("step %q GITHUB_TOKEN = %q, want github.token", j.Steps[i].Name, j.Steps[i].Env["GITHUB_TOKEN"])
+		}
+	}
+}
+
+// The allowlist: only repos/<requested>.yaml, unsupported.txt and
+// summary.txt, each a regular file, and every requested file present.
+func TestEngine_OpenPRFileAllowlist(t *testing.T) {
+	s := stepByName(t, engineWorkflow(t, adoptFile).w, "open-pr", "Allowed files only")
+	if s.Env["NAMES"] != "${{ needs.export-plan.outputs.names }}" {
+		t.Errorf("allowlist NAMES = %q", s.Env["NAMES"])
+	}
+	good := map[string]string{"repos/web.yaml": "name: web\n", "repos/api.yaml": "name: api\n", "unsupported.txt": "", "summary.txt": "repos/web: 1 to import.\n"}
+	with := func(extra map[string]string, drop ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range good {
+			if !slices.Contains(drop, k) {
+				m[k] = v
+			}
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	for _, tc := range []struct {
+		name    string
+		names   string
+		files   map[string]string
+		symlink [2]string
+		code    int
+	}{
+		{name: "requested files", names: "web api", files: good},
+		{name: "no unsupported.txt", names: "web api", files: with(nil, "unsupported.txt")},
+		{name: "another repo", names: "web api", files: with(map[string]string{"repos/other.yaml": "x"}), code: 1},
+		{name: "a workflow", names: "web api", files: with(map[string]string{".github/x": "x"}), code: 1},
+		{name: "a file at the root", names: "web api", files: with(map[string]string{"x": "x"}), code: 1},
+		{name: "a dotdot name", names: "web ../x", files: good, code: 1},
+		{name: "a name with a slash", names: "web a/b", files: good, code: 1},
+		{name: "a name with a slash, its file present", names: "web sub/x", files: with(map[string]string{"repos/sub/x.yaml": "x"}, "repos/api.yaml"), code: 1},
+		{name: "a requested file missing", names: "web api", files: with(nil, "repos/api.yaml"), code: 1},
+		{name: "a symlink out of the artifact", names: "web api", files: with(nil, "repos/api.yaml"), symlink: [2]string{"repos/api.yaml", "../../x"}, code: 1},
+		{name: "a name crafted to span entries", names: "web api", files: with(map[string]string{"summary.txt unsupported.txt": "x"}), code: 1},
+		{name: "no names", names: "", files: good, code: 1},
+	} {
+		dir := t.TempDir()
+		for p, body := range tc.files {
+			fp := filepath.Join(dir, p)
+			if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if tc.symlink[0] != "" {
+			if err := os.Symlink(tc.symlink[1], filepath.Join(dir, tc.symlink[0])); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, code := runStepScript(t, s, "", map[string]string{"NAMES": tc.names, "DIR": dir}, nil)
+		if code != tc.code {
+			t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
+		}
+		if code != 0 && !strings.Contains(out, "::error::") {
+			t.Errorf("%s: refused without an ::error:: line:\n%s", tc.name, out)
+		}
+	}
+}
+
+// fakeAdoptGo is a go for the export-plan steps: adopt-check prints
+// FAKE_NAMES (or exits FAKE_CHECK_RC); export --repo n exits 1 with
+// EMPTY_MSG for a name in FAKE_EMPTY, 1 with another error for one in
+// FAKE_ONE, 2 (with the EMPTY_MSG text too) for one in FAKE_FAIL, else writes repos/n.yaml; plan-all
+// writes .plans/summary.txt and exits FAKE_PLAN_RC. Every call is logged to
+// ARGS_LOG.
+const fakeAdoptGo = `echo "$*" >> "$ARGS_LOG"
+case "$1 $2 $3" in
+  "tool github-yaml adopt-check")
+    if [ -n "$FAKE_CHECK_RC" ]; then echo "adopt-check: refused" >&2; exit "$FAKE_CHECK_RC"; fi
+    for n in $FAKE_NAMES; do echo "$n"; done ;;
+  "tool github-yaml export")
+    n=$5
+    case " $FAKE_EMPTY " in *" $n "*) echo "export: $n: $EMPTY_MSG" >&2; exit 1 ;; esac
+    case " $FAKE_ONE " in *" $n "*) echo "export: $n: something else" >&2; exit 1 ;; esac
+    case " $FAKE_FAIL " in *" $n "*) echo "export: $n: boom after $EMPTY_MSG" >&2; exit 2 ;; esac
+    mkdir -p repos && echo "name: $n" > "repos/$n.yaml"
+    echo "repos/$n: unreadable" >> unsupported.txt ;;
+  "tool github-yaml plan-all")
+    mkdir -p .plans
+    echo "planned $*" > .plans/summary.txt
+    exit "${FAKE_PLAN_RC:-0}" ;;
+  *) exit 3 ;;
+esac`
+
+// The Export step: names come from adopt-check through env (REPOS), each is
+// exported with export --repo; an empty repository (exit 1 with the
+// export.EmptyRepository text) is skipped, any other failure fails the job.
+func TestEngine_AdoptExportStep(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	s := stepByName(t, f.w, "export-plan", "Export")
+	if s.ID != "export" || s.Env["REPOS"] != "${{ inputs.repos }}" || s.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
+		t.Errorf("Export step id %q env %v", s.ID, s.Env)
+	}
+	if slices.Contains(stepSecrets(s), "GHYAML_STATE_KEY") {
+		t.Error("Export holds the state key")
+	}
+	j := f.w.Jobs["export-plan"]
+	for k, want := range map[string]string{"names": "${{ steps.export.outputs.names }}", "skipped": "${{ steps.export.outputs.skipped }}"} {
+		if j.Outputs[k] != want {
+			t.Errorf("export-plan output %s = %q, want %q", k, j.Outputs[k], want)
+		}
+	}
+	for _, tc := range []struct {
+		name                     string
+		env                      map[string]string
+		code                     int
+		names, skipped, exported string
+	}{
+		{name: "all exported", env: map[string]string{"FAKE_NAMES": "web api"}, names: "web api", exported: "web api"},
+		{name: "one empty", env: map[string]string{"FAKE_NAMES": "web empty api", "FAKE_EMPTY": "empty"}, names: "web api", skipped: "empty", exported: "web api"},
+		{name: "all empty", env: map[string]string{"FAKE_NAMES": "empty", "FAKE_EMPTY": "empty"}, skipped: "empty"},
+		{name: "nothing missing", env: map[string]string{"FAKE_NAMES": ""}},
+		{name: "exit 1 for another reason", env: map[string]string{"FAKE_NAMES": "web bad", "FAKE_ONE": "bad"}, code: 1},
+		{name: "exit 2", env: map[string]string{"FAKE_NAMES": "web bad", "FAKE_FAIL": "bad"}, code: 1},
+		{name: "adopt-check refuses", env: map[string]string{"FAKE_NAMES": "web", "FAKE_CHECK_RC": "1"}, code: 1},
+	} {
+		dir := t.TempDir()
+		gout, gsum, args := filepath.Join(dir, ".out"), filepath.Join(dir, ".sum"), filepath.Join(dir, ".args")
+		env := map[string]string{"REPOS": "whatever the owner typed", "GITHUB_OUTPUT": gout, "GITHUB_STEP_SUMMARY": gsum,
+			"ARGS_LOG": args, "EMPTY_MSG": export.EmptyRepository, "GITHUB_TOKEN": "read"}
+		for k, v := range tc.env {
+			env[k] = v
+		}
+		for _, p := range []string{gout, gsum} {
+			if err := os.WriteFile(p, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, code := runStepScript(t, s, dir, env, map[string]string{"go": fakeAdoptGo})
+		if (code == 0) != (tc.code == 0) {
+			t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
+			continue
+		}
+		log, _ := os.ReadFile(args)
+		if !strings.Contains(string(log), "tool github-yaml adopt-check --repos whatever the owner typed") {
+			t.Errorf("%s: adopt-check not called with REPOS:\n%s", tc.name, log)
+		}
+		if tc.code != 0 {
+			if !strings.Contains(out, "::error::") {
+				t.Errorf("%s: failed without an ::error:: line:\n%s", tc.name, out)
+			}
+			continue
+		}
+		outs := readOutputs(t, gout)
+		if v, ok := outs["names"]; !ok || v != tc.names {
+			t.Errorf("%s: names = %q (set %v), want %q", tc.name, v, ok, tc.names)
+		}
+		if outs["skipped"] != tc.skipped {
+			t.Errorf("%s: skipped = %q, want %q", tc.name, outs["skipped"], tc.skipped)
+		}
+		for _, n := range strings.Fields(tc.exported) {
+			if !strings.Contains(string(log), "tool github-yaml export --repo "+n+"\n") {
+				t.Errorf("%s: %s not exported with export --repo:\n%s", tc.name, n, log)
+			}
+		}
+		if tc.skipped != "" {
+			if sum, _ := os.ReadFile(gsum); !strings.Contains(string(sum), tc.skipped) {
+				t.Errorf("%s: job summary does not list the skipped repositories:\n%s", tc.name, sum)
+			}
+		}
+	}
+}
+
+// The Plan step plans only the exported stacks, adopt-clean and
+// classified; on success it stages exactly the files the artifact carries,
+// on failure it writes the summary to the job summary and stages nothing.
+func TestEngine_AdoptPlanStep(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	s := stepByName(t, f.w, "export-plan", "Plan")
+	if s.If != "steps.export.outputs.names != ''" {
+		t.Errorf("Plan if = %q, want it to run only with a name left", s.If)
+	}
+	for k, want := range map[string]string{
+		"NAMES": "${{ steps.export.outputs.names }}", "OUT": "${{ runner.temp }}/adopt",
+		"GITHUB_TOKEN": "${{ secrets.GHYAML_READ_TOKEN }}", "GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}",
+	} {
+		if s.Env[k] != want {
+			t.Errorf("Plan env %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	for _, rc := range []string{"0", "1"} {
+		dir := t.TempDir()
+		for _, n := range []string{"web", "api", "old"} {
+			if err := os.MkdirAll(filepath.Join(dir, "repos"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "repos", n+".yaml"), []byte("name: "+n+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte("repos/web: x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gsum, args, stage := filepath.Join(dir, ".sum"), filepath.Join(dir, ".args"), filepath.Join(t.TempDir(), "adopt")
+		if err := os.WriteFile(gsum, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, code := runStepScript(t, s, dir, map[string]string{"NAMES": "web api", "OUT": stage, "GITHUB_STEP_SUMMARY": gsum,
+			"ARGS_LOG": args, "FAKE_PLAN_RC": rc}, map[string]string{"go": fakeAdoptGo})
+		log, _ := os.ReadFile(args)
+		if want := "tool github-yaml plan-all --only repos/web,repos/api --require adopt-clean --classify --secrets env --log summary\n"; string(log) != want {
+			t.Errorf("rc %s: go called as %q, want %q", rc, log, want)
+		}
+		sum, _ := os.ReadFile(gsum)
+		if !strings.Contains(string(sum), "planned tool github-yaml plan-all") {
+			t.Errorf("rc %s: job summary lacks summary.txt:\n%s", rc, sum)
+		}
+		var staged []string
+		_ = filepath.Walk(stage, func(p string, fi os.FileInfo, err error) error {
+			if err == nil && !fi.IsDir() {
+				r, _ := filepath.Rel(stage, p)
+				staged = append(staged, r)
+			}
+			return nil
+		})
+		sort.Strings(staged)
+		if rc != "0" {
+			if code != 1 || !strings.Contains(out, "::error::") || !strings.Contains(string(sum), "task adopt-repo") {
+				t.Errorf("not adopt-clean: exit %d, want 1 with ::error:: and the task adopt-repo fallback\n%s\n%s", code, out, sum)
+			}
+			if len(staged) > 0 {
+				t.Errorf("not adopt-clean: staged %v, want nothing", staged)
+			}
+			continue
+		}
+		if code != 0 {
+			t.Fatalf("Plan failed (%d):\n%s", code, out)
+		}
+		if want := []string{"repos/api.yaml", "repos/web.yaml", "summary.txt", "unsupported.txt"}; !slices.Equal(staged, want) {
+			t.Errorf("staged %v, want %v", staged, want)
+		}
+	}
+}
+
+// Push the adopt branch and Open the pull request, run as written against a
+// local bare remote: the branch adopt/<run id> holds one commit by
+// github-yaml with the adopted files; a refused gh pr create leaves a
+// compare link in the job summary and succeeds.
+func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	push := stepByName(t, f.w, "open-pr", "Push the adopt branch")
+	pr := stepByName(t, f.w, "open-pr", "Open the pull request")
+	for _, ghRC := range []int{0, 1} {
+		tmp := t.TempDir()
+		genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
+		git := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+			cmd.Dir, cmd.Env = dir, genv
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		bare := filepath.Join(tmp, "remote.git")
+		git(tmp, "init", "--quiet", "--bare", "--initial-branch=main", bare)
+		work := filepath.Join(tmp, "work")
+		git(tmp, "init", "--quiet", "--initial-branch=main", work)
+		if err := os.MkdirAll(filepath.Join(work, "repos"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(work, "repos", "old.yaml"), []byte("name: old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		git(work, "add", "--", "repos/old.yaml")
+		git(work, "commit", "--quiet", "-m", "seed")
+		git(work, "remote", "add", "origin", "file://"+bare)
+		git(work, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+		git(work, "checkout", "--quiet", "--detach")
+		art := filepath.Join(tmp, "artifact")
+		for p, body := range map[string]string{"repos/web.yaml": "name: web\n", "unsupported.txt": "repos/web: x\n", "summary.txt": "repos/web: 1 to import. class=safe\n"} {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(art, p)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(art, p), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gsum, ghlog := filepath.Join(tmp, "sum"), filepath.Join(tmp, "gh.log")
+		if err := os.WriteFile(gsum, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := map[string]string{"NAMES": "web", "SKIPPED": "empty", "DIR": art, "GITHUB_TOKEN": "tok", "REPO": "example-user/github-config",
+			"RUN_ID": "123", "GITHUB_STEP_SUMMARY": gsum, "GH_LOG": ghlog, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"}
+		if out, code := runStepScript(t, push, work, env, nil); code != 0 {
+			t.Fatalf("push failed (%d):\n%s", code, out)
+		}
+		if got := git(bare, "log", "-1", "--format=%an <%ae>", "refs/heads/adopt/123"); got != "github-yaml <41898282+github-actions[bot]@users.noreply.github.com>" {
+			t.Errorf("adopt commit author %q", got)
+		}
+		if got := git(bare, "diff", "--name-only", "main", "adopt/123"); got != "repos/web.yaml\nunsupported.txt" {
+			t.Errorf("adopt commit changes %q, want repos/web.yaml and unsupported.txt", got)
+		}
+		fake := map[string]string{"gh": fmt.Sprintf(`echo "$*" >> "$GH_LOG"; for a; do case $prev in --body-file) cat "$a" >> "$GH_LOG" ;; esac; prev=$a; done; exit %d`, ghRC)}
+		out, code := runStepScript(t, pr, work, env, fake)
+		if code != 0 {
+			t.Errorf("gh exit %d: PR step exit %d\n%s", ghRC, code, out)
+		}
+		log, _ := os.ReadFile(ghlog)
+		for _, w := range []string{"pr create", "--base main", "--head adopt/123", "repos/web: 1 to import.", "empty", "authoritative"} {
+			if !strings.Contains(string(log), w) {
+				t.Errorf("gh exit %d: gh call lacks %q:\n%s", ghRC, w, log)
+			}
+		}
+		sum, _ := os.ReadFile(gsum)
+		link := "https://github.com/example-user/github-config/compare/main...adopt/123?expand=1"
+		if (ghRC != 0) != strings.Contains(string(sum), link) {
+			t.Errorf("gh exit %d: job summary %q, compare link expected only when gh fails", ghRC, sum)
+		}
 	}
 }

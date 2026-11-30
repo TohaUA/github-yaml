@@ -1,0 +1,420 @@
+# github-yaml reusable workflow: adopt existing repositories in CI (design
+# §6.4).
+#
+# Called only by a config repository's adopt.yml, which `init` and `upgrade`
+# render (private and all scope only) and pin to a tagged commit of this file
+# (docs/ci.md). It is never triggered in this repository. It holds no owner
+# data: the runner, the scope, the names and the secrets come from the caller.
+#
+# preflight checks who dispatched it and where. export-plan exports each
+# name with the read PAT and plans the new stacks adopt-clean; it uploads
+# the files only when that plan passes. open-pr holds no PAT, only the
+# write GITHUB_TOKEN the caller grants, and commits only the allow-listed
+# files of that artifact to adopt/<run id>, then opens a pull request. The
+# pull request's own plan, after the owner approves its run, is the review;
+# the merge applies through the normal gating.
+#
+# Rules (design §6.1): every job declares its permissions and runs on
+# inputs.runner; inputs.* and github.event.* reach a script only through env;
+# the state secrets reach only step env; never pull_request_target, never
+# secrets: inherit, never GH_TOKEN (the engine would prefer it).
+#
+# Secrets, mapped onto the variables the engine reads:
+#   GHYAML_READ_TOKEN  read PAT (preflight, adopt-check, export, plan)
+#   GHYAML_STATE_KEY   the state key, <key-id>:<passphrase> (plan)
+name: ghyaml-adopt
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label for every job (ci.runner in github-yaml.yaml)
+        type: string
+        required: true
+      scope:
+        description: private or all (public scope has no CI adoption yet); must equal repos.visibility
+        type: string
+        required: true
+      repos:
+        description: Space-separated repository names, or missing
+        type: string
+        required: true
+    secrets:
+      GHYAML_READ_TOKEN:
+        required: true
+      GHYAML_STATE_KEY:
+        required: true
+
+# The go.mod version of the engine, minus any prerelease suffix, must equal
+# this (Engine version step). A release never carries a suffix here.
+env:
+  ENGINE_VERSION: v0.3.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The artifact holds repository YAML and the logs list repository
+      # names: never in a public config repository, whatever the scope.
+      - name: CI adoption scope
+        env:
+          SCOPE: ${{ inputs.scope }}
+          VIS: ${{ github.event.repository.visibility }}
+        run: |
+          set -euo pipefail
+          if [ "$SCOPE" = public ]; then
+            echo "::error::CI adoption is not available for public scope yet; use \`task adopt-repo\`"
+            exit 1
+          fi
+          if [ "$VIS" = public ]; then
+            echo "::error::this config repository is public; CI adoption would publish the adopted files. Use \`task adopt-repo\`"
+            exit 1
+          fi
+      - name: Dispatched on main
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != workflow_dispatch ] || [ "$REF" != refs/heads/main ]; then
+            echo "::error::adopt runs only from a workflow_dispatch on main (got $EVENT on $REF)"
+            exit 1
+          fi
+      # A re-run keeps the first run's actor; triggering_actor is who re-ran.
+      - name: Dispatched by the owner
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          owner=$(lower "$OWNER")
+          if [ -z "$owner" ] || [ "$(lower "$ACTOR")" != "$owner" ] || [ "$(lower "$TRIGGERING_ACTOR")" != "$owner" ]; then
+            echo "::error::only the repository owner may dispatch this workflow"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - name: Secrets present
+        env:
+          NEED: GHYAML_READ_TOKEN
+          SCOPE: ${{ inputs.scope }}
+          GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $NEED; do
+            if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
+            if [ -z "${!n:-}" ]; then
+              echo "::error::$n is empty"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: No collaborators besides the owner
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          others=$(gh api --paginate "repos/$REPO/collaborators?affiliation=direct" |
+            jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
+          if [ "$others" != 0 ]; then
+            echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
+            exit 1
+          fi
+
+  # Read PAT and state key, contents: read; no write token of any kind.
+  export-plan:
+    needs: preflight
+    runs-on: ${{ inputs.runner }}
+    # Above the CLI's 2h retry budget (plan-all --retry-budget).
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      names: ${{ steps.export.outputs.names }}
+      skipped: ${{ steps.export.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - name: Validate
+        env:
+          SCOPE: ${{ inputs.scope }}
+        run: go tool github-yaml validate --ci-scope "$SCOPE"
+      - name: Secrets present
+        env:
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY
+          SCOPE: ${{ inputs.scope }}
+          GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $NEED; do
+            if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
+            if [ -z "${!n:-}" ]; then
+              echo "::error::$n is empty"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: OpenTofu version from the engine
+        id: tofu
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' github.com/TohaUA/github-yaml)/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      # adopt-check refuses an invalid, existing, foreign or 21st name, and
+      # resolves missing; only its output is exported. An empty repository
+      # (export exits 1 with the export.EmptyRepository text) is skipped;
+      # any other export failure fails the job.
+      - name: Export
+        id: export
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          set -euo pipefail
+          names=$(go tool github-yaml adopt-check --repos "$REPOS") || {
+            echo "::error::adopt-check refused the names; nothing exported"
+            exit 1
+          }
+          exported='' skipped=''
+          err=$(mktemp)
+          for n in $names; do
+            rc=0
+            go tool github-yaml export --repo "$n" 2> "$err" || rc=$?
+            cat "$err" >&2
+            if [ "$rc" -eq 0 ]; then
+              exported="$exported${exported:+ }$n"
+            elif [ "$rc" -eq 1 ] && grep -qF 'empty repository: push a first commit before adopting' "$err"; then
+              skipped="$skipped${skipped:+ }$n"
+            else
+              echo "::error::export --repo $n failed (exit $rc); nothing adopted"
+              exit 1
+            fi
+          done
+          {
+            echo "names=$exported"
+            echo "skipped=$skipped"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$skipped" ]; then
+            echo "Skipped (empty repositories; push a first commit before adopting): $skipped" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -z "$exported" ]; then
+            echo "::notice::nothing left to adopt; no pull request"
+          fi
+      # Only the new stacks are planned, so stacks with pending changes do
+      # not block the adoption.
+      - name: Plan
+        id: plan
+        if: steps.export.outputs.names != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          NAMES: ${{ steps.export.outputs.names }}
+          OUT: ${{ runner.temp }}/adopt
+        run: |
+          set -euo pipefail
+          list=''
+          for n in $NAMES; do list="$list${list:+,}repos/$n"; done
+          rc=0
+          go tool github-yaml plan-all --only "$list" --require adopt-clean --classify --secrets env --log summary || rc=$?
+          {
+            echo '### Adopt plan'
+            echo
+            echo '```'
+            if [ -f .plans/summary.txt ]; then cat .plans/summary.txt; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "Not adopt-clean: no pull request. Adopt these repositories locally with \`task adopt-repo\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::the adopt plan is not adopt-clean (exit $rc); no pull request. Use \`task adopt-repo\`"
+            exit 1
+          fi
+          mkdir -p "$OUT/repos"
+          for n in $NAMES; do cp -- "repos/$n.yaml" "$OUT/repos/$n.yaml"; done
+          if [ -f unsupported.txt ]; then cp -- unsupported.txt "$OUT/unsupported.txt"; fi
+          cp -- .plans/summary.txt "$OUT/summary.txt"
+      # Private repository YAML: never where the scope or the live visibility
+      # is public (artifacts of a public repository are public).
+      - name: Upload the adopted files
+        if: steps.export.outputs.names != '' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adopt-${{ github.run_id }}
+          path: ${{ runner.temp }}/adopt
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job with a write grant: no PAT, no engine code with secrets,
+  # and only the allow-listed files of the artifact are committed.
+  open-pr:
+    needs: export-plan
+    if: needs.export-plan.outputs.names != ''
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: adopt-${{ github.run_id }}
+          path: ${{ runner.temp }}/adopt
+      # repos/<name>.yaml for each exported name, unsupported.txt and
+      # summary.txt (read, not committed), each a regular file; anything
+      # else in the artifact fails the job.
+      - name: Allowed files only
+        env:
+          NAMES: ${{ needs.export-plan.outputs.names }}
+          DIR: ${{ runner.temp }}/adopt
+        run: |
+          set -euo pipefail
+          cd "$DIR"
+          allowed=(summary.txt unsupported.txt)
+          for n in $NAMES; do
+            case $n in
+              . | .. | *[!A-Za-z0-9._-]*)
+                echo "::error::invalid repository name $n"
+                exit 1 ;;
+            esac
+            if [ -L "repos/$n.yaml" ] || [ ! -f "repos/$n.yaml" ]; then
+              echo "::error::the artifact has no regular file repos/$n.yaml"
+              exit 1
+            fi
+            allowed+=("repos/$n.yaml")
+          done
+          if [ "${#allowed[@]}" -eq 2 ]; then
+            echo "::error::no repository names to adopt"
+            exit 1
+          fi
+          bad=0
+          while IFS= read -r -d '' p; do
+            p=${p#./}
+            ok=0
+            for a in "${allowed[@]}"; do
+              if [ "$p" = "$a" ]; then ok=1; fi
+            done
+            if [ "$ok" = 0 ] || [ -L "$p" ] || [ ! -f "$p" ]; then
+              echo "::error::the artifact holds $p, which adopt does not commit"
+              bad=1
+            fi
+          done < <(find . -mindepth 1 ! -type d -print0)
+          exit "$bad"
+      - name: Push the adopt branch
+        env:
+          NAMES: ${{ needs.export-plan.outputs.names }}
+          DIR: ${{ runner.temp }}/adopt
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git switch --quiet -c "adopt/$RUN_ID"
+          mkdir -p repos
+          for n in $NAMES; do
+            cp -- "$DIR/repos/$n.yaml" "repos/$n.yaml"
+            git add -- "repos/$n.yaml"
+          done
+          if [ -f "$DIR/unsupported.txt" ]; then
+            cp -- "$DIR/unsupported.txt" unsupported.txt
+            git add -- unsupported.txt
+          fi
+          # 41898282 is the user id of github-actions[bot]
+          # (gh api 'users/github-actions%5Bbot%5D' --jq .id, read 2026-11-30).
+          git -c user.name=github-yaml -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet -m "adopt: $NAMES"
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git -c credential.helper= push --quiet origin "HEAD:refs/heads/adopt/$RUN_ID"
+      # Needs "Allow GitHub Actions to create and approve pull requests"
+      # (can_approve_prs). Without it the branch stays pushed and the job
+      # summary links the compare page.
+      - name: Open the pull request
+        env:
+          NAMES: ${{ needs.export-plan.outputs.names }}
+          SKIPPED: ${{ needs.export-plan.outputs.skipped }}
+          DIR: ${{ runner.temp }}/adopt
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          body=$(mktemp)
+          {
+            echo "Adopts: $NAMES"
+            if [ -n "$SKIPPED" ]; then
+              echo
+              echo "Skipped (empty repositories): $SKIPPED"
+            fi
+            echo
+            echo 'Adopt plan:'
+            echo
+            echo '```'
+            cat "$DIR/summary.txt"
+            echo '```'
+            echo
+            echo "Approve the workflow run of this pull request (Approve workflows to run): its plan is authoritative, not the adopt plan above."
+          } > "$body"
+          if ! gh pr create --repo "$REPO" --base main --head "adopt/$RUN_ID" --title "adopt: $NAMES" --body-file "$body"; then
+            url="https://github.com/$REPO/compare/main...adopt/$RUN_ID?expand=1"
+            echo "::warning::could not open the pull request; the branch is pushed. Open it at $url"
+            echo "The branch adopt/$RUN_ID is pushed, but the pull request could not be opened. Open it: $url" >> "$GITHUB_STEP_SUMMARY"
+          fi
