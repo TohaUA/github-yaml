@@ -219,6 +219,12 @@ func TestLoad_CIBlock(t *testing.T) {
 	if err != nil || c.Runner() != DefaultRunner || DefaultRunner != "ubuntu-latest" {
 		t.Fatalf("absent ci: runner %q err %v", c.Runner(), err)
 	}
+	// Where ci is allowed, a null ci loads as an empty block does.
+	for _, body := range []string{"ci:\n", "ci: {}\n"} {
+		if c, err := Load(write(t, userGitOK+body)); err != nil || c.Runner() != DefaultRunner || len(c.CI.Watch) != 0 {
+			t.Fatalf("%q in user git: ci %+v err %v", body, c.CI, err)
+		}
+	}
 	// Each case names the substring its refusal must carry, so a case
 	// refused by another rule fails.
 	refused := map[string]struct{ body, want string }{
@@ -234,6 +240,12 @@ func TestLoad_CIBlock(t *testing.T) {
 		"ci on kind org":       {gitOK + "ci: {runner: example-runner-set}\n", "only for kind user"},
 		"ci with s3 state":     {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n", "only for kind user"},
 		"unknown key under ci": {userGitOK + "ci: {runners: x}\n", "field runners not found"},
+		// A bare `ci:` (null) is a present ci key, refused where ci: {} is.
+		"null ci on kind org":    {gitOK + "ci:\n", "only for kind user"},
+		"null ci with s3 state":  {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci:\n", "only for kind user"},
+		"tilde ci on kind org":   {gitOK + "ci: ~\n", "only for kind user"},
+		"empty ci on kind org":   {gitOK + "ci: {}\n", "only for kind user"},
+		"empty ci with s3 state": {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {}\n", "only for kind user"},
 	}
 	for name, tc := range refused {
 		t.Run(name, func(t *testing.T) {

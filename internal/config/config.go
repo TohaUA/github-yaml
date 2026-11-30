@@ -177,7 +177,10 @@ func Load(dir string) (Config, error) {
 	var c Config
 	var raw struct {
 		Backend *yaml.Node `yaml:"backend"`
-		CI      *yaml.Node `yaml:"ci"`
+		// Not a pointer: a pointer stays nil for a bare `ci:` (null), which
+		// would then pass where `ci: {}` is refused. A Node is filled for
+		// any present key, so Kind is zero only when ci is absent.
+		CI yaml.Node `yaml:"ci"`
 	}
 	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
@@ -241,7 +244,7 @@ func Load(dir string) (Config, error) {
 	if c.Kind != "user" && c.Kind != "org" {
 		return Config{}, errors.New("config: " + FileName + `: kind must be "user" or "org"`)
 	}
-	if raw.CI != nil {
+	if raw.CI.Kind != 0 {
 		if err := c.checkCI(); err != nil {
 			return Config{}, err
 		}
