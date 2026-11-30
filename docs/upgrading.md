@@ -74,6 +74,14 @@ is required". No state can have been written with such an id. Prefix the id
 with a letter (for example `k2026-11`) in the key and in every copy of it
 (1Password, `GHYAML_STATE_KEY`).
 
+Adopting a private repository on a plan without Advanced Security failed
+`--require adopt-clean` with `not state-only:
+module.repository.github_repository.this.vulnerability_alerts`: GitHub leaves
+`security_and_analysis` out of such a repository, provider 6.13.0 then never
+reads the setting, and the import leaves it null while the YAML holds the
+value export read. Such an unread value on import is now state-only (the
+apply sends the same value). Nothing to edit.
+
 ## v0.2.3 to v0.2.4
 
 v0.2.4 is a patch release: every v0.2.3 file stays valid.

@@ -385,7 +385,12 @@ not state-only, from `tofu show -json`:
   sends for an archived repository (`allow_merge_commit`,
   `allow_squash_merge`, `allow_rebase_merge`, `allow_auto_merge`,
   `delete_branch_on_merge`, `squash_merge_commit_title`,
-  `squash_merge_commit_message`, `merge_commit_title`, `merge_commit_message`);
+  `squash_merge_commit_message`, `merge_commit_title`, `merge_commit_message`),
+  and `vulnerability_alerts` on that resource when an import left it null:
+  provider 6.13.0 reads it only when the repository response has
+  `security_and_analysis`, which GitHub leaves out for a private repository
+  without Advanced Security, so the plan sets the value export read from
+  `GET .../vulnerability-alerts` (the apply sends that same value);
 - `terraform_data.schema` and `terraform_data.guard` are ignored.
 
 A visibility change of an existing repository is printed as a warning

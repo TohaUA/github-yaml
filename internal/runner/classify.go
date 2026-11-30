@@ -87,7 +87,9 @@ func visibilityWarnings(p planJSON, owner, repo string) []string {
 //
 // State-only attributes are those in allowlist (callers pass StateOnly) on
 // any resource, plus archivedStateOnly on repositoryAddress when archived is
-// true both before and after. terraform_data.schema and terraform_data.guard
+// true both before and after, plus vulnerability_alerts on repositoryAddress
+// when an import left it null (unread by the provider). terraform_data.schema
+// and terraform_data.guard
 // (in any module) are ignored in any action; data reads and no-ops,
 // including no-op imports, are clean. Unparseable input is not clean.
 func Classify(planJSON []byte, allowlist []string) (clean bool, offending []string) {
@@ -127,8 +129,17 @@ func Classify(planJSON []byte, allowlist []string) (clean bool, offending []stri
 		for k := range rc.Change.AfterUnknown {
 			keys[k] = true
 		}
+		importing := len(rc.Change.Importing) > 0 && string(rc.Change.Importing) != "null"
 		for k := range keys {
 			differs := anyTrue(rc.Change.AfterUnknown[k]) || !reflect.DeepEqual(rc.Change.Before[k], rc.Change.After[k])
+			if differs && importing && rc.Address == repositoryAddress && k == "vulnerability_alerts" && rc.Change.Before[k] == nil {
+				// Unread on import: provider 6.13.0 reads it only when the
+				// repository has security_and_analysis, which GitHub leaves
+				// out for a private repository without Advanced Security.
+				// The YAML holds the value export read from
+				// GET .../vulnerability-alerts, and apply sends that value.
+				continue
+			}
 			if differs && !allowed(k) {
 				offending = append(offending, rc.Address+"."+k)
 			}
