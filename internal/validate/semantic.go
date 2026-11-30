@@ -143,15 +143,10 @@ func communityProblems(dir, repo, file, visibility string) []Problem {
 	if visibility != "public" {
 		for _, k := range publicOnlyCommunity {
 			if _, set := c[k]; set {
+				// private_vulnerability_reporting was a warning in v0.2.x and
+				// is an error since v0.3.0, like the other public-only keys.
 				msg := fmt.Sprintf("community.%s applies to public repositories only; this repository's effective visibility is %s (set it to null here to opt out of defaults.yaml)", k, visibility)
-				// v0.2.0 accepted private_vulnerability_reporting here, and a
-				// patch release keeps existing YAML valid, so it is a warning
-				// until the next minor release makes it an error.
-				warn := k == "private_vulnerability_reporting"
-				if warn {
-					msg += "; a warning until v0.3.0, then an error"
-				}
-				probs = append(probs, Problem{File: file, Path: "/community/" + k, Warning: warn, Message: msg})
+				probs = append(probs, Problem{File: file, Path: "/community/" + k, Message: msg})
 			}
 		}
 	}

@@ -1,0 +1,11 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_branch_default.this",
+      "mode": "managed", "type": "github_branch_default", "name": "this",
+      "change": {"actions": ["update"], "before": {"repository": "a", "branch": "main"}, "after": {"repository": "a", "branch": "trunk"}, "after_unknown": {}, "after_sensitive": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

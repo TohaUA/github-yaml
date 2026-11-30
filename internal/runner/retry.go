@@ -28,6 +28,9 @@ type Options struct {
 	// in its class (ClassifyStack). It never removes a plan; ApplyAll never
 	// reads it.
 	Classify bool
+	// Only (--only on plan-all) limits PlanAll to these stacks, named as
+	// StackName gives them (repos/<r>, org). Empty plans every stack.
+	Only []string
 }
 
 // The --log modes. Summary mode is for CI logs, public ones included

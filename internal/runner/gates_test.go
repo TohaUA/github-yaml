@@ -163,7 +163,7 @@ func TestRequire_CreatesRepository(t *testing.T) {
 	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(mustRead(t, sumPath)), "repos/x: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n# retries: 0, waited: 0s\n"; got != want {
+	if got, want := withoutDigest(t, string(mustRead(t, sumPath))), "repos/x: Plan: 1 to add, 0 to change, 0 to destroy. CREATES REPOSITORY\n# retries: 0, waited: 0s\n"; got != want {
 		t.Errorf("(a) summary.txt\n%q\nwant\n%q", got, want)
 	}
 
@@ -450,10 +450,11 @@ func TestSummary_TokenWarningComment(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "repos/a: No changes.\n# warning: the GitHub token expires on 2026-12-20 (within 30 days)\n# retries: 0, waited: 0s\n"
-	if got := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))); got != want {
+	if got := withoutDigest(t, string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))); got != want {
 		t.Fatalf("summary.txt\n%q\nwant\n%q", got, want)
 	}
-	// A later single-stack plan keeps both comment lines last.
+	// A later single-stack plan keeps both comment lines last (and drops
+	// the digest trailer).
 	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}

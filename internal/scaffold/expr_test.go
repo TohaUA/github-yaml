@@ -192,7 +192,19 @@ func (p *exprParser) primary() (any, error) {
 	}
 	p.next()
 	if p.tok == "(" {
-		return nil, fmt.Errorf("function calls (%s) are not supported in %q", t, p.src)
+		// A zero-argument status function (always, cancelled, …) is known
+		// only when the context gives its value under the key "()".
+		fns, _ := p.ctx["()"].(map[string]any)
+		v, ok := fns[t]
+		if !ok {
+			return nil, fmt.Errorf("function calls (%s) are not supported in %q", t, p.src)
+		}
+		p.next()
+		if p.tok != ")" {
+			return nil, fmt.Errorf("%s takes no arguments in %q", t, p.src)
+		}
+		p.next()
+		return v, nil
 	}
 	var cur any = p.ctx
 	for _, part := range strings.Split(t, ".") {
@@ -279,6 +291,23 @@ func TestEvalExpr(t *testing.T) {
 	}
 	for _, bad := range []string{"always()", "a.b ==", "a.b[0]", "a > b"} {
 		if _, err := evalExpr(bad, ctx); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	// Status functions come from the context's "()" key.
+	fctx := map[string]any{"a": ctx["a"], "()": map[string]any{"always": true, "cancelled": false}}
+	for src, want := range map[string]any{
+		"always() && a.t":            true,
+		"${{ !cancelled() && a.t }}": true,
+		"cancelled() || a.b":         "Main",
+	} {
+		got, err := evalExpr(src, fctx)
+		if err != nil || got != want {
+			t.Errorf("%s = %v, %v; want %v", src, got, err, want)
+		}
+	}
+	for _, bad := range []string{"success()", "always(a.t)"} {
+		if _, err := evalExpr(bad, fctx); err == nil {
 			t.Errorf("%s: no error", bad)
 		}
 	}

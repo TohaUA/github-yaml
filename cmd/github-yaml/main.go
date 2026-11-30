@@ -55,24 +55,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdInit(args[1:], stdout, stderr)
 		case "upgrade":
 			return cmdUpgrade(args[1:], stdout, stderr)
+		case "adopt-check":
+			return cmdAdoptCheck(args[1:], stdout, stderr)
+		case "watch-workflows":
+			return cmdWatchWorkflows(args[1:], stdout, stderr)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
+	fmt.Fprintln(stderr, "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n"+
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] [--classify] |\n"+
 		"  apply --repo R|--org | refresh --repo R|--org |\n"+
-		"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] | apply-all |\n"+
+		"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] [--only repos/A,repos/B|org] |\n"+
+		"  apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
 		"  label-rename --repo R --from A --to B | state push | rekey |\n"+
-		"  new --repo R |\n"+
+		"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]\n"+
 		"       [--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]\n"+
+		"       [--runner R]\n"+
 		"  (each takes --dir, default .; plan, apply, refresh, plan-all and apply-all also take\n"+
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m);\n"+
 		"  those five and unmanaged take --log full|summary (summary: stack names, counts and\n"+
 		"  gate results only; forced in a public-scope config repo when CI=true);\n"+
-		"  plan, apply, refresh, plan-all, apply-all, rename, forget, state push and rekey take\n"+
+		"  plan, apply, refresh, plan-all, apply-all, rename, forget, state push, rekey and\n"+
+		"  watch-workflows take\n"+
 		"  --secrets op|env (default env when CI=true and the env file is absent, else op))")
 	return 2
 }

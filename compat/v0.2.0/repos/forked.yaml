@@ -6,7 +6,7 @@ default_branch: main
 fork:
   owner: acme-org
   repo: upstream
-  sync: off
+  sync: "off"
 labels:
   question: null
   enhancement:

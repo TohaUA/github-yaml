@@ -114,9 +114,12 @@ func TestLoad_GitModeNeedsNoBackend(t *testing.T) {
 }
 
 func TestLoad_GitModeRefusesBackend(t *testing.T) {
-	_, err := Load(write(t, gitOK+"backend:\n  bucket: state\n"))
-	if err == nil || !strings.Contains(err.Error(), "config: backend is only for state.mode s3") {
-		t.Fatalf("err = %v", err)
+	// A bare `backend:` (null) is a present backend key, as `backend: {}` is.
+	for _, body := range []string{"backend:\n  bucket: state\n", "backend: {}\n", "backend:\n", "backend: ~\n"} {
+		_, err := Load(write(t, gitOK+body))
+		if err == nil || !strings.Contains(err.Error(), "config: backend is only for state.mode s3") {
+			t.Errorf("%q: err = %v", body, err)
+		}
 	}
 }
 
@@ -177,17 +180,81 @@ func TestLoad_ReposSelf(t *testing.T) {
 	}
 }
 
-// v0.2.0 loaded repos.visibility public with S3 state, and a patch release
-// keeps existing YAML valid (docs/upgrading.md), so Load still accepts it;
-// validate warns (cmd/github-yaml) and init refuses it for a new repo.
-func TestLoad_PublicScopeWithS3StillLoads(t *testing.T) {
+// repos.visibility public needs state.mode git: a public config repo keeps
+// its state (and unsupported.txt) in a separate private repository. v0.2.x
+// only warned in validate; v0.3.0 refuses it at load.
+func TestLoad_PublicNeedsGitState(t *testing.T) {
 	for name, body := range map[string]string{
 		"s3 by default": ok + "repos:\n  visibility: public\n",
 		"s3 explicit":   ok + "state:\n  mode: s3\nrepos:\n  visibility: public\n",
 	} {
-		c, err := Load(write(t, body))
-		if err != nil || c.Scope() != ScopePublic || c.StateMode() != StateS3 {
-			t.Errorf("%s: scope %q mode %q err %v", name, c.Scope(), c.StateMode(), err)
+		_, err := Load(write(t, body))
+		if err == nil || !strings.Contains(err.Error(), "repos.visibility public needs state.mode git (state.mode is s3)") {
+			t.Errorf("%s: err %v", name, err)
 		}
+	}
+	// Git state loads, and S3 state loads in the other scopes.
+	if c, err := Load(write(t, userGitOK+"repos:\n  visibility: public\n")); err != nil || c.Scope() != ScopePublic {
+		t.Errorf("public with git state: scope %q err %v", c.Scope(), err)
+	}
+	for _, v := range []string{ScopePrivate, ScopeAll} {
+		if _, err := Load(write(t, ok+"repos:\n  visibility: "+v+"\n")); err != nil {
+			t.Errorf("%s with s3 state: %v", v, err)
+		}
+	}
+}
+
+const userGitOK = `owner: example-user
+kind: user
+state:
+  mode: git
+`
+
+func TestLoad_CIBlock(t *testing.T) {
+	c, err := Load(write(t, userGitOK+"ci: {runner: example-runner-set, watch: [some-repo/github-as-code.yml]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Runner() != "example-runner-set" || !slices.Equal(c.CI.Watch, []string{"some-repo/github-as-code.yml"}) {
+		t.Fatalf("ci = %+v, runner %q", c.CI, c.Runner())
+	}
+	c, err = Load(write(t, userGitOK))
+	if err != nil || c.Runner() != DefaultRunner || DefaultRunner != "ubuntu-latest" {
+		t.Fatalf("absent ci: runner %q err %v", c.Runner(), err)
+	}
+	// Where ci is allowed, a null ci loads as an empty block does.
+	for _, body := range []string{"ci:\n", "ci: {}\n"} {
+		if c, err := Load(write(t, userGitOK+body)); err != nil || c.Runner() != DefaultRunner || len(c.CI.Watch) != 0 {
+			t.Fatalf("%q in user git: ci %+v err %v", body, c.CI, err)
+		}
+	}
+	// Each case names the substring its refusal must carry, so a case
+	// refused by another rule fails.
+	refused := map[string]struct{ body, want string }{
+		"runner self-hosted":   {userGitOK + "ci: {runner: self-hosted}\n", "ci.runner"},
+		"runner Self-Hosted":   {userGitOK + "ci: {runner: Self-Hosted}\n", "ci.runner"},
+		"runner with space":    {userGitOK + "ci: {runner: \"a b\"}\n", "ci.runner"},
+		"runner expression":    {userGitOK + "ci: {runner: \"${{ x }}\"}\n", "ci.runner"},
+		"runner too long":      {userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n", "ci.runner"},
+		"watch other owner":    {userGitOK + "ci: {watch: [other/repo/x.yml]}\n", "ci.watch entry"},
+		"watch not yaml":       {userGitOK + "ci: {watch: [repo/x.txt]}\n", "ci.watch entry"},
+		"watch dot-dot repo":   {userGitOK + "ci: {watch: [../x.yml]}\n", "ci.watch entry"},
+		"watch duplicate":      {userGitOK + "ci: {watch: [repo/x.yml, repo/x.yml]}\n", "ci.watch lists"},
+		"ci on kind org":       {gitOK + "ci: {runner: example-runner-set}\n", "only for kind user"},
+		"ci with s3 state":     {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n", "only for kind user"},
+		"unknown key under ci": {userGitOK + "ci: {runners: x}\n", "field runners not found"},
+		// A bare `ci:` (null) is a present ci key, refused where ci: {} is.
+		"null ci on kind org":    {gitOK + "ci:\n", "only for kind user"},
+		"null ci with s3 state":  {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci:\n", "only for kind user"},
+		"tilde ci on kind org":   {gitOK + "ci: ~\n", "only for kind user"},
+		"empty ci on kind org":   {gitOK + "ci: {}\n", "only for kind user"},
+		"empty ci with s3 state": {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {}\n", "only for kind user"},
+	}
+	for name, tc := range refused {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("accepted or wrong error (want %q): %v", tc.want, err)
+			}
+		})
 	}
 }

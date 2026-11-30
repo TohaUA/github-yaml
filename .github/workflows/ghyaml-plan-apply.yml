@@ -1,0 +1,522 @@
+# github-yaml reusable workflow: plan on pull requests, apply on main.
+#
+# Called only by a config repository's github-as-code.yml, which `init` and
+# `upgrade` render and pin to a tagged commit of this file (docs/ci.md). It is
+# never triggered in this repository. It holds no owner data: the runner, the
+# scope and the secrets come from the caller.
+#
+# Rules (design §6.1): every job declares its permissions and runs on
+# inputs.runner; inputs.* and github.event.* reach a script only through env;
+# the state secrets reach only step env; never pull_request_target, never
+# secrets: inherit, never GH_TOKEN (the engine would prefer it).
+#
+# Secrets, mapped onto the variables the engine reads:
+#   GHYAML_READ_TOKEN   read PAT (preflight, plan, Plan again, watch)
+#   GHYAML_WRITE_TOKEN  write PAT, an environment secret of apply/apply-review
+#   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>
+#   GHYAML_STATE_REPO   owner/name of the private state repository (scope
+#                       public only; checked non-empty there)
+name: ghyaml-plan-apply
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label for every job (ci.runner in github-yaml.yaml)
+        type: string
+        required: true
+      scope:
+        description: private, public or all; must equal repos.visibility
+        type: string
+        required: true
+      approve_digest:
+        description: Digest printed by the held run; empty applies safe changes only
+        type: string
+        required: false
+        default: ""
+    secrets:
+      GHYAML_READ_TOKEN:
+        required: true
+      GHYAML_STATE_KEY:
+        required: true
+      GHYAML_WRITE_TOKEN:
+        required: true
+      GHYAML_STATE_REPO:
+        required: false
+    outputs:
+      changes:
+        description: true when the plan changes anything
+        value: ${{ jobs.plan.outputs.changes }}
+      class:
+        description: safe or unsafe
+        value: ${{ jobs.plan.outputs.class }}
+      plan_digest:
+        description: The plan's content digest, 64 hex (the summary's # digest trailer)
+        value: ${{ jobs.plan.outputs.plan_digest }}
+
+# The go.mod version of the engine, minus any prerelease suffix, must equal
+# this (Engine version step). A release never carries a suffix here.
+env:
+  ENGINE_VERSION: v0.3.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      validate_only: ${{ github.actor == 'dependabot[bot]' }}
+    steps:
+      - name: Pull request from this repository
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::error::pull requests from another repository are not run"
+            exit 1
+          fi
+      # A re-run keeps the first run's actor; triggering_actor is who re-ran.
+      - name: Dispatched by the owner
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          owner=$(lower "$OWNER")
+          if [ -z "$owner" ] || [ "$(lower "$ACTOR")" != "$owner" ] || [ "$(lower "$TRIGGERING_ACTOR")" != "$owner" ]; then
+            echo "::error::only the repository owner may dispatch this workflow"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      # Dependabot runs get no Actions secrets; their run is validate only.
+      - name: Secrets present
+        if: github.actor != 'dependabot[bot]'
+        env:
+          NEED: GHYAML_READ_TOKEN
+          SCOPE: ${{ inputs.scope }}
+          GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $NEED; do
+            if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
+            if [ -z "${!n:-}" ]; then
+              echo "::error::$n is empty"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: No collaborators besides the owner
+        if: github.actor != 'dependabot[bot]'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          others=$(gh api --paginate "repos/$REPO/collaborators?affiliation=direct" |
+            jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
+          if [ "$others" != 0 ]; then
+            echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
+            exit 1
+          fi
+
+  plan:
+    needs: preflight
+    runs-on: ${{ inputs.runner }}
+    # Above the CLI's 2h retry budget (--retry-budget), so the budget runs
+    # out first.
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      class: ${{ steps.plan.outputs.class }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+      changes_txt: ${{ steps.held.outputs.changes_txt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - name: Validate
+        env:
+          SCOPE: ${{ inputs.scope }}
+        run: go tool github-yaml validate --ci-scope "$SCOPE"
+      - name: Secrets present
+        if: needs.preflight.outputs.validate_only != 'true'
+        env:
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO
+          SCOPE: ${{ inputs.scope }}
+          GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $NEED; do
+            if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
+            if [ -z "${!n:-}" ]; then
+              echo "::error::$n is empty"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: OpenTofu version from the engine
+        id: tofu
+        if: needs.preflight.outputs.validate_only != 'true'
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' github.com/TohaUA/github-yaml)/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        if: needs.preflight.outputs.validate_only != 'true'
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      # An empty GITHUB_YAML_STATE_REPO (scope private or all) is unset to
+      # the engine: the state stays on this repository's state branch.
+      - name: Plan
+        id: plan
+        if: needs.preflight.outputs.validate_only != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=(--secrets env --log summary --classify)
+          # The daily run is the drift check: any change fails it.
+          if [ "$EVENT" = schedule ]; then args+=(--require no-changes); fi
+          go tool github-yaml plan-all "${args[@]}"
+          # plan_digest is the content digest plan-all wrote as the trailer
+          # `# digest: sha256:<64hex>`; nothing is hashed here.
+          digest=$({ grep -E '^# digest: sha256:[0-9a-f]{64}$' .plans/summary.txt || true; } | tail -n 1)
+          digest=${digest#\# digest: sha256:}
+          if [ -z "$digest" ]; then
+            echo "::error::.plans/summary.txt has no # digest: sha256:<64 hex> trailer"
+            exit 1
+          fi
+          body=$(grep -v '^#' .plans/summary.txt || true)
+          # grep -c reads all its input: grep -q stops at the first match, and
+          # on a summary larger than a pipe buffer the writer's SIGPIPE then
+          # fails the pipeline under pipefail, which would read as no match.
+          changes=false
+          n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+          if [ "$n" -gt 0 ]; then changes=true; fi
+          class=safe
+          n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+          if [ "$n" -gt 0 ]; then class=unsafe; fi
+          {
+            echo "changes=$changes"
+            echo "class=$class"
+            echo "plan_digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+          # The digest and the per-stack counts only: addresses (changes.txt)
+          # go to the summary in the gated Held changes step.
+          {
+            echo "digest: $digest"
+            echo
+            echo '```'
+            printf '%s\n' "$body"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "changes=$changes class=$class digest=$digest"
+      # changes.txt holds addresses from owner config: only where the scope
+      # and the live visibility are both not public. apply-skipped runs on a
+      # fresh runner, so it gets the file as the job output changes_txt.
+      - name: Held changes
+        id: held
+        if: needs.preflight.outputs.validate_only != 'true' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        run: |
+          set -euo pipefail
+          f=.plans/changes.txt
+          if [ ! -f "$f" ]; then : > "$f"; fi
+          {
+            echo '### Planned changes'
+            echo
+            echo '```'
+            cat "$f"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # apply-skipped reads this as one environment variable, and Linux
+          # does not start a process with a single variable of 128 KiB
+          # (131072 bytes with the name); a job output is capped at 1 MB.
+          # 96 KiB leaves room under both.
+          if [ "$(wc -c < "$f")" -gt 98304 ]; then
+            echo "changes_txt=changes.txt is larger than 96 KiB, the most apply-skipped can print; see the plan job summary" >> "$GITHUB_OUTPUT"
+          else
+            d=EOF_$(openssl rand -hex 16)
+            {
+              echo "changes_txt<<$d"
+              if [ -s "$f" ]; then printf '%s\n' "$(cat "$f")"; fi
+              echo "$d"
+            } >> "$GITHUB_OUTPUT"
+          fi
+      # Disabled schedules in other repositories (ci.watch, design §6.8).
+      - name: Watch workflows
+        if: ${{ !cancelled() && github.event_name == 'schedule' && needs.preflight.outputs.validate_only != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+        run: go tool github-yaml watch-workflows --secrets env
+      - name: Engine update notice
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        run: |
+          {
+            cur=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+            seen='' newest=''
+            # go list -m -versions lists them in semver order.
+            for v in $(go list -m -versions github.com/TohaUA/github-yaml); do
+              case $v in
+                github.com/*|*-*) continue ;;
+              esac
+              if [ "$v" = "${cur%%-*}" ]; then
+                seen=1
+              elif [ -n "$seen" ]; then
+                newest=$v
+              fi
+            done
+            if [ -n "$newest" ]; then echo "::notice::github-yaml $newest available"; fi
+          } || true
+
+  # An unsafe plan in a private repository is applied only by a dispatch
+  # with the digest this job prints (required reviewers work only in public
+  # repositories on GitHub Free, Pro and Team).
+  apply-skipped:
+    needs: plan
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.changes == 'true' &&
+      needs.plan.outputs.class != 'safe' &&
+      github.event.repository.visibility != 'public' &&
+      inputs.approve_digest == ''
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - name: Unsafe plan not applied
+        env:
+          CHANGES: ${{ needs.plan.outputs.changes_txt }}
+          DIGEST: ${{ needs.plan.outputs.plan_digest }}
+        run: |
+          set -euo pipefail
+          cmd="gh workflow run github-as-code.yml --ref main -f approve_digest=$DIGEST"
+          echo "::notice::the plan is unsafe and was not applied; review it, then run: $cmd"
+          if [ -n "$CHANGES" ]; then
+            echo "Held changes:"
+            printf '%s\n' "$CHANGES"
+          fi
+          echo "digest: $DIGEST"
+          echo "To apply exactly this plan, run:"
+          echo "  $cmd"
+          {
+            echo "The plan is unsafe and was not applied. To apply exactly this plan, run:"
+            echo
+            echo '```'
+            echo "$cmd"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.changes == 'true' &&
+      (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.approve_digest != '')
+    environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
+    runs-on: ${{ inputs.runner }}
+    # plan-all and apply-all each get the 2h retry budget. Push state and
+    # Keep the unpushed state are if: always(), so they also run in a job
+    # cancelled by this timeout.
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    # The jobs that write state (apply here, rekey in ghyaml-rotate.yml) run
+    # one at a time.
+    concurrency:
+      group: state
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      - name: Secrets present
+        env:
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_WRITE_TOKEN
+          SCOPE: ${{ inputs.scope }}
+          GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for n in $NEED; do
+            if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
+            if [ -z "${!n:-}" ]; then
+              echo "::error::$n is empty"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      # A non-empty approve_digest must be the plan job's digest, in every
+      # class and scope; an unsafe plan in a repository that is not public
+      # needs it (design §6.3). VIS is the live visibility, the one signal
+      # the job's if and environment use too.
+      - name: Approve
+        env:
+          APPROVE: ${{ inputs.approve_digest }}
+          WANT: ${{ needs.plan.outputs.plan_digest }}
+          CLASS: ${{ needs.plan.outputs.class }}
+          VIS: ${{ github.event.repository.visibility }}
+        run: |
+          set -euo pipefail
+          case $APPROVE in
+            '') ;;
+            *[!0123456789abcdef]*)
+              echo "::error::approve_digest must be the 64 lowercase hex digits printed by the held run"
+              exit 1 ;;
+            *)
+              if [ "${#APPROVE}" -ne 64 ]; then
+                echo "::error::approve_digest must be the 64 lowercase hex digits printed by the held run"
+                exit 1
+              fi ;;
+          esac
+          if { [ -n "$APPROVE" ] && [ "$APPROVE" != "$WANT" ]; } ||
+            { [ -z "$APPROVE" ] && [ "$CLASS" != safe ] && [ "$VIS" != public ]; }; then
+            echo "::error::plan differs from the approved digest; nothing applied"
+            exit 1
+          fi
+      - name: OpenTofu version from the engine
+        id: tofu
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' github.com/TohaUA/github-yaml)/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      # No plan is stored between jobs: plan again here and apply only the
+      # plan the plan job showed, compared by content digest.
+      - name: Plan again
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          WANT: ${{ needs.plan.outputs.plan_digest }}
+        run: |
+          set -euo pipefail
+          go tool github-yaml plan-all --secrets env --log summary --classify
+          got=$({ grep -E '^# digest: sha256:[0-9a-f]{64}$' .plans/summary.txt || true; } | tail -n 1)
+          got=${got#\# digest: sha256:}
+          if [ -z "$got" ] || [ "$got" != "$WANT" ]; then
+            echo "::error::the plan changed since the plan job; nothing was applied"
+            exit 1
+          fi
+      - name: Apply
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+        run: go tool github-yaml apply-all --secrets env --log summary
+      # Plan again makes .state, the clone of the state branch. With it the
+      # state is pushed whatever Plan again and Apply did. Without it the job
+      # stopped before it planned: no state was read or written, and the
+      # steps for a failed push below have nothing to report.
+      - name: Push state
+        id: push
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+        run: |
+          set -euo pipefail
+          if [ ! -d .state ]; then
+            echo "this job stopped before it planned: no state to push"
+            exit 0
+          fi
+          go tool github-yaml state push --secrets env
+      # Encrypted state files only; nothing plaintext is ever uploaded, and
+      # nothing where the scope or the live visibility is public (artifacts
+      # of a public repository are public).
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: encrypted-state
+          path: .state/**/*.tfstate
+          include-hidden-files: true
+          retention-days: 7
+      # The state branch in the state repository keeps the state from
+      # before this run.
+      - name: State not uploaded
+        if: always() && steps.push.outcome == 'failure' && (inputs.scope == 'public' || github.event.repository.visibility == 'public')
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"

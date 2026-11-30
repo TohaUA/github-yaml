@@ -240,18 +240,10 @@ func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Pr
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		blocking := false
 		for _, r := range restrict(root.Content[0], "") {
-			p := prob(r.path, r.msg)
-			// fork.sync is the one schema enum holding a YAML 1.1 word (off).
-			// v0.2.0 accepted it plain, and a patch release keeps existing
-			// YAML valid; nothing reads sync yet, so OpenTofu's "false" plans
-			// nothing. A warning until the next minor release.
-			if t.schema == "repo" && r.path == "/fork/sync" && strings.HasPrefix(r.msg, "plain scalar") {
-				p.Warning = true
-				p.Message += "; a warning until v0.3.0, then an error"
-			} else {
-				blocking = true
-			}
-			probs = append(probs, p)
+			// fork.sync: off (a YAML 1.1 word) was a warning in v0.2.x; it is
+			// an error since v0.3.0, like every other plain YAML 1.1 word.
+			blocking = true
+			probs = append(probs, prob(r.path, r.msg))
 		}
 		if blocking {
 			return probs // the tree is not trustworthy enough to validate

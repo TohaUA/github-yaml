@@ -318,6 +318,30 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// parseOnly splits plan-all's --only value into stack names: each is org or
+// repos/<r> with a valid repository name. given is whether the flag was on
+// the command line: absent it is no filter, while an empty value is an
+// error, so a caller whose list came out empty does not plan every stack.
+func parseOnly(v string, given bool) ([]string, error) {
+	if !given {
+		return nil, nil
+	}
+	if v == "" {
+		return nil, errors.New("--only is empty; name at least one stack (repos/<repo> or org), or leave the flag out to plan every stack")
+	}
+	var out []string
+	for _, n := range strings.Split(v, ",") {
+		if n != "org" {
+			r, ok := strings.CutPrefix(n, "repos/")
+			if !ok || config.ValidRepoName(r) != nil {
+				return nil, fmt.Errorf("--only: %q is not a stack name (repos/<repo> or org)", n)
+			}
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
 func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan-all", stderr)
 	secrets := secretsFlag(fl)
@@ -326,10 +350,18 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
 	logMode := logFlag(fl)
 	classify := classifyFlag(fl)
+	only := fl.String("only", "", "plan only these stacks: comma-separated repos/<r> or org")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	logArg, err := logMode()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan-all:", err)
+		return exitError
+	}
+	onlyGiven := false
+	fl.Visit(func(f *flag.Flag) { onlyGiven = onlyGiven || f.Name == "only" })
+	onlyStacks, err := parseOnly(*only, onlyGiven)
 	if err != nil {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
@@ -348,6 +380,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	opt.Classify = *classify
+	opt.Only = onlyStacks
 	cfg, done, code := inOp("plan-all", *dir, *secrets, stderr)
 	if done {
 		return code

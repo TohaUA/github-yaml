@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/scaffold"
 )
 
 const hdr = "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/%s.schema.json\n"
@@ -211,7 +213,7 @@ func TestUsage(t *testing.T) {
 func TestUsage_V02Forms(t *testing.T) {
 	_, _, errs := do("nope")
 	init := "init --owner O --kind user|org [--state git|s3] [--visibility public|private|all] " +
-		"[--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]"
+		"[--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z] [--runner R]"
 	if !strings.Contains(strings.Join(strings.Fields(errs), " "), init) {
 		t.Fatalf("top-level usage lacks %q:\n%s", init, errs)
 	}
@@ -223,18 +225,139 @@ func TestUsage_V02Forms(t *testing.T) {
 	}
 }
 
-// v0.2.0 accepted repos.visibility public with S3 state, so v0.2.1 warns
-// instead of refusing it (a patch keeps existing YAML valid); v0.3.0 makes
-// it an error. export, forget and rename already refuse it at run time.
-func TestValidateWarnsPublicScopeWithS3State(t *testing.T) {
+// repos.visibility public with S3 state was a validate warning in v0.2.x;
+// since v0.3.0 config.Load refuses it, so validate reports it as an error
+// on github-yaml.yaml and exits 1, and no warning line is printed.
+func TestValidateRefusesPublicScopeWithS3State(t *testing.T) {
 	dir := writeTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"})
 	cfg := fmt.Sprintf(hdr, "config") + cfgBody + "repos: {visibility: public}\n"
 	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := do("validate", "--dir", dir)
-	want := "github-yaml.yaml:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is s3)"
-	if code != 0 || !strings.Contains(out, want) {
-		t.Fatalf("code %d out %q err %q, want a warning %q", code, out, errs, want)
+	want := "repos.visibility public needs state.mode git (state.mode is s3)"
+	if code != 1 || !strings.Contains(out+errs, "github-yaml.yaml:") || !strings.Contains(out+errs, want) || strings.Contains(out+errs, "warning") {
+		t.Fatalf("code %d out %q err %q, want an error %q", code, out, errs, want)
+	}
+}
+
+// privateUserTree is a v0.3.0-shaped config repo: kind user, git state,
+// private scope, plus files.
+func privateUserTree(t *testing.T, files map[string]string, extraCfg string) string {
+	t.Helper()
+	dir := writeTree(t, files)
+	cfg := fmt.Sprintf(hdr, "config") + "owner: example-user\nkind: user\nstate: {mode: git}\nrepos:\n  visibility: private\n" + extraCfg
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The caller passes its scope; validate fails when github-yaml.yaml says
+// another one, so a public-scope workflow never runs a private config.
+func TestValidate_CIScopeMismatch(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}, "ci: {runner: example-runner-set}\n")
+	code, out, errs := do("validate", "--dir", dir, "--ci-scope", "public")
+	want := "github-yaml.yaml:/repos/visibility: workflow scope public differs from repos.visibility private"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Fatalf("code %d out %q err %q, want %q", code, out, errs, want)
+	}
+	if code, out, errs := do("validate", "--dir", dir, "--ci-scope", "private"); code != 0 || out != "" {
+		t.Fatalf("matching scope: code %d out %q err %q", code, out, errs)
+	}
+	if code, _, errs := do("validate", "--dir", dir, "--ci-scope", "bogus"); code != 2 || !strings.Contains(errs, "--ci-scope") {
+		t.Fatalf("bogus scope: code %d err %q", code, errs)
+	}
+}
+
+// The schema passes a ci.watch entry of "../x.yml" that Load refuses (its
+// repo is not a valid name); validate must still fail, with or without
+// --ci-scope, so a mismatched scope never passes the CI gate.
+func TestValidate_FailsWhenLoadRefuses(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}, "ci: {watch: [\"../x.yml\"]}\n")
+	for _, args := range [][]string{{"--ci-scope", "public"}, nil} {
+		code, out, errs := do(append([]string{"validate", "--dir", dir}, args...)...)
+		if code != 1 || !strings.Contains(out, "github-yaml.yaml:: ") || !strings.Contains(out, "ci.watch entry") {
+			t.Fatalf("args %v: code %d out %q err %q, want exit 1 with the Load error", args, code, out, errs)
+		}
+	}
+}
+
+// The ci.runner self-hosted refusal ignores case, as runs-on labels do.
+func TestValidate_SelfHostedAnyCase(t *testing.T) {
+	dir := privateUserTree(t, map[string]string{}, "ci: {runner: Self-Hosted}\n")
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.Contains(out, "github-yaml.yaml:/ci/runner: ") {
+		t.Fatalf("code %d out %q err %q, want a /ci/runner schema problem", code, out, errs)
+	}
+}
+
+// A public-scope config repo runs its CI on GitHub-hosted runners only.
+func TestValidate_PublicRejectsSelfHostedRunner(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"}, "")
+	cfg := fmt.Sprintf(hdr, "config") + "owner: example-user\nkind: user\nstate: {mode: git}\nrepos:\n  visibility: public\nci: {runner: example-runner-set}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.Contains(out, "github-yaml.yaml:/ci/runner: ci.runner example-runner-set is not a GitHub-hosted runner") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+// A config repo (its own file or one in repos.self) with actions.allowed
+// selected must allow the engine's reusable workflows, or its CI cannot run.
+func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
+	engine := strings.TrimPrefix(scaffold.InitOptions{}.EnginePath(), "github.com/") + "/.github/workflows/*@*"
+	selected := func(patterns ...string) string {
+		q := make([]string, len(patterns))
+		for i, p := range patterns {
+			q[i] = fmt.Sprintf("%q", p)
+		}
+		return fmt.Sprintf(hdr, "repo") + "visibility: private\nactions:\n  allowed: selected\n  selected:\n    github_owned_allowed: true\n    patterns_allowed: [" + strings.Join(q, ", ") + "]\n"
+	}
+	t.Setenv("GITHUB_REPOSITORY", "example-user/cfg")
+	dir := privateUserTree(t, map[string]string{
+		"repos/cfg.yaml":   selected("other-owner/thing@*"),
+		"repos/peer.yaml":  selected(),
+		"repos/fine.yaml":  selected(engine),
+		"repos/plain.yaml": selected(), // not a config repo: no warning
+		"repos/all.yaml":   fmt.Sprintf(hdr, "repo") + "visibility: private\nactions: {allowed: all}\n",
+		"repos/wild.yaml":  selected(strings.SplitN(engine, "/", 2)[0] + "/*"),
+	}, "  self: [peer, fine, all, wild]\n")
+	code, out, errs := do("validate", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("a warning must not fail: code %d out %q err %q", code, out, errs)
+	}
+	for _, r := range []string{"cfg", "peer"} {
+		want := "repos/" + r + ".yaml:/actions/selected/patterns_allowed: warning: "
+		if !strings.Contains(out, want) || !strings.Contains(out, engine) {
+			t.Errorf("no warning for %s (want %q with %q):\n%s", r, want, engine, out)
+		}
+	}
+	for _, r := range []string{"fine", "plain", "all", "wild"} {
+		if strings.Contains(out, "repos/"+r+".yaml") {
+			t.Errorf("unexpected warning for %s:\n%s", r, out)
+		}
+	}
+	// The own repo counts only when GITHUB_REPOSITORY's owner is the config owner.
+	t.Setenv("GITHUB_REPOSITORY", "someone-else/cfg")
+	if _, out, _ := do("validate", "--dir", dir); strings.Contains(out, "repos/cfg.yaml") {
+		t.Errorf("other owner's repo checked:\n%s", out)
+	}
+}
+
+// Load refuses ci outside kind user with git state; validate reports it
+// through the schema, so validate never passes a config every other command
+// refuses.
+func TestValidate_CIOnlyForUserGit(t *testing.T) {
+	dir := writeTree(t, map[string]string{})
+	cfg := fmt.Sprintf(hdr, "config") + cfgBody + "ci: {runner: example-runner-set}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.HasPrefix(out, "github-yaml.yaml:") {
+		t.Fatalf("ci on kind org with s3 state: code %d out %q err %q", code, out, errs)
 	}
 }

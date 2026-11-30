@@ -1,0 +1,11 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository_ruleset.this[\"main\"]",
+      "mode": "managed", "type": "github_repository_ruleset", "name": "this", "index": "main",
+      "change": {"actions": ["update"], "before": {"name": "main", "id": "1"}, "after": {"name": "main", "id": "computed-a", "rules": [{"x": "computed-a", "y": "keep"}]}, "after_unknown": {"id": true, "rules": [{"x": true}]}, "after_sensitive": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

@@ -1,0 +1,22 @@
+name: release-check
+
+# After a tag push: the engine workflows' ENGINE_VERSION matches the tag, and
+# a final tag sits on a commit a release candidate also marks. A signal, not
+# a gate (the tag is already pushed); the same script runs locally before
+# tagging.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: scripts/check-release.sh "$GITHUB_REF_NAME"

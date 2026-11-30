@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -35,12 +36,15 @@ const workflowPrefix = "workflow-"
 // full commit SHA its release tag points to, with the tag as a comment.
 // Read on 2026-11-29 with `gh api repos/<action>/git/ref/tags/<tag>` (every
 // one a lightweight tag, object type commit); the same pins as the engine's
-// own CI, plus upload-artifact v7.0.2 (released 2026-10-07).
+// own CI, plus upload-artifact v7.0.2 (released 2026-10-07) and, read
+// 2026-11-30, download-artifact v8.0.2 (released 2026-10-07) for the adopt
+// workflow's open-pr job.
 var Actions = map[string]string{
-	"checkout":        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-	"setup-go":        "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
-	"setup-opentofu":  "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
-	"upload-artifact": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+	"checkout":          "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+	"download-artifact": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+	"setup-go":          "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+	"setup-opentofu":    "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"upload-artifact":   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
 }
 
 // Uses is the pinned `uses:` value of action a (a key of Actions).
@@ -98,25 +102,45 @@ type InitOptions struct {
 	EngineVersion string
 	// Exec runs the go commands; nil runs them for real.
 	Exec CommandRunner
+	// Runner is ci.runner, rendered (RunnerYAML) into the callers as every
+	// called job's runs-on (kind user with state git only); default
+	// config.DefaultRunner. Scope public allows only the GitHub-hosted
+	// Ubuntu labels validate.CIProblems accepts.
+	Runner string
+	// EngineSHA is the commit the EngineVersion tag points to, which the
+	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
+	// renders callers.
+	EngineSHA string
+	// ResolveSHA resolves EngineSHA from EngineVersion; nil means
+	// ResolveEngineSHA (the Go proxy and git ls-remote).
+	ResolveSHA func(version string) (string, error)
 }
 
 var ownerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
-// files maps each template to its path in the config repo; kind limits a
-// file to user or org config repos, and a workflow template is written only
-// when InitOptions.Workflows.
-var files = []struct{ tmpl, path, kind string }{
-	{"github-yaml.yaml.tmpl", "github-yaml.yaml", ""},
-	{"op.env.tmpl", "op.env", ""},
-	{"defaults.yaml.tmpl", "defaults.yaml", ""},
-	{"gitignore.tmpl", ".gitignore", ""},
-	{"Taskfile.yml.tmpl", "Taskfile.yml", ""},
-	{"README.md.tmpl", "README.md", ""},
-	{"dependabot.yml.tmpl", ".github/dependabot.yml", ""},
-	{"workflow-github-as-code.yml.tmpl", ".github/workflows/github-as-code.yml", "user"},
-	{"workflow-rotate-state-key.yml.tmpl", ".github/workflows/rotate-state-key.yml", "user"},
-	{"", "repos/.gitkeep", ""},
-	{"", "org/.gitkeep", "org"},
+// file is a file Init writes: its template ("" for an empty file), its path
+// in the config repo, the kind it is limited to ("" for both), and, for
+// notPublic, that it is not written in scope public. A workflow template is
+// written only when InitOptions.Workflows.
+type file struct {
+	tmpl, path, kind string
+	notPublic        bool
+}
+
+var files = []file{
+	{tmpl: "github-yaml.yaml.tmpl", path: "github-yaml.yaml"},
+	{tmpl: "op.env.tmpl", path: "op.env"},
+	{tmpl: "defaults.yaml.tmpl", path: "defaults.yaml"},
+	{tmpl: "gitignore.tmpl", path: ".gitignore"},
+	{tmpl: "Taskfile.yml.tmpl", path: "Taskfile.yml"},
+	{tmpl: "README.md.tmpl", path: "README.md"},
+	{tmpl: "dependabot.yml.tmpl", path: ".github/dependabot.yml"},
+	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml", kind: "user"},
+	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml", kind: "user"},
+	// CI adoption is not available in scope public yet (design §6.1.3).
+	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml", kind: "user", notPublic: true},
+	{path: "repos/.gitkeep"},
+	{path: "org/.gitkeep", kind: "org"},
 }
 
 func runReal(dir, name string, args ...string) error {
@@ -165,6 +189,9 @@ func (o *InitOptions) check() error {
 	if err := o.checkBackend(); err != nil {
 		return err
 	}
+	if err := o.checkRunner(); err != nil {
+		return err
+	}
 	if o.Module == "" {
 		o.Module = "github.com/" + o.Owner + "/github-config"
 	}
@@ -210,6 +237,60 @@ func (o *InitOptions) checkBackend() error {
 	return nil
 }
 
+// checkRunner applies the ci.runner rules to Runner before anything is
+// rendered: a runner only where callers are rendered, one plain label (it
+// is written into YAML as one scalar, RunnerYAML), and in scope public a
+// GitHub-hosted one
+// (validate.CIProblems, the rule validate applies to github-yaml.yaml).
+func (o *InitOptions) checkRunner() error {
+	if !o.Workflows() {
+		if o.Runner != "" {
+			return errors.New("init: --runner is only for --kind user with --state git (the config repos with CI workflows)")
+		}
+		return nil
+	}
+	if o.Runner == "" {
+		o.Runner = config.DefaultRunner
+	}
+	if err := config.ValidRunner(o.Runner); err != nil {
+		return fmt.Errorf("init: --%w", err)
+	}
+	c := config.Config{Kind: o.Kind, State: config.State{Mode: o.State}, Repos: config.Repos{Visibility: o.Visibility}, CI: config.CI{Runner: o.Runner}}
+	if probs := validate.CIProblems(c); len(probs) > 0 {
+		return fmt.Errorf("init: --runner: %s", probs[0].Message)
+	}
+	return nil
+}
+
+var (
+	// plainRunnerRe is a label that starts with a letter: no YAML reader
+	// takes one for a number or a timestamp.
+	plainRunnerRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+	// yamlWords are the plain scalars YAML 1.1 or 1.2 reads as a boolean or
+	// null, in lower case.
+	yamlWords = []string{"true", "false", "null", "y", "n", "yes", "no", "on", "off"}
+)
+
+// quoteRunner reports whether the runner label r must be quoted to be read
+// as that string by every YAML reader of the files it is written to
+// (yaml.v3, OpenTofu's yamldecode, GitHub Actions): 123, 1e3, true, null,
+// on. Whatever is not plainly a word is quoted; a quoted scalar is a string
+// to all of them.
+func quoteRunner(r string) bool {
+	return !plainRunnerRe.MatchString(r) || slices.Contains(yamlWords, strings.ToLower(r))
+}
+
+// RunnerYAML is Runner as the YAML scalar the templates write, in
+// github-yaml.yaml (ci.runner) and in the callers (with.runner): the plain
+// label, or double-quoted when it would otherwise not read back as the same
+// string. ValidRunner's alphabet has nothing to escape.
+func (o InitOptions) RunnerYAML() string {
+	if quoteRunner(o.Runner) {
+		return `"` + o.Runner + `"`
+	}
+	return o.Runner
+}
+
 // Header renders a $schema header for the templates.
 func (o InitOptions) Header(schema string) string { return validate.Header(schema, o.EngineVersion) }
 
@@ -227,34 +308,20 @@ func Init(dir string, opts InitOptions) error {
 			return err
 		}
 	}
-	// Every template but the workflow-* ones (a template missing from either
-	// set fails ExecuteTemplate below, so none is skipped silently).
-	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/[^w]*.tmpl")
-	if err != nil {
-		return err
+	if o := &opts; o.Workflows() {
+		resolve := o.ResolveSHA
+		if resolve == nil {
+			resolve = ResolveEngineSHA
+		}
+		sha, err := resolve(o.EngineVersion)
+		if err != nil {
+			return fmt.Errorf("init: %w", err)
+		}
+		o.EngineSHA = sha
 	}
-	wf, err := template.New("").Option("missingkey=error").Delims("{%", "%}").ParseFS(templates, "templates/"+workflowPrefix+"*.tmpl")
+	rendered, err := render(opts)
 	if err != nil {
-		return err
-	}
-	rendered := map[string][]byte{}
-	for _, f := range files {
-		if !writes(opts, f.tmpl, f.kind) {
-			continue
-		}
-		if f.tmpl == "" {
-			rendered[f.path] = nil
-			continue
-		}
-		t := tmpl
-		if strings.HasPrefix(f.tmpl, workflowPrefix) {
-			t = wf
-		}
-		var b bytes.Buffer
-		if err := t.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
-			return fmt.Errorf("init: %s: %w", f.path, err)
-		}
-		rendered[f.path] = b.Bytes()
+		return fmt.Errorf("init: %w", err)
 	}
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -282,18 +349,68 @@ func Init(dir string, opts InitOptions) error {
 	return nil
 }
 
-// writes reports whether Init writes the file of template tmpl and kind.
-func writes(o InitOptions, tmpl, kind string) bool {
-	if kind != "" && kind != o.Kind {
+// render renders every file Init writes for opts (EngineSHA set when it
+// renders callers), keyed by path; an empty file maps to nil. Managed files
+// carry the managed header.
+func render(opts InitOptions) (map[string][]byte, error) {
+	// Every template but the workflow-* ones (a template missing from either
+	// set fails ExecuteTemplate below, so none is skipped silently).
+	tmpl, err := template.New("").Option("missingkey=error").ParseFS(templates, "templates/[^w]*.tmpl")
+	if err != nil {
+		return nil, err
+	}
+	wf, err := template.New("").Option("missingkey=error").Delims("{%", "%}").ParseFS(templates, "templates/"+workflowPrefix+"*.tmpl")
+	if err != nil {
+		return nil, err
+	}
+	rendered := map[string][]byte{}
+	for _, f := range files {
+		if !writes(opts, f) {
+			continue
+		}
+		if f.tmpl == "" {
+			rendered[f.path] = nil
+			continue
+		}
+		t := tmpl
+		if strings.HasPrefix(f.tmpl, workflowPrefix) {
+			t = wf
+		}
+		var b bytes.Buffer
+		if err := t.ExecuteTemplate(&b, f.tmpl, opts); err != nil {
+			return nil, fmt.Errorf("render %s: %w", f.path, err)
+		}
+		out := b.Bytes()
+		if opts.managed(f.path) {
+			out = stampHeader(out, opts.EngineVersion)
+		}
+		rendered[f.path] = out
+	}
+	return rendered, nil
+}
+
+// writes reports whether Init writes file f.
+func writes(o InitOptions, f file) bool {
+	if f.kind != "" && f.kind != o.Kind {
 		return false
 	}
-	return !strings.HasPrefix(tmpl, workflowPrefix) || o.Workflows()
+	if f.notPublic && o.Visibility == config.ScopePublic {
+		return false
+	}
+	return !strings.HasPrefix(f.tmpl, workflowPrefix) || o.Workflows()
+}
+
+// managed reports whether the file at path carries the managed header: one
+// of managedFiles in a config repo with callers. Elsewhere (org, s3) upgrade
+// does not re-render dependabot.yml, so it is not stamped.
+func (o InitOptions) managed(path string) bool {
+	return o.Workflows() && slices.Contains(managedFiles, path)
 }
 
 func paths(o InitOptions) []string {
 	var out []string
 	for _, f := range files {
-		if writes(o, f.tmpl, f.kind) {
+		if writes(o, f) {
 			out = append(out, f.path)
 		}
 	}

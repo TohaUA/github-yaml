@@ -213,15 +213,19 @@ modules, the provider lock, the OpenTofu version (`.opentofu-version`, which
 CI installs) and the schemas move together. By hand:
 
 ```sh
-task upgrade -- v0.2.0               # go get, go mod tidy, YAML migrations, validate
+task upgrade -- vX.Y.Z               # go get, go mod tidy, upgrade, validate
 task verify
-git commit -am "engine: v0.2.0"
+git status --short                   # the owner reads what the upgrade changed
+git add -A && git commit -m "engine: vX.Y.Z"
 ```
 
+`upgrade` runs the YAML migrations and rewrites the `$schema` header of
+every YAML file.
+
 Dependabot opens a `gomod` pull request for each engine release; it changes
-only `go.mod` and `go.sum`. Check out its branch and run the same three
-steps with the version it names, so the YAML migrations and `$schema`
-headers move too, then merge it.
+only `go.mod` and `go.sum`. Check out its branch and run the same
+steps with the version it names, so the YAML migrations and the `$schema`
+headers move too; push, then merge it.
 
 If `task verify` fails at `plan-all` after an upgrade, the new release plans
 changes:
@@ -237,8 +241,13 @@ If `upgrade` stops with `the $schema headers name main`, the files were
 written by a development build: run `go tool github-yaml upgrade --from vX.Y.Z`
 with the release they match, then `task validate`.
 
-Rolling back means pinning the previous version again, which is safe until
-something has been applied with the newer one.
+To roll back, revert the upgrade commit (`git revert <commit>`): it restores
+`go.mod`, `go.sum` and the `$schema` headers together. Pinning the previous version in `go.mod` alone is
+not a rollback: `upgrade` does not go down (`downgrades are not
+supported`). The revert is safe until something has been
+applied with the newer release: what was applied stays on GitHub and in the
+state, and that release's upgrade notes say whether the older engine still
+reads the state.
 
 ### Adopt a repository created in the UI
 

@@ -44,6 +44,7 @@ func opts(kind string) InitOptions {
 		Region:        "main",
 		KeyPrefix:     "github/" + owner,
 		EngineVersion: "v0.1.0",
+		ResolveSHA:    fakeResolveSHA,
 	}
 }
 
@@ -631,7 +632,7 @@ func TestInit_GitStateNeedsNoBucket(t *testing.T) {
 	useFakeGo(t)
 	for _, vis := range []string{"", "public"} {
 		dir := filepath.Join(t.TempDir(), "github-config")
-		o := InitOptions{Owner: "example-user", Kind: "user", Visibility: vis, EngineVersion: "v0.1.0"}
+		o := InitOptions{Owner: "example-user", Kind: "user", Visibility: vis, EngineVersion: "v0.1.0", ResolveSHA: fakeResolveSHA}
 		if err := Init(dir, o); err != nil {
 			t.Fatalf("Init: %v", err)
 		}

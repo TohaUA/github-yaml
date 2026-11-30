@@ -13,3 +13,8 @@ backend:
   key_prefix: {{.KeyPrefix}}
 {{- end}}
 env_file: op.env
+{{- if .Workflows}}
+ci:
+  runner: {{.RunnerYAML}}
+  watch: []
+{{- end}}

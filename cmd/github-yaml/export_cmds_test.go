@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +239,71 @@ func TestInitCommand(t *testing.T) {
 	}
 }
 
+// placeholderSHA stands in for the engine commit a caller pins.
+const placeholderSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// setResolveEngineSHA swaps the engine commit resolver, like
+// setEngineVersion swaps the build version, so no test asks the Go proxy or
+// GitHub.
+func setResolveEngineSHA(t *testing.T, f func(string) (string, error)) {
+	t.Helper()
+	prev := resolveEngineSHA
+	resolveEngineSHA = f
+	t.Cleanup(func() { resolveEngineSHA = prev })
+}
+
+// A public-scope config repo runs CI on GitHub-hosted runners only: init
+// refuses a scale-set runner there, with every other flag present, so the
+// exit comes from the runner rule.
+func TestInit_RefusesHostedOnlyRunnerViolation(t *testing.T) {
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	dir := filepath.Join(t.TempDir(), "d")
+	code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--state", "git",
+		"--visibility", "public", "--runner", "example-runner-set", "--engine-version", "v0.1.0")
+	if code != 2 || !strings.Contains(errs, "GitHub-hosted") {
+		t.Fatalf("code %d err %q, want 2 and the GitHub-hosted rule", code, errs)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("refused init created the directory")
+	}
+	// ubuntu-slim is refused in every scope: its jobs end after 15 minutes.
+	for _, scope := range []string{"public", "private", "all"} {
+		code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--state", "git",
+			"--visibility", scope, "--runner", "ubuntu-slim", "--engine-version", "v0.1.0")
+		if code != 2 || !strings.Contains(errs, "init: --runner: ci.runner ubuntu-slim") || !strings.Contains(errs, "15 minutes") {
+			t.Errorf("scope %s with ubuntu-slim: code %d err %q", scope, code, errs)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("scope %s: refused init created the directory", scope)
+		}
+	}
+	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--runner", "ubuntu-latest", "--engine-version", "v0.1.0"); code != 2 || !strings.Contains(errs, "--runner") {
+		t.Fatalf("org with --runner: code %d err %q", code, errs)
+	}
+}
+
+// cmdInit resolves the caller pin through the resolveEngineSHA seam, with
+// the version it pins, before it runs go or writes anything.
+func TestInitCommand_ResolvesEngineSHA(t *testing.T) {
+	var asked []string
+	setResolveEngineSHA(t, func(v string) (string, error) {
+		asked = append(asked, v)
+		return "", fmt.Errorf("refusing to guess the engine commit for %s", v)
+	})
+	dir := filepath.Join(t.TempDir(), "d")
+	code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--visibility", "private",
+		"--runner", "example-runner-set", "--engine-version", "v0.3.0")
+	if code != 2 || !strings.Contains(errs, "refusing to guess") {
+		t.Fatalf("code %d err %q, want 2 and the resolver's error", code, errs)
+	}
+	if len(asked) != 1 || asked[0] != "v0.3.0" {
+		t.Errorf("resolver asked for %v, want [v0.3.0]", asked)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("init created the directory although the pin did not resolve")
+	}
+}
+
 func TestUpgradeCommand(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	old := strings.Replace(hdr, "/main/", "/v0.0.9/", 1)
@@ -261,6 +328,110 @@ func TestUpgradeCommand(t *testing.T) {
 	setEngineVersion(t, "(devel)")
 	if code, _, errs := do("upgrade", "--dir", dir); code != 2 || !strings.Contains(errs, "version") {
 		t.Errorf("devel upgrade: code %d err %q", code, errs)
+	}
+}
+
+// copyTree copies the files under src into a new temp dir.
+func copyTree(t *testing.T, src string) string {
+	t.Helper()
+	dir := t.TempDir()
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(full, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A release candidate upgrades a v0.2.6 config repo offline (the resolver
+// seam stands in for the proxy, before the RC tag exists): the callers pin
+// the RC, README.md.patch is written, and a hand edit then gives .new and
+// exit 1.
+func TestCmdUpgrade_RCVersion(t *testing.T) {
+	setEngineVersion(t, "v0.3.0-rc.1")
+	var asked []string
+	setResolveEngineSHA(t, func(v string) (string, error) {
+		asked = append(asked, v)
+		return placeholderSHA, nil
+	})
+	dir := copyTree(t, filepath.Join("..", "..", "internal", "scaffold", "testdata", "v0.2.6", "private"))
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if len(asked) == 0 || asked[0] != "v0.3.0-rc.1" {
+		t.Errorf("resolver asked for %v, want v0.3.0-rc.1", asked)
+	}
+	for _, f := range []string{".github/workflows/github-as-code.yml", ".github/workflows/rotate-state-key.yml", ".github/workflows/adopt.yml"} {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "@"+placeholderSHA+" # v0.3.0-rc.1\n") {
+			t.Errorf("%s does not pin the RC:\n%s", f, b)
+		}
+		if !strings.Contains(out, "updated "+f+"\n") {
+			t.Errorf("out does not report %s: %q", f, out)
+		}
+	}
+	if strings.Count(out, "updated github-yaml.yaml\n") != 1 {
+		t.Errorf("github-yaml.yaml not reported exactly once: %q", out)
+	}
+	// README.md.patch is written only when the README template changed
+	// since v0.2.6 (scaffold's TestUpgrade_ReadmePatch covers the patch);
+	// either way the message and the file go together.
+	reported := strings.Contains(out, "wrote README.md.patch: apply it with git apply README.md.patch (README.md is not managed), then delete it\n")
+	if _, err := os.Stat(filepath.Join(dir, "README.md.patch")); (err == nil) != reported {
+		t.Errorf("README.md.patch reported %v, stat %v", reported, err)
+	}
+
+	// A second run changes nothing.
+	os.Remove(filepath.Join(dir, "README.md.patch"))
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || strings.Contains(out, "updated") || strings.Contains(out, "README.md.patch") {
+		t.Errorf("second run: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "README.md.patch")); !os.IsNotExist(err) {
+		t.Error("second run wrote README.md.patch")
+	}
+
+	// A hand edit below the managed header: .new and exit 1.
+	f := filepath.Join(dir, ".github", "workflows", "github-as-code.yml")
+	b, _ := os.ReadFile(f)
+	edited := strings.Replace(string(b), "name: github-as-code", "name: github-as-cod3", 1)
+	os.WriteFile(f, []byte(edited), 0o644)
+	code, _, errs = do("upgrade", "--dir", dir)
+	want := "conflict: .github/workflows/github-as-code.yml: hand-edited; wrote .github/workflows/github-as-code.yml.new. " +
+		"A managed file cannot keep a hand edit: replace it (mv .github/workflows/github-as-code.yml.new .github/workflows/github-as-code.yml) and run upgrade again\n"
+	if code != 1 || !strings.Contains(errs, want) {
+		t.Errorf("hand edit: code %d err %q", code, errs)
+	}
+	if got, _ := os.ReadFile(f); string(got) != edited {
+		t.Error("hand-edited caller was overwritten")
+	}
+	if _, err := os.Stat(f + ".new"); err != nil {
+		t.Error(err)
+	}
+
+	// What the message says to do ends the conflict.
+	if err := os.Rename(f+".new", f); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("upgrade", "--dir", dir); code != 0 || errs != "" {
+		t.Errorf("after mv .new: code %d out %q err %q", code, out, errs)
 	}
 }
 
@@ -579,6 +750,49 @@ func TestExportCheckUnsupported_NewHook(t *testing.T) {
 	}
 }
 
+// A count the token cannot read is unknown (Q1): the CI READ PAT cannot see
+// webhooks the owner's baseline counts, and that is no finding; --update
+// keeps the known count, and a reader that sees it replaces an unreadable
+// baseline line.
+func TestExportCheckUnsupported_UnreadableIsUnknown(t *testing.T) {
+	dir, set := adopted(t, map[string]string{"/repos/acme-org/a/hooks": hooksOne}, "a")
+	known := "repos/a: webhooks: 1 (not managed)\n"
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, known) {
+		t.Fatalf("baseline %q has no %q", got, known)
+	}
+	// The key that was not compared is named on stderr, once; stdout and the
+	// exit code say "no difference".
+	const notice = "export: repos/a: webhooks: not readable, not compared\n"
+	set("/repos/acme-org/a/hooks", `{"$status":403}`)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || strings.Count(errs, notice) != 1 {
+		t.Fatalf("live unreadable: code %d out %q err %q", code, out, errs)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, known) || strings.Contains(got, "not readable") {
+		t.Fatalf("--update with live unreadable: %q", got)
+	}
+	// The reverse: an unreadable baseline line against a live count.
+	unread := "repos/a: webhooks: not readable with this token (HTTP 403 Forbidden)\n"
+	os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte(unread), 0o644)
+	set("/repos/acme-org/a/hooks", `[{"id":1},{"id":2}]`)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || strings.Count(errs, notice) != 1 {
+		t.Fatalf("baseline unreadable: code %d out %q err %q", code, out, errs)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); got != "repos/a: webhooks: 2 (not managed)\n" {
+		t.Fatalf("--update with baseline unreadable: %q", got)
+	}
+	// Two known counts that differ are still findings.
+	set("/repos/acme-org/a/hooks", hooksOne)
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
+	if code != 1 || out != "+ repos/a: webhooks: 1 (not managed)\n- repos/a: webhooks: 2 (not managed)\n" {
+		t.Fatalf("known counts differ: code %d out %q", code, out)
+	}
+	if strings.Contains(errs, "not compared") {
+		t.Fatalf("known counts differ: stderr %q has a not-compared notice", errs)
+	}
+}
+
 func TestExportCheckUnsupported_IgnoresYAMLEdits(t *testing.T) {
 	dir, _ := adopted(t, nil, "a")
 	p := filepath.Join(dir, "repos", "a.yaml")
@@ -619,6 +833,400 @@ func TestExportFlagConflicts(t *testing.T) {
 	} {
 		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || errs == "" {
 			t.Errorf("%q: code %d err %q", args, code, errs)
+		}
+	}
+}
+
+// v026 is a copy of scaffold's v0.2.6 init render of scope (a config repo
+// before upgrade), with the engine at v0.3.0 and an offline pin resolver.
+func v026(t *testing.T, scope string) string {
+	t.Helper()
+	setEngineVersion(t, "v0.3.0")
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	return copyTree(t, filepath.Join("..", "..", "internal", "scaffold", "testdata", "v0.2.6", scope))
+}
+
+// replaceIn replaces every match of re in dir/rel with repl and fails when
+// nothing matches.
+func replaceIn(t *testing.T, dir, rel, re, repl string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	b := readFile(t, p)
+	out := regexp.MustCompile(re).ReplaceAllString(b, repl)
+	if out == b {
+		t.Fatalf("%s: nothing matches %s", rel, re)
+	}
+	if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	ciCaller     = ".github/workflows/github-as-code.yml"
+	rotateCaller = ".github/workflows/rotate-state-key.yml"
+)
+
+// The owner sets ci.runner before upgrading, while the v0.2.6 workflows
+// still run on ubuntu-latest: the explicit value stays, the callers carry
+// it, and upgrade says that the workflows' runs-on was not carried over.
+func TestCmdUpgrade_ExplicitRunnerBeatsLegacyRunsOn(t *testing.T) {
+	dir := v026(t, "private")
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, cfg); !strings.Contains(got, "runner: example-runner-set\n") || strings.Contains(got, "ubuntu-latest") {
+		t.Errorf("ci.runner did not stay example-runner-set:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller, ".github/workflows/adopt.yml"} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the explicit runner:\n%s", f, got)
+		}
+	}
+	for _, want := range []string{"note: ", "ci.runner example-runner-set", "ubuntu-latest", ciCaller, rotateCaller} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out lacks %q: %q", want, out)
+		}
+	}
+}
+
+// After a conflict the owner sets ci.runner and takes one <file>.new, while
+// the other workflow is still the v0.2.6 one: the rerun keeps the owner's
+// ci.runner, renders both callers with it, and says so.
+func TestCmdUpgrade_ExplicitRunnerSurvivesRerunWithLegacyFile(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-two")
+	}
+	// Two hand edits beyond runs-on: both workflows conflict.
+	replaceIn(t, dir, ciCaller, `cron: "23 5 \* \* \*"`, `cron: "0 1 * * *"`)
+	replaceIn(t, dir, rotateCaller, `name: rotate-state-key`, "name: rotate-state-keY")
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 1 || strings.Count(errs, "conflict: ") != 2 {
+		t.Fatalf("first run: code %d out %q err %q, want 1 and two conflicts", code, out, errs)
+	}
+
+	// The owner picks a runner, takes the CI caller's .new and drops the
+	// edit to the rotate workflow, which is a v0.2.6 workflow still.
+	replaceIn(t, dir, "github-yaml.yaml", `runner: \S+`, "runner: example-runner-set")
+	ci := filepath.Join(dir, filepath.FromSlash(ciCaller))
+	if err := os.Rename(ci+".new", ci); err != nil {
+		t.Fatal(err)
+	}
+	replaceIn(t, dir, rotateCaller, `name: rotate-state-keY`, "name: rotate-state-key")
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rotateCaller)) + ".new"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun replaced the owner's ci.runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the owner's runner:\n%s", f, got)
+		}
+	}
+	for _, want := range []string{"note: ", "ci.runner example-runner-set", "example-runner-two", rotateCaller} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rerun out lacks %q: %q", want, out)
+		}
+	}
+}
+
+// The reverse still holds: a config without ci.runner takes it from the
+// v0.2.6 workflows (migrate's default is not the owner's choice), silently.
+func TestCmdUpgrade_LegacyRunsOnSeedsAbsentRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("ci.runner was not taken from the workflows:\n%s", got)
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("a seeded runner is not a conflict, but upgrade noted one: %q", out)
+	}
+}
+
+// The pin does not resolve on the first run (network down): the config is
+// migrated, the workflows are not touched, and the rerun still takes
+// ci.runner from them, since the owner never chose the migrate default.
+func TestCmdUpgrade_ResolverFailureThenRerunKeepsLegacyRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	workflow := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller)))
+	setResolveEngineSHA(t, func(string) (string, error) { return "", errors.New("proxy unreachable") })
+	if code, _, errs := do("upgrade", "--dir", dir); code != 2 || !strings.Contains(errs, "proxy unreachable") {
+		t.Fatalf("first run: code %d err %q, want 2 and the resolver's error", code, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); got != workflow {
+		t.Error("the first run touched a workflow although the pin did not resolve")
+	}
+
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun lost the workflows' runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the workflows' runner:\n%s", f, got)
+		}
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
+	}
+}
+
+// A public config repo whose v0.2.6 workflows run on a scale set cannot be
+// upgraded as it is: upgrade refuses before it writes anything (not even
+// the migrated github-yaml.yaml) and says how to go on.
+func TestCmdUpgrade_PublicScaleSetRefusedBeforeAnyWrite(t *testing.T) {
+	dir := v026(t, "public")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 {
+		t.Fatalf("code %d out %q err %q, want 2", code, out, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		for p := range after {
+			if before[p] != after[p] {
+				t.Errorf("%s was written before the refusal", p)
+			}
+		}
+	}
+	if out != "" {
+		t.Errorf("out %q, want nothing reported as updated", out)
+	}
+	for _, want := range []string{"example-runner-set", "GitHub-hosted", "nothing was written", "runs-on", "ci.runner", ciCaller, rotateCaller, "run upgrade again"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("err lacks %q: %q", want, errs)
+		}
+	}
+
+	// The way out the message names: an explicit hosted ci.runner wins.
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: ubuntu-24.04\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "note: ") {
+		t.Fatalf("with ci.runner set: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); !strings.Contains(got, "      runner: ubuntu-24.04\n") {
+		t.Errorf("caller does not carry ubuntu-24.04:\n%s", got)
+	}
+}
+
+// An explicit ci.runner a public config repo cannot use is refused the same
+// way: before any write, naming the key to change.
+func TestCmdUpgrade_PublicExplicitScaleSetRefused(t *testing.T) {
+	dir := v026(t, "public")
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "GitHub-hosted") || !strings.Contains(errs, "ci.runner") {
+		t.Fatalf("code %d out %q err %q, want 2 and the GitHub-hosted rule", code, out, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		t.Error("files were written before the refusal")
+	}
+}
+
+// runs-on edited in one job only: the v0.2.6 workflows name two runners and
+// the config has no ci.runner. upgrade exits 2 with the repo untouched (no
+// migrated config, no <file>.new rendered with a runner nobody chose) and
+// names each line; setting ci.runner is the way on.
+func TestCmdUpgrade_DisagreeingRunsOnRefusedBeforeAnyWrite(t *testing.T) {
+	dir := v026(t, "private")
+	ci := filepath.Join(dir, filepath.FromSlash(ciCaller))
+	if err := os.WriteFile(ci, []byte(strings.Replace(readFile(t, ci), "runs-on: ubuntu-latest", "runs-on: example-runner-set", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || out != "" {
+		t.Fatalf("code %d out %q err %q, want 2 and no output", code, out, errs)
+	}
+	if !maps.Equal(before, snapshot(t, dir)) {
+		t.Error("files were written before the refusal")
+	}
+	for _, want := range []string{
+		"  " + ciCaller + ":43: runs-on: example-runner-set\n",
+		"  " + ciCaller + ":76: runs-on: ubuntu-latest\n",
+		"  " + rotateCaller + ":36: runs-on: ubuntu-latest\n",
+		"nothing was written", "set ci.runner in github-yaml.yaml", "run upgrade again",
+	} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("err lacks %q:\n%s", want, errs)
+		}
+	}
+
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || errs != "" {
+		t.Fatalf("with ci.runner set: code %d out %q err %q", code, out, errs)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry ci.runner:\n%s", f, got)
+		}
+	}
+	if !strings.Contains(out, "note: ci.runner example-runner-set in github-yaml.yaml is used; runs-on ubuntu-latest of the v0.2.6 workflows ("+ciCaller+", "+rotateCaller+") is not carried over\n") {
+		t.Errorf("out does not note the value left behind: %q", out)
+	}
+}
+
+// repos.visibility moved from private to public after the upgrade: the next
+// upgrade removes the managed adopt.yml and says so; a hand-edited one
+// stays, as a conflict (exit 1).
+func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
+	const adopt = ".github/workflows/adopt.yml"
+	dir := v026(t, "private")
+	if code, out, errs := do("upgrade", "--dir", dir); code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	os.Remove(filepath.Join(dir, "README.md.patch"))
+	full := filepath.Join(dir, filepath.FromSlash(adopt))
+	managed := readFile(t, full)
+	replaceIn(t, dir, "github-yaml.yaml", `visibility: private`, "visibility: public")
+
+	// Hand-edited first: left alone, exit 1.
+	edited := strings.Replace(managed, "name: adopt", "name: adopT", 1)
+	if err := os.WriteFile(full, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("upgrade", "--dir", dir)
+	want := "conflict: " + adopt + ": hand-edited, and repos.visibility public has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n"
+	if code != 1 || !strings.Contains(errs, want) || strings.Contains(out, "removed") {
+		t.Fatalf("hand-edited adopt.yml: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, full); got != edited {
+		t.Error("the hand-edited adopt.yml was changed")
+	}
+	if _, err := os.Stat(full + ".new"); !os.IsNotExist(err) {
+		t.Error("a .new was written for a file this scope does not render")
+	}
+
+	// Intact: removed and reported.
+	if err := os.WriteFile(full, []byte(managed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "removed "+adopt+"\n") || strings.Contains(out, "already at") {
+		t.Fatalf("managed adopt.yml: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(full); !os.IsNotExist(err) {
+		t.Errorf("adopt.yml is still there (stat: %v)", err)
+	}
+}
+
+// migrate fails on a config file that does not parse: nothing is written,
+// so no default ci.runner stands in github-yaml.yaml for the owner's choice,
+// and the rerun after the fix still takes the runner from the v0.2.6
+// workflows.
+func TestCmdUpgrade_MigrateFailureWritesNothingAndRerunKeepsLegacyRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	header := strings.Replace(strings.SplitN(readFile(t, filepath.Join(dir, "github-yaml.yaml")), "\n", 2)[0], "config.schema.json", "repo.schema.json", 1)
+	bad := filepath.Join(dir, "repos", "zz.yaml")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte(header+"\ntopics: [a, b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "repos/zz.yaml") {
+		t.Fatalf("first run: code %d out %q err %q, want 2 naming repos/zz.yaml", code, out, errs)
+	}
+	after := snapshot(t, dir)
+	for p := range after {
+		if before[p] != after[p] {
+			t.Errorf("%s was written although migrate failed", p)
+		}
+	}
+
+	if err := os.WriteFile(bad, []byte(header+"\ntopics: [a, b]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun lost the workflows' runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller, ".github/workflows/adopt.yml"} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the workflows' runner:\n%s", f, got)
+		}
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
+	}
+}
+
+// A bare `ci:` (null) loads as an empty ci block, and upgrade treats it as
+// one: the block gets its keys (the runner from the v0.2.6 workflows) and
+// the upgraded config validates.
+func TestCmdUpgrade_NullCIIsAnEmptyBlock(t *testing.T) {
+	for _, null := range []string{"ci:\n", "ci: ~\n"} {
+		for _, runner := range []string{"example-runner-set", "ubuntu-latest"} {
+			t.Run(strings.TrimSpace(null)+" "+runner, func(t *testing.T) {
+				dir := v026(t, "private")
+				cfg := filepath.Join(dir, "github-yaml.yaml")
+				if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+null), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if runner != "ubuntu-latest" {
+					for _, f := range []string{ciCaller, rotateCaller} {
+						replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: "+runner)
+					}
+				}
+				code, out, errs := do("upgrade", "--dir", dir)
+				if code != 0 {
+					t.Fatalf("code %d out %q err %q", code, out, errs)
+				}
+				if got := readFile(t, cfg); !strings.Contains(got, "ci:\n  runner: "+runner+"\n") {
+					t.Errorf("ci is not a block with runner %s:\n%s", runner, got)
+				}
+				if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); !strings.Contains(got, "      runner: "+runner+"\n") {
+					t.Errorf("caller does not carry %s:\n%s", runner, got)
+				}
+				if code, out, errs := do("validate", "--dir", dir); code != 0 {
+					t.Errorf("validate after upgrade: code %d out %q err %q", code, out, errs)
+				}
+			})
 		}
 	}
 }

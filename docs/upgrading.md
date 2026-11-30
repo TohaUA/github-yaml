@@ -21,21 +21,54 @@ database adds a second check: a published version can never change.
 - Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
   `go get -tool` records the engine as `// indirect`.
 
-  `changed` maps a `go.mod` or `go.sum` change to every stack. Run
-  `task verify`; all `No changes.` means the update is safe.
+  The pull request moves `go.mod` and `go.sum` only, which is half an
+  upgrade: the `$schema` headers and, in a user config repo in git mode,
+  the CI callers still name the old release, so every CI job of that pull
+  request fails its engine-version check. Check out its branch, run the
+  manual steps below with the version it names, and push the result.
 - Manually, with the scaffolded Taskfile:
 
   ```sh
   task upgrade -- vX.Y.Z   # go get -tool …@vX.Y.Z, go mod tidy, upgrade, validate
   task verify              # unmanaged, plan-all --require no-changes, export --check-unsupported
+  git status --short       # read what the upgrade changed; it can write new files
+  git add -A && git commit -m "engine: vX.Y.Z"
   ```
+
+  `changed` maps a `go.mod` or `go.sum` change to every stack; `task verify`
+  with all `No changes.` means the update is safe. `git commit -a` would
+  leave out a file `upgrade` wrote for the first time (a new workflow).
+
+## What `upgrade` writes
+
+`go tool github-yaml upgrade` runs the registered YAML migrations and
+rewrites the `$schema` header of every YAML file. For a user config repo in
+git mode it also re-renders the managed files from `github-yaml.yaml`: the
+callers in `.github/workflows/` (`github-as-code.yml`,
+`rotate-state-key.yml`, `adopt.yml`), pinned to the commit of the release
+in `go.mod`, and `.github/dependabot.yml`. This step needs the network.
+Each managed file carries the hash of its render in its first line:
+
+| The file is | `upgrade` |
+|---|---|
+| unchanged since its render | rewrites it when the render differs |
+| missing (deleted) | writes it again |
+| edited by hand | leaves it, writes `<file>.new`, exits 1 |
+| `adopt.yml` after `repos.visibility` became `public` | removes it; a hand-edited one is left and reported (exit 1) until it is deleted |
+
+After a conflict, replace the file with the render (`mv <file>.new <file>`)
+and run `upgrade` again. A managed file cannot keep a hand edit; what a
+caller takes from `github-yaml.yaml` is `ci.runner` and `repos.visibility`.
+With `repos.visibility: public`, `upgrade` refuses a `ci.runner` that is not a
+GitHub-hosted label (exit 2, nothing written).
 
 ## Breaking changes cost config repos little
 
 The engine owns the OpenTofu roots, so `moved` blocks fix state addresses on
 the next apply. `github-yaml upgrade` runs registered YAML migrations (an old
-key is accepted with a warning for one release, then removed) and rewrites
-`$schema` headers.
+key is accepted with a warning for one release, then removed), rewrites
+`$schema` headers and re-renders the CI callers (see "What `upgrade`
+writes").
 
 ## Proof before release
 
@@ -52,7 +85,13 @@ planned resource values in `compat/<v>/expected.json`. `TestCompat`
    values with `expected.json`.
 
 A difference names the resource address. The test never writes the committed
-fixture, except `expected.json` under `-update`. Each minor release adds its own `compat/<v>/`, generated
+fixture, except `expected.json` under `-update`. A committed fixture is
+not edited by hand either, with one owner-approved exception: for v0.3.0,
+which turned three v0.2.x warnings into errors, `compat/v0.2.0` quotes
+`fork.sync: "off"` in `repos/forked.yaml` and sets
+`community.private_vulnerability_reporting: null` in `repos/envs.yaml` (a
+private repository), so it validates against v0.3.0; its `expected.json`
+did not change. Each minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
 the commit diff; patch releases add none. The test skips when `tofu` is
 not on `PATH`; CI has it.
@@ -61,6 +100,74 @@ not on `PATH`; CI has it.
 
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
+
+## v0.2.6 to v0.3.0
+
+v0.3.0 is a minor release: the CI workflows move into the engine.
+
+- **Upgrade:** `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@v0.3.0`,
+  then `go tool github-yaml upgrade`. For a user config repo in git mode it
+  needs the network (it resolves the commit of the v0.3.0 tag through the Go
+  proxy and `git ls-remote`; when that fails it exits 2 with the YAML
+  files already migrated, and a second run finishes the job), and it:
+  - adds `ci:` to `github-yaml.yaml` (`runner: ubuntu-latest`, `watch: []`);
+  - replaces the v0.2.6 workflows with thin callers of the engine's reusable
+    workflows, adds `adopt.yml` outside scope `public`, and rewrites
+    `.github/dependabot.yml`;
+  - writes `README.md.patch`: apply it (`git apply README.md.patch`), delete
+    it, and commit the result with the rest.
+
+  See [docs/ci.md](ci.md).
+- **The runner.** Without a `ci.runner` of your own, `upgrade` takes it from
+  the `runs-on` lines of the v0.2.6 workflows. They must all name the same
+  single label, which becomes `ci.runner`. Otherwise (two different labels,
+  a list, a block, an expression, `self-hosted`) `upgrade` lists every line,
+  writes nothing and exits 2: make the lines agree, or set `ci.runner`. A
+  `ci.runner` set in `github-yaml.yaml` before the upgrade wins over
+  `runs-on`, and `upgrade` prints `note: ci.runner <r> in github-yaml.yaml
+  is used; runs-on <v> of the v0.2.6 workflows (<files>) is not carried
+  over` for each value it drops. With `repos.visibility: public` the runner,
+  from either source, must be a GitHub-hosted label (`ubuntu-latest`,
+  `ubuntu-NN.NN`, `ubuntu-NN.NN-arm`); any other is refused
+  the same way (exit 2, nothing written): change every `runs-on` to such a
+  label, or set `ci.runner` to one.
+- **A hand-edited workflow.** `upgrade` replaces a v0.2.6 workflow that
+  differs from the v0.2.6 render only in `runs-on` values and in the commit
+  and tag of step pins, and a `.github/dependabot.yml` that is byte-identical
+  to the v0.2.6 one. Any other edit is a conflict: `upgrade` leaves the file, writes the new
+  render as `<file>.new`, prints `conflict: <file>: hand-edited; wrote
+  <file>.new` and exits 1 after writing every other file. A caller cannot
+  keep a hand edit, so:
+
+  ```sh
+  # a caller holds no steps: put the runner into ci.runner in github-yaml.yaml; any other edit is dropped
+  mv .github/workflows/github-as-code.yml.new .github/workflows/github-as-code.yml
+  go tool github-yaml upgrade            # exit 0; re-renders the callers when ci: changed
+  ```
+
+  Running `upgrade` again without replacing the file gives the same
+  conflict, and so does copying the new content in while keeping the edit:
+  the file's header records the hash of the render.
+- **Dependabot:** the rendered `.github/dependabot.yml` keeps `gomod` only
+  (the engine ref is the callers' only action, and it moves with `upgrade`).
+  A Dependabot `gomod` bump of the engine alone fails CI's engine-version
+  check until `go tool github-yaml upgrade` is run on that branch.
+- **Unsafe applies in a private repository:** the `apply_unsafe` dispatch is
+  gone. A held plan prints its digest; apply it with `gh workflow run
+  github-as-code.yml --ref main -f approve_digest=<hex>`.
+- **v0.3.0 refuses three things that v0.2.x only warned about.** Run `go tool
+  github-yaml validate` before `upgrade` to see them:
+  - `repos.visibility: public` with a state mode other than git is refused
+    at load: a public config repo needs `state.mode: git`, with its state in
+    a separate private repository.
+  - `community.private_vulnerability_reporting` on a repository whose
+    effective visibility is not public is an error: remove the key, or set
+    it to `null` there to opt out of `defaults.yaml`.
+  - a plain `fork.sync: off` is an error (YAML 1.1 reads it as a boolean):
+    quote it as `sync: "off"`.
+- **New commands:** `adopt-check`, `watch-workflows`, `plan-all --only`,
+  `validate --ci-scope`. `plan-all` also writes `.plans/changes.txt` and
+  ends `summary.txt` with `# digest: sha256:<hex>`.
 
 ## v0.2.5 to v0.2.6
 
@@ -238,6 +345,14 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
 
   ```sh
   git -C .state status --short; git -C .state log --oneline @{u}..   # both empty: nothing unpushed
+  ```
+
+  with
+
+  ```sh
+  git -C .state status --short
+  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
+  ```
 
 - `validate` refuses plain (unquoted) scalars, keys and values, that
   OpenTofu's YAML 1.1 decoder reads differently from the YAML 1.2 rules
@@ -253,8 +368,8 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   existing YAML valid: such a file was already planned wrongly
   (`description: yes` planned `"true"`, a label key `no:` planned a label
   `false` and deleted the live `no` label), so refusing it is the fix. The
-  one exception is `fork.sync: off`, which plans nothing yet: a warning
-  until v0.3.0, then an error. Files written by `export` are already
+  one exception was `fork.sync: off`, which plans nothing yet: a warning
+  in v0.2.x, an error since v0.3.0. Files written by `export` are already
   quoted, except a label named `<<`, which `export` before v0.2.4 wrote
   plain (OpenTofu reads it as a merge key): quote it by hand.
 - `validate` refuses `archived: true`, `fork` and `template` in
@@ -350,10 +465,6 @@ v0.2.4 is a patch release: every v0.2.3 file stays valid.
   with
 
   ```sh
-  git -C .state status --short
-  git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
-  ```
-
   changes=false
   n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
   if [ "$n" -gt 0 ]; then changes=true; fi
@@ -521,7 +632,7 @@ On each machine, remove `github.com/TohaUA/github-yaml` from `GOPRIVATE`,
 ## v0.2.0 to v0.2.1
 
 v0.2.1 is a patch release: every v0.2.0 file stays valid. Two combinations
-that cannot fully work now warn in `validate`; v0.3.0 will refuse them.
+that cannot fully work now warn in `validate`; since v0.3.0 they are errors.
 
 - `repos.visibility: public` with S3 state (set, or by default with no
   `state` key). `validate` prints `warning: repos.visibility public needs
@@ -601,8 +712,41 @@ state would have to be moved first, which the engine does not do.
 
 ## Rollback
 
-Re-pin `go.mod`. This is safe until something is applied; a newer provider may
-upgrade the state format, and upgrade notes flag such releases.
+Revert the upgrade commit with git. Re-pinning `go.mod` alone is not a
+rollback: `upgrade` also rewrote the `$schema` header of every YAML file
+and, since v0.3.0, `github-yaml.yaml` (`ci:`) and the managed files (the
+callers, pinned to the newer release's commit, and
+`.github/dependabot.yml`). With only `go.mod` moved back, every CI job
+fails its engine-version check (`engine workflow <new> ≠ go.mod <old>`), and
+the older engine's `upgrade` does not go down: `migrate: config is for
+<new>, newer than the running engine <old>; downgrades are not supported`.
+
+```sh
+git revert <upgrade commit>      # -m 1 for a merge commit
+task validate
+task verify
+```
+
+The revert restores `go.mod`, `go.sum`, the headers, `github-yaml.yaml`,
+`.github/` and `README.md` as one change; for v0.3.0 it also deletes
+`adopt.yml` and brings back the v0.2.6 workflows. An upgrade that is not
+committed yet is undone with `git restore .` and by deleting the untracked
+files `upgrade` wrote (`git status --short` lists them: a new `adopt.yml`,
+`README.md.patch`, any `<file>.new`).
+
+What a revert does not roll back:
+
+- Anything applied with the newer release. The changes stay on GitHub, and
+  the state stays as the newer release wrote it. A release may ship a
+  provider that upgrades the state format, or `moved` blocks that change
+  state addresses; its upgrade notes say so, and after an apply with such a
+  release the older engine may no longer read the state. v0.3.0 is not one:
+  its OpenTofu roots, provider lock and `.opentofu-version` are those of
+  v0.2.6.
+- Files committed after the upgrade (a repository adopted since) keep the
+  newer `$schema` header. Set it to the older version by hand: `validate`
+  warns about a header that differs from the running engine, and a later
+  `upgrade` stops on headers that disagree.
 
 ## Developing the engine against a real config
 

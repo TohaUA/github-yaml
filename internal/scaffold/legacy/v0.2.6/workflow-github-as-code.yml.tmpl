@@ -1,0 +1,252 @@
+# Plan on pull requests, apply on main (github-yaml; README "CI").
+#
+# Secrets (repository secrets unless noted; README "CI" lists their tokens):
+#   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight): read permissions,
+#                       except Contents read and write (merge settings)
+#   GHYAML_WRITE_TOKEN  write PAT, an environment secret of the apply
+#                       environments only
+#   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>
+{%- if eq .Visibility "public"%}
+#   GHYAML_STATE_REPO   owner/name of the private state repository
+{%- end%}
+# GitHub refuses secret names that start with GITHUB_, so each is mapped onto
+# the variable the engine reads (GITHUB_TOKEN, GITHUB_YAML_STATE_*).
+# Never pull_request_target; never GH_TOKEN (the engine would prefer it).
+name: github-as-code
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      apply_unsafe:
+        description: Apply a plan classified unsafe (deletes, visibility, loosened settings)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 5 * * *"
+
+permissions:
+  contents: read
+
+# A run waits for an earlier run of this workflow on the same ref. GitHub
+# keeps one pending run per group and cancels the older pending one, so a
+# pending run on main can be replaced by a newer one (README "CI").
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      validate_only: ${{ github.actor == 'dependabot[bot]' }}
+    steps:
+      - name: Pull request from this repository
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::error::pull requests from another repository are not run"
+            exit 1
+          fi
+      # Dependabot runs get no Actions secrets; their run is validate only.
+      - name: No collaborators besides the owner
+        if: github.actor != 'dependabot[bot]'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          others=$(gh api --paginate "repos/$REPO/collaborators?affiliation=direct" |
+            jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
+          if [ "$others" != 0 ]; then
+            echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
+            exit 1
+          fi
+
+  plan:
+    needs: preflight
+    runs-on: ubuntu-latest
+    # Above the CLI's 2h retry budget (--retry-budget), so the budget runs
+    # out first.
+    timeout-minutes: 150
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      class: ${{ steps.plan.outputs.class }}
+      plan_digest: ${{ steps.plan.outputs.plan_digest }}
+    steps:
+      - uses: {%.Uses "checkout"%}
+        with:
+          persist-credentials: false
+      - uses: {%.Uses "setup-go"%}
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate
+        run: go tool github-yaml validate
+      - name: OpenTofu version from the engine
+        id: tofu
+        if: needs.preflight.outputs.validate_only != 'true'
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' {%.EnginePath%})/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: {%.Uses "setup-opentofu"%}
+        if: needs.preflight.outputs.validate_only != 'true'
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      - name: Plan
+        id: plan
+        if: needs.preflight.outputs.validate_only != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+{%- if eq .Visibility "public"%}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=(--secrets env --log summary --classify)
+          # The daily run is the drift check: any change fails it.
+          if [ "$EVENT" = schedule ]; then args+=(--require no-changes); fi
+          go tool github-yaml plan-all "${args[@]}"
+          body=$(grep -v '^#' .plans/summary.txt || true)
+          # grep -c reads all its input: grep -q stops at the first match, and
+          # on a summary larger than a pipe buffer the writer's SIGPIPE then
+          # fails the pipeline under pipefail, which would read as no match.
+          changes=false
+          n=$(printf '%s\n' "$body" | { grep -Ev '^[^ ]+: No changes\.( live-not-in-yaml=[0-9]+)?( class=[^ ]+)?$' || true; } | { grep -c . || true; })
+          if [ "$n" -gt 0 ]; then changes=true; fi
+          class=safe
+          n=$(printf '%s\n' "$body" | { grep -c 'class=unsafe' || true; })
+          if [ "$n" -gt 0 ]; then class=unsafe; fi
+          # grep exits 1 on a summary with no stack lines (a config repo that
+          # manages nothing yet); that is an empty plan, not an error.
+          digest=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
+          {
+            echo "changes=$changes"
+            echo "class=$class"
+            echo "plan_digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+          echo "changes=$changes class=$class"
+
+  # An unsafe plan in a private repository is applied only by a
+  # workflow_dispatch with apply_unsafe (required reviewers work only in
+  # public repositories on GitHub Free, Pro and Team).
+  apply-skipped:
+    needs: plan
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.changes == 'true' &&
+      needs.plan.outputs.class != 'safe' &&
+      github.event.repository.visibility != 'public' &&
+      !(inputs.apply_unsafe == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Unsafe plan not applied
+        run: echo "::notice::the plan is unsafe and was not applied; read it locally, then run this workflow from main with apply_unsafe"
+
+  apply:
+    needs: plan
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.changes == 'true' &&
+      (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.apply_unsafe == true)
+    environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
+    runs-on: ubuntu-latest
+    # plan-all and apply-all each get the 2h retry budget. Push state and
+    # Keep the unpushed state are if: always(), so they also run in a job
+    # cancelled by this timeout.
+    timeout-minutes: 300
+    # The jobs that write state (apply in github-as-code.yml, rekey in
+    # rotate-state-key.yml) run one at a time.
+    concurrency:
+      group: state
+      cancel-in-progress: false
+    steps:
+      - uses: {%.Uses "checkout"%}
+        with:
+          persist-credentials: false
+      - uses: {%.Uses "setup-go"%}
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: OpenTofu version from the engine
+        id: tofu
+        run: |
+          set -euo pipefail
+          go mod download
+          echo "version=$(cat "$(go list -m -f '{{.Dir}}' {%.EnginePath%})/.opentofu-version")" >> "$GITHUB_OUTPUT"
+      - uses: {%.Uses "setup-opentofu"%}
+        with:
+          tofu_version: ${{ steps.tofu.outputs.version }}
+          tofu_wrapper: false
+      # No plan is stored between jobs: plan again here and apply only the
+      # plan the plan job showed.
+      - name: Plan again
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+{%- if eq .Visibility "public"%}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
+          WANT: ${{ needs.plan.outputs.plan_digest }}
+        run: |
+          set -euo pipefail
+          go tool github-yaml plan-all --secrets env --log summary --classify
+          got=$({ grep -v '^#' .plans/summary.txt || true; } | sha256sum | cut -c1-64)
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the plan changed since the plan job; nothing was applied"
+            exit 1
+          fi
+      - name: Apply
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+{%- if eq .Visibility "public"%}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
+        run: go tool github-yaml apply-all --secrets env --log summary
+      - name: Push state
+        id: push
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+{%- if eq .Visibility "public"%}
+          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
+        run: go tool github-yaml state push --secrets env
+{%- if eq .Visibility "public"%}
+      # This repository's artifacts are public: even encrypted state is never
+      # uploaded here. The state branch in the state repository keeps the
+      # state from before this run.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        run: echo "::error::state not pushed and not uploaded (public repository); follow README \"After exit 75\", entry state not pushed"
+{%- else%}
+      # Encrypted state files only; nothing plaintext is ever uploaded.
+      - name: Keep the unpushed state
+        if: always() && steps.push.outcome == 'failure'
+        uses: {%.Uses "upload-artifact"%}
+        with:
+          name: encrypted-state
+          path: .state/**/*.tfstate
+          include-hidden-files: true
+          retention-days: 7
+{%- end%}

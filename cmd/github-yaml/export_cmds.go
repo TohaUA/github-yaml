@@ -491,39 +491,44 @@ func (x exporter) check() int {
 	return code
 }
 
-// checkUnsupported is export --check-unsupported [--update].
+// checkUnsupported is export --check-unsupported [--update]. A count the
+// token cannot read is unknown, not a difference (runner.DiffUnsupported,
+// runner.MergeUnsupported), so the CI READ PAT can run it (Q1). The check
+// names each such key on stderr (`export: <key>: not readable, not
+// compared`); stdout and the exit code are those of the known lines alone.
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
 		return code
-	}
-	if update {
-		if err := runner.WriteUnsupported(x.uns, lines); err != nil {
-			fmt.Fprintln(x.stderr, "export:", err)
-			return exitError
-		}
-		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
-		return 0
 	}
 	base, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export:", err)
 		return exitError
 	}
-	code = 0
-	for _, l := range lines {
-		if !slices.Contains(base, l) {
-			fmt.Fprintln(x.stdout, "+", l)
-			code = exitFindings
+	if update {
+		if err := runner.WriteUnsupported(x.uns, runner.MergeUnsupported(base, lines)); err != nil {
+			fmt.Fprintln(x.stderr, "export:", err)
+			return exitError
 		}
+		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
+		return 0
 	}
-	for _, l := range base {
-		if !slices.Contains(lines, l) {
-			fmt.Fprintln(x.stdout, "-", l)
-			code = exitFindings
-		}
+	added, removed, skipped := runner.DiffUnsupported(base, lines)
+	// Unknown is not a difference, but it is a blind spot: name it.
+	for _, k := range skipped {
+		fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
 	}
-	return code
+	for _, l := range added {
+		fmt.Fprintln(x.stdout, "+", l)
+	}
+	for _, l := range removed {
+		fmt.Fprintln(x.stdout, "-", l)
+	}
+	if len(added)+len(removed) > 0 {
+		return exitFindings
+	}
+	return 0
 }
 
 func printUnsupported(w io.Writer, stack string, uns []string) {
@@ -547,6 +552,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	fl.StringVar(&o.KeyPrefix, "key-prefix", "", "state key prefix, e.g. github/<owner> (required with --state s3)")
 	fl.StringVar(&o.Module, "module", "", "Go module path of the config repo (default github.com/<owner>/github-config)")
 	fl.StringVar(&o.EngineVersion, "engine-version", "", "engine release to pin (default: the running version)")
+	fl.StringVar(&o.Runner, "runner", "", "runs-on for the CI workflows, written to ci.runner: a GitHub-hosted label or a runner scale-set name (default ubuntu-latest; --kind user --state git only; never ubuntu-slim; scope public: ubuntu-latest, ubuntu-NN.NN or ubuntu-NN.NN-arm only)")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
@@ -569,6 +575,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	if o.EngineVersion == "" {
 		o.EngineVersion = engineVersion()
 	}
+	o.ResolveSHA = resolveEngineSHA
 	if err := scaffold.Init(*dir, o); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
@@ -604,6 +611,18 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 	}
+	// The config as the owner left it: whether ci.runner was set (migrate
+	// adds its default below, and after that the two look the same), and
+	// every refusal that needs no network, before anything is written.
+	before, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
+	if err := scaffold.CheckUpgrade(*dir, before, scaffold.UpgradeOptions{Version: to}); err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
 	changed, err := migrate.Run(*dir, f, to)
 	if err != nil {
 		fmt.Fprintln(stderr, "upgrade:", err)
@@ -612,7 +631,48 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	for _, c := range changed {
 		fmt.Fprintln(stdout, "updated", c)
 	}
-	if len(changed) == 0 {
+	// The managed files (the CI callers and dependabot.yml) of a config
+	// repo with callers, re-rendered from the migrated github-yaml.yaml.
+	cfg, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
+	rep, err := scaffold.Upgrade(*dir, cfg, scaffold.UpgradeOptions{Version: to, ResolveSHA: resolveEngineSHA, RunnerDefaulted: before.CI.Runner == ""})
+	for _, w := range rep.Written {
+		if !slices.Contains(changed, w) {
+			changed = append(changed, w)
+			fmt.Fprintln(stdout, "updated", w)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	for _, r := range rep.Removed {
+		changed = append(changed, r)
+		fmt.Fprintln(stdout, "removed", r)
+	}
+	for _, n := range rep.Notes {
+		fmt.Fprintln(stdout, "note:", n)
+	}
+	for _, c := range rep.Conflicts {
+		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new. A managed file cannot keep a hand edit: replace it (mv %s.new %s) and run upgrade again\n", c, c, c, c)
+	}
+	for _, c := range rep.Stale {
+		fmt.Fprintf(stderr, "conflict: %s: hand-edited, and repos.visibility %s has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n", c, cfg.Scope())
+	}
+	if rep.ReadmePatch != nil {
+		if err := os.WriteFile(filepath.Join(*dir, "README.md.patch"), rep.ReadmePatch, 0o644); err != nil {
+			fmt.Fprintln(stderr, "upgrade:", err)
+			return exitError
+		}
+		fmt.Fprintln(stdout, "wrote README.md.patch: apply it with git apply README.md.patch (README.md is not managed), then delete it")
+	}
+	if len(rep.Conflicts) > 0 || len(rep.Stale) > 0 {
+		return 1
+	}
+	if len(changed) == 0 && rep.ReadmePatch == nil {
 		fmt.Fprintf(stdout, "config is already at %s\n", to)
 	}
 	return 0

@@ -1,0 +1,3 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.2.6/schema/repo.schema.json
+# Settings every repos/<repo>.yaml inherits (archived repos ignore this file).
+{}

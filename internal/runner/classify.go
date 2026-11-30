@@ -36,11 +36,14 @@ type resourceChange struct {
 	Type    string `json:"type"`
 	Name    string `json:"name"`
 	Change  struct {
-		Actions      []string        `json:"actions"`
-		Before       map[string]any  `json:"before"`
-		After        map[string]any  `json:"after"`
-		AfterUnknown map[string]any  `json:"after_unknown"`
-		Importing    json.RawMessage `json:"importing"`
+		Actions      []string       `json:"actions"`
+		Before       map[string]any `json:"before"`
+		After        map[string]any `json:"after"`
+		AfterUnknown map[string]any `json:"after_unknown"`
+		// AfterSensitive mirrors After with true at every sensitive path
+		// (or is false); afterHash redacts those paths.
+		AfterSensitive any             `json:"after_sensitive"`
+		Importing      json.RawMessage `json:"importing"`
 	} `json:"change"`
 }
 

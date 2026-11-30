@@ -28,6 +28,17 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
 
+  # The engine's reusable workflows and every rendered caller (goldens).
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml internal/scaffold/testdata/*/.github/workflows/*.yml
+
   # The term list is the secret OWNER_DATA_PATTERN, which a pull request from
   # a fork and a Dependabot run do not get: they skip the guard, and the push
   # to main after the merge runs it.
@@ -71,7 +82,8 @@ jobs:
           for dir in terraform/modules/*/ terraform/root/*/; do
             [ -d "$dir" ] || continue
             tested=$((tested + 1))
-            export TF_DATA_DIR="$RUNNER_TEMP/tfdata/$(echo "$dir" | tr / _)"
+            TF_DATA_DIR="$RUNNER_TEMP/tfdata/$(echo "$dir" | tr / _)"
+            export TF_DATA_DIR
             echo "::group::$dir"
             tofu -chdir="$dir" init -backend=false -input=false
             tofu -chdir="$dir" test

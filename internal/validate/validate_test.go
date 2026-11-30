@@ -333,14 +333,18 @@ func TestYAML11BinaryLookalikesAccepted(t *testing.T) {
 	}
 }
 
-// fork.sync: off was accepted plain by v0.2.0 (compat/v0.2.0 holds it) and
-// nothing reads sync yet, so it stays valid with a warning until v0.3.0.
-func TestYAML11ForkSyncIsAWarning(t *testing.T) {
+// fork.sync: off was a warning in v0.2.x (YAML 1.1 reads it as a boolean);
+// since v0.3.0 it is an error like every other plain YAML 1.1 word, and the
+// quoted form passes.
+func TestYAML11ForkSyncIsAnError(t *testing.T) {
 	p := only(t, tree(t, repo("visibility: public\nfork: {owner: o, repo: r, sync: off}\n")))
-	if !p.Warning || p.Path != "/fork/sync" || !strings.Contains(p.Message, "quote it") || !strings.Contains(p.Message, "v0.3.0") {
+	if p.Warning || p.Path != "/fork/sync" || !strings.Contains(p.Message, "quote it") || strings.Contains(p.Message, "v0.3.0") {
 		t.Fatalf("got %+v", p)
 	}
-	// Elsewhere off is an error.
+	if probs := tree(t, repo("visibility: public\nfork: {owner: o, repo: r, sync: \"off\"}\n")); len(probs) != 0 {
+		t.Fatalf("quoted off: %+v", probs)
+	}
+	// Elsewhere off is an error too.
 	p = only(t, tree(t, repo("homepage: off\n")))
 	if p.Warning {
 		t.Fatalf("got %+v", p)

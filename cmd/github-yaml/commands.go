@@ -19,6 +19,8 @@ import (
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/runner"
+	"github.com/TohaUA/github-yaml/internal/scaffold"
+	"github.com/TohaUA/github-yaml/internal/statestore"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
@@ -86,7 +88,14 @@ func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
 
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("validate", stderr)
+	ciScope := fl.String("ci-scope", "", "the calling workflow's scope (private, public or all); fails when github-yaml.yaml repos.visibility differs")
 	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	switch *ciScope {
+	case "", config.ScopePrivate, config.ScopePublic, config.ScopeAll:
+	default:
+		fmt.Fprintf(stderr, "validate: --ci-scope must be %s, %s or %s, got %q\n", config.ScopePrivate, config.ScopePublic, config.ScopeAll, *ciScope)
 		return exitError
 	}
 	// The scope comes from github-yaml.yaml when it loads; when it does not,
@@ -101,12 +110,21 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	code := 0
-	if cfg, err := config.Load(*dir); err == nil && cfg.Scope() == config.ScopePublic && cfg.StateMode() != config.StateGit {
-		// v0.2.0 loaded this, and a patch release keeps existing YAML valid,
-		// so it is a warning until v0.3.0 refuses it at load. A public config
-		// repo keeps unsupported.txt in the state repository, so export,
-		// forget and rename already refuse it.
-		fmt.Fprintf(stdout, "%s:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is %s): a public config repo keeps its state in a separate private repository; a warning until v0.3.0, then an error\n", config.FileName, cfg.StateMode())
+	cfg, loadErr := config.Load(*dir)
+	if loadErr != nil && !hasError(probs, config.FileName) {
+		// The schema passed a config Load refuses (Load checks more, such as
+		// repository names in ci.watch): report Load's reason, so validate
+		// never passes a config every other command refuses.
+		probs = append(probs, validate.Problem{File: config.FileName,
+			Message: strings.TrimPrefix(loadErr.Error(), "config: "+config.FileName+": ")})
+	}
+	if loadErr == nil {
+		if *ciScope != "" && *ciScope != cfg.Scope() {
+			probs = append(probs, validate.Problem{File: config.FileName, Path: "/repos/visibility",
+				Message: fmt.Sprintf("workflow scope %s differs from repos.visibility %s", *ciScope, cfg.Scope())})
+		}
+		probs = append(probs, validate.CIProblems(cfg)...)
+		probs = append(probs, validate.SelectedActionsProblems(*dir, configRepos(cfg), engineWorkflowsPattern())...)
 	}
 	for _, p := range probs {
 		if p.Warning {
@@ -117,6 +135,28 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		code = exitFindings
 	}
 	return code
+}
+
+// hasError reports whether probs holds a non-warning problem in file.
+func hasError(probs []validate.Problem, file string) bool {
+	return slices.ContainsFunc(probs, func(p validate.Problem) bool { return !p.Warning && p.File == file })
+}
+
+// engineWorkflowsPattern is the actions allow-list entry that lets a
+// config repo call the engine's reusable workflows.
+func engineWorkflowsPattern() string {
+	return strings.TrimPrefix(scaffold.InitOptions{}.EnginePath(), "github.com/") + "/.github/workflows/*@*"
+}
+
+// configRepos names the owner's config and state repositories that have
+// repo files here: repos.self plus this config repo itself, when its
+// owner/name (GITHUB_REPOSITORY or the origin remote) is under cfg.Owner.
+func configRepos(cfg config.Config) []string {
+	repos := slices.Clone(cfg.Repos.Self)
+	if owner, name, ok := strings.Cut(statestore.SelfRepo(context.Background(), cfg.Dir, nil), "/"); ok && strings.EqualFold(owner, cfg.Owner) {
+		repos = append(repos, name)
+	}
+	return repos
 }
 
 func cmdChanged(args []string, stdout, stderr io.Writer) int {
@@ -373,6 +413,11 @@ func repoNames(dir string) ([]string, error) {
 
 // engineVersion is the running engine version export, init and upgrade use.
 var engineVersion = version
+
+// resolveEngineSHA resolves the commit an engine release tag points to,
+// which init and upgrade pin in the callers; tests swap it so they never ask
+// the Go proxy or GitHub.
+var resolveEngineSHA = scaffold.ResolveEngineSHA
 
 // reportRunErr prints a runner error and returns its exit code. An exit-75
 // error goes through runner.Logf (runner.Stderr, `github-yaml: ` prefix,
