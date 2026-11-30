@@ -21,21 +21,54 @@ database adds a second check: a published version can never change.
 - Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
   `go get -tool` records the engine as `// indirect`.
 
-  `changed` maps a `go.mod` or `go.sum` change to every stack. Run
-  `task verify`; all `No changes.` means the update is safe.
+  The pull request moves `go.mod` and `go.sum` only, which is half an
+  upgrade: the `$schema` headers and, in a user config repo in git mode,
+  the CI callers still name the old release, so every CI job of that pull
+  request fails its engine-version check. Check out its branch, run the
+  manual steps below with the version it names, and push the result.
 - Manually, with the scaffolded Taskfile:
 
   ```sh
   task upgrade -- vX.Y.Z   # go get -tool …@vX.Y.Z, go mod tidy, upgrade, validate
   task verify              # unmanaged, plan-all --require no-changes, export --check-unsupported
+  git status --short       # read what the upgrade changed; it can write new files
+  git add -A && git commit -m "engine: vX.Y.Z"
   ```
+
+  `changed` maps a `go.mod` or `go.sum` change to every stack; `task verify`
+  with all `No changes.` means the update is safe. `git commit -a` would
+  leave out a file `upgrade` wrote for the first time (a new workflow).
+
+## What `upgrade` writes
+
+`go tool github-yaml upgrade` runs the registered YAML migrations and
+rewrites the `$schema` header of every YAML file. For a user config repo in
+git mode it also re-renders the managed files from `github-yaml.yaml`: the
+callers in `.github/workflows/` (`github-as-code.yml`,
+`rotate-state-key.yml`, `adopt.yml`), pinned to the commit of the release
+in `go.mod`, and `.github/dependabot.yml`. This step needs the network.
+Each managed file carries the hash of its render in its first line:
+
+| The file is | `upgrade` |
+|---|---|
+| unchanged since its render | rewrites it when the render differs |
+| missing (deleted) | writes it again |
+| edited by hand | leaves it, writes `<file>.new`, exits 1 |
+| `adopt.yml` after `repos.visibility` became `public` | removes it; a hand-edited one is left and reported (exit 1) until it is deleted |
+
+After a conflict, replace the file with the render (`mv <file>.new <file>`)
+and run `upgrade` again. A managed file cannot keep a hand edit; what a
+caller takes from `github-yaml.yaml` is `ci.runner` and `repos.visibility`.
+With `repos.visibility: public`, `upgrade` refuses a `ci.runner` that is not a
+GitHub-hosted label (exit 2, nothing written).
 
 ## Breaking changes cost config repos little
 
 The engine owns the OpenTofu roots, so `moved` blocks fix state addresses on
 the next apply. `github-yaml upgrade` runs registered YAML migrations (an old
-key is accepted with a warning for one release, then removed) and rewrites
-`$schema` headers.
+key is accepted with a warning for one release, then removed), rewrites
+`$schema` headers and re-renders the CI callers (see "What `upgrade`
+writes").
 
 ## Proof before release
 

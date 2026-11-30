@@ -102,11 +102,11 @@ engine, so it needs no network.
 
 | Command | Does |
 |---|---|
-| `validate` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case) |
+| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
-| `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack |
+| `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
@@ -117,7 +117,9 @@ engine, so it needs no network.
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
 | `init` | scaffold a new config repo |
-| `upgrade` | run YAML migrations to the running engine version |
+| `upgrade [--from vX.Y.Z]` | move the config repo to the running engine version: YAML migrations, `$schema` headers and, for a user config repo in git mode, the managed files (the CI callers and `.github/dependabot.yml`) |
+| `adopt-check --repos "NAMES\|missing"` | the adopt workflow's check of its input: prints the repository names to adopt, one per line; exit 1 with one line per refused name |
+| `watch-workflows` | exit 1 with one `error:` line per `ci.watch` workflow that is not active; with `--secrets env` it needs only the GitHub token |
 | `version` | engine version from Go build info |
 
 ## Export, init and upgrade
@@ -144,7 +146,10 @@ reads a secret value.
   `differs: <path>` / `missing: <path>` (exit 1); it proves an adoption only
   until the first edit. `export --check-unsupported` compares only the live
   unsupported list with `unsupported.txt` (`+ <line>` / `- <line>`, exit 1),
-  and `--update` rewrites `unsupported.txt` to accept it.
+  and `--update` rewrites `unsupported.txt` to accept it. An item either
+  side records as not readable with the token is left out of the comparison
+  and named on stderr (`export: <stack>: <item>: not readable, not
+  compared`); it changes neither the output nor the exit code.
 - Export writes no import IDs: `plan` resolves them on every run (see
   "Import resolution").
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
@@ -201,16 +206,23 @@ reads a secret value.
 
 `init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]
 [--bucket B --endpoint URL --region R --key-prefix P] [--module M]
-[--engine-version vX.Y.Z] [--dir D]` creates a config repository. `--state`
+[--engine-version vX.Y.Z] [--runner R] [--dir D]` creates a config repository. `--state`
 defaults to `git` and `--visibility` to `all`; the four S3 flags are required
 with `--state s3` and refused otherwise, and `--visibility public` needs
-`--state git`. It writes `github-yaml.yaml`, `op.env`
+`--state git`. `--runner` (default `ubuntu-latest`) is written to `ci.runner`
+and into the CI callers; it is only for `--kind user` with `--state git`,
+and with `--visibility public` it must be `ubuntu-latest`, `ubuntu-slim`,
+`ubuntu-NN.NN` or `ubuntu-NN.NN-arm`. It writes `github-yaml.yaml`, `op.env`
 (commented `op://<vault>/<item>/<field>` placeholders only; no S3 lines in
 git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 `.state/`, and for `--visibility public` also `op.env` and
 `unsupported.txt`), `Taskfile.yml`, `README.md`, `.github/dependabot.yml`
-and, for `--kind user` with `--state git` only, the CI workflows (see
-[CI](#ci)). For an organization in git mode it prints that organization CI
+and, for `--kind user` with `--state git` only, the CI callers
+`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and, unless
+`--visibility public`, `adopt.yml` (see [CI](#ci)). The callers pin the
+commit of the engine release, which `init` resolves through the Go proxy
+and `git ls-remote` before it writes anything, so it needs the network (as
+`go get` below does). For an organization in git mode it prints that organization CI
 and state-repository auth are not built yet. `go.mod` and `go.sum` come from
 `go mod init <module>` (`--module`, default `github.com/<owner>/github-config`)
 and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
@@ -219,12 +231,33 @@ reports a pseudo-version (`v0.0.0-<date>-<sha>`), and a build without VCS data
 reports `(devel)`, which `init` refuses. Pass `--engine-version vX.Y.Z` to pin
 a release.
 
-`upgrade` reads the config's engine version from its `$schema` headers (they
-must agree; `--from` overrides), runs the registered YAML migrations up to the
-running version, then rewrites every header. v0.1.0 registers no migrations.
-It runs only from a release build (`go tool github-yaml upgrade` from the
-config repo). It refuses `(devel)` and pseudo-version builds, and headers that
-name `main` (pass `--from vX.Y.Z`).
+`upgrade` moves a config repo to the running engine version. It reads the
+config's version from the `$schema` headers (they must agree; `--from`
+overrides), runs the registered YAML migrations between the two (the one
+for v0.3.0 adds `ci:` to a user config repo in git mode), and rewrites every
+header. For a user config repo in git mode it then re-renders the managed
+files from `github-yaml.yaml`: the CI callers and `.github/dependabot.yml`,
+pinned to the commit of the running release, which it resolves through the
+Go proxy and `git ls-remote` (so it needs the network). Each managed file
+records the hash of its render in its first line:
+
+- a file that matches its hash is rewritten, and a missing one is written
+  (a deleted caller comes back);
+- a file edited by hand is left; the new render goes to `<file>.new` and
+  `upgrade` exits 1. Replace the file with it (`mv <file>.new <file>`) and
+  run `upgrade` again; a managed file cannot keep a hand edit;
+- `adopt.yml` is removed when `repos.visibility` became `public`; a
+  hand-edited one is reported (exit 1) until the owner deletes it.
+
+The first upgrade from v0.2.6 converts its workflows and takes `ci.runner`
+from their `runs-on`; it exits 2 before writing anything when they do not
+name one runner, or when `repos.visibility` is `public` and that runner is
+not a GitHub-hosted label (see [docs/upgrading.md](docs/upgrading.md),
+"v0.2.6 to v0.3.0"). `upgrade` runs only from a release build (`go tool
+github-yaml upgrade` from the config repo). It refuses `(devel)` and
+pseudo-version builds, headers that name `main` (pass `--from vX.Y.Z`), and
+a config written for a newer release than the engine (`downgrades are not
+supported`; to go back, see "Rollback" in docs/upgrading.md).
 
 ## Running OpenTofu
 
@@ -586,8 +619,10 @@ scope `public`, `adopt.yml`) of the engine's reusable workflows
 `ghyaml-adopt.yml`, each pinned to the commit of the engine release in the
 config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
 `ci:` in `github-yaml.yaml` (`ci.runner`: the runner the jobs use,
-`ubuntu-latest` or a self-hosted label set; `ci.watch`: workflows the drift
-run checks for being disabled). The reference, with inputs, secrets, the
+`ubuntu-latest` or a self-hosted label set, in scope `public` a
+GitHub-hosted Ubuntu label only; `ci.watch`: workflows of the owner's other
+repositories, as `<repo>/<file>.yml`, that the drift run checks for being
+disabled). The reference, with inputs, secrets, the
 gating table and the adopt flow, is [docs/ci.md](docs/ci.md). Every action
 is pinned by commit SHA; no workflow uses `pull_request_target`,
 `secrets: inherit` or `GH_TOKEN`. Each workflow's runs wait
@@ -631,7 +666,8 @@ stolen token or a bad change in the owner's own pull request.
 Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
 the READ PAT, and what that token cannot read (Actions secret names,
 webhooks) is recorded as `unreadable`, never as a change (`export
---check-unsupported` treats it as unknown). The scaffolded Taskfile runs
+--check-unsupported` treats it as unknown and prints `not readable, not
+compared` for it). The scaffolded Taskfile runs
 `export` with the operator's gh token as `GH_TOKEN`, which the CLI prefers
 over `GITHUB_TOKEN`.
 
@@ -784,7 +820,8 @@ pushed`.
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push` and `rekey` take `--secrets op|env` (see [1Password](#1password)).
+`state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
+[1Password](#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and
 prints `retries: <n>, waited: <d>`.
@@ -793,7 +830,9 @@ prints `retries: <n>, waited: <d>`.
 
 The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
 repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
-differences, a failed `--require` gate, `new` on an existing repo); 2 on a
+differences, a failed `--require` gate, `new` on an existing repo, a
+hand-edited managed file that `upgrade` left alone, a name `adopt-check`
+refuses, a workflow `watch-workflows` finds not active); 2 on a
 usage or runtime error; 75 on a temporary failure. When `plan-all` hits
 several errors, the code is 1 if any `--require` gate failed (a gate failure
 wins over 2 and 75); else 75 if every error is temporary; else 2. The two

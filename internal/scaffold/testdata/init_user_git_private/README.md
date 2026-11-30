@@ -47,7 +47,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task label-rename -- --repo R --from A --to B` | `label-rename` | 0 |
 | `task rekey` | `rekey` (see "Rotate the state key") | 1 |
 | `task state-push` | `state push` (see "After exit 75") | 1 |
-| `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify` | 0 |
+| `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify`. `upgrade` exits 1, and the task stops before `validate`, when a managed file was edited by hand (see "Upgrade the engine") | 0 |
 | `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | 1 |
 | `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean` | 1 |
 | `task new-repo -- R` | `new --repo R` → `plan --repo R --require creates-repo` | 1 |
@@ -65,7 +65,8 @@ its 1Password prompt; be at the machine to approve it.
 
 ### Exit codes
 
-The CLI exits 0 on success, 1 when a gate or check fails, 75 when an apply
+The CLI exits 0 on success, 1 when a gate or check fails or `upgrade`
+left a hand-edited managed file alone, 75 when an apply
 stopped mid-way or the state is locked, and 2 on any other error. When
 `plan-all` hits several errors, the code is 1 if any gate failed; else 75
 if every error is temporary; else 2. Plain
@@ -185,15 +186,39 @@ modules, the provider lock, the OpenTofu version (`.opentofu-version`, which
 CI installs) and the schemas move together. By hand:
 
 ```sh
-task upgrade -- v0.2.0               # go get, go mod tidy, YAML migrations, validate
+task upgrade -- vX.Y.Z               # go get, go mod tidy, upgrade, validate
 task verify
-git commit -am "engine: v0.2.0"
+git status --short                   # the owner reads what the upgrade changed
+git add -A && git commit -m "engine: vX.Y.Z"
 ```
 
+`upgrade` runs the YAML migrations and rewrites the `$schema` header of
+every YAML file. It also re-renders the files it manages from
+`github-yaml.yaml`: the workflows in `.github/workflows/`, pinned to the
+commit of the new release, and `.github/dependabot.yml`. It needs the
+network to resolve that commit. A managed file that is missing is written
+again, so a workflow that is new in a release arrives as an untracked file:
+commit with `git add -A`, since `git commit -a` would leave it out.
+
+If a managed file was edited by hand, `upgrade` leaves it, writes the new
+render beside it as `<file>.new`, prints `conflict: <file>: hand-edited` and
+exits 1; `task upgrade` stops there, before `validate`. A managed file
+cannot keep a hand edit. Replace it with the render and run the task again:
+
+```sh
+mv .github/workflows/github-as-code.yml.new .github/workflows/github-as-code.yml
+task upgrade -- vX.Y.Z               # exits 0 now
+```
+
+Running the task again without replacing the file gives the same conflict.
+A runner change belongs in `ci.runner` in `github-yaml.yaml`; `upgrade`
+then re-renders the workflows.
+
 Dependabot opens a `gomod` pull request for each engine release; it changes
-only `go.mod` and `go.sum`. Check out its branch and run the same three
-steps with the version it names, so the YAML migrations and `$schema`
-headers move too, then merge it.
+only `go.mod` and `go.sum`, so its CI fails the engine-version check: the
+workflows still pin the old release. Check out its branch and run the same
+steps with the version it names, so the YAML migrations and the `$schema`
+headers move too, and the workflows with them; push, then merge it.
 
 If `task verify` fails at `plan-all` after an upgrade, the new release plans
 changes:
