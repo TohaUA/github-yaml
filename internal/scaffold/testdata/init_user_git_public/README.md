@@ -386,7 +386,8 @@ verify` fails until that apply runs. Never remove the object from state by hand.
 This config repo has two fine-grained PATs, never one token for both jobs:
 
 - **read**: the repository secret `GHYAML_READ_TOKEN`, used by the
-  preflight, plan and drift jobs. Read-only permissions.
+  preflight, plan and drift jobs. Read permissions, except Contents: read
+  and write, which GitHub requires to show merge settings.
 - **write**: the environment secret `GHYAML_WRITE_TOKEN` of each apply
   environment, and the 1Password field the `GITHUB_TOKEN` line of `op.env`
   references (local runs apply with it).
@@ -402,7 +403,7 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml` |
+| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings, the state branch (the write PAT pushes it), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
 
@@ -412,7 +413,10 @@ Taskfile runs it with the operator's gh token as `GH_TOKEN`, which the CLI
 prefers over `GITHUB_TOKEN`.
 
 A missing permission fails a call with 403, and GitHub names the permission
-it wanted in the response header `X-Accepted-GitHub-Permissions`.
+it wanted in the response header `X-Accepted-GitHub-Permissions`. Contents
+write is the exception: without it GitHub answers 200 but leaves out the
+merge settings, so the plan would update every repository; the preflight
+fails instead with `the token cannot see merge settings`.
 
 Each PAT's repository selection is set on GitHub, never in this repository.
 The owner regenerates each PAT with the same permissions and selection, then

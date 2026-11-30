@@ -1,7 +1,8 @@
 # Plan on pull requests, apply on main (github-yaml; README "CI").
 #
 # Secrets (repository secrets unless noted; README "CI" lists their tokens):
-#   GHYAML_READ_TOKEN   read-only fine-grained PAT (plan, drift, preflight)
+#   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight): read permissions,
+#                       except Contents read and write (merge settings)
 #   GHYAML_WRITE_TOKEN  write PAT, an environment secret of the apply
 #                       environments only
 #   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>

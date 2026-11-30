@@ -37,9 +37,14 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // .github/dependabot.yml names and the effective labels lack warns
 // (dependabotLabels).
 //
-// Repo stack, scope public or private: the live repository (GET
-// /repos/{o}/{r}) must have a visibility inside the scope (preflightScope);
-// a 404 is a create and passes.
+// Repo stack, any scope: one GET /repos/{o}/{r} (preflightLive). In scope
+// public or private the live visibility must be inside the scope. A live,
+// non-archived repository must come back with its merge settings: GitHub
+// shows them only to a token that can push (Contents read and write, and the
+// repository in a fine-grained PAT's selection), and a plan
+// without them reads every merge attribute as unset and plans an update. A
+// 404 is a create and passes both checks. The org stack has no merge
+// settings and is not checked.
 //
 // Any stack: one info line gives the token's expiry date (or that GitHub
 // did not report one); a token expiring within 30 days warns. When the checks
@@ -83,7 +88,7 @@ func preflightRepo(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 	if err != nil {
 		return nil, err
 	}
-	if err := preflightScope(ctx, c, cfg, repo); err != nil {
+	if err := preflightLive(ctx, c, cfg, repo); err != nil {
 		return nil, err
 	}
 	warns, err := dependabotLabels(ctx, c, cfg, repo)
@@ -186,17 +191,19 @@ func dependabotLabels(ctx context.Context, c *ghapi.Client, cfg config.Config, r
 	return []string{fmt.Sprintf("%s: .github/dependabot.yml names labels that labels does not declare: %s", file, strings.Join(sorted(list), ", "))}, nil
 }
 
-// preflightScope refuses, in scope public or private, a repository whose
-// live visibility is outside the scope. The error names only repo, which
-// the repo file already names; scope all sends no request.
-func preflightScope(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) error {
-	scope := cfg.Scope()
-	if scope == config.ScopeAll {
-		return nil
-	}
+// preflightLive reads the live repository once and refuses it when, in
+// scope public or private, its visibility is outside the scope, or when it
+// is not archived and GitHub withheld its merge settings (allow_squash_merge
+// absent or null: the token cannot push, because it lacks Contents read and
+// write or the repository is outside its selection). An archived
+// repository's merge settings are state-only, so it is not refused for
+// them. Errors name only repo, which the repo file already names.
+func preflightLive(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) error {
 	var r struct {
-		Visibility string `json:"visibility"`
-		Private    *bool  `json:"private"`
+		Visibility       string `json:"visibility"`
+		Private          *bool  `json:"private"`
+		Archived         bool   `json:"archived"`
+		AllowSquashMerge *bool  `json:"allow_squash_merge"`
 	}
 	err := c.Get(ctx, "/repos/"+cfg.Owner+"/"+repo, &r)
 	var ae *ghapi.APIError
@@ -206,12 +213,17 @@ func preflightScope(ctx context.Context, c *ghapi.Client, cfg config.Config, rep
 	if err != nil {
 		return fmt.Errorf("preflight: repo %s: %w", repo, err)
 	}
-	vis := validate.LiveVisibility(r.Visibility, r.Private)
-	if vis == "" {
-		return fmt.Errorf("preflight: repo %s: GitHub did not report its visibility", repo)
+	if scope := cfg.Scope(); scope != config.ScopeAll {
+		vis := validate.LiveVisibility(r.Visibility, r.Private)
+		if vis == "" {
+			return fmt.Errorf("preflight: repo %s: GitHub did not report its visibility", repo)
+		}
+		if !validate.InScope(scope, vis) {
+			return fmt.Errorf("preflight: repo %s is %s on GitHub; this config repo manages %s repositories", repo, vis, scope)
+		}
 	}
-	if !validate.InScope(scope, vis) {
-		return fmt.Errorf("preflight: repo %s is %s on GitHub; this config repo manages %s repositories", repo, vis, scope)
+	if !r.Archived && r.AllowSquashMerge == nil {
+		return fmt.Errorf("preflight: repo %s: the token cannot see merge settings (GitHub shows them only to a token that can push: Contents read and write, and the repository in its selection); give the plan token Contents: read and write and make sure it covers this repository", repo)
 	}
 	return nil
 }

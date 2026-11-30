@@ -313,6 +313,19 @@ any OpenTofu call:
   effective `runner_group` is set or the repository has self-hosted runners.
   Effective = repo file key (an explicit `null` opts out), else
   `defaults.yaml` (ignored for archived repos), else `private` / none.
+- repo stack: one `GET /repos/{owner}/{repo}` (a 404 is a create and
+  passes). In scope `public` or `private`, it fails when the live visibility
+  is outside the scope. In every scope, it fails when a live, non-archived
+  repository comes back without its merge settings (`allow_squash_merge`
+  absent or null): GitHub shows them only to a token that can push
+  (Contents read and write, and the repository in a fine-grained PAT's
+  selection), and a plan without them reads every merge setting as unset
+  and plans an update of each repository. The error is `preflight: repo <r>:
+  the token cannot see merge settings (GitHub shows them only to a token
+  that can push: Contents read and write, and the repository in its
+  selection); give the plan token Contents: read and write and make sure it
+  covers this repository`. The org
+  stack has no merge settings and is not checked.
 - prints `github-yaml: info: token expires: <YYYY-MM-DD>` (or
   `github-yaml: info: token expiry: not reported`) and warns when the token expires within 30 days.
 
@@ -326,7 +339,12 @@ a fine-grained token or GitHub App. The scaffolded Taskfile always passes the op
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
-token OpenTofu uses. For a user outside `repos.visibility: public`,
+token OpenTofu uses. For an organization the merge-settings check therefore
+reads with the operator's token (a classic token with `repo` sees merge
+settings; a fine-grained one needs Contents read and write), not the App:
+the organization's GitHub App, and any read-only App a future organization
+CI plans with, needs the repository permission Contents: read and write
+too, or its plans read every merge setting as unset. For a user outside `repos.visibility: public`,
 `unmanaged` and a full or `--missing` export list the token holder's own
 repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
 /user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
@@ -585,9 +603,22 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read | read and write | the state branch (the write PAT pushes it), `.github/dependabot.yml` |
+| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings (`GET /repos/{owner}/{repo}` returns them only with Contents read and write), the state branch (the write PAT pushes it), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
+
+The plan token needs Contents read and write, although the plan job writes
+nothing: GitHub's "Get a repository" returns the merge settings
+(`allow_squash_merge` and the rest) only to a token with Contents read and
+write (<https://docs.github.com/en/rest/repos/repos#get-a-repository>). With
+Contents read only, every plan reads them as unset and plans an update of
+every non-archived repository, so the CI plan shows changes and the daily
+drift run fails (an apply re-sends the values GitHub already has, which is
+harmless); preflight fails such a plan first (see [Preflight](#preflight)). The cost: the read PAT can push to every
+repository in its selection. Only the owner's own pull requests and pushes
+get the secret (fork pull requests are refused, Dependabot gets no secrets,
+and the preflight refuses other collaborators), so the added risk is a
+stolen token or a bad change in the owner's own pull request.
 
 Neither PAT needs Secrets or Webhooks: no CI job runs `export`, the only
 command that lists Actions secret names and webhooks, and the scaffolded
@@ -596,7 +627,8 @@ prefers over `GITHUB_TOKEN`.
 
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
-header `X-Accepted-GitHub-Permissions`.
+header `X-Accepted-GitHub-Permissions`. A missing Contents write on the plan
+token is the exception: GitHub answers 200 without the merge settings.
 
 - A preflight fails unless a pull request comes from the same repository and
   the repository has no collaborator besides its owner. Dependabot runs only

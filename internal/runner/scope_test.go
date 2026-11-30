@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
 // Preflight refuses a repo stack whose live visibility is outside the
 // config repo's scope, naming only the repo the YAML already names; a repo
-// GitHub does not have yet (404) is a create and passes. Scope all sends no
-// visibility request.
+// GitHub does not have yet (404) is a create and passes. Scope all reads the
+// repo too (for the merge-settings check) but never refuses its visibility.
 func TestPreflight_LiveVisibilityOutsideScope(t *testing.T) {
 	e := setup(t)
 	e.gh.routes["/rate_limit"] = `{"resources":{}}`
@@ -30,7 +31,7 @@ func TestPreflight_LiveVisibilityOutsideScope(t *testing.T) {
 	if err == nil || err.Error() != "preflight: repo pub is private on GitHub; this config repo manages public repositories" {
 		t.Fatalf("public scope, live private: err = %v", err)
 	}
-	e.gh.routes["/repos/jdoe/pub"] = `{"name":"pub","visibility":"public","private":false}`
+	e.gh.routes["/repos/jdoe/pub"] = `{"name":"pub","visibility":"public","private":false,"allow_squash_merge":true}`
 	if _, err := Preflight(testClient(e), cfg, stack("pub")); err != nil {
 		t.Fatalf("public scope, live public: %v", err)
 	}
@@ -49,19 +50,105 @@ func TestPreflight_LiveVisibilityOutsideScope(t *testing.T) {
 	if err == nil || err.Error() != "preflight: repo priv is public on GitHub; this config repo manages private repositories" {
 		t.Fatalf("private scope, live public: err = %v", err)
 	}
-	e.gh.routes["/repos/jdoe/priv"] = `{"name":"priv","visibility":"private","private":true}`
+	e.gh.routes["/repos/jdoe/priv"] = `{"name":"priv","visibility":"private","private":true,"allow_squash_merge":true}`
 	if _, err := Preflight(testClient(e), cfg, stack("priv")); err != nil {
 		t.Fatalf("private scope, live private: %v", err)
 	}
 
 	cfg.Repos.Visibility = ""
-	e.gh.routes["/repos/jdoe/priv"] = `{"name":"priv","visibility":"public","private":false}`
-	before := len(e.gh.hitsCopy())
+	e.gh.routes["/repos/jdoe/priv"] = `{"name":"priv","visibility":"public","private":false,"allow_squash_merge":true}`
 	if _, err := Preflight(testClient(e), cfg, stack("priv")); err != nil {
-		t.Fatalf("scope all: %v", err)
+		t.Fatalf("scope all, live public: %v", err)
 	}
-	if slices.Contains(e.gh.hitsCopy()[before:], "/repos/jdoe/priv") {
-		t.Errorf("scope all asked GitHub for the repo's visibility: %q", e.gh.hitsCopy()[before:])
+}
+
+// Preflight fails a repo stack whose live, non-archived repository comes
+// back without merge settings: GitHub shows them only to a token with
+// Contents read and write, and a plan without them drifts on every merge
+// attribute. An archived repository (merge settings are state-only there),
+// a repository with them, and one GitHub does not have yet (404) pass. Every
+// scope sends exactly one GET of the repository per repo stack, and the
+// error names both causes (the permission and the token's repository
+// selection), never the token. A public repository outside a fine-grained
+// PAT's selection reads like one the token cannot push to: GitHub answers 200
+// with archived false and no merge fields.
+func TestPreflight_MergeSettingsHidden(t *testing.T) {
+	const want = "preflight: repo a: the token cannot see merge settings (GitHub shows them only to a token that can push: Contents read and write, and the repository in its selection); give the plan token Contents: read and write and make sure it covers this repository"
+	for _, scope := range []string{"", config.ScopePublic, config.ScopePrivate} {
+		t.Run("scope="+scope, func(t *testing.T) {
+			e := setup(t)
+			e.gh.routes["/rate_limit"] = `{"resources":{}}`
+			e.gh.routes["/repos/jdoe/a/actions/runners"] = `{"total_count":0}`
+			vis := `"visibility":"private","private":true`
+			body := "@repo description: a\n"
+			if scope == config.ScopePublic {
+				vis = `"visibility":"public","private":false`
+				body += "visibility: public\n"
+			}
+			cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": body})
+			cfg.Repos.Visibility = scope
+			c := func() *ghapi.Client { return ghapi.New(e.gh.srv.URL, "ghp_secret_token") }
+			repoGets := func(from int) int {
+				n := 0
+				for _, h := range e.gh.hitsCopy()[from:] {
+					if h == "/repos/jdoe/a" {
+						n++
+					}
+				}
+				return n
+			}
+
+			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `}`
+			before := len(e.gh.hitsCopy())
+			_, err := Preflight(c(), cfg, []Stack{RepoStack("a")})
+			if err == nil || err.Error() != want {
+				t.Fatalf("no merge fields: err = %v, want %q", err, want)
+			}
+			if strings.Contains(err.Error(), "ghp_secret_token") {
+				t.Errorf("error leaks the token: %v", err)
+			}
+			if n := repoGets(before); n != 1 {
+				t.Errorf("GET /repos/jdoe/a sent %d times, want 1", n)
+			}
+
+			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `,"allow_squash_merge":null}`
+			if _, err := Preflight(c(), cfg, []Stack{RepoStack("a")}); err == nil || err.Error() != want {
+				t.Fatalf("allow_squash_merge null: err = %v, want %q", err, want)
+			}
+
+			if scope == config.ScopePublic {
+				// Outside the PAT's selection: readable, not pushable.
+				e.gh.routes["/repos/jdoe/a"] = `{"archived":false,"visibility":"public"}`
+				_, err := Preflight(c(), cfg, []Stack{RepoStack("a")})
+				if err == nil {
+					t.Fatal("public, outside the selection: no error")
+				}
+				for _, hint := range []string{"Contents: read and write", "make sure it covers this repository"} {
+					if !strings.Contains(err.Error(), hint) {
+						t.Errorf("public, outside the selection: err = %v, want hint %q", err, hint)
+					}
+				}
+			}
+
+			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `,"archived":true}`
+			if _, err := Preflight(c(), cfg, []Stack{RepoStack("a")}); err != nil {
+				t.Fatalf("archived without merge fields: %v", err)
+			}
+
+			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `,"allow_squash_merge":false}`
+			before = len(e.gh.hitsCopy())
+			if _, err := Preflight(c(), cfg, []Stack{RepoStack("a")}); err != nil {
+				t.Fatalf("with merge fields: %v", err)
+			}
+			if n := repoGets(before); n != 1 {
+				t.Errorf("GET /repos/jdoe/a sent %d times, want 1", n)
+			}
+
+			delete(e.gh.routes, "/repos/jdoe/a") // 404: not created yet
+			if _, err := Preflight(c(), cfg, []Stack{RepoStack("a")}); err != nil {
+				t.Fatalf("404: %v", err)
+			}
+		})
 	}
 }
 
