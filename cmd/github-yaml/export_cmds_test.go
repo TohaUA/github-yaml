@@ -974,3 +974,64 @@ func TestCmdUpgrade_ResolverFailureThenRerunKeepsLegacyRunner(t *testing.T) {
 		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
 	}
 }
+
+// A public config repo whose v0.2.6 workflows run on a scale set cannot be
+// upgraded as it is: upgrade refuses before it writes anything (not even
+// the migrated github-yaml.yaml) and says how to go on.
+func TestCmdUpgrade_PublicScaleSetRefusedBeforeAnyWrite(t *testing.T) {
+	dir := v026(t, "public")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 {
+		t.Fatalf("code %d out %q err %q, want 2", code, out, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		for p := range after {
+			if before[p] != after[p] {
+				t.Errorf("%s was written before the refusal", p)
+			}
+		}
+	}
+	if out != "" {
+		t.Errorf("out %q, want nothing reported as updated", out)
+	}
+	for _, want := range []string{"example-runner-set", "GitHub-hosted", "nothing was written", "runs-on", "ci.runner", ciCaller, rotateCaller, "run upgrade again"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("err lacks %q: %q", want, errs)
+		}
+	}
+
+	// The way out the message names: an explicit hosted ci.runner wins.
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: ubuntu-24.04\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "note: ") {
+		t.Fatalf("with ci.runner set: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); !strings.Contains(got, "      runner: ubuntu-24.04\n") {
+		t.Errorf("caller does not carry ubuntu-24.04:\n%s", got)
+	}
+}
+
+// An explicit ci.runner a public config repo cannot use is refused the same
+// way: before any write, naming the key to change.
+func TestCmdUpgrade_PublicExplicitScaleSetRefused(t *testing.T) {
+	dir := v026(t, "public")
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "GitHub-hosted") || !strings.Contains(errs, "ci.runner") {
+		t.Fatalf("code %d out %q err %q, want 2 and the GitHub-hosted rule", code, out, errs)
+	}
+	if after := snapshot(t, dir); !maps.Equal(before, after) {
+		t.Error("files were written before the refusal")
+	}
+}

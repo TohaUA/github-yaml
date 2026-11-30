@@ -611,11 +611,16 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 	}
-	// Whether the owner set ci.runner: migrate adds its default below, and
-	// after that the two look the same.
+	// The config as the owner left it: whether ci.runner was set (migrate
+	// adds its default below, and after that the two look the same), and
+	// every refusal that needs no network, before anything is written.
 	before, err := config.Load(*dir)
 	if err != nil {
 		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
+	if err := scaffold.CheckUpgrade(*dir, before, scaffold.UpgradeOptions{Version: to}); err != nil {
+		fmt.Fprintln(stderr, err)
 		return exitError
 	}
 	changed, err := migrate.Run(*dir, f, to)

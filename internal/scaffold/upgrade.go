@@ -156,62 +156,63 @@ const (
 	stateConflict                  // edited by hand: <file>.new
 )
 
-// Upgrade re-renders the managed files of the config repo at dir for
-// o.Version (design §8.4). A file whose render hash matches, a recognised
-// v0.2.6 render and a missing file are (re)written; anything else is a hand
-// edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
-// that ran on one runs-on value move it into ci.runner, unless the owner
-// set ci.runner before this upgrade: that value wins, with a note. A config
-// repo without callers (org, S3) is left alone.
-func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
-	var rep UpgradeReport
-	opts := InitOptions{
+// upgradePlan is what Upgrade decided from the config repo as it is, before
+// it writes anything.
+type upgradePlan struct {
+	opts      InitOptions          // what to render; Runner is the callers' runner
+	paths     []string             // the managed files of this scope
+	states    map[string]fileState // how each of paths was found
+	sawLegacy bool                 // a managed path holds a file without the managed header
+	notes     []string
+}
+
+// planUpgrade reads the managed files of the config repo at dir and decides
+// what Upgrade does with each, and which runner the callers carry. It
+// writes nothing, and every refusal Upgrade can decide without the network
+// is made here.
+func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, error) {
+	pl := upgradePlan{states: map[string]fileState{}}
+	pl.opts = InitOptions{
 		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
 		EngineVersion: o.Version, Runner: cfg.Runner(),
 	}
-	if !opts.Workflows() {
-		return rep, nil
-	}
-
-	var paths []string
+	opts := pl.opts
 	for _, f := range files {
 		if writes(opts, f) && opts.managed(f.path) {
-			paths = append(paths, f.path)
+			pl.paths = append(pl.paths, f.path)
 		}
 	}
-	states := map[string]fileState{}
 	runners := map[string]string{} // recognised v0.2.6 workflow -> its runs-on
-	sawLegacy := false
-	for _, p := range paths {
+	for _, p := range pl.paths {
 		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
 		if errors.Is(err, os.ErrNotExist) {
-			states[p] = stateMissing
+			pl.states[p] = stateMissing
 			continue
 		}
 		if err != nil {
-			return rep, fmt.Errorf("upgrade: %w", err)
+			return pl, fmt.Errorf("upgrade: %w", err)
 		}
 		managed, intact := checkHeader(b)
 		switch {
 		case intact:
-			states[p] = stateIntact
+			pl.states[p] = stateIntact
 		case managed:
-			states[p] = stateConflict
+			pl.states[p] = stateConflict
 		default:
-			sawLegacy = true
-			states[p] = stateConflict
+			pl.sawLegacy = true
+			pl.states[p] = stateConflict
 			tmpl, ok := legacyTemplate[p]
 			if !ok {
 				break
 			}
 			if strings.HasPrefix(tmpl, workflowPrefix) {
 				if r, ok := recognizeV026(b, tmpl, opts); ok {
-					states[p], runners[p] = stateLegacy, r
+					pl.states[p], runners[p] = stateLegacy, r
 				}
 				break
 			}
 			if want, err := renderLegacy(tmpl, opts); err == nil && bytes.Equal(b, want) {
-				states[p] = stateLegacy
+				pl.states[p] = stateLegacy
 			}
 		}
 	}
@@ -220,6 +221,8 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 	// ci.runner only when the owner has not set one: an explicit ci.runner
 	// wins over the workflows it replaces.
 	explicit := cfg.CI.Runner != "" && !o.RunnerDefaulted
+	legacyFiles := strings.Join(slices.Sorted(maps.Keys(runners)), ", ")
+	seeded := false
 	distinct := map[string]bool{}
 	for _, r := range runners {
 		distinct[r] = true
@@ -233,23 +236,63 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		}
 		if explicit {
 			if legacy != cfg.CI.Runner {
-				rep.Notes = append(rep.Notes, fmt.Sprintf("ci.runner %s in %s is used; runs-on %s of the v0.2.6 workflows (%s) is not carried over",
-					cfg.CI.Runner, config.FileName, legacy, strings.Join(slices.Sorted(maps.Keys(runners)), ", ")))
+				pl.notes = append(pl.notes, fmt.Sprintf("ci.runner %s in %s is used; runs-on %s of the v0.2.6 workflows (%s) is not carried over",
+					cfg.CI.Runner, config.FileName, legacy, legacyFiles))
 			}
 			break
 		}
-		opts.Runner = legacy
-		c := cfg
-		c.CI.Runner = opts.Runner
-		if probs := validate.CIProblems(c); len(probs) > 0 {
-			return rep, fmt.Errorf("upgrade: the v0.2.6 workflows run on %q, which cannot be ci.runner: %s", opts.Runner, probs[0].Message)
-		}
+		pl.opts.Runner, seeded = legacy, true
 	default:
 		for p := range runners {
-			states[p] = stateConflict
+			pl.states[p] = stateConflict
 		}
 	}
-	rep.Runner = opts.Runner
+
+	// The runner the callers will carry must be one validate accepts for
+	// this scope, wherever it comes from.
+	c := cfg
+	c.CI.Runner = pl.opts.Runner
+	if probs := validate.CIProblems(c); len(probs) > 0 {
+		if seeded {
+			return pl, fmt.Errorf("upgrade: the v0.2.6 workflows (%s) run on %s, which cannot become ci.runner: %s; nothing was written. "+
+				"Either change every runs-on in them to a GitHub-hosted label, or set ci.runner to one in %s (it then wins over runs-on), and run upgrade again",
+				legacyFiles, pl.opts.Runner, probs[0].Message, config.FileName)
+		}
+		return pl, fmt.Errorf("upgrade: %s: %s; nothing was written. Set ci.runner to a GitHub-hosted label and run upgrade again", config.FileName, probs[0].Message)
+	}
+	return pl, nil
+}
+
+// CheckUpgrade makes every refusal Upgrade can decide from the config repo
+// at dir alone, and writes nothing: the command runs it before migrate
+// rewrites the config files, so a refused upgrade leaves the repo as it
+// was. cfg is the config before migrate.
+func CheckUpgrade(dir string, cfg config.Config, o UpgradeOptions) error {
+	if !(InitOptions{Kind: cfg.Kind, State: cfg.StateMode()}).Workflows() {
+		return nil
+	}
+	_, err := planUpgrade(dir, cfg, o)
+	return err
+}
+
+// Upgrade re-renders the managed files of the config repo at dir for
+// o.Version (design §8.4). A file whose render hash matches, a recognised
+// v0.2.6 render and a missing file are (re)written; anything else is a hand
+// edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
+// that ran on one runs-on value move it into ci.runner, unless the owner
+// set ci.runner before this upgrade: that value wins, with a note. A config
+// repo without callers (org, S3) is left alone.
+func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
+	var rep UpgradeReport
+	if !(InitOptions{Kind: cfg.Kind, State: cfg.StateMode()}).Workflows() {
+		return rep, nil
+	}
+	pl, err := planUpgrade(dir, cfg, o)
+	if err != nil {
+		return rep, err
+	}
+	opts, paths, states := pl.opts, pl.paths, pl.states
+	rep.Runner, rep.Notes = opts.Runner, pl.notes
 
 	// ci.runner is written first, before the pin is resolved: if the
 	// resolver fails, the rerun finds the workflows' runner in the config
@@ -260,6 +303,7 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		}
 		rep.Written = append(rep.Written, config.FileName)
 	}
+
 	resolve := o.ResolveSHA
 	if resolve == nil {
 		resolve = ResolveEngineSHA
@@ -299,7 +343,7 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		}
 	}
 
-	if sawLegacy {
+	if pl.sawLegacy {
 		if rep.ReadmePatch, err = readmePatch(dir, opts, rendered["README.md"]); err != nil {
 			return rep, err
 		}
