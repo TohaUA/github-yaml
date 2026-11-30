@@ -657,7 +657,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "note:", n)
 	}
 	for _, c := range rep.Conflicts {
-		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new — merge it, delete the .new, and run upgrade again\n", c, c)
+		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new. A managed file cannot keep a hand edit: replace it (mv %s.new %s) and run upgrade again\n", c, c, c, c)
 	}
 	for _, c := range rep.Stale {
 		fmt.Fprintf(stderr, "conflict: %s: hand-edited, and repos.visibility %s has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n", c, cfg.Scope())

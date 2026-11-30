@@ -403,7 +403,8 @@ func TestCmdUpgrade_RCVersion(t *testing.T) {
 	edited := strings.Replace(string(b), "name: github-as-code", "name: github-as-cod3", 1)
 	os.WriteFile(f, []byte(edited), 0o644)
 	code, _, errs = do("upgrade", "--dir", dir)
-	want := "conflict: .github/workflows/github-as-code.yml: hand-edited; wrote .github/workflows/github-as-code.yml.new — merge it, delete the .new, and run upgrade again\n"
+	want := "conflict: .github/workflows/github-as-code.yml: hand-edited; wrote .github/workflows/github-as-code.yml.new. " +
+		"A managed file cannot keep a hand edit: replace it (mv .github/workflows/github-as-code.yml.new .github/workflows/github-as-code.yml) and run upgrade again\n"
 	if code != 1 || !strings.Contains(errs, want) {
 		t.Errorf("hand edit: code %d err %q", code, errs)
 	}
@@ -412,6 +413,14 @@ func TestCmdUpgrade_RCVersion(t *testing.T) {
 	}
 	if _, err := os.Stat(f + ".new"); err != nil {
 		t.Error(err)
+	}
+
+	// What the message says to do ends the conflict.
+	if err := os.Rename(f+".new", f); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("upgrade", "--dir", dir); code != 0 || errs != "" {
+		t.Errorf("after mv .new: code %d out %q err %q", code, out, errs)
 	}
 }
 
