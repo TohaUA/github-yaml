@@ -55,6 +55,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdInit(args[1:], stdout, stderr)
 		case "upgrade":
 			return cmdUpgrade(args[1:], stdout, stderr)
+		case "adopt-check":
+			return cmdAdoptCheck(args[1:], stdout, stderr)
 		}
 	}
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n"+
@@ -64,7 +66,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
 		"  label-rename --repo R --from A --to B | state push | rekey |\n"+
-		"  new --repo R |\n"+
+		"  new --repo R | adopt-check --repos \"NAMES|missing\" |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]\n"+
