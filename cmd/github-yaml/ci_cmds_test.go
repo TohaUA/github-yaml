@@ -321,7 +321,9 @@ func TestWatchWorkflowsCommand(t *testing.T) {
 	base, _ := workflowServer(t, watchStates)
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "tok")
-	t.Setenv(runner.EnvStateKey, "key")
+	// No state key: the command only reads GitHub, and the workflow step
+	// passes it the token alone.
+	t.Setenv(runner.EnvStateKey, "")
 	t.Setenv("GITHUB_API_URL", base)
 	watch := func(files ...string) string {
 		if files == nil {
@@ -360,6 +362,12 @@ func TestWatchWorkflowsCommand(t *testing.T) {
 	}
 	if code, _, _ := do("watch-workflows", "--secrets", "env", "--dir", privateUserTree(t, map[string]string{}, ""), "extra"); code != 2 {
 		t.Errorf("stray argument: code %d, want 2", code)
+	}
+	// With a watch list the token is required, and it alone.
+	t.Setenv("GITHUB_TOKEN", "")
+	code, out, errs := do("watch-workflows", "--secrets", "env", "--dir", privateUserTree(t, map[string]string{}, watch("active.yml")))
+	if code != 2 || out != "" || !strings.Contains(errs, "GITHUB_TOKEN") || strings.Contains(errs, runner.EnvStateKey) {
+		t.Errorf("no token: code %d stdout %q stderr %q; want 2 and a message naming GITHUB_TOKEN only", code, out, errs)
 	}
 }
 

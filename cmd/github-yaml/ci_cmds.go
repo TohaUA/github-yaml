@@ -12,6 +12,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
@@ -272,7 +273,8 @@ func watchWorkflows(ctx context.Context, c *ghapi.Client, cfg config.Config) (ba
 // drift run's check that GitHub has not disabled a watched workflow (G11):
 // exit 0 when every ci.watch workflow is active or watch is empty, 1 with
 // one `error: …` line per bad workflow on stdout, 2 on any other failure.
-// The token is GITHUB_TOKEN (the READ PAT in CI).
+// The token is GITHUB_TOKEN (the READ PAT in CI), which is all the command
+// needs: with --secrets env no state key is required.
 func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("watch-workflows", stderr)
 	secrets := secretsFlag(fl)
@@ -283,8 +285,8 @@ func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "watch-workflows: unexpected argument "+fl.Arg(0)+"; usage: github-yaml watch-workflows [--secrets op|env] [--dir D]")
 		return exitError
 	}
-	// An empty watch list needs no token: return before inOp's secrets
-	// check and op re-exec.
+	// An empty watch list needs no token: return before the secrets check
+	// and op re-exec.
 	cfg, err := config.Load(*dir)
 	if err != nil {
 		fmt.Fprintln(stderr, "watch-workflows:", err)
@@ -293,9 +295,24 @@ func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 	if len(cfg.CI.Watch) == 0 {
 		return 0
 	}
-	cfg, done, code := inOp("watch-workflows", *dir, *secrets, stderr)
-	if done {
-		return code
+	// Not inOp: its env-mode check (runner.EnsureInOp) also demands what a
+	// tofu run needs, the state key in state mode git. This command only
+	// reads GitHub, so in env mode the token ghapi.NewFromEnv finds is all
+	// it requires.
+	fromEnv, err := runner.SecretsFromEnv(cfg, *secrets)
+	if err != nil {
+		fmt.Fprintln(stderr, "watch-workflows:", err)
+		return exitError
+	}
+	if !fromEnv {
+		re, err := runner.EnsureInOp(cfg, false)
+		if re {
+			return runner.ExitCode(err)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "watch-workflows:", err)
+			return exitError
+		}
 	}
 	client, err := ghapi.NewFromEnv()
 	if err != nil {
