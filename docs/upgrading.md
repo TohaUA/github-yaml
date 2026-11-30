@@ -136,6 +136,16 @@ already had, so nothing wrong was applied.
   every repository's merge settings.
   ```
 
+- `upgrade` does not rewrite workflows; in a user config repo with CI, in
+  the header of `.github/workflows/github-as-code.yml`, replace the line
+  `#   GHYAML_READ_TOKEN   read-only fine-grained PAT (plan, drift, preflight)`
+  with
+
+  ```yaml
+  #   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight): read permissions,
+  #                       except Contents read and write (merge settings)
+  ```
+
 ## v0.2.4 to v0.2.5
 
 v0.2.5 is a patch release. The state key id (before the first `:` of
