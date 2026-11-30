@@ -17,10 +17,12 @@ import (
 const graphQLEmpty = `{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}},"organization":{"team":{"members":{"pageInfo":{"hasNextPage":false,"endCursor":""},"edges":[]}}}}}`
 
 // liveRepo serves owner/repo as an existing repository with an empty list
-// for every section endpoint imports.Repo reads.
+// for every section endpoint imports.Repo reads. The repository carries
+// allow_squash_merge, as GitHub sends it to a token with Contents read and
+// write (Preflight refuses a repository without it).
 func liveRepo(e *env, owner, repo string) {
 	b := "/repos/" + owner + "/" + repo
-	e.gh.routes[b] = `{"name":"` + repo + `","full_name":"` + owner + "/" + repo + `","owner":{"login":"` + owner + `"}}`
+	e.gh.routes[b] = `{"name":"` + repo + `","full_name":"` + owner + "/" + repo + `","owner":{"login":"` + owner + `"},"allow_squash_merge":true}`
 	e.gh.routes[b+"/rulesets"] = `[]`
 	e.gh.routes[b+"/keys"] = `[]`
 	e.gh.routes[b+"/actions/variables"] = `{"total_count":0,"variables":[]}`

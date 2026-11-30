@@ -894,24 +894,38 @@ func TestExitErrorTypes(t *testing.T) {
 	}
 }
 
-// A user-kind config with only private repos sends no GitHub request in the
-// per-stack checks; Preflight must still learn the expiry with one probe.
+// A user-kind config with only private repos sends one GET of each repo in
+// the per-stack checks (the merge-settings check, in every scope); its
+// response, even a 404, carries the expiry, so no probe follows. When the
+// per-stack checks send nothing, Preflight learns the expiry with one
+// /rate_limit probe.
 func TestPreflight_TokenExpiryUserPrivateOnly(t *testing.T) {
-	e := setup(t)
-	e.gh.routes["/rate_limit"] = `{"resources":{}}`
-	cfg := userTree(t, "a") // repos default to private
-	e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-08 10:00:00 UTC"
-	warnings, err := Preflight(ghapi.New(e.gh.srv.URL, "ghp_test123"), cfg, []Stack{RepoStack("a")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stderrText(), "github-yaml: info: token expires: 2026-12-08\n") {
-		t.Errorf("stderr:\n%s", stderrText())
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "expires on 2026-12-08 (within 30 days)") {
-		t.Errorf("warnings %q", warnings)
-	}
-	if hits := e.gh.hitsCopy(); !slices.Equal(hits, []string{"/rate_limit"}) {
-		t.Errorf("hits %q, want one /rate_limit probe", hits)
+	for _, tc := range []struct {
+		name   string
+		stacks []Stack
+		want   []string
+	}{
+		{"repo stack", []Stack{RepoStack("a")}, []string{"/repos/jdoe/a"}},
+		{"no stack checks", nil, []string{"/rate_limit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			e.gh.routes["/rate_limit"] = `{"resources":{}}`
+			cfg := userTree(t, "a") // repos default to private
+			e.gh.header["GitHub-Authentication-Token-Expiration"] = "2026-12-08 10:00:00 UTC"
+			warnings, err := Preflight(ghapi.New(e.gh.srv.URL, "ghp_test123"), cfg, tc.stacks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stderrText(), "github-yaml: info: token expires: 2026-12-08\n") {
+				t.Errorf("stderr:\n%s", stderrText())
+			}
+			if len(warnings) != 1 || !strings.Contains(warnings[0], "expires on 2026-12-08 (within 30 days)") {
+				t.Errorf("warnings %q", warnings)
+			}
+			if hits := e.gh.hitsCopy(); !slices.Equal(hits, tc.want) {
+				t.Errorf("hits %q, want %q", hits, tc.want)
+			}
+		})
 	}
 }
