@@ -278,12 +278,19 @@ jobs:
           cp -- .plans/summary.txt "$OUT/summary.txt"
       # Private repository YAML: never where the scope or the live visibility
       # is public (artifacts of a public repository are public).
+      # The staged files by name, never the directory. A repository name may
+      # start with a dot (.github), and the action leaves dot-names out
+      # unless include-hidden-files is true.
       - name: Upload the adopted files
         if: steps.export.outputs.names != '' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: adopt-${{ github.run_id }}
-          path: ${{ runner.temp }}/adopt
+          path: |
+            ${{ runner.temp }}/adopt/repos/*.yaml
+            ${{ runner.temp }}/adopt/unsupported.txt
+            ${{ runner.temp }}/adopt/summary.txt
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 

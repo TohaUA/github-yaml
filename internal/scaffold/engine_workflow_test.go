@@ -1051,7 +1051,7 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 			au = s
 		}
 	}
-	for k, want := range map[string]string{"name": "adopt-${{ github.run_id }}", "path": "${{ runner.temp }}/adopt", "retention-days": "1"} {
+	for k, want := range map[string]string{"name": "adopt-${{ github.run_id }}", "retention-days": "1"} {
 		if fmt.Sprint(au.With[k]) != want {
 			t.Errorf("adopt upload %s = %v, want %s", k, au.With[k], want)
 		}
@@ -1088,6 +1088,242 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 	}
 	if fmt.Sprint(up.With["path"]) != ".state/**/*.tfstate" {
 		t.Errorf("state upload path = %v, want encrypted state files only", up.With["path"])
+	}
+}
+
+// uploadPaths is, per engine workflow, the exact path lines of its one
+// upload-artifact step: named files and file patterns, never a directory.
+var uploadPaths = map[string][]string{
+	adoptFile: {
+		"${{ runner.temp }}/adopt/repos/*.yaml",
+		"${{ runner.temp }}/adopt/unsupported.txt",
+		"${{ runner.temp }}/adopt/summary.txt",
+	},
+	planApplyFile: {".state/**/*.tfstate"},
+}
+
+// uploadSteps are the upload-artifact steps of f.
+func uploadSteps(f engineFile) []wfStep {
+	var out []wfStep
+	for _, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			if strings.Contains(s.Uses, "upload-artifact") {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// pathLines are the non-empty lines of step s's with.path.
+func pathLines(s wfStep) []string {
+	var out []string
+	for _, l := range strings.Split(fmt.Sprint(s.With["path"]), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// artifactFiles models which files under root the pinned upload-artifact
+// puts in the artifact for step s (its dist/upload/index.js at the pinned
+// commit, read 2026-11-30): each path line is a glob in which * and ** match
+// dot-names too, a matched directory brings everything below it, and with
+// include-hidden-files not true (the action's default is 'false') every file
+// or directory whose name starts with a dot is left out, below the pattern's
+// literal prefix. Relative lines are read in root (the workspace) and
+// ${{ runner.temp }} is replaced by temp. Paths are returned relative to
+// root, or to temp for a file there, sorted.
+func artifactFiles(t *testing.T, s wfStep, root, temp string) []string {
+	t.Helper()
+	hidden := fmt.Sprint(s.With["include-hidden-files"]) == "true"
+	var all []string
+	for _, d := range []string{root, temp} {
+		if err := filepath.Walk(d, func(p string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if !fi.IsDir() {
+				all = append(all, p)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	for _, line := range pathLines(s) {
+		pat := strings.ReplaceAll(line, "${{ runner.temp }}", temp)
+		if strings.Contains(pat, "${{") {
+			t.Fatalf("step %q path %q: an expression the model does not know", s.Name, line)
+		}
+		if !filepath.IsAbs(pat) {
+			pat = filepath.Join(root, pat)
+		}
+		// The literal prefix is where the action starts walking; the
+		// hidden-name filter applies to what it walks.
+		lit := pat
+		if i := strings.IndexAny(pat, "*?["); i >= 0 {
+			lit = filepath.Dir(pat[:i] + "x")
+		}
+		var re strings.Builder
+		re.WriteString("^")
+		for i := 0; i < len(pat); i++ {
+			switch {
+			case strings.HasPrefix(pat[i:], "**/"):
+				re.WriteString("(?:.*/)?")
+				i += 2
+			case pat[i] == '*':
+				re.WriteString("[^/]*")
+			default:
+				re.WriteString(regexp.QuoteMeta(string(pat[i])))
+			}
+		}
+		re.WriteString("(?:/.*)?$")
+		m := regexp.MustCompile(re.String())
+		for _, p := range all {
+			if !m.MatchString(p) {
+				continue
+			}
+			if !hidden {
+				rel, err := filepath.Rel(lit, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p == lit {
+					rel = filepath.Base(p)
+				}
+				if slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), func(c string) bool { return strings.HasPrefix(c, ".") }) {
+					continue
+				}
+			}
+			seen[p] = true
+		}
+	}
+	var out []string
+	for p := range seen {
+		base := root
+		if strings.HasPrefix(p, temp+string(filepath.Separator)) {
+			base = temp
+		}
+		r, err := filepath.Rel(base, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// plant writes files (path relative to dir → body).
+func plant(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for p, body := range files {
+		fp := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(fp), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fp, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Every upload names its files: explicit path lines (uploadPaths), with
+// include-hidden-files so that a dot-prefixed repository (.github) and the
+// .state clone's files travel, and nothing else that is hidden or secret
+// can: no directory is uploaded whole.
+func TestEngine_UploadsNameTheirFiles(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		ups := uploadSteps(f)
+		want, listed := uploadPaths[f.name]
+		if len(ups) == 0 {
+			if listed {
+				t.Errorf("%s uploads nothing, uploadPaths lists it", f.name)
+			}
+			continue
+		}
+		if len(ups) != 1 || !listed {
+			t.Errorf("%s has %d upload steps; uploadPaths must list its one upload", f.name, len(ups))
+			continue
+		}
+		s := ups[0]
+		if got := pathLines(s); !slices.Equal(got, want) {
+			t.Errorf("%s step %q path = %q, want %q", f.name, s.Name, got, want)
+		}
+		if v, ok := s.With["include-hidden-files"].(bool); !ok || !v {
+			t.Errorf("%s step %q include-hidden-files = %v, want true: the action's default drops dot-names", f.name, s.Name, s.With["include-hidden-files"])
+		}
+	}
+}
+
+// The adopt artifact, from the Plan step's staging to the open-pr
+// allowlist, for a batch with a dot-prefixed repository: the Plan step
+// stages it, the upload carries exactly the staged files (nothing else in
+// the staging directory, hidden or not), and the allowlist accepts what
+// arrives.
+func TestEngine_AdoptArtifactCarriesDotPrefixedRepos(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	planStep := stepByName(t, f.w, "export-plan", "Plan")
+	allow := stepByName(t, f.w, "open-pr", "Allowed files only")
+	ups := uploadSteps(f)
+	if len(ups) != 1 {
+		t.Fatalf("%d upload steps in %s", len(ups), adoptFile)
+	}
+	const names = ".github web"
+	work, temp := t.TempDir(), t.TempDir()
+	plant(t, work, map[string]string{"repos/.github.yaml": "name: .github\n", "repos/web.yaml": "name: web\n", "repos/old.yaml": "name: old\n", "unsupported.txt": "repos/web: x\n"})
+	gsum := filepath.Join(work, ".sum")
+	plant(t, work, map[string]string{".sum": ""})
+	stage := filepath.Join(temp, "adopt")
+	if out, code := runStepScript(t, planStep, work, map[string]string{"NAMES": names, "OUT": stage, "GITHUB_STEP_SUMMARY": gsum,
+		"ARGS_LOG": filepath.Join(work, ".args")}, map[string]string{"go": fakeAdoptGo}); code != 0 {
+		t.Fatalf("Plan failed (%d):\n%s", code, out)
+	}
+	staged := []string{"adopt/repos/.github.yaml", "adopt/repos/web.yaml", "adopt/summary.txt", "adopt/unsupported.txt"}
+	if got := artifactFiles(t, ups[0], work, temp); !slices.Equal(got, staged) {
+		t.Errorf("artifact holds %q, want the staged files %q", got, staged)
+	}
+	// Whatever else is in the staging directory stays out.
+	plant(t, stage, map[string]string{".state/repos/web.tfstate": "x", ".git/config": "x", "op.env": "x", ".terraform/x": "x",
+		".env": "x", "repos/.hidden/x.yaml": "x", "repos/notes.txt": "x"})
+	if got := artifactFiles(t, ups[0], work, temp); !slices.Equal(got, staged) {
+		t.Errorf("with stray files staged, artifact holds %q, want only %q", got, staged)
+	}
+	// What the artifact carries passes the allowlist.
+	dl := t.TempDir()
+	for _, p := range staged {
+		b, err := os.ReadFile(filepath.Join(temp, p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plant(t, dl, map[string]string{strings.TrimPrefix(p, "adopt/"): string(b)})
+	}
+	if out, code := runStepScript(t, allow, "", map[string]string{"NAMES": names, "DIR": dl}, nil); code != 0 {
+		t.Errorf("allowlist refused a dot-prefixed repository (%d):\n%s", code, out)
+	}
+}
+
+// The state upload after a failed push: the encrypted state files of the
+// .state clone only, never its .git, the plans, op.env or a .terraform
+// directory.
+func TestEngine_StateUploadCarriesOnlyStateFiles(t *testing.T) {
+	ups := uploadSteps(engineWorkflow(t, planApplyFile))
+	if len(ups) != 1 {
+		t.Fatalf("%d upload steps in %s", len(ups), planApplyFile)
+	}
+	work := t.TempDir()
+	plant(t, work, map[string]string{
+		".state/org.tfstate": "x", ".state/repos/web.tfstate": "x", ".state/repos/.github.tfstate": "x",
+		".state/.git/config": "x", ".state/unsupported.txt": "x", ".state/README.md": "x",
+		".plans/summary.txt": "x", ".plans/changes.txt": "x", "op.env": "x", ".terraform/x": "x",
+		"stacks/repos/web/.terraform/terraform.tfstate": "x", "repos/web.yaml": "x",
+	})
+	want := []string{".state/org.tfstate", ".state/repos/.github.tfstate", ".state/repos/web.tfstate"}
+	if got := artifactFiles(t, ups[0], work, t.TempDir()); !slices.Equal(got, want) {
+		t.Errorf("state artifact holds %q, want %q", got, want)
 	}
 }
 
