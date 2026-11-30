@@ -52,14 +52,16 @@ repository of the same owner; an entry with the owner in front
 
 With `repos.visibility: public`, `ci.runner` must be one of GitHub's hosted
 Ubuntu labels: `ubuntu-latest`, `ubuntu-NN.NN` or `ubuntu-NN.NN-arm` (for
-example `ubuntu-24.04-arm`). `validate`, `init
---runner` and `upgrade` refuse any other value there: a self-hosted runner
-must never run a public repository's jobs. The rule compares the name only,
-so do not give a self-hosted runner set one of those names. In every scope
-`ci.runner` is one label (letters, digits, `.`, `_`, `-`), never
-`self-hosted` and never `ubuntu-slim`: GitHub ends a job on that
-single-CPU runner after 15 minutes, and a plan or an apply can take longer. Runners need `bash`, `git`, `gh` and `jq`; Go and OpenTofu
-are installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
+example `ubuntu-24.04-arm`). `validate`, `init --runner` and `upgrade`
+refuse any other value there: a self-hosted runner must never run a public
+repository's jobs. The rule compares the name only, so do not give a
+self-hosted runner set one of those names. In every scope `ci.runner` is one
+label (letters, digits, `.`, `_`, `-`), never `self-hosted` and never
+`ubuntu-slim`: GitHub ends a job on that single-CPU runner after 15 minutes,
+and a plan or an apply can take longer.
+
+Runners need `bash`, `git`, `gh`, `jq` and `openssl`; Go and OpenTofu are
+installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 `.opentofu-version`).
 
 ## Inputs and secrets
