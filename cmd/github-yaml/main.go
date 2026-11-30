@@ -57,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdUpgrade(args[1:], stdout, stderr)
 		}
 	}
-	fmt.Fprintln(stderr, "usage: github-yaml version | validate | changed --base REF | unmanaged |\n"+
+	fmt.Fprintln(stderr, "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n"+
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] [--classify] |\n"+
 		"  apply --repo R|--org | refresh --repo R|--org |\n"+
 		"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] | apply-all |\n"+

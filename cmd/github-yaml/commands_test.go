@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/scaffold"
 )
 
 const hdr = "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/%s.schema.json\n"
@@ -236,5 +238,89 @@ func TestValidateWarnsPublicScopeWithS3State(t *testing.T) {
 	want := "github-yaml.yaml:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is s3)"
 	if code != 0 || !strings.Contains(out, want) {
 		t.Fatalf("code %d out %q err %q, want a warning %q", code, out, errs, want)
+	}
+}
+
+// privateUserTree is a v0.3.0-shaped config repo: kind user, git state,
+// private scope, plus files.
+func privateUserTree(t *testing.T, files map[string]string, extraCfg string) string {
+	t.Helper()
+	dir := writeTree(t, files)
+	cfg := fmt.Sprintf(hdr, "config") + "owner: example-user\nkind: user\nstate: {mode: git}\nrepos:\n  visibility: private\n" + extraCfg
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// The caller passes its scope; validate fails when github-yaml.yaml says
+// another one, so a public-scope workflow never runs a private config.
+func TestValidate_CIScopeMismatch(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}, "ci: {runner: example-runner-set}\n")
+	code, out, errs := do("validate", "--dir", dir, "--ci-scope", "public")
+	want := "github-yaml.yaml:/repos/visibility: workflow scope public differs from repos.visibility private"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Fatalf("code %d out %q err %q, want %q", code, out, errs, want)
+	}
+	if code, out, errs := do("validate", "--dir", dir, "--ci-scope", "private"); code != 0 || out != "" {
+		t.Fatalf("matching scope: code %d out %q err %q", code, out, errs)
+	}
+	if code, _, errs := do("validate", "--dir", dir, "--ci-scope", "bogus"); code != 2 || !strings.Contains(errs, "--ci-scope") {
+		t.Fatalf("bogus scope: code %d err %q", code, errs)
+	}
+}
+
+// A config repo (its own file or one in repos.self) with actions.allowed
+// selected must allow the engine's reusable workflows, or its CI cannot run.
+func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
+	engine := strings.TrimPrefix(scaffold.InitOptions{}.EnginePath(), "github.com/") + "/.github/workflows/*@*"
+	selected := func(patterns ...string) string {
+		q := make([]string, len(patterns))
+		for i, p := range patterns {
+			q[i] = fmt.Sprintf("%q", p)
+		}
+		return fmt.Sprintf(hdr, "repo") + "visibility: private\nactions:\n  allowed: selected\n  selected:\n    github_owned_allowed: true\n    patterns_allowed: [" + strings.Join(q, ", ") + "]\n"
+	}
+	t.Setenv("GITHUB_REPOSITORY", "example-user/cfg")
+	dir := privateUserTree(t, map[string]string{
+		"repos/cfg.yaml":   selected("other-owner/thing@*"),
+		"repos/peer.yaml":  selected(),
+		"repos/fine.yaml":  selected(engine),
+		"repos/plain.yaml": selected(), // not a config repo: no warning
+	}, "  self: [peer, fine]\n")
+	code, out, errs := do("validate", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("a warning must not fail: code %d out %q err %q", code, out, errs)
+	}
+	for _, r := range []string{"cfg", "peer"} {
+		want := "repos/" + r + ".yaml:/actions/selected/patterns_allowed: warning: "
+		if !strings.Contains(out, want) || !strings.Contains(out, engine) {
+			t.Errorf("no warning for %s (want %q with %q):\n%s", r, want, engine, out)
+		}
+	}
+	for _, r := range []string{"fine", "plain"} {
+		if strings.Contains(out, "repos/"+r+".yaml") {
+			t.Errorf("unexpected warning for %s:\n%s", r, out)
+		}
+	}
+	// The own repo counts only when GITHUB_REPOSITORY's owner is the config owner.
+	t.Setenv("GITHUB_REPOSITORY", "someone-else/cfg")
+	if _, out, _ := do("validate", "--dir", dir); strings.Contains(out, "repos/cfg.yaml") {
+		t.Errorf("other owner's repo checked:\n%s", out)
+	}
+}
+
+// Load refuses ci outside kind user with git state; validate reports it
+// through the schema, so validate never passes a config every other command
+// refuses.
+func TestValidate_CIOnlyForUserGit(t *testing.T) {
+	dir := writeTree(t, map[string]string{})
+	cfg := fmt.Sprintf(hdr, "config") + cfgBody + "ci: {runner: example-runner-set}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.HasPrefix(out, "github-yaml.yaml:") {
+		t.Fatalf("ci on kind org with s3 state: code %d out %q err %q", code, out, errs)
 	}
 }

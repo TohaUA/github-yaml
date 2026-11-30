@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -71,6 +72,27 @@ type Repos struct {
 	Self []string `yaml:"self"`
 }
 
+// DefaultRunner is the runs-on label the rendered CI callers use when
+// ci.runner is absent.
+const DefaultRunner = "ubuntu-latest"
+
+var (
+	runnerRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	watchRe  = regexp.MustCompile(`^[-A-Za-z0-9_.]{1,100}/[-A-Za-z0-9_.]+\.ya?ml$`)
+)
+
+// CI configures the rendered CI callers (init and upgrade). Only kind user
+// with state.mode git has CI workflows, so ci is refused anywhere else.
+type CI struct {
+	// Runner is rendered literally into each caller's with.runner, which
+	// every called job uses as runs-on: a GitHub-hosted label or a runner
+	// scale-set name, never the generic label self-hosted.
+	Runner string `yaml:"runner"`
+	// Watch lists <repo>/<workflow file> of the owner's repositories whose
+	// workflow state watch-workflows reports.
+	Watch []string `yaml:"watch"`
+}
+
 // Config is a loaded github-yaml.yaml.
 type Config struct {
 	Owner   string  `yaml:"owner"`
@@ -79,6 +101,7 @@ type Config struct {
 	State   State   `yaml:"state"`
 	Repos   Repos   `yaml:"repos"`
 	Backend Backend `yaml:"backend"`
+	CI      CI      `yaml:"ci"`
 
 	// Dir is the config repository root the file was loaded from.
 	Dir string `yaml:"-"`
@@ -101,12 +124,46 @@ func (c Config) Scope() string {
 	return c.Repos.Visibility
 }
 
+// Runner is ci.runner, or DefaultRunner when it is absent.
+func (c Config) Runner() string {
+	if c.CI.Runner == "" {
+		return DefaultRunner
+	}
+	return c.CI.Runner
+}
+
+// checkCI refuses a ci block CI cannot use: a runner that is not one plain
+// label (or is the generic self-hosted), a watch entry that is not
+// <repo>/<file>.yml or .yaml of a valid repository name, and ci outside kind
+// user with state.mode git.
+func (c Config) checkCI() error {
+	if c.Kind != "user" || c.StateMode() != StateGit {
+		return fmt.Errorf("config: %s: ci is only for kind user with state.mode git (kind %s, state.mode %s)", FileName, c.Kind, c.StateMode())
+	}
+	if r := c.CI.Runner; r != "" && (!runnerRe.MatchString(r) || r == "self-hosted") {
+		return fmt.Errorf("config: %s: ci.runner %q must be one runner label or scale-set name (1-100 of A-Z a-z 0-9 . _ -), not self-hosted", FileName, r)
+	}
+	seen := map[string]bool{}
+	for _, w := range c.CI.Watch {
+		repo, _, _ := strings.Cut(w, "/")
+		if !watchRe.MatchString(w) || ValidRepoName(repo) != nil {
+			return fmt.Errorf("config: %s: ci.watch entry %q must be <repo>/<workflow>.yml or .yaml in the owner's account", FileName, w)
+		}
+		if seen[w] {
+			return fmt.Errorf("config: %s: ci.watch lists %q twice", FileName, w)
+		}
+		seen[w] = true
+	}
+	return nil
+}
+
 // Load reads dir/github-yaml.yaml and applies the env_file default. The
 // backend.* keys are required in state mode s3 and refused in git mode.
 func Load(dir string) (Config, error) {
 	var c Config
 	var raw struct {
 		Backend *yaml.Node `yaml:"backend"`
+		CI      *yaml.Node `yaml:"ci"`
 	}
 	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
@@ -164,6 +221,11 @@ func Load(dir string) (Config, error) {
 	}
 	if c.Kind != "user" && c.Kind != "org" {
 		return Config{}, errors.New("config: " + FileName + `: kind must be "user" or "org"`)
+	}
+	if raw.CI != nil {
+		if err := c.checkCI(); err != nil {
+			return Config{}, err
+		}
 	}
 	return c, nil
 }

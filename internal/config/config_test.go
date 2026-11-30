@@ -191,3 +191,42 @@ func TestLoad_PublicScopeWithS3StillLoads(t *testing.T) {
 		}
 	}
 }
+
+const userGitOK = `owner: example-user
+kind: user
+state:
+  mode: git
+`
+
+func TestLoad_CIBlock(t *testing.T) {
+	c, err := Load(write(t, userGitOK+"ci: {runner: example-runner-set, watch: [some-repo/github-as-code.yml]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Runner() != "example-runner-set" || !slices.Equal(c.CI.Watch, []string{"some-repo/github-as-code.yml"}) {
+		t.Fatalf("ci = %+v, runner %q", c.CI, c.Runner())
+	}
+	c, err = Load(write(t, userGitOK))
+	if err != nil || c.Runner() != DefaultRunner || DefaultRunner != "ubuntu-latest" {
+		t.Fatalf("absent ci: runner %q err %v", c.Runner(), err)
+	}
+	refused := map[string]string{
+		"runner self-hosted":   userGitOK + "ci: {runner: self-hosted}\n",
+		"runner with space":    userGitOK + "ci: {runner: \"a b\"}\n",
+		"runner expression":    userGitOK + "ci: {runner: \"${{ x }}\"}\n",
+		"runner too long":      userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n",
+		"watch other owner":    userGitOK + "ci: {watch: [other/repo/x.yml]}\n",
+		"watch not yaml":       userGitOK + "ci: {watch: [repo/x.txt]}\n",
+		"watch dot-dot repo":   userGitOK + "ci: {watch: [../x.yml]}\n",
+		"ci on kind org":       gitOK + "ci: {runner: example-runner-set}\n",
+		"ci with s3 state":     strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n",
+		"unknown key under ci": userGitOK + "ci: {runners: x}\n",
+	}
+	for name, body := range refused {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), "ci") && !strings.Contains(err.Error(), "runners") {
+				t.Fatalf("accepted or wrong error: %v", err)
+			}
+		})
+	}
+}

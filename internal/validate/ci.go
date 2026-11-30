@@ -1,0 +1,85 @@
+package validate
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/repofile"
+)
+
+// hostedRunnerRe is the runner rule for a public-scope config repo: a
+// GitHub-hosted Ubuntu label, never a self-hosted runner set.
+var hostedRunnerRe = regexp.MustCompile(`^ubuntu-`)
+
+// CIProblems reports the github-yaml.yaml ci rules Load cannot: a
+// public-scope config repo must run its CI on a GitHub-hosted runner, since a
+// public repository's workflows must not reach the owner's self-hosted
+// runners.
+func CIProblems(c config.Config) []Problem {
+	if c.Scope() != config.ScopePublic || hostedRunnerRe.MatchString(c.Runner()) {
+		return nil
+	}
+	return []Problem{{File: config.FileName, Path: "/ci/runner",
+		Message: fmt.Sprintf("ci.runner %s is not a GitHub-hosted runner (ubuntu-*); a public-scope config repo runs its CI on GitHub-hosted runners only", c.Runner())}}
+}
+
+// SelectedActionsProblems warns for each named config repository whose
+// effective actions.allowed is selected while selected.patterns_allowed has
+// no pattern covering pattern (the engine's reusable workflows,
+// <owner>/<repo>/.github/workflows/*@*): its CI could not call them. A repo
+// without a file under repos/ is skipped.
+func SelectedActionsProblems(dir string, repos []string, pattern string) []Problem {
+	var probs []Problem
+	seen := map[string]bool{}
+	for _, r := range repos {
+		if seen[r] || config.ValidRepoName(r) != nil {
+			continue
+		}
+		seen[r] = true
+		m, err := repofile.Merged(dir, r)
+		if err != nil {
+			continue
+		}
+		actions, _ := m["actions"].(map[string]any)
+		if actions["allowed"] != "selected" {
+			continue
+		}
+		selected, _ := actions["selected"].(map[string]any)
+		allowed, _ := selected["patterns_allowed"].([]any)
+		covered := false
+		for _, a := range allowed {
+			if s, ok := a.(string); ok && globCovers(s, pattern) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			probs = append(probs, Problem{File: "repos/" + r + ".yaml", Path: "/actions/selected/patterns_allowed", Warning: true,
+				Message: fmt.Sprintf("actions.allowed is selected but selected.patterns_allowed lacks %s; this config repo's CI calls the engine's reusable workflows and cannot run without it", pattern)})
+		}
+	}
+	return probs
+}
+
+// globCovers reports whether allow-list pattern g matches the literal text
+// s, with '*' in g matching any run of characters ('/' included).
+func globCovers(g, s string) bool {
+	parts := strings.Split(g, "*")
+	if len(parts) == 1 {
+		return g == s
+	}
+	if !strings.HasPrefix(s, parts[0]) {
+		return false
+	}
+	s = s[len(parts[0]):]
+	for _, p := range parts[1 : len(parts)-1] {
+		i := strings.Index(s, p)
+		if i < 0 {
+			return false
+		}
+		s = s[i+len(p):]
+	}
+	return strings.HasSuffix(s, parts[len(parts)-1])
+}

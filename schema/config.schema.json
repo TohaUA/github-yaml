@@ -97,11 +97,59 @@
         }
       }
     },
+    "ci": {
+      "description": "The rendered CI callers (init and upgrade). Only for kind user with state.mode git.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runner": {
+          "description": "runs-on for every called job: a GitHub-hosted label or a runner scale-set name, never self-hosted. A public-scope config repo must use a GitHub-hosted ubuntu-* label.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,100}$",
+          "not": {
+            "const": "self-hosted"
+          },
+          "default": "ubuntu-latest"
+        },
+        "watch": {
+          "description": "<repo>/<workflow file> of the owner's repositories whose workflow state watch-workflows reports.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[-A-Za-z0-9_.]{1,100}/[-A-Za-z0-9_.]+\\.ya?ml$"
+          }
+        }
+      }
+    },
     "env_file": {
       "description": "op run env file with op:// references, relative to the config repo.",
       "type": "string",
       "minLength": 1,
       "default": "op.env"
+    }
+  },
+  "dependentSchemas": {
+    "ci": {
+      "description": "CI workflows exist only for kind user with state.mode git.",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "kind": {
+          "const": "user"
+        },
+        "state": {
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "git"
+            }
+          }
+        }
+      }
     }
   },
   "if": {
