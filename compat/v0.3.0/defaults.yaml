@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.3.0/schema/repo.schema.json
+# Settings every repos/<repo>.yaml inherits (archived repos ignore this file).
+visibility: private
+features:
+  wiki: false
+  projects: false
+merge:
+  merge_commit: false
+  squash: true
+  rebase: false
+  delete_branch_on_merge: true
+security:
+  vulnerability_alerts: true
+  dependabot_security_updates: true
+actions:
+  enabled: true
+  allowed: all
+  default_token: read
+  can_approve_prs: false
+labels:
+  bug:
+    color: d73a4a
+    description: Something is not working
+  question:
+    color: d876e3
+community:
+  private_vulnerability_reporting: true
+  code_scanning_default_setup: not-configured
