@@ -214,7 +214,8 @@ func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 // returns one `error: …` line per workflow that is not active: disabled by
 // inactivity or by hand (with the command that enables it again), in any
 // other state, or not found or not readable (404 or 403: the token lacks
-// Actions: read). Any other API error is err.
+// Actions: read). A rate limit the client may not wait out
+// (ghapi.ErrRateLimited) and any other API error is err.
 func watchWorkflows(ctx context.Context, c *ghapi.Client, cfg config.Config) (bad []string, err error) {
 	for _, w := range cfg.CI.Watch {
 		repo, file, _ := strings.Cut(w, "/")
@@ -224,6 +225,10 @@ func watchWorkflows(ctx context.Context, c *ghapi.Client, cfg config.Config) (ba
 		err := c.Get(ctx, "/repos/"+cfg.Owner+"/"+repo+"/actions/workflows/"+file, &wf)
 		var ae *ghapi.APIError
 		switch {
+		case errors.Is(err, ghapi.ErrRateLimited):
+			// Checked first: a limit past the wait cap or budget also
+			// unwraps to its 403, which is not a missing Actions: read.
+			return nil, fmt.Errorf("%s: %w", w, err)
 		case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusForbidden):
 			bad = append(bad, fmt.Sprintf("error: workflow %s not found or not readable (the token needs Actions: read on %s)", w, repo))
 		case err != nil:
@@ -253,12 +258,19 @@ func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "watch-workflows: unexpected argument "+fl.Arg(0)+"; usage: github-yaml watch-workflows [--secrets op|env] [--dir D]")
 		return exitError
 	}
-	cfg, done, code := inOp("watch-workflows", *dir, *secrets, stderr)
-	if done {
-		return code
+	// An empty watch list needs no token: return before inOp's secrets
+	// check and op re-exec.
+	cfg, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "watch-workflows:", err)
+		return exitError
 	}
 	if len(cfg.CI.Watch) == 0 {
 		return 0
+	}
+	cfg, done, code := inOp("watch-workflows", *dir, *secrets, stderr)
+	if done {
+		return code
 	}
 	client, err := ghapi.NewFromEnv()
 	if err != nil {

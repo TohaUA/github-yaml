@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -289,6 +291,24 @@ func TestWatchWorkflows_ServerError(t *testing.T) {
 	}
 }
 
+// A primary-limit 403 whose reset is past the client's wait cap is a rate
+// limit (ghapi.ErrRateLimited), not a missing Actions: read: err, exit 2.
+func TestWatchWorkflows_RateLimitPastCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(5*time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := ghapi.New(srv.URL, "tok", ghapi.WithLogger(func(string, ...any) {}))
+	cfg := config.Config{Owner: "example-user", CI: config.CI{Watch: []string{"r/active.yml"}}}
+	bad, err := watchWorkflows(context.Background(), c, cfg)
+	if !errors.Is(err, ghapi.ErrRateLimited) || bad != nil {
+		t.Fatalf("bad %q err %v, want nil and an ErrRateLimited error", bad, err)
+	}
+}
+
 // The CLI: exit 0 when all watched workflows are active or watch is empty,
 // 1 with one error: line per bad workflow on stdout, 2 on another API error.
 func TestWatchWorkflowsCommand(t *testing.T) {
@@ -317,6 +337,11 @@ func TestWatchWorkflowsCommand(t *testing.T) {
 		{name: "other API error", files: []string{"unauthenticated.yml"}, code: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.files == nil {
+				// An empty watch list needs no token and makes no request.
+				t.Setenv("GITHUB_TOKEN", "")
+				t.Setenv("GITHUB_API_URL", "http://127.0.0.1:1")
+			}
 			dir := privateUserTree(t, map[string]string{}, watch(tc.files...))
 			code, out, errs := do("watch-workflows", "--secrets", "env", "--dir", dir)
 			if code != tc.code || out != tc.out {
