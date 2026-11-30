@@ -23,6 +23,7 @@ import (
 
 const (
 	planApplyFile = "ghyaml-plan-apply.yml"
+	rotateFile    = "ghyaml-rotate.yml"
 	testOwner     = "example-user"
 	testRunner    = "example-runner-set"
 )
@@ -332,6 +333,9 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 			"plan":  {"Secrets present", "Plan"},
 			"apply": {"Secrets present", "Plan again", "Apply", "Push state"},
 		},
+		rotateFile: {
+			"rekey": {"Secrets present", "Rekey"},
+		},
 	}
 	for _, f := range engineWorkflows(t) {
 		jobs, ok := want[f.name]
@@ -414,7 +418,7 @@ func TestEngine_JobPermissionsExplicit(t *testing.T) {
 // sets no workflow-level concurrency; the state group stays on the jobs
 // that write state (apply, rekey) and never cancels the job holding it.
 func TestEngine_NoWorkflowConcurrency(t *testing.T) {
-	stateJob := map[string]string{planApplyFile: "apply", "ghyaml-rotate.yml": "rekey", "ghyaml-adopt.yml": ""}
+	stateJob := map[string]string{planApplyFile: "apply", rotateFile: "rekey", "ghyaml-adopt.yml": ""}
 	for _, f := range engineWorkflows(t) {
 		var top map[string]any
 		if err := yaml.Unmarshal(f.raw, &top); err != nil {
@@ -453,6 +457,12 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_WRITE_TOKEN"},
 			outputs:    []string{"changes", "class", "plan_digest"},
 		},
+		rotateFile: {
+			inputs:     []string{"purge_history", "runner", "scope"},
+			required:   []string{"runner", "scope"},
+			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_STATE_REPO", "GHYAML_WRITE_TOKEN"},
+			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_WRITE_TOKEN"},
+		},
 	}
 	keys := func(m map[string]any, onlyRequired bool) []string {
 		var out []string
@@ -484,6 +494,12 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 		} {
 			if !slices.Equal(pair[0], pair[1]) {
 				t.Errorf("%s %s = %v, want %v", f.name, name, pair[0], pair[1])
+			}
+		}
+		if f.name == rotateFile {
+			ph, _ := in["purge_history"].(map[string]any)
+			if ph["type"] != "boolean" || ph["default"] != false {
+				t.Errorf("purge_history input = %v, want boolean default false", ph)
 			}
 		}
 		if f.name == planApplyFile {
@@ -1316,5 +1332,229 @@ esac`}
 	}
 	if out, code := runStepScript(t, s, "", nil, map[string]string{"go": "exit 1"}); code != 0 {
 		t.Errorf("a failing go list failed the notice (%d):\n%s", code, out)
+	}
+}
+
+// purgeStep is the name of the rotate rekey job's force-push step.
+const purgeStep = "FORCE PUSH tfstate (purge the state branch history)"
+
+// rekey writes state: it runs in environment apply, or apply-review where
+// the live visibility is public (as v0.2.6), and only after the
+// collaborator preflight. Its state group is pinned by
+// TestEngine_NoWorkflowConcurrency.
+func TestEngine_RotateRekeyEnvironment(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	j, ok := f.w.Jobs["rekey"]
+	if !ok {
+		t.Fatal("no rekey job")
+	}
+	if !slices.Equal(needsOf(j.Needs), []string{"preflight"}) {
+		t.Errorf("rekey needs %v, want [preflight]", j.Needs)
+	}
+	if strings.Contains(j.Environment, "inputs.") {
+		t.Errorf("rekey environment %q reads an input; it keys on the live visibility", j.Environment)
+	}
+	for _, scope := range []string{"private", "public", "all"} {
+		for vis, want := range map[string]string{"public": "apply-review", "private": "apply"} {
+			ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, vis, map[string]any{"runner": testRunner, "scope": scope, "purge_history": false}, nil)
+			got, err := evalExpr(j.Environment, ctx)
+			if err != nil {
+				t.Fatalf("environment %q: %v", j.Environment, err)
+			}
+			if got != want {
+				t.Errorf("scope %s live %s: environment %v, want %s", scope, vis, got, want)
+			}
+		}
+	}
+}
+
+// The purge step runs only when purge_history is set, and as written, with
+// real git against a local bare remote, in a .state/ clone of the branch
+// the rekey step pushed. A state commit another run pushed after the rekey
+// must survive: the force push is leased on the commit the clone pushed,
+// and a rejected lease fails the step. Without that commit the branch
+// becomes one commit of the current files.
+func TestEngine_RotatePurgeLeasesTheRekeyedTip(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	s := stepByName(t, f.w, "rekey", purgeStep)
+	for purge, want := range map[bool]bool{true: true, false: false} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", map[string]any{"runner": testRunner, "scope": "private", "purge_history": purge}, nil)
+		if got := runsIn(t, s.If, ctx); got != want {
+			t.Errorf("purge_history %v: purge runs = %v, want %v", purge, got, want)
+		}
+	}
+	if s.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_WRITE_TOKEN }}" {
+		t.Errorf("purge token = %q, want the write token", s.Env["GITHUB_TOKEN"])
+	}
+	for name, concurrent := range map[string]bool{"concurrent push": true, "quiet remote": false} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull,
+				"GIT_CONFIG_NOSYSTEM=1", "GITHUB_TOKEN=x"}
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+				cmd.Dir, cmd.Env = dir, env
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			bare := filepath.Join(tmp, "remote.git")
+			git(tmp, "init", "--quiet", "--bare", "--initial-branch=tfstate", bare)
+			seed := t.TempDir()
+			git(seed, "init", "--quiet", "--initial-branch=tfstate")
+			if err := os.WriteFile(filepath.Join(seed, "a.tfstate"), []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			git(seed, "add", "--", "a.tfstate")
+			git(seed, "commit", "--quiet", "-m", "state: rekey")
+			git(seed, "push", "--quiet", "file://"+bare, "HEAD:refs/heads/tfstate")
+			cfg := filepath.Join(tmp, "cfg")
+			git(tmp, "clone", "--quiet", "--branch", "tfstate", "file://"+bare, cfg+"/.state")
+			if concurrent {
+				w := t.TempDir()
+				git(w, "clone", "--quiet", "--branch", "tfstate", "file://"+bare, ".")
+				if err := os.WriteFile(filepath.Join(w, "b.tfstate"), []byte("{}"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git(w, "add", "--", "b.tfstate")
+				git(w, "commit", "--quiet", "-m", "state: b.tfstate")
+				git(w, "push", "--quiet", "origin", "HEAD:refs/heads/tfstate")
+			}
+			before := git(bare, "rev-parse", "refs/heads/tfstate")
+			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", s.Run)
+			cmd.Dir, cmd.Env = cfg, env
+			out, err := cmd.CombinedOutput()
+			if concurrent {
+				if err == nil {
+					t.Fatalf("purge passed over a state commit pushed after the rekey:\n%s", out)
+				}
+				if got := git(bare, "rev-parse", "refs/heads/tfstate"); got != before {
+					t.Errorf("remote tip %s, want the concurrent commit %s kept", got, before)
+				}
+				if !strings.Contains(string(out), "::error::") {
+					t.Errorf("rejected purge has no ::error:: line:\n%s", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("purge: %v\n%s", err, out)
+			}
+			if got := git(bare, "rev-list", "--count", "refs/heads/tfstate"); got != "1" {
+				t.Errorf("%s commits on the purged branch, want 1", got)
+			}
+			if got := git(bare, "ls-tree", "--name-only", "refs/heads/tfstate"); got != "a.tfstate" {
+				t.Errorf("purged tree %q, want a.tfstate", got)
+			}
+		})
+	}
+}
+
+// A rekey that reports failed>0 exits non-zero; no later step of the rekey
+// job may then run (GitHub's implicit success() holds unless a step's if
+// says always(), failure() or cancelled()), so the purge never runs on a
+// partly rekeyed branch.
+func TestEngine_RotateNothingRunsAfterAFailedRekey(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	j := f.w.Jobs["rekey"]
+	rk, pg := stepIndex(j, "Rekey"), stepIndex(j, purgeStep)
+	if rk < 0 || pg < rk {
+		t.Fatalf("rekey job: Rekey at %d, purge at %d; want the purge after Rekey", rk, pg)
+	}
+	for _, s := range j.Steps[rk+1:] {
+		for _, fn := range []string{"always()", "failure()", "cancelled()"} {
+			if strings.Contains(s.If, fn) {
+				t.Errorf("step %q runs after a failed rekey (if: %s)", s.Name, s.If)
+			}
+		}
+	}
+}
+
+// The rotate preflight refuses unless both actor and triggering_actor (a
+// re-run keeps the first run's actor) are the repository owner, ignoring
+// case. The caller is dispatch-only, so the check has no if: and runs
+// before anything else, with the plan-apply dispatch check's script.
+func TestEngine_RotatePreflightActorCheck(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	pre := f.w.Jobs["preflight"]
+	s := stepByName(t, f.w, "preflight", "Dispatched by the owner")
+	if i := stepIndex(pre, s.Name); i != 0 {
+		t.Errorf("the actor check is step %d of preflight, want 0", i)
+	}
+	if s.If != "" {
+		t.Errorf("the actor check has if %q, want none", s.If)
+	}
+	if want := stepByName(t, engineWorkflow(t, planApplyFile).w, "preflight", "Dispatched by the owner").Run; s.Run != want {
+		t.Error("the rotate actor check script differs from the plan-apply one")
+	}
+	for _, tc := range []struct {
+		actor, triggering string
+		code              int
+	}{
+		{testOwner, testOwner, 0},
+		{"Example-User", "EXAMPLE-USER", 0},
+		{"friend-user", testOwner, 1},
+		{testOwner, "friend-user", 1},
+		{"friend-user", "friend-user", 1},
+		{"", "", 1},
+	} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", tc.actor, "private", nil, nil)
+		ctx["github"].(map[string]any)["triggering_actor"] = tc.triggering
+		out, code := runStepScript(t, s, "", envIn(t, s, ctx), nil)
+		if code != tc.code {
+			t.Errorf("actor %q, triggering %q: exit %d, want %d\n%s", tc.actor, tc.triggering, code, tc.code, out)
+		}
+		if code != 0 && !strings.Contains(out, "::error::only the repository owner may dispatch this workflow") {
+			t.Errorf("actor %q, triggering %q: no ::error:: line:\n%s", tc.actor, tc.triggering, out)
+		}
+	}
+}
+
+// base64 -w0 is GNU-only; self-hosted runners may not be GNU (design
+// §6.1.2). The purge builds its basic auth header portably, and the header
+// decodes to x-access-token:<token> on one line.
+var base64Wrap = regexp.MustCompile(`base64\s+(-w|--wrap)`)
+
+func TestEngine_RotateBase64NoWrap(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		for jn, j := range f.w.Jobs {
+			for _, s := range j.Steps {
+				for _, l := range strings.Split(s.Run, "\n") {
+					if !strings.HasPrefix(strings.TrimSpace(l), "#") && base64Wrap.MatchString(l) {
+						t.Errorf("%s job %s step %q runs base64 with -w (GNU only): %s", f.name, jn, s.Name, l)
+					}
+				}
+			}
+		}
+	}
+	s := stepByName(t, engineWorkflow(t, rotateFile).w, "rekey", purgeStep)
+	var line string
+	for _, l := range strings.Split(s.Run, "\n") {
+		if strings.Contains(l, "base64") && !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			line = strings.TrimSpace(l)
+		}
+	}
+	if !strings.Contains(line, `base64 | tr -d '\n'`) {
+		t.Fatalf("purge base64 line %q, want base64 | tr -d '\\n'", line)
+	}
+	// A token long enough that a wrapping base64 (76 columns) would split it.
+	token := "ghp_" + strings.Repeat("a1", 40)
+	l := strings.TrimPrefix(line, "auth=")
+	out, err := exec.Command("bash", "-c", "GITHUB_TOKEN="+token+"; echo "+l).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", l, err, out)
+	}
+	got := strings.TrimSuffix(string(out), "\n")
+	if strings.Contains(got, "\n") {
+		t.Fatalf("auth header wraps:\n%s", got)
+	}
+	dec, err := exec.Command("bash", "-c", "printf '%s' '"+got+"' | base64 -d").Output()
+	if err != nil {
+		t.Fatalf("decode %q: %v", got, err)
+	}
+	if string(dec) != "x-access-token:"+token {
+		t.Errorf("auth header decodes to %q", dec)
 	}
 }
