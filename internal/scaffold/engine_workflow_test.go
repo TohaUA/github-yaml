@@ -2339,3 +2339,133 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 		}
 	}
 }
+
+// notPermitted is what gh pr create prints when the repository does not let
+// GitHub Actions create pull requests (the text as reported for gh; not
+// read from a live run here).
+const notPermitted = "pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)"
+
+// openPRRun runs the Open the pull request step with a gh that logs its
+// --title and --body-file and exits rc after printing stderr; it returns
+// the title, the body, the step output, the job summary and the exit code.
+func openPRRun(t *testing.T, names string, rc int, stderr string) (title, body, out, sum string, code int) {
+	t.Helper()
+	pr := stepByName(t, engineWorkflow(t, adoptFile).w, "open-pr", "Open the pull request")
+	tmp := t.TempDir()
+	plant(t, tmp, map[string]string{"art/summary.txt": "repos/web: 1 to import. class=safe\n", "sum": "", "title": "", "body": ""})
+	env := map[string]string{"NAMES": names, "SKIPPED": "", "DIR": filepath.Join(tmp, "art"), "GITHUB_TOKEN": "tok",
+		"REPO": "example-user/github-config", "RUN_ID": "123", "RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": filepath.Join(tmp, "sum"),
+		"TITLE_OUT": filepath.Join(tmp, "title"), "BODY_OUT": filepath.Join(tmp, "body"), "GH_STDERR": stderr}
+	fake := map[string]string{"gh": fmt.Sprintf(`for a; do case $prev in --title) printf '%%s' "$a" > "$TITLE_OUT" ;; --body-file) cat "$a" > "$BODY_OUT" ;; esac; prev=$a; done
+if [ -n "$GH_STDERR" ]; then printf '%%s\n' "$GH_STDERR" >&2; fi
+exit %d`, rc)}
+	out, code = runStepScript(t, pr, tmp, env, fake)
+	read := func(n string) string {
+		b, err := os.ReadFile(filepath.Join(tmp, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	return read("title"), read("body"), out, read("sum"), code
+}
+
+// The pull request title stays well under GitHub's title limit whatever the
+// batch (20 names of up to 100 characters each): the first names, then
+// "and N more". The body lists every name.
+func TestEngine_OpenPRTitleIsBounded(t *testing.T) {
+	const limit = 120
+	var short, long []string
+	for i := range 20 {
+		short = append(short, fmt.Sprintf("repo-%02d", i))
+		long = append(long, fmt.Sprintf("%02d%s", i, strings.Repeat("x", 98)))
+	}
+	more := regexp.MustCompile(`^adopt: (.+) and ([0-9]+) more$`)
+	for name, names := range map[string][]string{
+		"one":           {"web"},
+		"a few":         {"web", "api", ".github"},
+		"twenty short":  short,
+		"twenty long":   long,
+		"one long":      long[:1],
+		"two long":      long[:2],
+		"just over":     append([]string{strings.Repeat("y", 100)}, short[:2]...),
+		"long then few": append([]string{strings.Repeat("y", 60)}, short...),
+	} {
+		all := strings.Join(names, " ")
+		title, body, out, _, code := openPRRun(t, all, 0, "")
+		if code != 0 {
+			t.Errorf("%s: PR step exit %d\n%s", name, code, out)
+			continue
+		}
+		if len(title) > limit {
+			t.Errorf("%s: title is %d characters, want at most %d: %.160q", name, len(title), limit, title)
+		}
+		if !strings.Contains(body, "Adopts: "+all+"\n") {
+			t.Errorf("%s: body does not list every name:\n%s", name, body)
+		}
+		if full := "adopt: " + all; len(full) <= limit {
+			if title != full {
+				t.Errorf("%s: title = %q, want %q", name, title, full)
+			}
+			continue
+		}
+		m := more.FindStringSubmatch(title)
+		if m == nil {
+			t.Errorf("%s: title = %.160q, want adopt: <first names> and N more", name, title)
+			continue
+		}
+		shown := strings.Fields(m[1])
+		if len(shown) == 0 || !slices.Equal(shown, names[:len(shown)]) {
+			t.Errorf("%s: title names %q, want the first of %q", name, shown, names)
+		}
+		if want := fmt.Sprint(len(names) - len(shown)); m[2] != want || want == "0" {
+			t.Errorf("%s: title says %s more after %d of %d names", name, m[2], len(shown), len(names))
+		}
+		// As many names as fit: the next one would pass the limit.
+		if next := fmt.Sprintf("adopt: %s and %d more", strings.Join(names[:len(shown)+1], " "), len(names)-len(shown)-1); len(next) <= limit {
+			t.Errorf("%s: title %q leaves out a name that fits (%q)", name, title, next)
+		}
+	}
+}
+
+// A failed gh pr create never fails the job: the branch is pushed, and the
+// warning and the job summary carry the compare link and gh's own error.
+// Only the error that says so is blamed on the Actions setting.
+func TestEngine_OpenPRFallbackSaysWhy(t *testing.T) {
+	const link = "https://github.com/example-user/github-config/compare/main...adopt/123-1?expand=1"
+	const setting = "Allow GitHub Actions to create and approve pull requests"
+	for name, tc := range map[string]struct {
+		stderr  string
+		setting bool
+	}{
+		"not permitted": {notPermitted, true},
+		"another error": {"pull request create failed: GraphQL: something else (createPullRequest)", false},
+		"no error text": {"", false},
+	} {
+		_, _, out, sum, code := openPRRun(t, "web", 1, tc.stderr)
+		if code != 0 {
+			t.Errorf("%s: PR step exit %d\n%s", name, code, out)
+		}
+		var warn string
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "::warning::") {
+				warn += l + "\n"
+			}
+		}
+		for where, text := range map[string]string{"warning": warn, "job summary": sum} {
+			if !strings.Contains(text, link) {
+				t.Errorf("%s: %s lacks the compare link:\n%s", name, where, text)
+			}
+			if tc.stderr != "" && !strings.Contains(text, tc.stderr) {
+				t.Errorf("%s: %s lacks gh's error:\n%s", name, where, text)
+			}
+			if got := strings.Contains(text, setting); got != tc.setting {
+				t.Errorf("%s: %s names the Actions setting = %v, want %v:\n%s", name, where, got, tc.setting, text)
+			}
+		}
+	}
+	// gh succeeded: no warning, no link.
+	if _, _, out, sum, code := openPRRun(t, "web", 0, "Creating pull request"); code != 0 || strings.Contains(out, "::warning::") || sum != "" {
+		t.Errorf("gh exit 0: exit %d, output %q, job summary %q", code, out, sum)
+	}
+}

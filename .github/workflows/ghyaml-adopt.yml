@@ -400,8 +400,9 @@ jobs:
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           git -c credential.helper= push --quiet origin "HEAD:refs/heads/$branch"
       # Needs "Allow GitHub Actions to create and approve pull requests"
-      # (can_approve_prs). Without it the branch stays pushed and the job
-      # summary links the compare page.
+      # (can_approve_prs). When gh pr create fails, for that or any other
+      # reason, the branch stays pushed, and the warning and the job summary
+      # carry gh's error and the compare link.
       - name: Open the pull request
         env:
           NAMES: ${{ needs.export-plan.outputs.names }}
@@ -430,8 +431,46 @@ jobs:
             echo
             echo "Approve the workflow run of this pull request (Approve workflows to run): its plan is authoritative, not the adopt plan above."
           } > "$body"
-          if ! gh pr create --repo "$REPO" --base main --head "$branch" --title "adopt: $NAMES" --body-file "$body"; then
+          # A pull request title is limited (256 characters) and 20 names
+          # can pass that: the first names that fit in 120, then "and N
+          # more". The body lists every name.
+          title="adopt: $NAMES"
+          if [ "${#title}" -gt 120 ]; then
+            total=0
+            for n in $NAMES; do total=$((total + 1)); done
+            title='adopt:' shown=0
+            for n in $NAMES; do
+              rest=$((total - shown - 1))
+              # 10 is the length of " and " and " more".
+              if [ "$shown" -gt 0 ] && [ $((${#title} + 1 + ${#n} + 10 + ${#rest})) -gt 120 ]; then break; fi
+              title="$title $n" shown=$((shown + 1))
+            done
+            title="$title and $((total - shown)) more"
+          fi
+          err=$(mktemp)
+          rc=0
+          gh pr create --repo "$REPO" --base main --head "$branch" --title "$title" --body-file "$body" 2> "$err" || rc=$?
+          cat "$err" >&2
+          if [ "$rc" -ne 0 ]; then
             url="https://github.com/$REPO/compare/main...$branch?expand=1"
-            echo "::warning::could not open the pull request; the branch is pushed. Open it at $url"
-            echo "The branch $branch is pushed, but the pull request could not be opened. Open it: $url" >> "$GITHUB_STEP_SUMMARY"
+            why=$(tr '\n' ' ' < "$err" | sed 's/ *$//' | cut -c 1-500)
+            # Only the error that says so is put down to the setting.
+            hint=''
+            if grep -qF 'not permitted to create or approve pull requests' "$err"; then
+              hint='to have it opened for you, enable "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General)'
+            fi
+            echo "::warning::gh pr create failed (exit $rc): ${why:-no error text}. The branch $branch is pushed; open the pull request at $url${hint:+ ($hint)}"
+            {
+              echo "The branch $branch is pushed, but \`gh pr create\` failed (exit $rc):"
+              echo
+              echo '```'
+              cat "$err"
+              echo '```'
+              echo
+              echo "Open the pull request: $url"
+              if [ -n "$hint" ]; then
+                echo
+                echo "Next time, $hint."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
