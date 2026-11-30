@@ -517,21 +517,32 @@ func setCIRunner(dir, runner string) error {
 		return fmt.Errorf("upgrade: %s: top level is not a mapping", config.FileName)
 	}
 	str := func(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v} }
+	// The runner as init writes it: quoted when a plain scalar would not
+	// read back as the label (RunnerYAML).
+	label := func() *yaml.Node {
+		n := str(runner)
+		if quoteRunner(runner) {
+			n.Style = yaml.DoubleQuotedStyle
+		}
+		return n
+	}
 	root := doc.Content[0]
 	ci := mappingValue(root, "ci")
 	switch {
 	case ci == nil:
 		root.Content = append(root.Content, str("ci"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
-			str("runner"), str(runner),
+			str("runner"), label(),
 			str("watch"), {Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle},
 		}})
 	case ci.Kind != yaml.MappingNode:
 		return fmt.Errorf("upgrade: %s: ci is not a mapping", config.FileName)
 	default:
 		if r := mappingValue(ci, "runner"); r != nil {
-			*r = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: runner, LineComment: r.LineComment, HeadComment: r.HeadComment, FootComment: r.FootComment}
+			n := label()
+			n.LineComment, n.HeadComment, n.FootComment = r.LineComment, r.HeadComment, r.FootComment
+			*r = *n
 		} else {
-			ci.Content = append(ci.Content, str("runner"), str(runner))
+			ci.Content = append(ci.Content, str("runner"), label())
 		}
 	}
 	var out bytes.Buffer

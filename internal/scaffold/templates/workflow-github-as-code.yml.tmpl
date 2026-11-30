@@ -45,7 +45,7 @@ jobs:
       contents: read
     uses: {%.WorkflowRef "ghyaml-plan-apply.yml"%}
     with:
-      runner: {%.Runner%}
+      runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       approve_digest: ${{ inputs.approve_digest || '' }}
     secrets:

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/migrate"
 )
 
 // upgradeVersion is the engine release the upgrade tests move a config to.
@@ -667,5 +668,46 @@ func TestUpgrade_ScopePublicLeavesOwnAdoptFile(t *testing.T) {
 	}
 	if got := readFile(t, dir, adoptWorkflow); string(got) != string(own) {
 		t.Error("the owner's own adopt.yml was changed")
+	}
+}
+
+// migrateAndUpgrade does what the upgrade command does to dir: migrate, then
+// Upgrade, told whether the config had a ci.runner before.
+func migrateAndUpgrade(t *testing.T, dir string) UpgradeReport {
+	t.Helper()
+	o := upgradeOpts()
+	o.RunnerDefaulted = loadCfg(t, dir).CI.Runner == ""
+	if _, err := migrate.Run(dir, "v0.2.6", upgradeVersion); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Upgrade(dir, loadCfg(t, dir), o)
+	if err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	return r
+}
+
+// upgrade writes such a runner quoted too: taken from a v0.2.6 workflow
+// (where it has to be quoted to be a label) and from an explicit ci.runner.
+func TestUpgrade_RunnerThatLooksLikeAnotherYAMLType(t *testing.T) {
+	for _, runner := range yamlLikeRunners {
+		t.Run("from runs-on "+runner, func(t *testing.T) {
+			dir := seedV026(t, "private")
+			for _, f := range []string{ciWorkflow, rotateWorkflow} {
+				editFile(t, dir, f, "runs-on: ubuntu-latest", `runs-on: "`+runner+`"`, -1)
+			}
+			if r := migrateAndUpgrade(t, dir); len(r.Conflicts) != 0 || r.Runner != runner {
+				t.Fatalf("Conflicts %v Runner %q", r.Conflicts, r.Runner)
+			}
+			checkRunnerReadBack(t, dir, upgradeVersion, runner)
+		})
+		t.Run("explicit "+runner, func(t *testing.T) {
+			dir := seedV026(t, "private")
+			writeFile(t, dir, config.FileName, append(readFile(t, dir, config.FileName), "ci:\n  runner: \""+runner+"\"\n"...))
+			if r := migrateAndUpgrade(t, dir); len(r.Conflicts) != 0 || r.Runner != runner {
+				t.Fatalf("Conflicts %v Runner %q", r.Conflicts, r.Runner)
+			}
+			checkRunnerReadBack(t, dir, upgradeVersion, runner)
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
@@ -964,6 +965,81 @@ func TestReadme_CIReusableWorkflows(t *testing.T) {
 		}
 		if flat := strings.Join(strings.Fields(readme), " "); !strings.Contains(flat, "Prevent self-review") || !strings.Contains(flat, "leave it off") {
 			t.Errorf("%s README does not say to leave Prevent self-review off", vis)
+		}
+	}
+}
+
+// yamlLikeRunners are labels ValidRunner accepts that a plain YAML scalar
+// would not carry as that string: numbers, booleans, null, the YAML 1.1
+// words, a timestamp.
+var yamlLikeRunners = []string{"123", "-1", "1e3", "1.5", ".5", "0x1F", "017", "1_000", "true", "True", "null", "NULL", "on", "Off", "yEs", "n", "2026-11-30", "-", "_"}
+
+// checkRunnerReadBack fails unless the config repo at dir (written for
+// engine version) carries runner as that very string everywhere it is
+// written: ci.runner as config.Load and validate read it, and with.runner
+// of every caller job.
+func checkRunnerReadBack(t *testing.T, dir, version, runner string) {
+	t.Helper()
+	c, err := config.Load(dir)
+	if err != nil {
+		t.Fatalf("runner %q: %v", runner, err)
+	}
+	if c.CI.Runner != runner {
+		t.Errorf("runner %q: ci.runner reads back as %q", runner, c.CI.Runner)
+	}
+	probs, err := validate.TreeOptions(dir, githubyaml.FS, validate.Options{RunningVersion: version, Scope: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range probs {
+		t.Errorf("runner %q: validate: %s", runner, p)
+	}
+	for _, p := range []string{ciWorkflow, rotateWorkflow, adoptWorkflow} {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var w workflow
+		if err := yaml.Unmarshal(b, &w); err != nil {
+			t.Fatalf("runner %q: %s: %v", runner, p, err)
+		}
+		if len(w.Jobs) == 0 {
+			t.Fatalf("%s has no job", p)
+		}
+		for jn, job := range w.Jobs {
+			if got, ok := job.With["runner"].(string); !ok || got != runner {
+				t.Errorf("runner %q: %s job %s with.runner reads back as %#v", runner, p, jn, job.With["runner"])
+			}
+		}
+	}
+}
+
+// init --runner with a label YAML would read as a number, a boolean or null:
+// github-yaml.yaml and the callers quote it, so every reader gets the label.
+func TestInit_RunnerThatLooksLikeAnotherYAMLType(t *testing.T) {
+	useFakeGo(t)
+	for _, runner := range yamlLikeRunners {
+		dir := filepath.Join(t.TempDir(), "github-config")
+		o := gitOpts("private")
+		o.Runner = runner
+		if err := Init(dir, o); err != nil {
+			t.Fatalf("runner %q: Init: %v", runner, err)
+		}
+		checkRunnerReadBack(t, dir, "v0.1.0", runner)
+	}
+}
+
+// A plain label is written as it is, without quotes.
+func TestInit_PlainRunnerStaysUnquoted(t *testing.T) {
+	for _, runner := range []string{"ubuntu-latest", "ubuntu-24.04", testRunner, "Null-set", "e3"} {
+		got := scaffoldedWith(t, func() InitOptions { o := gitOpts("private"); o.Runner = runner; return o }())
+		if !strings.Contains(string(got[config.FileName]), "\n  runner: "+runner+"\n") {
+			t.Errorf("runner %q: github-yaml.yaml:\n%s", runner, got[config.FileName])
+		}
+		for _, p := range []string{ciWorkflow, rotateWorkflow, adoptWorkflow} {
+			if !strings.Contains(string(got[p]), "\n      runner: "+runner+"\n") {
+				t.Errorf("runner %q: %s:\n%s", runner, p, got[p])
+			}
 		}
 	}
 }

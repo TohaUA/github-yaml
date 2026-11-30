@@ -15,6 +15,6 @@ backend:
 env_file: op.env
 {{- if .Workflows}}
 ci:
-  runner: {{.Runner}}
+  runner: {{.RunnerYAML}}
   watch: []
 {{- end}}

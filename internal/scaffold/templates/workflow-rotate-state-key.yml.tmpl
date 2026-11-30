@@ -37,7 +37,7 @@ jobs:
       contents: read
     uses: {%.WorkflowRef "ghyaml-rotate.yml"%}
     with:
-      runner: {%.Runner%}
+      runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       purge_history: ${{ inputs.purge_history }}
     secrets:

@@ -102,10 +102,10 @@ type InitOptions struct {
 	EngineVersion string
 	// Exec runs the go commands; nil runs them for real.
 	Exec CommandRunner
-	// Runner is ci.runner, rendered literally into the callers as every
+	// Runner is ci.runner, rendered (RunnerYAML) into the callers as every
 	// called job's runs-on (kind user with state git only); default
-	// config.DefaultRunner. Scope public allows a GitHub-hosted ubuntu-*
-	// label only.
+	// config.DefaultRunner. Scope public allows only the GitHub-hosted
+	// Ubuntu labels validate.CIProblems accepts.
 	Runner string
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
@@ -239,7 +239,8 @@ func (o *InitOptions) checkBackend() error {
 
 // checkRunner applies the ci.runner rules to Runner before anything is
 // rendered: a runner only where callers are rendered, one plain label (it
-// is written literally into YAML), and in scope public a GitHub-hosted one
+// is written into YAML as one scalar, RunnerYAML), and in scope public a
+// GitHub-hosted one
 // (validate.CIProblems, the rule validate applies to github-yaml.yaml).
 func (o *InitOptions) checkRunner() error {
 	if !o.Workflows() {
@@ -259,6 +260,35 @@ func (o *InitOptions) checkRunner() error {
 		return fmt.Errorf("init: --runner: %s", probs[0].Message)
 	}
 	return nil
+}
+
+var (
+	// plainRunnerRe is a label that starts with a letter: no YAML reader
+	// takes one for a number or a timestamp.
+	plainRunnerRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]*$`)
+	// yamlWords are the plain scalars YAML 1.1 or 1.2 reads as a boolean or
+	// null, in lower case.
+	yamlWords = []string{"true", "false", "null", "y", "n", "yes", "no", "on", "off"}
+)
+
+// quoteRunner reports whether the runner label r must be quoted to be read
+// as that string by every YAML reader of the files it is written to
+// (yaml.v3, OpenTofu's yamldecode, GitHub Actions): 123, 1e3, true, null,
+// on. Whatever is not plainly a word is quoted; a quoted scalar is a string
+// to all of them.
+func quoteRunner(r string) bool {
+	return !plainRunnerRe.MatchString(r) || slices.Contains(yamlWords, strings.ToLower(r))
+}
+
+// RunnerYAML is Runner as the YAML scalar the templates write, in
+// github-yaml.yaml (ci.runner) and in the callers (with.runner): the plain
+// label, or double-quoted when it would otherwise not read back as the same
+// string. ValidRunner's alphabet has nothing to escape.
+func (o InitOptions) RunnerYAML() string {
+	if quoteRunner(o.Runner) {
+		return `"` + o.Runner + `"`
+	}
+	return o.Runner
 }
 
 // Header renders a $schema header for the templates.

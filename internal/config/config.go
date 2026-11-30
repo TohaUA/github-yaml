@@ -84,7 +84,8 @@ var (
 // ValidRunner refuses a ci.runner CI cannot use: anything but one plain
 // label or scale-set name, and the generic self-hosted in any case, since
 // runs-on labels match case-insensitively. init checks its --runner with it
-// too, since the value is rendered literally into the callers.
+// too, since the value is rendered into the callers as one YAML scalar
+// (quoted when a plain one would read as another type, such as 123 or on).
 func ValidRunner(r string) error {
 	if !runnerRe.MatchString(r) || strings.EqualFold(r, "self-hosted") {
 		return fmt.Errorf("runner %q must be one runner label or scale-set name (1-100 of A-Z a-z 0-9 . _ -), not self-hosted", r)
@@ -95,7 +96,7 @@ func ValidRunner(r string) error {
 // CI configures the rendered CI callers (init and upgrade). Only kind user
 // with state.mode git has CI workflows, so ci is refused anywhere else.
 type CI struct {
-	// Runner is rendered literally into each caller's with.runner, which
+	// Runner is rendered into each caller's with.runner, which
 	// every called job uses as runs-on: a GitHub-hosted label or a runner
 	// scale-set name, never the generic label self-hosted.
 	Runner string `yaml:"runner"`
