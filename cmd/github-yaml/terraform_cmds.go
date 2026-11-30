@@ -318,6 +318,25 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// parseOnly splits plan-all's --only value into stack names: each is org or
+// repos/<r> with a valid repository name. An empty value is no filter.
+func parseOnly(v string) ([]string, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, n := range strings.Split(v, ",") {
+		if n != "org" {
+			r, ok := strings.CutPrefix(n, "repos/")
+			if !ok || config.ValidRepoName(r) != nil {
+				return nil, fmt.Errorf("--only: %q is not a stack name (repos/<repo> or org)", n)
+			}
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
 func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("plan-all", stderr)
 	secrets := secretsFlag(fl)
@@ -326,10 +345,16 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges)
 	logMode := logFlag(fl)
 	classify := classifyFlag(fl)
+	only := fl.String("only", "", "plan only these stacks: comma-separated repos/<r> or org")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}
 	logArg, err := logMode()
+	if err != nil {
+		fmt.Fprintln(stderr, "plan-all:", err)
+		return exitError
+	}
+	onlyStacks, err := parseOnly(*only)
 	if err != nil {
 		fmt.Fprintln(stderr, "plan-all:", err)
 		return exitError
@@ -348,6 +373,7 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 		return exitError
 	}
 	opt.Classify = *classify
+	opt.Only = onlyStacks
 	cfg, done, code := inOp("plan-all", *dir, *secrets, stderr)
 	if done {
 		return code

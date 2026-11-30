@@ -1604,3 +1604,67 @@ func TestLogSummary_WrapStackErr(t *testing.T) {
 		t.Fatalf("locked error lost: %v", w)
 	}
 }
+
+// plan-all --only plans just the named stacks: the summary, the tofu calls
+// and the preflight requests cover them alone. A name with no stack fails
+// before anything runs.
+func TestPlanAll_Only(t *testing.T) {
+	e := setup(t)
+	files := map[string]string{}
+	for _, r := range []string{"a", "b", "c"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "user", "", files)
+	opt := DefaultOptions()
+	opt.Only = []string{"repos/b"}
+	res, err := PlanAll(cfg, 2, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("results %v", res)
+	}
+	if _, ok := res[RepoStack("b")]; !ok {
+		t.Fatalf("results %v, want repos/b", res)
+	}
+	for _, c := range readCalls(t, e.tfLog) {
+		if dd := c.env["TF_DATA_DIR"]; dd != "" && !strings.HasSuffix(dd, filepath.Join(".terraform-data", "repos", "b")) {
+			t.Errorf("tofu ran for %s", dd)
+		}
+	}
+	sum := withoutDigest(t, string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt"))))
+	if want := "repos/b: No changes.\n# retries: 0, waited: 0s\n"; sum != want {
+		t.Fatalf("summary.txt\n%s\nwant\n%s", sum, want)
+	}
+	hits := e.gh.hitsCopy()
+	if !slices.Contains(hits, "/repos/jdoe/b") {
+		t.Errorf("preflight did not check repos/b: %q", hits)
+	}
+	for _, h := range hits {
+		if strings.HasPrefix(h, "/repos/jdoe/a") || strings.HasPrefix(h, "/repos/jdoe/c") {
+			t.Errorf("preflight checked a stack outside --only: %s", h)
+		}
+	}
+}
+
+func TestPlanAll_OnlyUnknownStack(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo description: a\n"})
+	for _, tc := range []struct{ only, want string }{
+		{"repos/zz", "--only: repos/zz has no repos/zz.yaml"},
+		{"org", "--only: org has no stack in a user config"},
+	} {
+		opt := DefaultOptions()
+		opt.Only = []string{"repos/a", tc.only}
+		_, err := PlanAll(cfg, 1, opt)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("--only %s: error %v, want %q", tc.only, err, tc.want)
+		}
+	}
+	if calls := readCalls(t, e.tfLog); len(calls) != 0 {
+		t.Errorf("tofu ran: %v", calls)
+	}
+	if hits := e.gh.hitsCopy(); len(hits) != 0 {
+		t.Errorf("GitHub was called: %q", hits)
+	}
+}

@@ -40,6 +40,34 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 	return out, nil
 }
 
+// onlyStacks keeps the stacks of all whose StackName is in only, in all's
+// order; an empty only keeps all. A name with no stack is an error.
+func onlyStacks(cfg config.Config, all []Stack, only []string) ([]Stack, error) {
+	if len(only) == 0 {
+		return all, nil
+	}
+	known := map[string]bool{}
+	for _, s := range all {
+		known[StackName(s)] = true
+	}
+	for _, n := range only {
+		if known[n] {
+			continue
+		}
+		if n == "org" {
+			return nil, fmt.Errorf("--only: org has no stack in a %s config", cfg.Kind)
+		}
+		return nil, fmt.Errorf("--only: %s has no %s.yaml", n, n)
+	}
+	var out []Stack
+	for _, s := range all {
+		if slices.Contains(only, StackName(s)) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // PlanAll plans every repo stack, at most jobs at a time, then the org
 // stack, and writes .plans/summary.txt (`<stack>: <summary line>` or
 // `<stack>: error: …`). Validation and preflight run once, for all stacks,
@@ -54,6 +82,10 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 // waited: <d>`) and ends with the trailer `# digest: sha256:<64hex>`:
 // PlanDigest of the summary, of .plans/changes.txt (every planned stack's
 // ChangeLines, sorted; written first) and, in git mode, of the state blobs.
+//
+// With opt.Only, only the named stacks are planned, preflighted and listed
+// in the summary and changes.txt; validateTree still checks the whole tree,
+// and a name with no stack fails before any request (onlyStacks).
 //
 // With opt.Require (adopt-clean or no-changes), every planned stack is then
 // gated (CheckRequire): a stack that fails has its plan removed, its summary
@@ -76,6 +108,9 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	}
 	stacks, err := Stacks(cfg)
 	if err != nil {
+		return nil, err
+	}
+	if stacks, err = onlyStacks(cfg, stacks, opt.Only); err != nil {
 		return nil, err
 	}
 	if err := validateTree(cfg); err != nil {

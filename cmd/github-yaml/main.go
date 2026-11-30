@@ -60,7 +60,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n"+
 		"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] [--classify] |\n"+
 		"  apply --repo R|--org | refresh --repo R|--org |\n"+
-		"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] | apply-all |\n"+
+		"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] [--only repos/A,repos/B|org] |\n"+
+		"  apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
 		"  label-rename --repo R --from A --to B | state push | rekey |\n"+
 		"  new --repo R |\n"+
