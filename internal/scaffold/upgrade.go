@@ -5,10 +5,12 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -120,6 +122,10 @@ type UpgradeOptions struct {
 	// ResolveSHA resolves the commit Version's tag points to; nil means
 	// ResolveEngineSHA.
 	ResolveSHA func(string) (string, error)
+	// RunnerDefaulted says the config had no ci.runner before this upgrade
+	// run: the one cfg carries is the default migrate has just written, not
+	// the owner's choice, so the v0.2.6 workflows' runs-on replaces it.
+	RunnerDefaulted bool
 }
 
 // UpgradeReport is what Upgrade did.
@@ -132,6 +138,9 @@ type UpgradeReport struct {
 	Conflicts []string
 	// Runner is the ci.runner the callers carry.
 	Runner string
+	// Notes are lines for the owner about choices Upgrade made, such as an
+	// explicit ci.runner that won over the v0.2.6 workflows' runs-on.
+	Notes []string
 	// ReadmePatch, when not nil, is a unified diff from the v0.2.6 README to
 	// the new one, for a config repo Upgrade converted from v0.2.6.
 	ReadmePatch []byte
@@ -151,8 +160,9 @@ const (
 // o.Version (design §8.4). A file whose render hash matches, a recognised
 // v0.2.6 render and a missing file are (re)written; anything else is a hand
 // edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
-// that ran on one runs-on value move it into ci.runner. A config repo
-// without callers (org, S3) is left alone.
+// that ran on one runs-on value move it into ci.runner, unless the owner
+// set ci.runner before this upgrade: that value wins, with a note. A config
+// repo without callers (org, S3) is left alone.
 func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
 	var rep UpgradeReport
 	opts := InitOptions{
@@ -206,8 +216,10 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		}
 	}
 
-	// The v0.2.6 workflows must agree on one runs-on value; it becomes
-	// ci.runner.
+	// The v0.2.6 workflows must agree on one runs-on value. It becomes
+	// ci.runner only when the owner has not set one: an explicit ci.runner
+	// wins over the workflows it replaces.
+	explicit := cfg.CI.Runner != "" && !o.RunnerDefaulted
 	distinct := map[string]bool{}
 	for _, r := range runners {
 		distinct[r] = true
@@ -215,9 +227,18 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 	switch len(distinct) {
 	case 0:
 	case 1:
+		var legacy string
 		for r := range distinct {
-			opts.Runner = r
+			legacy = r
 		}
+		if explicit {
+			if legacy != cfg.CI.Runner {
+				rep.Notes = append(rep.Notes, fmt.Sprintf("ci.runner %s in %s is used; runs-on %s of the v0.2.6 workflows (%s) is not carried over",
+					cfg.CI.Runner, config.FileName, legacy, strings.Join(slices.Sorted(maps.Keys(runners)), ", ")))
+			}
+			break
+		}
+		opts.Runner = legacy
 		c := cfg
 		c.CI.Runner = opts.Runner
 		if probs := validate.CIProblems(c); len(probs) > 0 {
@@ -230,6 +251,15 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 	}
 	rep.Runner = opts.Runner
 
+	// ci.runner is written first, before the pin is resolved: if the
+	// resolver fails, the rerun finds the workflows' runner in the config
+	// and does not take migrate's default for the owner's choice.
+	if opts.Runner != cfg.Runner() {
+		if err := setCIRunner(dir, opts.Runner); err != nil {
+			return rep, err
+		}
+		rep.Written = append(rep.Written, config.FileName)
+	}
 	resolve := o.ResolveSHA
 	if resolve == nil {
 		resolve = ResolveEngineSHA
@@ -244,12 +274,6 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		return rep, fmt.Errorf("upgrade: %w", err)
 	}
 
-	if opts.Runner != cfg.Runner() {
-		if err := setCIRunner(dir, opts.Runner); err != nil {
-			return rep, err
-		}
-		rep.Written = append(rep.Written, config.FileName)
-	}
 	for _, p := range paths {
 		full := filepath.Join(dir, filepath.FromSlash(p))
 		want := rendered[p]

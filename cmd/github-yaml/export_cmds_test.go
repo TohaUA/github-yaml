@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -812,5 +814,163 @@ func TestExportFlagConflicts(t *testing.T) {
 		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || errs == "" {
 			t.Errorf("%q: code %d err %q", args, code, errs)
 		}
+	}
+}
+
+// v026 is a copy of scaffold's v0.2.6 init render of scope (a config repo
+// before upgrade), with the engine at v0.3.0 and an offline pin resolver.
+func v026(t *testing.T, scope string) string {
+	t.Helper()
+	setEngineVersion(t, "v0.3.0")
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	return copyTree(t, filepath.Join("..", "..", "internal", "scaffold", "testdata", "v0.2.6", scope))
+}
+
+// replaceIn replaces every match of re in dir/rel with repl and fails when
+// nothing matches.
+func replaceIn(t *testing.T, dir, rel, re, repl string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	b := readFile(t, p)
+	out := regexp.MustCompile(re).ReplaceAllString(b, repl)
+	if out == b {
+		t.Fatalf("%s: nothing matches %s", rel, re)
+	}
+	if err := os.WriteFile(p, []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	ciCaller     = ".github/workflows/github-as-code.yml"
+	rotateCaller = ".github/workflows/rotate-state-key.yml"
+)
+
+// The owner sets ci.runner before upgrading, while the v0.2.6 workflows
+// still run on ubuntu-latest: the explicit value stays, the callers carry
+// it, and upgrade says that the workflows' runs-on was not carried over.
+func TestCmdUpgrade_ExplicitRunnerBeatsLegacyRunsOn(t *testing.T) {
+	dir := v026(t, "private")
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+"ci:\n  runner: example-runner-set\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, cfg); !strings.Contains(got, "runner: example-runner-set\n") || strings.Contains(got, "ubuntu-latest") {
+		t.Errorf("ci.runner did not stay example-runner-set:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller, ".github/workflows/adopt.yml"} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the explicit runner:\n%s", f, got)
+		}
+	}
+	for _, want := range []string{"note: ", "ci.runner example-runner-set", "ubuntu-latest", ciCaller, rotateCaller} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out lacks %q: %q", want, out)
+		}
+	}
+}
+
+// After a conflict the owner sets ci.runner and takes one <file>.new, while
+// the other workflow is still the v0.2.6 one: the rerun keeps the owner's
+// ci.runner, renders both callers with it, and says so.
+func TestCmdUpgrade_ExplicitRunnerSurvivesRerunWithLegacyFile(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-two")
+	}
+	// Two hand edits beyond runs-on: both workflows conflict.
+	replaceIn(t, dir, ciCaller, `cron: "23 5 \* \* \*"`, `cron: "0 1 * * *"`)
+	replaceIn(t, dir, rotateCaller, `name: rotate-state-key`, "name: rotate-state-keY")
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 1 || strings.Count(errs, "conflict: ") != 2 {
+		t.Fatalf("first run: code %d out %q err %q, want 1 and two conflicts", code, out, errs)
+	}
+
+	// The owner picks a runner, takes the CI caller's .new and drops the
+	// edit to the rotate workflow, which is a v0.2.6 workflow still.
+	replaceIn(t, dir, "github-yaml.yaml", `runner: \S+`, "runner: example-runner-set")
+	ci := filepath.Join(dir, filepath.FromSlash(ciCaller))
+	if err := os.Rename(ci+".new", ci); err != nil {
+		t.Fatal(err)
+	}
+	replaceIn(t, dir, rotateCaller, `name: rotate-state-keY`, "name: rotate-state-key")
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rotateCaller)) + ".new"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun replaced the owner's ci.runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the owner's runner:\n%s", f, got)
+		}
+	}
+	for _, want := range []string{"note: ", "ci.runner example-runner-set", "example-runner-two", rotateCaller} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rerun out lacks %q: %q", want, out)
+		}
+	}
+}
+
+// The reverse still holds: a config without ci.runner takes it from the
+// v0.2.6 workflows (migrate's default is not the owner's choice), silently.
+func TestCmdUpgrade_LegacyRunsOnSeedsAbsentRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("ci.runner was not taken from the workflows:\n%s", got)
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("a seeded runner is not a conflict, but upgrade noted one: %q", out)
+	}
+}
+
+// The pin does not resolve on the first run (network down): the config is
+// migrated, the workflows are not touched, and the rerun still takes
+// ci.runner from them, since the owner never chose the migrate default.
+func TestCmdUpgrade_ResolverFailureThenRerunKeepsLegacyRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	workflow := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller)))
+	setResolveEngineSHA(t, func(string) (string, error) { return "", errors.New("proxy unreachable") })
+	if code, _, errs := do("upgrade", "--dir", dir); code != 2 || !strings.Contains(errs, "proxy unreachable") {
+		t.Fatalf("first run: code %d err %q, want 2 and the resolver's error", code, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); got != workflow {
+		t.Error("the first run touched a workflow although the pin did not resolve")
+	}
+
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun lost the workflows' runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the workflows' runner:\n%s", f, got)
+		}
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
 	}
 }

@@ -611,6 +611,13 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 			return exitError
 		}
 	}
+	// Whether the owner set ci.runner: migrate adds its default below, and
+	// after that the two look the same.
+	before, err := config.Load(*dir)
+	if err != nil {
+		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
 	changed, err := migrate.Run(*dir, f, to)
 	if err != nil {
 		fmt.Fprintln(stderr, "upgrade:", err)
@@ -626,7 +633,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "upgrade:", err)
 		return exitError
 	}
-	rep, err := scaffold.Upgrade(*dir, cfg, scaffold.UpgradeOptions{Version: to, ResolveSHA: resolveEngineSHA})
+	rep, err := scaffold.Upgrade(*dir, cfg, scaffold.UpgradeOptions{Version: to, ResolveSHA: resolveEngineSHA, RunnerDefaulted: before.CI.Runner == ""})
 	for _, w := range rep.Written {
 		if !slices.Contains(changed, w) {
 			changed = append(changed, w)
@@ -636,6 +643,9 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
+	}
+	for _, n := range rep.Notes {
+		fmt.Fprintln(stdout, "note:", n)
 	}
 	for _, c := range rep.Conflicts {
 		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new — merge it, delete the .new, and run upgrade again\n", c, c)
