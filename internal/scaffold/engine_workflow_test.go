@@ -2505,3 +2505,55 @@ func TestEngine_OpenPRFallbackSaysWhy(t *testing.T) {
 		t.Errorf("gh exit 0: exit %d, output %q, job summary %q", code, out, sum)
 	}
 }
+
+// Push state runs whatever happened before it (if: always()), and pushes
+// whenever the job has a .state directory: Plan again or Apply ran, even if
+// it failed. Without one the job stopped before it planned, no state was
+// read or written, and the step passes without calling the engine, so the
+// steps for a failed push (Keep the unpushed state, State not uploaded) do
+// not report state that was never touched.
+func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	j := f.w.Jobs["apply"]
+	push := stepByName(t, f.w, "apply", "Push state")
+	if push.ID != "push" || strings.TrimSpace(push.If) != "always()" {
+		t.Errorf("Push state id %q if %q, want id push and if always()", push.ID, push.If)
+	}
+	if a, p := stepIndex(j, "Apply"), stepIndex(j, "Push state"); a < 0 || p < a {
+		t.Errorf("Apply at %d, Push state at %d; want Push state after Apply", a, p)
+	}
+	// The steps after it act on its outcome only.
+	for _, s := range j.Steps[stepIndex(j, "Push state")+1:] {
+		if !strings.Contains(s.If, "always() && steps.push.outcome == 'failure'") {
+			t.Errorf("step %q if %q, want it to run only after a failed push", s.Name, s.If)
+		}
+	}
+	const fakeGo = `echo "$*" >> "$ARGS_LOG"; exit "${FAKE_RC:-0}"`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		rc    string
+		code  int
+		calls string
+	}{
+		{name: "no .state: stopped before Plan again", files: map[string]string{"repos/web.yaml": "x"}, rc: "1"},
+		{name: "a clone", files: map[string]string{".state/.git/HEAD": "x", ".state/repos/web.tfstate": "x"}, calls: "tool github-yaml state push --secrets env\n"},
+		{name: "a clone, push fails", files: map[string]string{".state/.git/HEAD": "x"}, rc: "75", code: 75, calls: "tool github-yaml state push --secrets env\n"},
+		{name: ".state without a clone: the engine decides", files: map[string]string{".state/repos/web.tfstate": "x"}, rc: "1", code: 1, calls: "tool github-yaml state push --secrets env\n"},
+	} {
+		dir := t.TempDir()
+		plant(t, dir, tc.files)
+		log := filepath.Join(t.TempDir(), "args")
+		out, code := runStepScript(t, push, dir, map[string]string{"ARGS_LOG": log, "FAKE_RC": tc.rc}, map[string]string{"go": fakeGo})
+		if code != tc.code {
+			t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
+		}
+		calls, _ := os.ReadFile(log)
+		if string(calls) != tc.calls {
+			t.Errorf("%s: go called as %q, want %q", tc.name, calls, tc.calls)
+		}
+		if tc.calls == "" && (!strings.Contains(out, "no state") || strings.Contains(out, "::error::") || strings.Contains(out, "::warning::")) {
+			t.Errorf("%s: want a plain line saying there is no state to push:\n%s", tc.name, out)
+		}
+	}
+}

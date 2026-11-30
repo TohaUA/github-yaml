@@ -486,6 +486,10 @@ jobs:
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
         run: go tool github-yaml apply-all --secrets env --log summary
+      # Plan again makes .state, the clone of the state branch. With it the
+      # state is pushed whatever Plan again and Apply did. Without it the job
+      # stopped before it planned: no state was read or written, and the
+      # steps for a failed push below have nothing to report.
       - name: Push state
         id: push
         if: always()
@@ -493,7 +497,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
-        run: go tool github-yaml state push --secrets env
+        run: |
+          set -euo pipefail
+          if [ ! -d .state ]; then
+            echo "this job stopped before it planned: no state to push"
+            exit 0
+          fi
+          go tool github-yaml state push --secrets env
       # Encrypted state files only; nothing plaintext is ever uploaded, and
       # nothing where the scope or the live visibility is public (artifacts
       # of a public repository are public).
