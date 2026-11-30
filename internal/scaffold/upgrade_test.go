@@ -711,3 +711,26 @@ func TestUpgrade_RunnerThatLooksLikeAnotherYAMLType(t *testing.T) {
 		})
 	}
 }
+
+// setCIRunner fills a bare `ci:` (null), which config.Load reads as an
+// empty ci block, instead of refusing it as "not a mapping".
+func TestSetCIRunner_NullCI(t *testing.T) {
+	for _, null := range []string{"ci:\n", "ci: ~\n", "ci: # where CI runs\n"} {
+		dir := t.TempDir()
+		head := "# a header\nowner: example-user\nkind: user\nstate:\n  mode: git\n"
+		if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(head+null), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := setCIRunner(dir, "example-runner-set"); err != nil {
+			t.Fatalf("%q: %v", null, err)
+		}
+		got := string(readFile(t, dir, config.FileName))
+		cfg, err := config.Load(dir)
+		if err != nil || cfg.CI.Runner != "example-runner-set" {
+			t.Errorf("%q: ci.runner %q, err %v:\n%s", null, cfg.CI.Runner, err, got)
+		}
+		if !strings.HasPrefix(got, head) || strings.Contains(null, "#") != strings.Contains(got, "# where CI runs") {
+			t.Errorf("%q: the rest of the file changed:\n%s", null, got)
+		}
+	}
+}

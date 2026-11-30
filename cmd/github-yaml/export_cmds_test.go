@@ -1175,3 +1175,38 @@ func TestCmdUpgrade_MigrateFailureWritesNothingAndRerunKeepsLegacyRunner(t *test
 		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
 	}
 }
+
+// A bare `ci:` (null) loads as an empty ci block, and upgrade treats it as
+// one: the block gets its keys (the runner from the v0.2.6 workflows) and
+// the upgraded config validates.
+func TestCmdUpgrade_NullCIIsAnEmptyBlock(t *testing.T) {
+	for _, null := range []string{"ci:\n", "ci: ~\n"} {
+		for _, runner := range []string{"example-runner-set", "ubuntu-latest"} {
+			t.Run(strings.TrimSpace(null)+" "+runner, func(t *testing.T) {
+				dir := v026(t, "private")
+				cfg := filepath.Join(dir, "github-yaml.yaml")
+				if err := os.WriteFile(cfg, []byte(readFile(t, cfg)+null), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if runner != "ubuntu-latest" {
+					for _, f := range []string{ciCaller, rotateCaller} {
+						replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: "+runner)
+					}
+				}
+				code, out, errs := do("upgrade", "--dir", dir)
+				if code != 0 {
+					t.Fatalf("code %d out %q err %q", code, out, errs)
+				}
+				if got := readFile(t, cfg); !strings.Contains(got, "ci:\n  runner: "+runner+"\n") {
+					t.Errorf("ci is not a block with runner %s:\n%s", runner, got)
+				}
+				if got := readFile(t, filepath.Join(dir, filepath.FromSlash(ciCaller))); !strings.Contains(got, "      runner: "+runner+"\n") {
+					t.Errorf("caller does not carry %s:\n%s", runner, got)
+				}
+				if code, out, errs := do("validate", "--dir", dir); code != 0 {
+					t.Errorf("validate after upgrade: code %d out %q err %q", code, out, errs)
+				}
+			})
+		}
+	}
+}

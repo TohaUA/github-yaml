@@ -501,7 +501,7 @@ func readmePatch(dir string, o InitOptions, want []byte) ([]byte, error) {
 }
 
 // setCIRunner sets ci.runner in dir's github-yaml.yaml, adding the ci block
-// when it is absent. It edits the YAML node tree, so comments (the $schema
+// when it is absent or null. It edits the YAML node tree, so comments (the $schema
 // header among them) stay.
 func setCIRunner(dir, runner string) error {
 	path := filepath.Join(dir, config.FileName)
@@ -528,12 +528,20 @@ func setCIRunner(dir, runner string) error {
 	}
 	root := doc.Content[0]
 	ci := mappingValue(root, "ci")
-	switch {
-	case ci == nil:
-		root.Content = append(root.Content, str("ci"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+	block := func() *yaml.Node {
+		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
 			str("runner"), label(),
 			str("watch"), {Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle},
-		}})
+		}}
+	}
+	switch {
+	case ci == nil:
+		root.Content = append(root.Content, str("ci"), block())
+	case ci.Kind == yaml.ScalarNode && ci.ShortTag() == "!!null":
+		// A bare `ci:` is an empty block to config.Load: fill it in place.
+		n := block()
+		n.HeadComment, n.LineComment, n.FootComment = ci.HeadComment, ci.LineComment, ci.FootComment
+		*ci = *n
 	case ci.Kind != yaml.MappingNode:
 		return fmt.Errorf("upgrade: %s: ci is not a mapping", config.FileName)
 	default:

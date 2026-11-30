@@ -35,8 +35,8 @@ var Registry = []Migration{
 
 // addCI adds the v0.3.0 `ci:` block with its defaults to github-yaml.yaml
 // when the config repo can run the engine's CI workflows: kind user with
-// state.mode git (an absent state.mode is s3). A file that already has
-// `ci:` is left alone, so the migration is idempotent.
+// state.mode git (an absent state.mode is s3). A file that already has a
+// `ci:` block is left alone, so the migration is idempotent.
 func addCI(file string, doc *yaml.Node) (bool, error) {
 	if file != "github-yaml.yaml" {
 		return false, nil
@@ -45,7 +45,10 @@ func addCI(file string, doc *yaml.Node) (bool, error) {
 	if root.Kind != yaml.MappingNode {
 		return false, fmt.Errorf("top level is not a mapping")
 	}
-	if mapValue(root, "ci") != nil {
+	// A bare `ci:` (null) is an empty block to config.Load, and no block to
+	// the schema: it gets the defaults in place, like an absent key.
+	null := mapValue(root, "ci")
+	if null != nil && (null.Kind != yaml.ScalarNode || null.ShortTag() != "!!null") {
 		return false, nil
 	}
 	kind := mapValue(root, "kind")
@@ -64,6 +67,11 @@ func addCI(file string, doc *yaml.Node) (bool, error) {
 		str("runner"), str("ubuntu-latest"),
 		str("watch"), {Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle},
 	}}
+	if null != nil {
+		ci.HeadComment, ci.LineComment, ci.FootComment = null.HeadComment, null.LineComment, null.FootComment
+		*null = *ci
+		return true, nil
+	}
 	root.Content = append(root.Content, str("ci"), ci)
 	return true, nil
 }

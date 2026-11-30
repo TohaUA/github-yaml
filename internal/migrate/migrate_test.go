@@ -351,3 +351,21 @@ func TestMigrate_WriteFailureLeavesConfigFile(t *testing.T) {
 		t.Errorf("github-yaml.yaml was written before the failing file:\n%s", got)
 	}
 }
+
+// A bare `ci:` (null) is an empty ci block (config.Load reads it so): the
+// migration gives it the defaults, as it does when the key is absent.
+func TestMigrate_NullCIGetsDefaults(t *testing.T) {
+	for _, null := range []string{"ci:\n", "ci: ~\n", "ci: null\n"} {
+		dir := copyTree(t, "testdata/v026_user_git")
+		before := readFile(t, dir, "github-yaml.yaml")
+		if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(before+null), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Run(dir, "v0.2.6", "v0.3.0"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := readFile(t, dir, "github-yaml.yaml"), replaceHeaderVersion(before, "v0.2.6", "v0.3.0")+ciDefaults; got != want {
+			t.Errorf("%q: github-yaml.yaml after v0.2.6 -> v0.3.0:\n%s\nwant:\n%s", null, got, want)
+		}
+	}
+}
