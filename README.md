@@ -612,9 +612,9 @@ nothing: GitHub's "Get a repository" returns the merge settings
 (`allow_squash_merge` and the rest) only to a token with Contents read and
 write (<https://docs.github.com/en/rest/repos/repos#get-a-repository>). With
 Contents read only, every plan reads them as unset and plans an update of
-every non-archived repository, the daily drift run fails, and the apply
-job's digest check refuses real changes; preflight fails such a plan first
-(see [Preflight](#preflight)). The cost: the read PAT can push to every
+every non-archived repository, so the CI plan shows changes and the daily
+drift run fails (an apply re-sends the values GitHub already has, which is
+harmless); preflight fails such a plan first (see [Preflight](#preflight)). The cost: the read PAT can push to every
 repository in its selection. Only the owner's own pull requests and pushes
 get the secret (fork pull requests are refused, Dependabot gets no secrets,
 and the preflight refuses other collaborators), so the added risk is a

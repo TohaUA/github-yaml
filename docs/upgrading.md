@@ -75,10 +75,8 @@ write (<https://docs.github.com/en/rest/repos/repos#get-a-repository>). A
 plan token with Contents read only reads them as unset, so every
 non-archived repository planned an update of
 `module.repository.github_repository.this` although GitHub matched the
-state: the CI plan showed changes, the daily drift run failed, and a merge
-with a real change failed the apply job's digest check ("the plan changed
-since the plan job; nothing was applied"). The apply sent the values GitHub
-already had, so nothing wrong was applied.
+state: the CI plan showed changes and the daily drift run failed. An apply
+re-sent the values GitHub already had, which is harmless.
 
 - Preflight now reads each repo stack's live repository in every scope (one
   `GET /repos/{owner}/{repo}`, before only in scope `public` or `private`)
@@ -104,7 +102,7 @@ already had, so nothing wrong was applied.
 
     ```markdown
     Read permissions, except Contents: read
-    and write, which GitHub requires to show merge settings.
+      and write, which GitHub requires to show merge settings.
     ```
 
   - replace the Contents row of the permission table with
