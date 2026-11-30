@@ -1521,7 +1521,7 @@ func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 		return b.String()[:n-1] + "\n"
 	}
 	const (
-		tooLarge     = "changes.txt is too large for a job output; see the plan job summary"
+		tooLarge     = "changes.txt is larger than 96 KiB, the most apply-skipped can print; see the plan job summary"
 		maxCap       = 96 * 1024
 		maxArgStrlen = 131072
 	)

@@ -126,8 +126,8 @@ gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>
 Where the scope and the repository are both not public, the plan job's
 summary lists the held changes (`.plans/changes.txt`) and `apply-skipped`
 prints them, up to 96 KiB; above that `apply-skipped` prints `changes.txt is
-too large for a job output; see the plan job summary` instead. Elsewhere
-neither job shows them.
+larger than 96 KiB, the most apply-skipped can print; see the plan job
+summary` instead. Elsewhere neither job shows them.
 
 **Prevent self-review** on `apply-review`: leave it off. The owner is the one
 who triggers and approves; with it on, a public repository's unsafe apply

@@ -280,7 +280,7 @@ jobs:
           # (131072 bytes with the name); a job output is capped at 1 MB.
           # 96 KiB leaves room under both.
           if [ "$(wc -c < "$f")" -gt 98304 ]; then
-            echo "changes_txt=changes.txt is too large for a job output; see the plan job summary" >> "$GITHUB_OUTPUT"
+            echo "changes_txt=changes.txt is larger than 96 KiB, the most apply-skipped can print; see the plan job summary" >> "$GITHUB_OUTPUT"
           else
             d=EOF_$(openssl rand -hex 16)
             {
