@@ -133,14 +133,15 @@ func (c Config) Runner() string {
 }
 
 // checkCI refuses a ci block CI cannot use: a runner that is not one plain
-// label (or is the generic self-hosted), a watch entry that is not
+// label (or is the generic self-hosted, in any case, as runs-on labels
+// match case-insensitively), a watch entry that is not
 // <repo>/<file>.yml or .yaml of a valid repository name, and ci outside kind
 // user with state.mode git.
 func (c Config) checkCI() error {
 	if c.Kind != "user" || c.StateMode() != StateGit {
 		return fmt.Errorf("config: %s: ci is only for kind user with state.mode git (kind %s, state.mode %s)", FileName, c.Kind, c.StateMode())
 	}
-	if r := c.CI.Runner; r != "" && (!runnerRe.MatchString(r) || r == "self-hosted") {
+	if r := c.CI.Runner; r != "" && (!runnerRe.MatchString(r) || strings.EqualFold(r, "self-hosted")) {
 		return fmt.Errorf("config: %s: ci.runner %q must be one runner label or scale-set name (1-100 of A-Z a-z 0-9 . _ -), not self-hosted", FileName, r)
 	}
 	seen := map[string]bool{}

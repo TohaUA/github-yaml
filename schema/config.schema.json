@@ -107,7 +107,7 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,100}$",
           "not": {
-            "const": "self-hosted"
+            "pattern": "^[Ss][Ee][Ll][Ff]-[Hh][Oo][Ss][Tt][Ee][Dd]$"
           },
           "default": "ubuntu-latest"
         },

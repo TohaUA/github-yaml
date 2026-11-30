@@ -117,7 +117,15 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		// forget and rename already refuse it.
 		fmt.Fprintf(stdout, "%s:/repos/visibility: warning: repos.visibility public needs state.mode git (state.mode is %s): a public config repo keeps its state in a separate private repository; a warning until v0.3.0, then an error\n", config.FileName, cfg.StateMode())
 	}
-	if cfg, err := config.Load(*dir); err == nil {
+	cfg, loadErr := config.Load(*dir)
+	if loadErr != nil && !hasError(probs, config.FileName) {
+		// The schema passed a config Load refuses (Load checks more, such as
+		// repository names in ci.watch): report Load's reason, so validate
+		// never passes a config every other command refuses.
+		probs = append(probs, validate.Problem{File: config.FileName,
+			Message: strings.TrimPrefix(loadErr.Error(), "config: "+config.FileName+": ")})
+	}
+	if loadErr == nil {
 		if *ciScope != "" && *ciScope != cfg.Scope() {
 			probs = append(probs, validate.Problem{File: config.FileName, Path: "/repos/visibility",
 				Message: fmt.Sprintf("workflow scope %s differs from repos.visibility %s", *ciScope, cfg.Scope())})
@@ -134,6 +142,11 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		code = exitFindings
 	}
 	return code
+}
+
+// hasError reports whether probs holds a non-warning problem in file.
+func hasError(probs []validate.Problem, file string) bool {
+	return slices.ContainsFunc(probs, func(p validate.Problem) bool { return !p.Warning && p.File == file })
 }
 
 // engineWorkflowsPattern is the actions allow-list entry that lets a

@@ -271,6 +271,41 @@ func TestValidate_CIScopeMismatch(t *testing.T) {
 	}
 }
 
+// The schema passes a ci.watch entry of "../x.yml" that Load refuses (its
+// repo is not a valid name); validate must still fail, with or without
+// --ci-scope, so a mismatched scope never passes the CI gate.
+func TestValidate_FailsWhenLoadRefuses(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}, "ci: {watch: [\"../x.yml\"]}\n")
+	for _, args := range [][]string{{"--ci-scope", "public"}, nil} {
+		code, out, errs := do(append([]string{"validate", "--dir", dir}, args...)...)
+		if code != 1 || !strings.Contains(out, "github-yaml.yaml:: ") || !strings.Contains(out, "ci.watch entry") {
+			t.Fatalf("args %v: code %d out %q err %q, want exit 1 with the Load error", args, code, out, errs)
+		}
+	}
+}
+
+// The ci.runner self-hosted refusal ignores case, as runs-on labels do.
+func TestValidate_SelfHostedAnyCase(t *testing.T) {
+	dir := privateUserTree(t, map[string]string{}, "ci: {runner: Self-Hosted}\n")
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.Contains(out, "github-yaml.yaml:/ci/runner: ") {
+		t.Fatalf("code %d out %q err %q, want a /ci/runner schema problem", code, out, errs)
+	}
+}
+
+// A public-scope config repo runs its CI on GitHub-hosted runners only.
+func TestValidate_PublicRejectsSelfHostedRunner(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"}, "")
+	cfg := fmt.Sprintf(hdr, "config") + "owner: example-user\nkind: user\nstate: {mode: git}\nrepos:\n  visibility: public\nci: {runner: example-runner-set}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.Contains(out, "github-yaml.yaml:/ci/runner: ci.runner example-runner-set is not a GitHub-hosted runner") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
 // A config repo (its own file or one in repos.self) with actions.allowed
 // selected must allow the engine's reusable workflows, or its CI cannot run.
 func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
@@ -288,7 +323,9 @@ func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
 		"repos/peer.yaml":  selected(),
 		"repos/fine.yaml":  selected(engine),
 		"repos/plain.yaml": selected(), // not a config repo: no warning
-	}, "  self: [peer, fine]\n")
+		"repos/all.yaml":   fmt.Sprintf(hdr, "repo") + "visibility: private\nactions: {allowed: all}\n",
+		"repos/wild.yaml":  selected(strings.SplitN(engine, "/", 2)[0] + "/*"),
+	}, "  self: [peer, fine, all, wild]\n")
 	code, out, errs := do("validate", "--dir", dir)
 	if code != 0 {
 		t.Fatalf("a warning must not fail: code %d out %q err %q", code, out, errs)
@@ -299,7 +336,7 @@ func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
 			t.Errorf("no warning for %s (want %q with %q):\n%s", r, want, engine, out)
 		}
 	}
-	for _, r := range []string{"fine", "plain"} {
+	for _, r := range []string{"fine", "plain", "all", "wild"} {
 		if strings.Contains(out, "repos/"+r+".yaml") {
 			t.Errorf("unexpected warning for %s:\n%s", r, out)
 		}

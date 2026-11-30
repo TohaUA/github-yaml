@@ -210,22 +210,26 @@ func TestLoad_CIBlock(t *testing.T) {
 	if err != nil || c.Runner() != DefaultRunner || DefaultRunner != "ubuntu-latest" {
 		t.Fatalf("absent ci: runner %q err %v", c.Runner(), err)
 	}
-	refused := map[string]string{
-		"runner self-hosted":   userGitOK + "ci: {runner: self-hosted}\n",
-		"runner with space":    userGitOK + "ci: {runner: \"a b\"}\n",
-		"runner expression":    userGitOK + "ci: {runner: \"${{ x }}\"}\n",
-		"runner too long":      userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n",
-		"watch other owner":    userGitOK + "ci: {watch: [other/repo/x.yml]}\n",
-		"watch not yaml":       userGitOK + "ci: {watch: [repo/x.txt]}\n",
-		"watch dot-dot repo":   userGitOK + "ci: {watch: [../x.yml]}\n",
-		"ci on kind org":       gitOK + "ci: {runner: example-runner-set}\n",
-		"ci with s3 state":     strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n",
-		"unknown key under ci": userGitOK + "ci: {runners: x}\n",
+	// Each case names the substring its refusal must carry, so a case
+	// refused by another rule fails.
+	refused := map[string]struct{ body, want string }{
+		"runner self-hosted":   {userGitOK + "ci: {runner: self-hosted}\n", "ci.runner"},
+		"runner Self-Hosted":   {userGitOK + "ci: {runner: Self-Hosted}\n", "ci.runner"},
+		"runner with space":    {userGitOK + "ci: {runner: \"a b\"}\n", "ci.runner"},
+		"runner expression":    {userGitOK + "ci: {runner: \"${{ x }}\"}\n", "ci.runner"},
+		"runner too long":      {userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n", "ci.runner"},
+		"watch other owner":    {userGitOK + "ci: {watch: [other/repo/x.yml]}\n", "ci.watch entry"},
+		"watch not yaml":       {userGitOK + "ci: {watch: [repo/x.txt]}\n", "ci.watch entry"},
+		"watch dot-dot repo":   {userGitOK + "ci: {watch: [../x.yml]}\n", "ci.watch entry"},
+		"watch duplicate":      {userGitOK + "ci: {watch: [repo/x.yml, repo/x.yml]}\n", "ci.watch lists"},
+		"ci on kind org":       {gitOK + "ci: {runner: example-runner-set}\n", "only for kind user"},
+		"ci with s3 state":     {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n", "only for kind user"},
+		"unknown key under ci": {userGitOK + "ci: {runners: x}\n", "field runners not found"},
 	}
-	for name, body := range refused {
+	for name, tc := range refused {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), "ci") && !strings.Contains(err.Error(), "runners") {
-				t.Fatalf("accepted or wrong error: %v", err)
+			if _, err := Load(write(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("accepted or wrong error (want %q): %v", tc.want, err)
 			}
 		})
 	}
