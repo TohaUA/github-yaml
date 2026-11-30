@@ -57,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdUpgrade(args[1:], stdout, stderr)
 		case "adopt-check":
 			return cmdAdoptCheck(args[1:], stdout, stderr)
+		case "watch-workflows":
+			return cmdWatchWorkflows(args[1:], stdout, stderr)
 		}
 	}
 	fmt.Fprintln(stderr, "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n"+
@@ -66,7 +68,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  apply-all |\n"+
 		"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n"+
 		"  label-rename --repo R --from A --to B | state push | rekey |\n"+
-		"  new --repo R | adopt-check --repos \"NAMES|missing\" |\n"+
+		"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n"+
 		"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n"+
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]\n"+
@@ -75,7 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m);\n"+
 		"  those five and unmanaged take --log full|summary (summary: stack names, counts and\n"+
 		"  gate results only; forced in a public-scope config repo when CI=true);\n"+
-		"  plan, apply, refresh, plan-all, apply-all, rename, forget, state push and rekey take\n"+
+		"  plan, apply, refresh, plan-all, apply-all, rename, forget, state push, rekey and\n"+
+		"  watch-workflows take\n"+
 		"  --secrets op|env (default env when CI=true and the env file is absent, else op))")
 	return 2
 }

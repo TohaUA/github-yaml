@@ -208,3 +208,73 @@ func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	return 0
 }
+
+// watchWorkflows checks each ci.watch entry <repo>/<file> with one
+// GET /repos/{cfg.Owner}/{repo}/actions/workflows/{file}, in order, and
+// returns one `error: …` line per workflow that is not active: disabled by
+// inactivity or by hand (with the command that enables it again), in any
+// other state, or not found or not readable (404 or 403: the token lacks
+// Actions: read). Any other API error is err.
+func watchWorkflows(ctx context.Context, c *ghapi.Client, cfg config.Config) (bad []string, err error) {
+	for _, w := range cfg.CI.Watch {
+		repo, file, _ := strings.Cut(w, "/")
+		var wf struct {
+			State string `json:"state"`
+		}
+		err := c.Get(ctx, "/repos/"+cfg.Owner+"/"+repo+"/actions/workflows/"+file, &wf)
+		var ae *ghapi.APIError
+		switch {
+		case errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusForbidden):
+			bad = append(bad, fmt.Sprintf("error: workflow %s not found or not readable (the token needs Actions: read on %s)", w, repo))
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", w, err)
+		case wf.State == "active":
+		case wf.State == "disabled_inactivity" || wf.State == "disabled_manually":
+			bad = append(bad, fmt.Sprintf("error: workflow %s is %s; run: gh workflow enable %s -R %s/%s", w, wf.State, file, cfg.Owner, repo))
+		default:
+			bad = append(bad, fmt.Sprintf("error: workflow %s is %s", w, wf.State))
+		}
+	}
+	return bad, nil
+}
+
+// cmdWatchWorkflows is `watch-workflows [--secrets op|env]`, the scheduled
+// drift run's check that GitHub has not disabled a watched workflow (G11):
+// exit 0 when every ci.watch workflow is active or watch is empty, 1 with
+// one `error: …` line per bad workflow on stdout, 2 on any other failure.
+// The token is GITHUB_TOKEN (the READ PAT in CI).
+func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("watch-workflows", stderr)
+	secrets := secretsFlag(fl)
+	if err := fl.Parse(args); err != nil {
+		return exitError
+	}
+	if fl.NArg() > 0 {
+		fmt.Fprintln(stderr, "watch-workflows: unexpected argument "+fl.Arg(0)+"; usage: github-yaml watch-workflows [--secrets op|env] [--dir D]")
+		return exitError
+	}
+	cfg, done, code := inOp("watch-workflows", *dir, *secrets, stderr)
+	if done {
+		return code
+	}
+	if len(cfg.CI.Watch) == 0 {
+		return 0
+	}
+	client, err := ghapi.NewFromEnv()
+	if err != nil {
+		fmt.Fprintln(stderr, "watch-workflows:", err)
+		return exitError
+	}
+	bad, err := watchWorkflows(context.Background(), client, cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, "watch-workflows:", err)
+		return exitError
+	}
+	for _, b := range bad {
+		fmt.Fprintln(stdout, b)
+	}
+	if len(bad) > 0 {
+		return exitFindings
+	}
+	return 0
+}

@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/runner"
 )
 
 // adoptServer answers /user, the owner listing and GET /repos/example-user/<n>
@@ -186,5 +188,146 @@ func TestAdoptCheck_Usage(t *testing.T) {
 		if code, out, errs := do(args...); code != 2 || out != "" {
 			t.Errorf("%q: code %d stdout %q stderr %q; want exit 2", args, code, out, errs)
 		}
+	}
+}
+
+// workflowServer answers GET /repos/example-user/r/actions/workflows/<file>
+// from states: a state string is a 200 with that state, a number is that
+// HTTP status. Any other path is a 404. It returns the requested paths.
+func workflowServer(t *testing.T, states map[string]any) (string, func() []string) {
+	t.Helper()
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path)
+		file, ok := strings.CutPrefix(r.URL.Path, "/repos/example-user/r/actions/workflows/")
+		v, found := states[file]
+		switch st := v.(type) {
+		case string:
+			if ok && found {
+				fmt.Fprintf(w, `{"path":".github/workflows/%s","state":%q}`, file, st)
+				return
+			}
+		case int:
+			w.WriteHeader(st)
+			fmt.Fprint(w, `{"message":"no"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string { return slices.Clone(seen) }
+}
+
+// watchStates is what GitHub answers for each watched workflow of r.
+var watchStates = map[string]any{
+	"active.yml":          "active",
+	"github-as-code.yml":  "disabled_inactivity",
+	"manual.yml":          "disabled_manually",
+	"deleted.yml":         "deleted",
+	"fork.yml":            "disabled_fork",
+	"gone.yml":            http.StatusNotFound,
+	"forbidden.yml":       http.StatusForbidden,
+	"broken.yml":          http.StatusInternalServerError,
+	"unauthenticated.yml": http.StatusUnauthorized,
+}
+
+func TestWatchWorkflows(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want []string
+	}{
+		{"active.yml", nil},
+		{"github-as-code.yml", []string{"error: workflow r/github-as-code.yml is disabled_inactivity; run: gh workflow enable github-as-code.yml -R example-user/r"}},
+		{"manual.yml", []string{"error: workflow r/manual.yml is disabled_manually; run: gh workflow enable manual.yml -R example-user/r"}},
+		{"deleted.yml", []string{"error: workflow r/deleted.yml is deleted"}},
+		{"fork.yml", []string{"error: workflow r/fork.yml is disabled_fork"}},
+		{"gone.yml", []string{"error: workflow r/gone.yml not found or not readable (the token needs Actions: read on r)"}},
+		{"forbidden.yml", []string{"error: workflow r/forbidden.yml not found or not readable (the token needs Actions: read on r)"}},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			base, seen := workflowServer(t, watchStates)
+			cfg := config.Config{Owner: "example-user", CI: config.CI{Watch: []string{"r/" + tc.file}}}
+			bad, err := watchWorkflows(context.Background(), ghapi.New(base, "tok"), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(bad, tc.want) {
+				t.Errorf("bad %q, want %q", bad, tc.want)
+			}
+			if want := []string{"/repos/example-user/r/actions/workflows/" + tc.file}; !slices.Equal(seen(), want) {
+				t.Errorf("requests %q, want %q", seen(), want)
+			}
+		})
+	}
+}
+
+// One GET per entry, in the config's order; every bad workflow is reported.
+func TestWatchWorkflows_AllEntries(t *testing.T) {
+	base, seen := workflowServer(t, watchStates)
+	cfg := config.Config{Owner: "example-user", CI: config.CI{Watch: []string{"r/manual.yml", "r/active.yml", "r/gone.yml"}}}
+	bad, err := watchWorkflows(context.Background(), ghapi.New(base, "tok"), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) != 2 || !strings.Contains(bad[0], "r/manual.yml") || !strings.Contains(bad[1], "r/gone.yml") {
+		t.Errorf("bad %q", bad)
+	}
+	if len(seen()) != 3 {
+		t.Errorf("requests %q, want 3", seen())
+	}
+}
+
+// A 500 (after the client's retries) is an error, not a finding.
+func TestWatchWorkflows_ServerError(t *testing.T) {
+	base, _ := workflowServer(t, watchStates)
+	noSleep := func(context.Context, time.Duration) error { return nil }
+	c := ghapi.New(base, "tok", ghapi.WithClock(time.Now, noSleep), ghapi.WithLogger(func(string, ...any) {}))
+	cfg := config.Config{Owner: "example-user", CI: config.CI{Watch: []string{"r/active.yml", "r/broken.yml"}}}
+	if bad, err := watchWorkflows(context.Background(), c, cfg); err == nil {
+		t.Fatalf("no error; bad %q", bad)
+	}
+}
+
+// The CLI: exit 0 when all watched workflows are active or watch is empty,
+// 1 with one error: line per bad workflow on stdout, 2 on another API error.
+func TestWatchWorkflowsCommand(t *testing.T) {
+	base, _ := workflowServer(t, watchStates)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv(runner.EnvStateKey, "key")
+	t.Setenv("GITHUB_API_URL", base)
+	watch := func(files ...string) string {
+		if files == nil {
+			return ""
+		}
+		return "ci:\n  watch: [r/" + strings.Join(files, ", r/") + "]\n"
+	}
+	for _, tc := range []struct {
+		name  string
+		files []string
+		code  int
+		out   string
+	}{
+		{name: "no watch", code: 0},
+		{name: "active", files: []string{"active.yml"}, code: 0},
+		{name: "disabled", files: []string{"active.yml", "github-as-code.yml", "gone.yml"}, code: 1,
+			out: "error: workflow r/github-as-code.yml is disabled_inactivity; run: gh workflow enable github-as-code.yml -R example-user/r\n" +
+				"error: workflow r/gone.yml not found or not readable (the token needs Actions: read on r)\n"},
+		{name: "other API error", files: []string{"unauthenticated.yml"}, code: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := privateUserTree(t, map[string]string{}, watch(tc.files...))
+			code, out, errs := do("watch-workflows", "--secrets", "env", "--dir", dir)
+			if code != tc.code || out != tc.out {
+				t.Fatalf("code %d stdout %q stderr %q; want code %d stdout %q", code, out, errs, tc.code, tc.out)
+			}
+			if tc.code == 2 && !strings.Contains(errs, "watch-workflows: ") {
+				t.Errorf("stderr %q lacks the watch-workflows: prefix", errs)
+			}
+		})
+	}
+	if code, _, _ := do("watch-workflows", "--secrets", "env", "--dir", privateUserTree(t, map[string]string{}, ""), "extra"); code != 2 {
+		t.Errorf("stray argument: code %d, want 2", code)
 	}
 }
