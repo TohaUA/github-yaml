@@ -158,8 +158,10 @@ func unreadableKeys(lines []string) map[string]bool {
 // baseline lacks and the baseline lines live lacks. A count the token
 // cannot read is unknown (Q1), never a difference: an unreadable line is
 // not reported, and neither is a line whose key the other side reports as
-// unreadable.
-func DiffUnsupported(base, live []string) (added, removed []string) {
+// unreadable. skipped is those keys (UnsupportedKey), sorted, each once:
+// what either side could not read and the comparison therefore left out, so
+// the caller can say where it was blind.
+func DiffUnsupported(base, live []string) (added, removed, skipped []string) {
 	ub, ul := unreadableKeys(base), unreadableKeys(live)
 	onlyIn := func(lines, other []string, hidden map[string]bool) (out []string) {
 		for _, l := range lines {
@@ -170,7 +172,16 @@ func DiffUnsupported(base, live []string) (added, removed []string) {
 		}
 		return out
 	}
-	return onlyIn(live, base, ub), onlyIn(base, live, ul)
+	for k := range ub {
+		skipped = append(skipped, k)
+	}
+	for k := range ul {
+		if !ub[k] {
+			skipped = append(skipped, k)
+		}
+	}
+	slices.Sort(skipped)
+	return onlyIn(live, base, ub), onlyIn(base, live, ul), skipped
 }
 
 // MergeUnsupported is the baseline export --check-unsupported --update

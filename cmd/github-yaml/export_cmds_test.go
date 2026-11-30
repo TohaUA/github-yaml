@@ -738,8 +738,11 @@ func TestExportCheckUnsupported_UnreadableIsUnknown(t *testing.T) {
 	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, known) {
 		t.Fatalf("baseline %q has no %q", got, known)
 	}
+	// The key that was not compared is named on stderr, once; stdout and the
+	// exit code say "no difference".
+	const notice = "export: repos/a: webhooks: not readable, not compared\n"
 	set("/repos/acme-org/a/hooks", `{"$status":403}`)
-	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || strings.Count(errs, notice) != 1 {
 		t.Fatalf("live unreadable: code %d out %q err %q", code, out, errs)
 	}
 	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
@@ -750,7 +753,7 @@ func TestExportCheckUnsupported_UnreadableIsUnknown(t *testing.T) {
 	unread := "repos/a: webhooks: not readable with this token (HTTP 403 Forbidden)\n"
 	os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte(unread), 0o644)
 	set("/repos/acme-org/a/hooks", `[{"id":1},{"id":2}]`)
-	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || strings.Count(errs, notice) != 1 {
 		t.Fatalf("baseline unreadable: code %d out %q err %q", code, out, errs)
 	}
 	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
@@ -759,9 +762,12 @@ func TestExportCheckUnsupported_UnreadableIsUnknown(t *testing.T) {
 	}
 	// Two known counts that differ are still findings.
 	set("/repos/acme-org/a/hooks", hooksOne)
-	code, out, _ := do("export", "--check-unsupported", "--dir", dir)
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
 	if code != 1 || out != "+ repos/a: webhooks: 1 (not managed)\n- repos/a: webhooks: 2 (not managed)\n" {
 		t.Fatalf("known counts differ: code %d out %q", code, out)
+	}
+	if strings.Contains(errs, "not compared") {
+		t.Fatalf("known counts differ: stderr %q has a not-compared notice", errs)
 	}
 }
 

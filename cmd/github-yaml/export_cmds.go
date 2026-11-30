@@ -493,7 +493,9 @@ func (x exporter) check() int {
 
 // checkUnsupported is export --check-unsupported [--update]. A count the
 // token cannot read is unknown, not a difference (runner.DiffUnsupported,
-// runner.MergeUnsupported), so the CI READ PAT can run it (Q1).
+// runner.MergeUnsupported), so the CI READ PAT can run it (Q1). The check
+// names each such key on stderr (`export: <key>: not readable, not
+// compared`); stdout and the exit code are those of the known lines alone.
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
@@ -512,7 +514,11 @@ func (x exporter) checkUnsupported(update bool) int {
 		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
 		return 0
 	}
-	added, removed := runner.DiffUnsupported(base, lines)
+	added, removed, skipped := runner.DiffUnsupported(base, lines)
+	// Unknown is not a difference, but it is a blind spot: name it.
+	for _, k := range skipped {
+		fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
+	}
 	for _, l := range added {
 		fmt.Fprintln(x.stdout, "+", l)
 	}
