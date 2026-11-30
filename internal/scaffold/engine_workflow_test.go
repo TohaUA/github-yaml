@@ -1051,7 +1051,10 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 			au = s
 		}
 	}
-	for k, want := range map[string]string{"name": "adopt-${{ github.run_id }}", "retention-days": "1"} {
+	// overwrite: a full re-run uploads under the same name again; re-running
+	// open-pr alone downloads what the earlier attempt uploaded, so the name
+	// carries no attempt.
+	for k, want := range map[string]string{"name": "adopt-${{ github.run_id }}", "retention-days": "1", "overwrite": "true"} {
 		if fmt.Sprint(au.With[k]) != want {
 			t.Errorf("adopt upload %s = %v, want %s", k, au.With[k], want)
 		}
@@ -2227,13 +2230,19 @@ func TestEngine_AdoptPlanStep(t *testing.T) {
 }
 
 // Push the adopt branch and Open the pull request, run as written against a
-// local bare remote: the branch adopt/<run id> holds one commit by
-// github-yaml with the adopted files; a refused gh pr create leaves a
-// compare link in the job summary and succeeds.
+// local bare remote: the branch adopt/<run id>-<run attempt> holds one
+// commit by github-yaml with the adopted files; a refused gh pr create
+// leaves a compare link in the job summary and succeeds. A re-run (the same
+// run id, the next attempt) pushes its own branch.
 func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 	f := engineWorkflow(t, adoptFile)
 	push := stepByName(t, f.w, "open-pr", "Push the adopt branch")
 	pr := stepByName(t, f.w, "open-pr", "Open the pull request")
+	for _, s := range []wfStep{push, pr} {
+		if s.Env["RUN_ID"] != "${{ github.run_id }}" || s.Env["RUN_ATTEMPT"] != "${{ github.run_attempt }}" {
+			t.Errorf("step %q RUN_ID %q RUN_ATTEMPT %q, want github.run_id and github.run_attempt", s.Name, s.Env["RUN_ID"], s.Env["RUN_ATTEMPT"])
+		}
+	}
 	for _, ghRC := range []int{0, 1} {
 		tmp := t.TempDir()
 		genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
@@ -2276,14 +2285,14 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := map[string]string{"NAMES": "web", "SKIPPED": "empty", "DIR": art, "GITHUB_TOKEN": "tok", "REPO": "example-user/github-config",
-			"RUN_ID": "123", "GITHUB_STEP_SUMMARY": gsum, "GH_LOG": ghlog, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"}
+			"RUN_ID": "123", "RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": gsum, "GH_LOG": ghlog, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"}
 		if out, code := runStepScript(t, push, work, env, nil); code != 0 {
 			t.Fatalf("push failed (%d):\n%s", code, out)
 		}
-		if got := git(bare, "log", "-1", "--format=%an <%ae>", "refs/heads/adopt/123"); got != "github-yaml <41898282+github-actions[bot]@users.noreply.github.com>" {
+		if got := git(bare, "log", "-1", "--format=%an <%ae>", "refs/heads/adopt/123-1"); got != "github-yaml <41898282+github-actions[bot]@users.noreply.github.com>" {
 			t.Errorf("adopt commit author %q", got)
 		}
-		if got := git(bare, "diff", "--name-only", "main", "adopt/123"); got != "repos/web.yaml\nunsupported.txt" {
+		if got := git(bare, "diff", "--name-only", "main", "adopt/123-1"); got != "repos/web.yaml\nunsupported.txt" {
 			t.Errorf("adopt commit changes %q, want repos/web.yaml and unsupported.txt", got)
 		}
 		fake := map[string]string{"gh": fmt.Sprintf(`echo "$*" >> "$GH_LOG"; for a; do case $prev in --body-file) cat "$a" >> "$GH_LOG" ;; esac; prev=$a; done; exit %d`, ghRC)}
@@ -2292,15 +2301,41 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 			t.Errorf("gh exit %d: PR step exit %d\n%s", ghRC, code, out)
 		}
 		log, _ := os.ReadFile(ghlog)
-		for _, w := range []string{"pr create", "--base main", "--head adopt/123", "repos/web: 1 to import.", "empty", "authoritative"} {
+		for _, w := range []string{"pr create", "--base main", "--head adopt/123-1", "repos/web: 1 to import.", "empty", "authoritative"} {
 			if !strings.Contains(string(log), w) {
 				t.Errorf("gh exit %d: gh call lacks %q:\n%s", ghRC, w, log)
 			}
 		}
 		sum, _ := os.ReadFile(gsum)
-		link := "https://github.com/example-user/github-config/compare/main...adopt/123?expand=1"
+		link := "https://github.com/example-user/github-config/compare/main...adopt/123-1?expand=1"
 		if (ghRC != 0) != strings.Contains(string(sum), link) {
 			t.Errorf("gh exit %d: job summary %q, compare link expected only when gh fails", ghRC, sum)
+		}
+		if ghRC != 0 {
+			continue
+		}
+		// The run is run again: a fresh checkout of main, a new export.
+		first := git(bare, "rev-parse", "refs/heads/adopt/123-1")
+		git(work, "checkout", "--quiet", "--detach", "main")
+		git(work, "branch", "--quiet", "-D", "adopt/123-1")
+		if err := os.WriteFile(filepath.Join(art, "repos", "web.yaml"), []byte("name: web\ndescription: changed since\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env["RUN_ATTEMPT"] = "2"
+		if out, code := runStepScript(t, push, work, env, nil); code != 0 {
+			t.Fatalf("push of attempt 2 failed (%d):\n%s", code, out)
+		}
+		if got := git(bare, "rev-parse", "refs/heads/adopt/123-1"); got != first {
+			t.Errorf("attempt 2 moved the branch of attempt 1: %s, was %s", got, first)
+		}
+		if got := git(bare, "show", "refs/heads/adopt/123-2:repos/web.yaml"); !strings.Contains(got, "changed since") {
+			t.Errorf("adopt/123-2 holds %q, want the files of attempt 2", got)
+		}
+		if out, code := runStepScript(t, pr, work, env, fake); code != 0 {
+			t.Errorf("PR step of attempt 2 exit %d\n%s", code, out)
+		}
+		if log, _ := os.ReadFile(ghlog); !strings.Contains(string(log), "--head adopt/123-2") {
+			t.Errorf("attempt 2: gh call lacks --head adopt/123-2:\n%s", log)
 		}
 	}
 }

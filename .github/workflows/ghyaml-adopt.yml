@@ -10,9 +10,9 @@
 # name with the read PAT and plans the new stacks adopt-clean; it uploads
 # the files only when that plan passes. open-pr holds no PAT, only the
 # write GITHUB_TOKEN the caller grants, and commits only the allow-listed
-# files of that artifact to adopt/<run id>, then opens a pull request. The
-# pull request's own plan, after the owner approves its run, is the review;
-# the merge applies through the normal gating.
+# files of that artifact to adopt/<run id>-<run attempt>, then opens a pull
+# request. The pull request's own plan, after the owner approves its run, is
+# the review; the merge applies through the normal gating.
 #
 # Rules (design §6.1): every job declares its permissions and runs on
 # inputs.runner; inputs.* and github.event.* reach a script only through env;
@@ -281,6 +281,9 @@ jobs:
       # The staged files by name, never the directory. A repository name may
       # start with a dot (.github), and the action leaves dot-names out
       # unless include-hidden-files is true.
+      # overwrite: a re-run of this job uploads under the same name again.
+      # The name carries no attempt, so that open-pr re-run alone finds what
+      # the earlier attempt uploaded.
       - name: Upload the adopted files
         if: steps.export.outputs.names != '' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -291,6 +294,7 @@ jobs:
             ${{ runner.temp }}/adopt/unsupported.txt
             ${{ runner.temp }}/adopt/summary.txt
           include-hidden-files: true
+          overwrite: true
           if-no-files-found: error
           retention-days: 1
 
@@ -364,15 +368,19 @@ jobs:
             fi
           done < <(find . -mindepth 1 ! -type d -print0)
           exit "$bad"
+      # The branch carries the attempt: a re-run has the same run id and a
+      # new commit, which the branch of the earlier attempt would refuse.
       - name: Push the adopt branch
         env:
           NAMES: ${{ needs.export-plan.outputs.names }}
           DIR: ${{ runner.temp }}/adopt
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git switch --quiet -c "adopt/$RUN_ID"
+          branch="adopt/$RUN_ID-$RUN_ATTEMPT"
+          git switch --quiet -c "$branch"
           mkdir -p repos
           for n in $NAMES; do
             cp -- "$DIR/repos/$n.yaml" "repos/$n.yaml"
@@ -390,7 +398,7 @@ jobs:
           echo "::add-mask::$auth"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
             GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          git -c credential.helper= push --quiet origin "HEAD:refs/heads/adopt/$RUN_ID"
+          git -c credential.helper= push --quiet origin "HEAD:refs/heads/$branch"
       # Needs "Allow GitHub Actions to create and approve pull requests"
       # (can_approve_prs). Without it the branch stays pushed and the job
       # summary links the compare page.
@@ -401,9 +409,11 @@ jobs:
           DIR: ${{ runner.temp }}/adopt
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          branch="adopt/$RUN_ID-$RUN_ATTEMPT"
           body=$(mktemp)
           {
             echo "Adopts: $NAMES"
@@ -420,8 +430,8 @@ jobs:
             echo
             echo "Approve the workflow run of this pull request (Approve workflows to run): its plan is authoritative, not the adopt plan above."
           } > "$body"
-          if ! gh pr create --repo "$REPO" --base main --head "adopt/$RUN_ID" --title "adopt: $NAMES" --body-file "$body"; then
-            url="https://github.com/$REPO/compare/main...adopt/$RUN_ID?expand=1"
+          if ! gh pr create --repo "$REPO" --base main --head "$branch" --title "adopt: $NAMES" --body-file "$body"; then
+            url="https://github.com/$REPO/compare/main...$branch?expand=1"
             echo "::warning::could not open the pull request; the branch is pushed. Open it at $url"
-            echo "The branch adopt/$RUN_ID is pushed, but the pull request could not be opened. Open it: $url" >> "$GITHUB_STEP_SUMMARY"
+            echo "The branch $branch is pushed, but the pull request could not be opened. Open it: $url" >> "$GITHUB_STEP_SUMMARY"
           fi
