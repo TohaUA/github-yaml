@@ -317,11 +317,14 @@ any OpenTofu call:
   passes). In scope `public` or `private`, it fails when the live visibility
   is outside the scope. In every scope, it fails when a live, non-archived
   repository comes back without its merge settings (`allow_squash_merge`
-  absent or null): GitHub shows them only to a token with Contents read and
-  write, and a plan without them reads every merge setting as unset and
-  plans an update of each repository. The error is `preflight: repo <r>:
-  the token cannot see merge settings (GitHub shows them only with Contents
-  read and write); give the plan token Contents: read and write`. The org
+  absent or null): GitHub shows them only to a token that can push
+  (Contents read and write, and the repository in a fine-grained PAT's
+  selection), and a plan without them reads every merge setting as unset
+  and plans an update of each repository. The error is `preflight: repo <r>:
+  the token cannot see merge settings (GitHub shows them only to a token
+  that can push: Contents read and write, and the repository in its
+  selection); give the plan token Contents: read and write and make sure it
+  covers this repository`. The org
   stack has no merge settings and is not checked.
 - prints `github-yaml: info: token expires: <YYYY-MM-DD>` (or
   `github-yaml: info: token expiry: not reported`) and warns when the token expires within 30 days.

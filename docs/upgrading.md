@@ -84,8 +84,11 @@ already had, so nothing wrong was applied.
   `GET /repos/{owner}/{repo}`, before only in scope `public` or `private`)
   and fails a live, non-archived repository that comes back without
   `allow_squash_merge`: `preflight: repo <r>: the token cannot see merge
-  settings (GitHub shows them only with Contents read and write); give the
-  plan token Contents: read and write`. Archived repositories and
+  settings (GitHub shows them only to a token that can push: Contents read
+  and write, and the repository in its selection); give the plan token
+  Contents: read and write and make sure it covers this repository`. A
+  repository outside a fine-grained PAT's selection fails the same way, since
+  GitHub then shows it read-only. Archived repositories and
   repositories GitHub does not have yet pass.
 - Give the read PAT (`GHYAML_READ_TOKEN`) the repository permission
   Contents: **Read and write** (owner go): on GitHub, Settings, Developer

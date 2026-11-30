@@ -68,9 +68,12 @@ func TestPreflight_LiveVisibilityOutsideScope(t *testing.T) {
 // attribute. An archived repository (merge settings are state-only there),
 // a repository with them, and one GitHub does not have yet (404) pass. Every
 // scope sends exactly one GET of the repository per repo stack, and the
-// error names the permission, never the token.
+// error names both causes (the permission and the token's repository
+// selection), never the token. A public repository outside a fine-grained
+// PAT's selection reads like one the token cannot push to: GitHub answers 200
+// with archived false and no merge fields.
 func TestPreflight_MergeSettingsHidden(t *testing.T) {
-	const want = "preflight: repo a: the token cannot see merge settings (GitHub shows them only with Contents read and write); give the plan token Contents: read and write"
+	const want = "preflight: repo a: the token cannot see merge settings (GitHub shows them only to a token that can push: Contents read and write, and the repository in its selection); give the plan token Contents: read and write and make sure it covers this repository"
 	for _, scope := range []string{"", config.ScopePublic, config.ScopePrivate} {
 		t.Run("scope="+scope, func(t *testing.T) {
 			e := setup(t)
@@ -111,6 +114,20 @@ func TestPreflight_MergeSettingsHidden(t *testing.T) {
 			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `,"allow_squash_merge":null}`
 			if _, err := Preflight(c(), cfg, []Stack{RepoStack("a")}); err == nil || err.Error() != want {
 				t.Fatalf("allow_squash_merge null: err = %v, want %q", err, want)
+			}
+
+			if scope == config.ScopePublic {
+				// Outside the PAT's selection: readable, not pushable.
+				e.gh.routes["/repos/jdoe/a"] = `{"archived":false,"visibility":"public"}`
+				_, err := Preflight(c(), cfg, []Stack{RepoStack("a")})
+				if err == nil {
+					t.Fatal("public, outside the selection: no error")
+				}
+				for _, hint := range []string{"Contents: read and write", "make sure it covers this repository"} {
+					if !strings.Contains(err.Error(), hint) {
+						t.Errorf("public, outside the selection: err = %v, want hint %q", err, hint)
+					}
+				}
 			}
 
 			e.gh.routes["/repos/jdoe/a"] = `{"name":"a",` + vis + `,"archived":true}`

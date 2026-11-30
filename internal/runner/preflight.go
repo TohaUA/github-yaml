@@ -40,7 +40,8 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // Repo stack, any scope: one GET /repos/{o}/{r} (preflightLive). In scope
 // public or private the live visibility must be inside the scope. A live,
 // non-archived repository must come back with its merge settings: GitHub
-// shows them only to a token with Contents read and write, and a plan
+// shows them only to a token that can push (Contents read and write, and the
+// repository in a fine-grained PAT's selection), and a plan
 // without them reads every merge attribute as unset and plans an update. A
 // 404 is a create and passes both checks. The org stack has no merge
 // settings and is not checked.
@@ -193,7 +194,8 @@ func dependabotLabels(ctx context.Context, c *ghapi.Client, cfg config.Config, r
 // preflightLive reads the live repository once and refuses it when, in
 // scope public or private, its visibility is outside the scope, or when it
 // is not archived and GitHub withheld its merge settings (allow_squash_merge
-// absent or null: the token lacks Contents read and write). An archived
+// absent or null: the token cannot push, because it lacks Contents read and
+// write or the repository is outside its selection). An archived
 // repository's merge settings are state-only, so it is not refused for
 // them. Errors name only repo, which the repo file already names.
 func preflightLive(ctx context.Context, c *ghapi.Client, cfg config.Config, repo string) error {
@@ -221,7 +223,7 @@ func preflightLive(ctx context.Context, c *ghapi.Client, cfg config.Config, repo
 		}
 	}
 	if !r.Archived && r.AllowSquashMerge == nil {
-		return fmt.Errorf("preflight: repo %s: the token cannot see merge settings (GitHub shows them only with Contents read and write); give the plan token Contents: read and write", repo)
+		return fmt.Errorf("preflight: repo %s: the token cannot see merge settings (GitHub shows them only to a token that can push: Contents read and write, and the repository in its selection); give the plan token Contents: read and write and make sure it covers this repository", repo)
 	}
 	return nil
 }
