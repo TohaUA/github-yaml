@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,8 +27,55 @@ type Migration struct {
 	Apply    func(file string, doc *yaml.Node) (changed bool, err error)
 }
 
-// Registry holds the engine's migrations. Empty in v0.1.0.
-var Registry []Migration
+// Registry holds the engine's migrations.
+var Registry = []Migration{
+	{From: "v0.2.0", To: "v0.3.0", Apply: addCI},
+}
+
+// addCI adds the v0.3.0 `ci:` block with its defaults to github-yaml.yaml
+// when the config repo can run the engine's CI workflows: kind user with
+// state.mode git (an absent state.mode is s3). A file that already has
+// `ci:` is left alone, so the migration is idempotent.
+func addCI(file string, doc *yaml.Node) (bool, error) {
+	if file != "github-yaml.yaml" {
+		return false, nil
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return false, fmt.Errorf("top level is not a mapping")
+	}
+	if mapValue(root, "ci") != nil {
+		return false, nil
+	}
+	kind := mapValue(root, "kind")
+	if kind == nil || kind.Value != "user" {
+		return false, nil
+	}
+	state := mapValue(root, "state")
+	if state == nil || state.Kind != yaml.MappingNode {
+		return false, nil
+	}
+	if mode := mapValue(state, "mode"); mode == nil || mode.Value != "git" {
+		return false, nil
+	}
+	str := func(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v} }
+	ci := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		str("runner"), str("ubuntu-latest"),
+		str("watch"), {Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle},
+	}}
+	root.Content = append(root.Content, str("ci"), ci)
+	return true, nil
+}
+
+// mapValue returns the value node of key in mapping m, or nil.
+func mapValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
 
 // headerLine returns the index of the `$schema` header among the file's
 // leading comment lines, or -1.
@@ -84,8 +132,11 @@ func ConfigVersion(dir string) (string, error) {
 // chain picks, in From order, every migration that moves past fromVersion
 // without passing toVersion: To > from and To <= to. Versions compare as
 // semver, so a config at v0.1.3 still gets a v0.1.0 -> v0.2.0 migration.
-// A version that cannot be ordered (a pseudo-version, a pre-release, a
-// branch name) is an error, never a silent skip.
+// A release candidate vX.Y.Z-rc.N orders as its release vX.Y.Z, so
+// v0.2.6 -> v0.3.0-rc.1 runs the v0.3.0 migrations and rc.1 -> rc.2 -> the
+// release only rewrites headers. Any other version that cannot be ordered
+// (a pseudo-version, another pre-release, a branch name) is an error, never
+// a silent skip.
 func chain(reg []Migration, from, to string) ([]Migration, error) {
 	cmp, ok := compare(from, to)
 	if !ok {
@@ -196,8 +247,9 @@ func rewriteHeader(b []byte, schema, version string) []byte {
 	return []byte(want + "\n" + string(b))
 }
 
-// compare orders vMAJOR[.MINOR[.PATCH]] release versions; ok is false
-// when either is not one (pre-releases and pseudo-versions included).
+// compare orders vMAJOR[.MINOR[.PATCH]] release versions, a -rc.N
+// candidate as its release; ok is false when either is not one (other
+// pre-releases and pseudo-versions included).
 func compare(a, b string) (int, bool) {
 	pa, oka := parse(a)
 	pb, okb := parse(b)
@@ -215,10 +267,20 @@ func compare(a, b string) (int, bool) {
 	return 0, true
 }
 
-// parse returns major, minor and patch of a release version.
+// rcSuffix is the only pre-release suffix parse accepts.
+var rcSuffix = regexp.MustCompile(`^-rc\.[1-9][0-9]*$`)
+
+// parse returns major, minor and patch of a release version or of a
+// release candidate (vX.Y.Z-rc.N, ordered as vX.Y.Z).
 func parse(v string) ([3]int, bool) {
 	var out [3]int
 	s, ok := strings.CutPrefix(v, "v")
+	if i := strings.IndexByte(s, '-'); ok && i >= 0 {
+		if !rcSuffix.MatchString(s[i:]) {
+			return out, false
+		}
+		s = s[:i]
+	}
 	if !ok || s == "" || strings.ContainsAny(s, "-+") {
 		return out, false
 	}

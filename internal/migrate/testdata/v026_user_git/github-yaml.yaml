@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.2.6/schema/config.schema.json
+# personal repos, encrypted state on a branch
+owner: example-user
+kind: user
+state:
+  mode: git
+repos:
+  visibility: private
+env_file: op.env

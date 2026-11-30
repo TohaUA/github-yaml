@@ -139,9 +139,9 @@ func TestMigrateStopsAtTarget(t *testing.T) {
 }
 
 func TestEmptyRegistryRewritesHeadersOnly(t *testing.T) {
-	if len(Registry) != 0 {
-		t.Fatalf("Registry must be empty in v0.1.0, has %d", len(Registry))
-	}
+	saved := Registry
+	t.Cleanup(func() { Registry = saved })
+	Registry = nil
 	dir := copyTree(t, "testdata/v01")
 	before := readFile(t, dir, "repos/demo.yaml")
 	if _, err := Run(dir, "v0.1", "v0.1.0"); err != nil {
@@ -202,7 +202,7 @@ func TestMigrateRefusesUnorderableVersions(t *testing.T) {
 	t.Cleanup(func() { Registry = saved })
 	Registry = nil
 	dir := copyTree(t, "testdata/v01")
-	for _, v := range []string{"v0.0.0-20261128000000-abcdef123456", "main", "v1.0.0-rc.1"} {
+	for _, v := range []string{"v0.0.0-20261130000000-abcdefabcdef", "main", "v0.3.0-beta", "v0.3.0-rc.0", "v0.3.0-rc.01", "v0.3.0-rc.1+meta"} {
 		before := readFile(t, dir, "repos/demo.yaml")
 		if _, err := Run(dir, v, "v0.2.0"); err == nil || !strings.Contains(err.Error(), "cannot order") {
 			t.Errorf("from %q: err = %v, want cannot order", v, err)
@@ -211,8 +211,102 @@ func TestMigrateRefusesUnorderableVersions(t *testing.T) {
 			t.Errorf("from %q: files changed after a refusal", v)
 		}
 	}
-	Registry = []Migration{{From: "v0.1.0", To: "v0.2.0-rc.1", Apply: nil}}
+	if _, err := Run(dir, "v0.2.0", "v0.3.0-beta"); err == nil || !strings.Contains(err.Error(), "cannot order") {
+		t.Errorf("to v0.3.0-beta: err = %v, want cannot order", err)
+	}
+	Registry = []Migration{{From: "v0.1.0", To: "v0.2.0-beta", Apply: nil}}
 	if _, err := Run(dir, "v0.1", "v0.3.0"); err == nil {
 		t.Error("an unorderable registered migration was accepted")
+	}
+}
+
+// replaceHeaderVersion swaps the `$schema` version of every header in s.
+func replaceHeaderVersion(s, from, to string) string {
+	return strings.ReplaceAll(s, "/github-yaml/"+from+"/schema/", "/github-yaml/"+to+"/schema/")
+}
+
+const ciDefaults = "ci:\n  runner: ubuntu-latest\n  watch: []\n"
+
+func TestMigrate_AddsCIForUserGit(t *testing.T) {
+	dir := copyTree(t, "testdata/v026_user_git")
+	before := readFile(t, dir, "github-yaml.yaml")
+	if _, err := Run(dir, "v0.2.6", "v0.3.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, dir, "github-yaml.yaml")
+	if want := replaceHeaderVersion(before, "v0.2.6", "v0.3.0") + ciDefaults; got != want {
+		t.Errorf("github-yaml.yaml after v0.2.6 -> v0.3.0:\n%s\nwant:\n%s", got, want)
+	}
+	for _, f := range []string{"defaults.yaml", "repos/demo.yaml"} {
+		if got := readFile(t, dir, f); strings.Contains(got, "ci:") || !strings.Contains(got, "/github-yaml/v0.3.0/schema/") {
+			t.Errorf("%s: want only the header rewritten:\n%s", f, got)
+		}
+	}
+
+	// A second run changes nothing.
+	changed, err := Run(dir, "v0.3.0", "v0.3.0")
+	if err != nil || len(changed) != 0 {
+		t.Errorf("second run: changed %q, err %v", changed, err)
+	}
+	if again := readFile(t, dir, "github-yaml.yaml"); again != got {
+		t.Errorf("second run rewrote github-yaml.yaml:\n%s", again)
+	}
+	// Re-running the migration itself on an already-migrated file is a no-op.
+	if changed, err := Run(dir, "v0.2.6", "v0.3.0"); err != nil || len(changed) != 0 {
+		t.Errorf("re-run from v0.2.6: changed %q, err %v", changed, err)
+	}
+}
+
+func TestMigrate_NoCIOutsideUserGit(t *testing.T) {
+	cases := map[string]func(string) string{
+		"kind org":         func(s string) string { return strings.Replace(s, "kind: user", "kind: org", 1) },
+		"state s3":         func(s string) string { return strings.Replace(s, "mode: git", "mode: s3", 1) },
+		"state absent":     func(s string) string { return strings.Replace(s, "state:\n  mode: git\n", "", 1) },
+		"ci already there": func(s string) string { return s + "ci:\n  runner: example-runner-set\n" },
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := copyTree(t, "testdata/v026_user_git")
+			p := filepath.Join(dir, "github-yaml.yaml")
+			before := edit(readFile(t, dir, "github-yaml.yaml"))
+			if err := os.WriteFile(p, []byte(before), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Run(dir, "v0.2.6", "v0.3.0"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := readFile(t, dir, "github-yaml.yaml"), replaceHeaderVersion(before, "v0.2.6", "v0.3.0"); got != want {
+				t.Errorf("want only the header rewritten:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestMigrate_RCTarget(t *testing.T) {
+	dir := copyTree(t, "testdata/v026_user_git")
+	before := readFile(t, dir, "github-yaml.yaml")
+	if _, err := Run(dir, "v0.2.6", "v0.3.0-rc.1"); err != nil {
+		t.Fatal(err)
+	}
+	rc1 := readFile(t, dir, "github-yaml.yaml")
+	if want := replaceHeaderVersion(before, "v0.2.6", "v0.3.0-rc.1") + ciDefaults; rc1 != want {
+		t.Errorf("github-yaml.yaml after v0.2.6 -> v0.3.0-rc.1:\n%s", rc1)
+	}
+	if v, err := ConfigVersion(dir); err != nil || v != "v0.3.0-rc.1" {
+		t.Errorf("ConfigVersion = %q, %v", v, err)
+	}
+	for _, step := range [][2]string{{"v0.3.0-rc.1", "v0.3.0-rc.2"}, {"v0.3.0-rc.2", "v0.3.0"}} {
+		prev := map[string]string{}
+		for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/demo.yaml"} {
+			prev[f] = readFile(t, dir, f)
+		}
+		if _, err := Run(dir, step[0], step[1]); err != nil {
+			t.Fatalf("%s -> %s: %v", step[0], step[1], err)
+		}
+		for f, p := range prev {
+			if got, want := readFile(t, dir, f), replaceHeaderVersion(p, step[0], step[1]); got != want {
+				t.Errorf("%s -> %s: %s: want only the header rewritten:\n%s", step[0], step[1], f, got)
+			}
+		}
 	}
 }
