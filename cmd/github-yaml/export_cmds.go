@@ -552,7 +552,7 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	fl.StringVar(&o.KeyPrefix, "key-prefix", "", "state key prefix, e.g. github/<owner> (required with --state s3)")
 	fl.StringVar(&o.Module, "module", "", "Go module path of the config repo (default github.com/<owner>/github-config)")
 	fl.StringVar(&o.EngineVersion, "engine-version", "", "engine release to pin (default: the running version)")
-	fl.StringVar(&o.Runner, "runner", "", "runs-on for the CI workflows, written to ci.runner: a GitHub-hosted label or a runner scale-set name (default ubuntu-latest; --kind user --state git only; scope public: ubuntu-latest, ubuntu-slim, ubuntu-NN.NN or ubuntu-NN.NN-arm only)")
+	fl.StringVar(&o.Runner, "runner", "", "runs-on for the CI workflows, written to ci.runner: a GitHub-hosted label or a runner scale-set name (default ubuntu-latest; --kind user --state git only; never ubuntu-slim; scope public: ubuntu-latest, ubuntu-NN.NN or ubuntu-NN.NN-arm only)")
 	if err := fl.Parse(args); err != nil {
 		return exitError
 	}

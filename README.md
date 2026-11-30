@@ -211,8 +211,8 @@ defaults to `git` and `--visibility` to `all`; the four S3 flags are required
 with `--state s3` and refused otherwise, and `--visibility public` needs
 `--state git`. `--runner` (default `ubuntu-latest`) is written to `ci.runner`
 and into the CI callers; it is only for `--kind user` with `--state git`,
-and with `--visibility public` it must be `ubuntu-latest`, `ubuntu-slim`,
-`ubuntu-NN.NN` or `ubuntu-NN.NN-arm`. It writes `github-yaml.yaml`, `op.env`
+never `ubuntu-slim`, and with `--visibility public` it must be
+`ubuntu-latest`, `ubuntu-NN.NN` or `ubuntu-NN.NN-arm`. It writes `github-yaml.yaml`, `op.env`
 (commented `op://<vault>/<item>/<field>` placeholders only; no S3 lines in
 git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 `.state/`, and for `--visibility public` also `op.env` and

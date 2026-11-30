@@ -266,6 +266,17 @@ func TestInit_RefusesHostedOnlyRunnerViolation(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Error("refused init created the directory")
 	}
+	// ubuntu-slim is refused in every scope: its jobs end after 15 minutes.
+	for _, scope := range []string{"public", "private", "all"} {
+		code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--state", "git",
+			"--visibility", scope, "--runner", "ubuntu-slim", "--engine-version", "v0.1.0")
+		if code != 2 || !strings.Contains(errs, "init: --runner: ci.runner ubuntu-slim") || !strings.Contains(errs, "15 minutes") {
+			t.Errorf("scope %s with ubuntu-slim: code %d err %q", scope, code, errs)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("scope %s: refused init created the directory", scope)
+		}
+	}
 	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--runner", "ubuntu-latest", "--engine-version", "v0.1.0"); code != 2 || !strings.Contains(errs, "--runner") {
 		t.Fatalf("org with --runner: code %d err %q", code, errs)
 	}

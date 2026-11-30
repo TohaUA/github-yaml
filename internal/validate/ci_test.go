@@ -15,7 +15,7 @@ func TestCIProblems_PublicNeedsHostedRunner(t *testing.T) {
 		!strings.Contains(probs[0].Message, "GitHub-hosted") {
 		t.Fatalf("problems = %+v", probs)
 	}
-	for _, r := range []string{"ubuntu-latest", "ubuntu-slim", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", ""} {
+	for _, r := range []string{"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", ""} {
 		c.CI.Runner = r
 		if probs := CIProblems(c); len(probs) != 0 {
 			t.Errorf("runner %q: %+v", r, probs)
@@ -38,6 +38,25 @@ func TestCIProblems_PublicNeedsHostedRunner(t *testing.T) {
 		c.Repos.Visibility = s
 		if probs := CIProblems(c); len(probs) != 0 {
 			t.Errorf("scope %q: %+v", s, probs)
+		}
+	}
+}
+
+// ubuntu-slim is GitHub-hosted, but GitHub ends a job on it after 15
+// minutes and the engine's plan and apply jobs are sized far above that
+// (an apply could be cut off after it began writing): refused in every
+// scope, in any case (runs-on labels match case-insensitively), with a
+// message that says why rather than "not GitHub-hosted".
+func TestCIProblems_RefusesUbuntuSlim(t *testing.T) {
+	for _, s := range []string{config.ScopePublic, config.ScopePrivate, config.ScopeAll, ""} {
+		for _, r := range []string{"ubuntu-slim", "Ubuntu-Slim"} {
+			c := config.Config{Owner: "example-user", Kind: "user",
+				Repos: config.Repos{Visibility: s}, CI: config.CI{Runner: r}}
+			probs := CIProblems(c)
+			if len(probs) != 1 || probs[0].Warning || probs[0].File != "github-yaml.yaml" || probs[0].Path != "/ci/runner" ||
+				!strings.Contains(probs[0].Message, "15 minutes") || strings.Contains(probs[0].Message, "not a GitHub-hosted") {
+				t.Errorf("scope %q runner %q: problems = %+v", s, r, probs)
+			}
 		}
 	}
 }

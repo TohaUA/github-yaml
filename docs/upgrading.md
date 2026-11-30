@@ -128,7 +128,7 @@ v0.3.0 is a minor release: the CI workflows move into the engine.
   is used; runs-on <v> of the v0.2.6 workflows (<files>) is not carried
   over` for each value it drops. With `repos.visibility: public` the runner,
   from either source, must be a GitHub-hosted label (`ubuntu-latest`,
-  `ubuntu-slim`, `ubuntu-NN.NN`, `ubuntu-NN.NN-arm`); any other is refused
+  `ubuntu-NN.NN`, `ubuntu-NN.NN-arm`); any other is refused
   the same way (exit 2, nothing written): change every `runs-on` to such a
   label, or set `ci.runner` to one.
 - **A hand-edited workflow.** `upgrade` replaces a v0.2.6 workflow that
