@@ -649,11 +649,18 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
+	for _, r := range rep.Removed {
+		changed = append(changed, r)
+		fmt.Fprintln(stdout, "removed", r)
+	}
 	for _, n := range rep.Notes {
 		fmt.Fprintln(stdout, "note:", n)
 	}
 	for _, c := range rep.Conflicts {
 		fmt.Fprintf(stderr, "conflict: %s: hand-edited; wrote %s.new — merge it, delete the .new, and run upgrade again\n", c, c)
+	}
+	for _, c := range rep.Stale {
+		fmt.Fprintf(stderr, "conflict: %s: hand-edited, and repos.visibility %s has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n", c, cfg.Scope())
 	}
 	if rep.ReadmePatch != nil {
 		if err := os.WriteFile(filepath.Join(*dir, "README.md.patch"), rep.ReadmePatch, 0o644); err != nil {
@@ -662,7 +669,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "wrote README.md.patch: apply it with git apply README.md.patch (README.md is not managed), then delete it")
 	}
-	if len(rep.Conflicts) > 0 {
+	if len(rep.Conflicts) > 0 || len(rep.Stale) > 0 {
 		return 1
 	}
 	if len(changed) == 0 && rep.ReadmePatch == nil {

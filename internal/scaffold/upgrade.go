@@ -162,6 +162,13 @@ type UpgradeReport struct {
 	// Conflicts are managed files Upgrade left alone because they were
 	// edited by hand; each has a <file>.new with the new render.
 	Conflicts []string
+	// Removed are managed files Upgrade deleted: this scope no longer
+	// renders them (adopt.yml after repos.visibility became public) and
+	// their render hash was intact.
+	Removed []string
+	// Stale are managed files this scope no longer renders that were edited
+	// by hand: Upgrade left them in place, for the owner to delete.
+	Stale []string
 	// Runner is the ci.runner the callers carry.
 	Runner string
 	// Notes are lines for the owner about choices Upgrade made, such as an
@@ -190,6 +197,9 @@ type upgradePlan struct {
 	states    map[string]fileState // how each of paths was found
 	sawLegacy bool                 // a managed path holds a file without the managed header
 	notes     []string
+	// remove and stale are managed files this scope does not render that
+	// are there with the managed header: hash intact, and edited by hand.
+	remove, stale []string
 }
 
 // planUpgrade reads the managed files of the config repo at dir and decides
@@ -204,8 +214,28 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 	}
 	opts := pl.opts
 	for _, f := range files {
-		if writes(opts, f) && opts.managed(f.path) {
+		if !opts.managed(f.path) {
+			continue
+		}
+		if writes(opts, f) {
 			pl.paths = append(pl.paths, f.path)
+			continue
+		}
+		// Not rendered in this scope (adopt.yml in scope public). One an
+		// earlier render left behind goes; a file without the managed
+		// header was never upgrade's.
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.path)))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return pl, fmt.Errorf("upgrade: %w", err)
+		}
+		switch managed, intact := checkHeader(b); {
+		case intact:
+			pl.remove = append(pl.remove, f.path)
+		case managed:
+			pl.stale = append(pl.stale, f.path)
 		}
 	}
 	var lines []runsOnLine // every runs-on line of the v0.2.6 workflows
@@ -347,8 +377,10 @@ func CheckUpgrade(dir string, cfg config.Config, o UpgradeOptions) error {
 // v0.2.6 render and a missing file are (re)written; anything else is a hand
 // edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
 // that ran on one runs-on value move it into ci.runner, unless the owner
-// set ci.runner before this upgrade: that value wins, with a note. A config
-// repo without callers (org, S3) is left alone.
+// set ci.runner before this upgrade: that value wins, with a note. A
+// managed file the scope no longer renders is removed, or left and reported
+// when it was edited by hand. A config repo without callers (org, S3) is
+// left alone.
 func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
 	var rep UpgradeReport
 	if !(InitOptions{Kind: cfg.Kind, State: cfg.StateMode()}).Workflows() {
@@ -409,6 +441,14 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 			rep.Conflicts = append(rep.Conflicts, p)
 		}
 	}
+
+	for _, p := range pl.remove {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(p))); err != nil {
+			return rep, fmt.Errorf("upgrade: %w", err)
+		}
+		rep.Removed = append(rep.Removed, p)
+	}
+	rep.Stale = pl.stale
 
 	if pl.sawLegacy {
 		if rep.ReadmePatch, err = readmePatch(dir, opts, rendered["README.md"]); err != nil {
