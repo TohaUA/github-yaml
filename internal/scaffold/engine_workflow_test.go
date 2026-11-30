@@ -1471,8 +1471,11 @@ func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 
 // apply-skipped runs on a fresh runner, so the plan job passes changes.txt
 // as the job output changes_txt (private and all scope only, gated on the
-// live visibility too), capped at 512 KiB; apply-skipped prints it, the
-// digest and the dispatch command, reading every value through env.
+// live visibility too), capped at 96 KiB: apply-skipped reads it as one
+// environment variable, and Linux refuses to start a process with a single
+// variable of 128 KiB (MAX_ARG_STRLEN, 131072 bytes with the name, the =
+// and the terminating NUL). apply-skipped prints it, the digest and the
+// dispatch command, reading every value through env.
 func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	planJob := f.w.Jobs["plan"]
@@ -1509,15 +1512,30 @@ func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 		}
 	}
 	small := "repos/a github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nrepos/b api:merge update\n"
-	var big strings.Builder
-	for big.Len() <= 512*1024 {
-		fmt.Fprintf(&big, "repos/r%06d github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", big.Len())
+	// sized is a changes.txt of exactly n bytes.
+	sized := func(n int) string {
+		var b strings.Builder
+		for b.Len() < n {
+			fmt.Fprintf(&b, "repos/r%06d github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", b.Len())
+		}
+		return b.String()[:n-1] + "\n"
 	}
-	const tooLarge = "changes.txt is too large for a job output; see the plan job summary"
+	const (
+		tooLarge     = "changes.txt is too large for a job output; see the plan job summary"
+		maxCap       = 96 * 1024
+		maxArgStrlen = 131072
+	)
+	atCap := sized(maxCap)
 	for name, tc := range map[string]struct{ changes, want string }{
-		"small": {small, strings.TrimSuffix(small, "\n")},
-		"empty": {"", ""},
-		"large": {big.String(), tooLarge},
+		"small":             {small, strings.TrimSuffix(small, "\n")},
+		"empty":             {"", ""},
+		"at the cap":        {atCap, strings.TrimSuffix(atCap, "\n")},
+		"one over the cap":  {sized(maxCap + 1), tooLarge},
+		"just under 128K":   {sized(maxArgStrlen - 64), tooLarge},
+		"128 KiB":           {sized(maxArgStrlen), tooLarge},
+		"200 KiB":           {sized(200 * 1024), tooLarge},
+		"over 512 KiB":      {sized(512*1024 + 1), tooLarge},
+		"over a job output": {sized(1024*1024 + 1), tooLarge},
 	} {
 		dir := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(dir, ".plans"), 0o755); err != nil {
@@ -1538,7 +1556,11 @@ func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 		}
 		outs := readOutputs(t, gout)
 		if v, ok := outs["changes_txt"]; !ok || v != tc.want {
-			t.Errorf("%s: changes_txt = %.200q (set %v), want %.200q", name, v, ok, tc.want)
+			t.Errorf("%s: changes_txt = %.200q (%d bytes, set %v), want %.200q (%d bytes)", name, v, len(v), ok, tc.want, len(tc.want))
+		}
+		// Whatever is passed fits one environment variable, with room.
+		if n := len("CHANGES=") + len(outs["changes_txt"]) + 1; n > maxArgStrlen-16*1024 {
+			t.Errorf("%s: CHANGES=<changes_txt> is %d bytes; a process with one variable of %d bytes does not start on Linux", name, n, maxArgStrlen)
 		}
 		sum, _ := os.ReadFile(gsum)
 		if name == "small" && !strings.Contains(string(sum), "repos/b api:merge update") {
@@ -1568,6 +1590,20 @@ func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 		"gh workflow run github-as-code.yml --ref main -f approve_digest=" + digestA} {
 		if !strings.Contains(out, w) {
 			t.Errorf("apply-skipped output lacks %q:\n%s", w, out)
+		}
+	}
+	// The largest changes_txt the plan job passes: the step starts and
+	// prints all of it.
+	largest := strings.TrimSuffix(atCap, "\n")
+	out, code = runStepScript(t, *print, "", map[string]string{"CHANGES": largest, "DIGEST": digestA, "GITHUB_STEP_SUMMARY": sum}, nil)
+	if code != 0 || !strings.Contains(out, largest) || !strings.Contains(out, "approve_digest="+digestA) {
+		t.Errorf("apply-skipped with the largest changes_txt (%d bytes): exit %d, output %d bytes:\n%.300s", len(largest), code, len(out), out)
+	}
+	// Too large to pass: the note, the digest and the command print.
+	out, code = runStepScript(t, *print, "", map[string]string{"CHANGES": tooLarge, "DIGEST": digestA, "GITHUB_STEP_SUMMARY": sum}, nil)
+	for _, w := range []string{tooLarge, "digest: " + digestA, "gh workflow run github-as-code.yml --ref main -f approve_digest=" + digestA} {
+		if code != 0 || !strings.Contains(out, w) {
+			t.Errorf("apply-skipped with a too-large changes.txt (exit %d) lacks %q:\n%s", code, w, out)
 		}
 	}
 	// Public scope: no changes_txt, the command still prints.

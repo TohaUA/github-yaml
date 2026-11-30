@@ -275,8 +275,11 @@ jobs:
             cat "$f"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # A job output is capped at 1 MB.
-          if [ "$(wc -c < "$f")" -gt 524288 ]; then
+          # apply-skipped reads this as one environment variable, and Linux
+          # does not start a process with a single variable of 128 KiB
+          # (131072 bytes with the name); a job output is capped at 1 MB.
+          # 96 KiB leaves room under both.
+          if [ "$(wc -c < "$f")" -gt 98304 ]; then
             echo "changes_txt=changes.txt is too large for a job output; see the plan job summary" >> "$GITHUB_OUTPUT"
           else
             d=EOF_$(openssl rand -hex 16)
