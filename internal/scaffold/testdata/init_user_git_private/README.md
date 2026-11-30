@@ -209,8 +209,15 @@ If `upgrade` stops with `the $schema headers name main`, the files were
 written by a development build: run `go tool github-yaml upgrade --from vX.Y.Z`
 with the release they match, then `task validate`.
 
-Rolling back means pinning the previous version again, which is safe until
-something has been applied with the newer one.
+To roll back, revert the upgrade commit (`git revert <commit>`): it restores
+`go.mod`, `go.sum`, the `$schema` headers, `ci:` in `github-yaml.yaml` and the
+workflows together. Pinning the previous version in `go.mod` alone is
+not a rollback: `upgrade` does not go down (`downgrades are not
+supported`), and every CI job fails its engine-version check while the
+workflows pin the newer release. The revert is safe until something has been
+applied with the newer release: what was applied stays on GitHub and in the
+state, and that release's upgrade notes say whether the older engine still
+reads the state.
 
 ### Adopt a repository created in the UI
 

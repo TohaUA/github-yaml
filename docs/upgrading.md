@@ -679,8 +679,41 @@ state would have to be moved first, which the engine does not do.
 
 ## Rollback
 
-Re-pin `go.mod`. This is safe until something is applied; a newer provider may
-upgrade the state format, and upgrade notes flag such releases.
+Revert the upgrade commit with git. Re-pinning `go.mod` alone is not a
+rollback: `upgrade` also rewrote the `$schema` header of every YAML file
+and, since v0.3.0, `github-yaml.yaml` (`ci:`) and the managed files (the
+callers, pinned to the newer release's commit, and
+`.github/dependabot.yml`). With only `go.mod` moved back, every CI job
+fails its engine-version check (`engine workflow <new> ≠ go.mod <old>`), and
+the older engine's `upgrade` does not go down: `migrate: config is for
+<new>, newer than the running engine <old>; downgrades are not supported`.
+
+```sh
+git revert <upgrade commit>      # -m 1 for a merge commit
+task validate
+task verify
+```
+
+The revert restores `go.mod`, `go.sum`, the headers, `github-yaml.yaml`,
+`.github/` and `README.md` as one change; for v0.3.0 it also deletes
+`adopt.yml` and brings back the v0.2.6 workflows. An upgrade that is not
+committed yet is undone with `git restore .` and by deleting the untracked
+files `upgrade` wrote (`git status --short` lists them: a new `adopt.yml`,
+`README.md.patch`, any `<file>.new`).
+
+What a revert does not roll back:
+
+- Anything applied with the newer release. The changes stay on GitHub, and
+  the state stays as the newer release wrote it. A release may ship a
+  provider that upgrades the state format, or `moved` blocks that change
+  state addresses; its upgrade notes say so, and after an apply with such a
+  release the older engine may no longer read the state. v0.3.0 is not one:
+  its OpenTofu roots, provider lock and `.opentofu-version` are those of
+  v0.2.6.
+- Files committed after the upgrade (a repository adopted since) keep the
+  newer `$schema` header. Set it to the older version by hand: `validate`
+  warns about a header that differs from the running engine, and a later
+  `upgrade` stops on headers that disagree.
 
 ## Developing the engine against a real config
 
