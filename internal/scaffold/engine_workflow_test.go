@@ -1,0 +1,1320 @@
+package scaffold
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The engine's reusable workflows (.github/workflows/ghyaml-*.yml), called
+// from the thin callers init and upgrade render into a config repo (design
+// §6.1). Every test here loops over the files present, so a new ghyaml-*.yml
+// is covered as soon as it exists; a table keyed by file name fails for a
+// file it does not list, so a new file has to be entered there too.
+
+const (
+	planApplyFile = "ghyaml-plan-apply.yml"
+	testOwner     = "example-user"
+	testRunner    = "example-runner-set"
+)
+
+// Two different well-formed plan digests.
+var (
+	digestA = strings.Repeat("ab", 32)
+	digestB = strings.Repeat("cd", 32)
+)
+
+type engineFile struct {
+	name string
+	raw  []byte
+	w    workflow
+}
+
+// engineWorkflows reads every ghyaml-*.yml of the engine repository.
+func engineWorkflows(t *testing.T) []engineFile {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join("..", "..", ".github", "workflows", "ghyaml-*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) == 0 {
+		t.Fatal("no .github/workflows/ghyaml-*.yml in the engine repository")
+	}
+	sort.Strings(paths)
+	var out []engineFile
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, engineFile{name: filepath.Base(p), raw: b, w: parseWorkflow(t, b)})
+	}
+	return out
+}
+
+// engineWorkflow is the engine workflow named name.
+func engineWorkflow(t *testing.T, name string) engineFile {
+	t.Helper()
+	for _, f := range engineWorkflows(t) {
+		if f.name == name {
+			return f
+		}
+	}
+	t.Fatalf("no engine workflow %s", name)
+	return engineFile{}
+}
+
+// stepByName is the step named name in job.
+func stepByName(t *testing.T, w workflow, job, name string) wfStep {
+	t.Helper()
+	j, ok := w.Jobs[job]
+	if !ok {
+		t.Fatalf("no job %s", job)
+	}
+	for _, s := range j.Steps {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("job %s has no step %q", job, name)
+	return wfStep{}
+}
+
+// stepIndex is the position of the step named name in job, or -1.
+func stepIndex(j wfJob, name string) int {
+	return slices.IndexFunc(j.Steps, func(s wfStep) bool { return s.Name == name })
+}
+
+// runStepScript runs step s's run: script as GitHub's bash shell does (bash
+// -e -o pipefail), in dir (a temp dir when ""), with env and a PATH of a
+// fresh temp dir holding fakes (name → sh script body), then /usr/bin:/bin.
+// It returns the combined output and the exit code.
+func runStepScript(t *testing.T, s wfStep, dir string, env map[string]string, fakes map[string]string) (string, int) {
+	t.Helper()
+	if s.Run == "" {
+		t.Fatalf("step %q has no run: script", s.Name)
+	}
+	bin := t.TempDir()
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", s.Run)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + dir}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("step %q: %v", s.Name, err)
+		}
+		return string(out), ee.ExitCode()
+	}
+	return string(out), 0
+}
+
+// callCtx is the expression context of a called run: github.* is the
+// caller's (event, ref, actor, live visibility), inputs are the caller's
+// with: values, and needs.preflight.outputs.validate_only is filled from
+// the preflight job's output expression, as a string, the way GitHub passes
+// job outputs. Status functions: always() true, cancelled() false.
+func callCtx(t *testing.T, w workflow, event, ref, actor, visibility string, inputs, plan map[string]any) map[string]any {
+	t.Helper()
+	ctx := runCtx(event, visibility, ref, inputs, plan)
+	gh := ctx["github"].(map[string]any)
+	gh["actor"] = actor
+	gh["triggering_actor"] = actor
+	gh["repository_owner"] = testOwner
+	gh["workflow"] = "github-as-code"
+	ev := gh["event"].(map[string]any)
+	if event == "pull_request" {
+		ev["pull_request"] = map[string]any{"head": map[string]any{"repo": map[string]any{"full_name": "example-user/github-config"}}}
+	}
+	ctx["()"] = map[string]any{"always": true, "cancelled": false}
+	ctx["secrets"] = map[string]any{
+		"GHYAML_READ_TOKEN": "read", "GHYAML_WRITE_TOKEN": "write", "GHYAML_STATE_KEY": "k:p",
+		"GHYAML_STATE_KEY_NEXT": "k2:p", "GHYAML_STATE_REPO": "",
+	}
+	needs := ctx["needs"].(map[string]any)
+	if pre, ok := w.Jobs["preflight"]; ok && pre.Outputs["validate_only"] != "" {
+		v, err := evalExpr(pre.Outputs["validate_only"], ctx)
+		if err != nil {
+			t.Fatalf("preflight validate_only: %v", err)
+		}
+		needs["preflight"] = map[string]any{"outputs": map[string]any{"validate_only": fmt.Sprint(v)}}
+	}
+	return ctx
+}
+
+func callInputs(scope, digest string) map[string]any {
+	return map[string]any{"runner": testRunner, "scope": scope, "approve_digest": digest}
+}
+
+// runsIn reports whether an if: (a job's or a step's) is true in ctx; an
+// empty if: is GitHub's implicit success(), true here.
+func runsIn(t *testing.T, cond string, ctx map[string]any) bool {
+	t.Helper()
+	if strings.TrimSpace(cond) == "" {
+		return true
+	}
+	v, err := evalExpr(cond, ctx)
+	if err != nil {
+		t.Fatalf("if %q: %v", cond, err)
+	}
+	return truthy(v)
+}
+
+// envIn is step s's env with every ${{ }} value evaluated in ctx.
+func envIn(t *testing.T, s wfStep, ctx map[string]any) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for k, v := range s.Env {
+		if !strings.HasPrefix(strings.TrimSpace(v), "${{") {
+			out[k] = v
+			continue
+		}
+		r, err := evalExpr(v, ctx)
+		if err != nil {
+			t.Fatalf("step %q env %s: %v", s.Name, k, err)
+		}
+		if r == nil {
+			r = ""
+		}
+		out[k] = fmt.Sprint(r)
+	}
+	return out
+}
+
+var secretRef = regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`)
+
+// stepSecrets are the secret names step s's env references.
+func stepSecrets(s wfStep) []string {
+	var out []string
+	for _, v := range s.Env {
+		for _, m := range secretRef.FindAllStringSubmatch(v, -1) {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+// readOutputs parses a $GITHUB_OUTPUT file (name=value and name<<DELIM
+// blocks).
+func readOutputs(t *testing.T, path string) map[string]string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	lines := strings.Split(string(b), "\n")
+	for i := 0; i < len(lines); i++ {
+		l := lines[i]
+		if k, d, ok := strings.Cut(l, "<<"); ok && !strings.Contains(k, "=") {
+			var v []string
+			for i++; i < len(lines) && lines[i] != d; i++ {
+				v = append(v, lines[i])
+			}
+			if i == len(lines) {
+				t.Fatalf("output %s: no closing delimiter %q", k, d)
+			}
+			out[k] = strings.Join(v, "\n")
+			continue
+		}
+		if k, v, ok := strings.Cut(l, "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func TestEngine_OnlyWorkflowCall(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		if len(f.w.On) != 1 || f.w.On["workflow_call"] == nil {
+			t.Errorf("%s: on = %v, want workflow_call only", f.name, f.w.On)
+		}
+	}
+}
+
+// Every step uses: line is a full commit SHA with a # vX.Y.Z comment
+// (pinnedUses), and is one of the scaffold Actions pins.
+func TestEngine_StepPinsAreScaffoldActions(t *testing.T) {
+	pins := map[string]bool{}
+	for _, v := range Actions {
+		pins[v] = true
+	}
+	for _, f := range engineWorkflows(t) {
+		n := 0
+		for _, line := range strings.Split(string(f.raw), "\n") {
+			l := strings.TrimPrefix(strings.TrimSpace(line), "- ")
+			if !strings.HasPrefix(l, "uses:") {
+				continue
+			}
+			n++
+			if !pinnedUses.MatchString(l) {
+				t.Errorf("%s: %q is not pinned by commit SHA with a # vX.Y.Z comment", f.name, l)
+			}
+			if !pins[strings.TrimPrefix(l, "uses: ")] {
+				t.Errorf("%s: %q is not a scaffold.Actions pin", f.name, l)
+			}
+		}
+		if n == 0 {
+			t.Errorf("%s uses no action", f.name)
+		}
+	}
+}
+
+// The engine prefers GH_TOKEN; the workflows export only GITHUB_TOKEN.
+func TestEngine_NoGHToken(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		if _, ok := f.w.Env["GH_TOKEN"]; ok {
+			t.Errorf("%s sets GH_TOKEN for every job", f.name)
+		}
+		for jn, j := range f.w.Jobs {
+			if _, ok := j.Env["GH_TOKEN"]; ok {
+				t.Errorf("%s job %s sets GH_TOKEN", f.name, jn)
+			}
+			for _, s := range j.Steps {
+				if _, ok := s.Env["GH_TOKEN"]; ok || strings.Contains(s.Run, "GH_TOKEN") {
+					t.Errorf("%s job %s step %q sets GH_TOKEN", f.name, jn, s.Name)
+				}
+			}
+		}
+	}
+}
+
+// No secrets: inherit, and no expression inside a run: script: inputs.*,
+// github.event.* and every other value reach a script only through env.
+func TestEngine_NoInheritNoInputsInRun(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		for _, l := range bytes.Split(f.raw, []byte("\n")) {
+			if l = bytes.TrimSpace(l); !bytes.HasPrefix(l, []byte("#")) && bytes.Contains(l, []byte("inherit")) {
+				t.Errorf("%s: %q (secrets: inherit is never used)", f.name, l)
+			}
+		}
+		for jn, j := range f.w.Jobs {
+			if s, ok := j.Secrets.(string); ok {
+				t.Errorf("%s job %s secrets: %s", f.name, jn, s)
+			}
+			for _, s := range j.Steps {
+				for _, bad := range []string{"inputs.", "github.event.", "${{"} {
+					if strings.Contains(s.Run, bad) {
+						t.Errorf("%s job %s step %q: run: contains %q", f.name, jn, s.Name, bad)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The state secrets reach only the steps that run the engine on state (and
+// the step that checks them non-empty), never a job's env, which every step
+// of the job (checkout, setup-go, setup-opentofu, upload-artifact) would see.
+func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
+	want := map[string]map[string][]string{
+		planApplyFile: {
+			"plan":  {"Secrets present", "Plan"},
+			"apply": {"Secrets present", "Plan again", "Apply", "Push state"},
+		},
+	}
+	for _, f := range engineWorkflows(t) {
+		jobs, ok := want[f.name]
+		if !ok {
+			t.Errorf("%s: no state-secret step list in this test", f.name)
+			continue
+		}
+		for jn, j := range f.w.Jobs {
+			for k, v := range j.Env {
+				if strings.Contains(v, "secrets.") {
+					t.Errorf("%s job %s puts %s in job env", f.name, jn, k)
+				}
+			}
+			for _, s := range j.Steps {
+				var key bool
+				for _, n := range stepSecrets(s) {
+					if !strings.HasPrefix(n, "GHYAML_STATE_") {
+						continue
+					}
+					key = key || n == "GHYAML_STATE_KEY"
+					if !slices.Contains(jobs[jn], s.Name) {
+						t.Errorf("%s job %s step %q gets state secret %s", f.name, jn, s.Name, n)
+					}
+				}
+				if slices.Contains(jobs[jn], s.Name) && !key {
+					t.Errorf("%s job %s step %q lacks the state key", f.name, jn, s.Name)
+				}
+			}
+		}
+	}
+}
+
+// Every job has a timeout below GitHub's 6 h default; the engine jobs stay
+// above the CLI's 2h retry budget for each engine command they run.
+func TestEngine_EveryJobHasATimeout(t *testing.T) {
+	engine := map[string]bool{"plan": true, "apply": true, "rekey": true}
+	for _, f := range engineWorkflows(t) {
+		for jn, j := range f.w.Jobs {
+			m := j.TimeoutMinutes
+			switch {
+			case m <= 0 || m >= 360:
+				t.Errorf("%s job %s timeout-minutes = %d, want 1..359", f.name, jn, m)
+			case engine[jn] && m <= 120:
+				t.Errorf("%s job %s timeout-minutes = %d, want more than the 2h retry budget", f.name, jn, m)
+			case jn == "apply" && m <= 240:
+				t.Errorf("%s job apply timeout-minutes = %d, want more than two 2h retry budgets", f.name, m)
+			}
+		}
+	}
+}
+
+func TestEngine_RunsOnInputRunner(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		for jn, j := range f.w.Jobs {
+			if j.RunsOn != "${{ inputs.runner }}" {
+				t.Errorf("%s job %s runs-on = %v, want ${{ inputs.runner }}", f.name, jn, j.RunsOn)
+			}
+		}
+	}
+}
+
+// A called job without permissions: would inherit the calling job's grant
+// (write, for adopt), so every job declares its own (design §6.1).
+func TestEngine_JobPermissionsExplicit(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		for jn, j := range f.w.Jobs {
+			want := map[string]any{"contents": "read"}
+			if f.name == "ghyaml-adopt.yml" && jn == "open-pr" {
+				want = map[string]any{"contents": "write", "pull-requests": "write"}
+			}
+			got, _ := j.Permissions.(map[string]any)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s job %s permissions = %v, want %v", f.name, jn, j.Permissions, want)
+			}
+		}
+	}
+}
+
+// github.workflow in a called file is the caller's name, so a called file
+// sets no workflow-level concurrency; the state group stays on the jobs
+// that write state (apply, rekey) and never cancels the job holding it.
+func TestEngine_NoWorkflowConcurrency(t *testing.T) {
+	stateJob := map[string]string{planApplyFile: "apply", "ghyaml-rotate.yml": "rekey", "ghyaml-adopt.yml": ""}
+	for _, f := range engineWorkflows(t) {
+		var top map[string]any
+		if err := yaml.Unmarshal(f.raw, &top); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := top["concurrency"]; ok {
+			t.Errorf("%s sets workflow-level concurrency", f.name)
+		}
+		sj, ok := stateJob[f.name]
+		if !ok {
+			t.Errorf("%s: no state job entry in this test", f.name)
+		}
+		for jn, j := range f.w.Jobs {
+			c := j.Concurrency
+			if jn == sj {
+				if c.Group != "state" || c.CancelInProgress {
+					t.Errorf("%s job %s concurrency = %+v, want group state, no cancel", f.name, jn, c)
+				}
+			} else if c.Group != "" {
+				t.Errorf("%s job %s is in concurrency group %q", f.name, jn, c.Group)
+			}
+		}
+	}
+}
+
+// The workflow_call contract the callers fit (plan Tasks 10a–10c table).
+func TestEngine_WorkflowCallContract(t *testing.T) {
+	type contract struct {
+		inputs, required, secrets, reqSecrets, outputs []string
+	}
+	want := map[string]contract{
+		planApplyFile: {
+			inputs:     []string{"approve_digest", "runner", "scope"},
+			required:   []string{"runner", "scope"},
+			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_TOKEN"},
+			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_WRITE_TOKEN"},
+			outputs:    []string{"changes", "class", "plan_digest"},
+		},
+	}
+	keys := func(m map[string]any, onlyRequired bool) []string {
+		var out []string
+		for k, v := range m {
+			r, _ := v.(map[string]any)
+			if !onlyRequired || r["required"] == true {
+				out = append(out, k)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	for _, f := range engineWorkflows(t) {
+		c, ok := want[f.name]
+		if !ok {
+			t.Errorf("%s: no contract in this test", f.name)
+			continue
+		}
+		wc, _ := f.w.On["workflow_call"].(map[string]any)
+		in, _ := wc["inputs"].(map[string]any)
+		sec, _ := wc["secrets"].(map[string]any)
+		out, _ := wc["outputs"].(map[string]any)
+		for name, pair := range map[string][2][]string{
+			"inputs":           {keys(in, false), c.inputs},
+			"required inputs":  {keys(in, true), c.required},
+			"secrets":          {keys(sec, false), c.secrets},
+			"required secrets": {keys(sec, true), c.reqSecrets},
+			"outputs":          {keys(out, false), c.outputs},
+		} {
+			if !slices.Equal(pair[0], pair[1]) {
+				t.Errorf("%s %s = %v, want %v", f.name, name, pair[0], pair[1])
+			}
+		}
+		if f.name == planApplyFile {
+			ad, _ := in["approve_digest"].(map[string]any)
+			if ad["type"] != "string" || ad["default"] != "" {
+				t.Errorf("approve_digest input = %v, want string default \"\"", ad)
+			}
+			for _, o := range c.outputs {
+				v, _ := out[o].(map[string]any)
+				if v["value"] != "${{ jobs.plan.outputs."+o+" }}" {
+					t.Errorf("output %s value = %v, want the plan job's output", o, v["value"])
+				}
+			}
+		}
+	}
+}
+
+// One ENGINE_VERSION for all engine workflows, a release version without a
+// prerelease suffix (design §6.1, §8.3); every job runs Engine version,
+// with no if: and no secret, before Secrets present.
+func TestEngine_VersionAgrees(t *testing.T) {
+	re := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	versions := map[string]bool{}
+	var skew, secrets string
+	for _, f := range engineWorkflows(t) {
+		v := f.w.Env["ENGINE_VERSION"]
+		if !re.MatchString(v) {
+			t.Errorf("%s ENGINE_VERSION = %q, want vX.Y.Z", f.name, v)
+		}
+		versions[v] = true
+		for jn, j := range f.w.Jobs {
+			ev := stepIndex(j, "Engine version")
+			if ev < 0 {
+				t.Errorf("%s job %s has no Engine version step", f.name, jn)
+				continue
+			}
+			s := j.Steps[ev]
+			if s.If != "" || len(stepSecrets(s)) > 0 {
+				t.Errorf("%s job %s Engine version has if %q or a secret", f.name, jn, s.If)
+			}
+			if sp := stepIndex(j, "Secrets present"); sp >= 0 && sp < ev {
+				t.Errorf("%s job %s runs Secrets present before Engine version", f.name, jn)
+			}
+			for i, prior := range j.Steps[:ev] {
+				if len(stepSecrets(prior)) > 0 {
+					t.Errorf("%s job %s step %d %q uses a secret before Engine version", f.name, jn, i, prior.Name)
+				}
+			}
+			if skew == "" {
+				skew = s.Run
+			} else if s.Run != skew {
+				t.Errorf("%s job %s Engine version script differs from the others", f.name, jn)
+			}
+			if sp := stepIndex(j, "Secrets present"); sp >= 0 {
+				if secrets == "" {
+					secrets = j.Steps[sp].Run
+				} else if j.Steps[sp].Run != secrets {
+					t.Errorf("%s job %s Secrets present script differs from the others", f.name, jn)
+				}
+			}
+		}
+	}
+	if len(versions) != 1 {
+		t.Errorf("engine workflows carry %d ENGINE_VERSIONs: %v", len(versions), versions)
+	}
+}
+
+// The skew check: the go.mod version, minus any prerelease suffix, must
+// equal ENGINE_VERSION. A fake go (not testdata/bin/go, which fakes go mod
+// init) answers go list -m.
+func TestEngine_SkewScript(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Engine version")
+	fake := map[string]string{"go": `if [ "$1 $2" = "list -m" ]; then echo "$FAKE_VERSION"; exit 0; fi; exit 2`}
+	for v, want := range map[string]int{"v0.3.0": 0, "v0.3.0-rc.1": 0, "v0.3.1": 1, "v0.2.6": 1} {
+		out, code := runStepScript(t, s, "", map[string]string{"ENGINE_VERSION": "v0.3.0", "FAKE_VERSION": v}, fake)
+		if code != want {
+			t.Errorf("go.mod %s: exit %d, want %d\n%s", v, code, want, out)
+		}
+		if want == 1 {
+			msg := "engine workflow v0.3.0 ≠ go.mod " + v + "; run `go tool github-yaml upgrade`"
+			if !strings.Contains(out, msg) {
+				t.Errorf("go.mod %s: output lacks %q:\n%s", v, msg, out)
+			}
+		}
+	}
+	if out, code := runStepScript(t, s, "", map[string]string{"ENGINE_VERSION": "v0.3.0"}, map[string]string{"go": "exit 1"}); code == 0 {
+		t.Errorf("a failing go list passed:\n%s", out)
+	}
+}
+
+// Secrets present: one script for every job, which checks each name in
+// NEED; GHYAML_STATE_REPO only when SCOPE is public. In each job it comes
+// before the first step that holds a secret and names every secret the job
+// uses, and in each gating context it runs whenever such a step runs.
+func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		for jn, j := range f.w.Jobs {
+			used := map[string]bool{}
+			first := -1
+			for i, s := range j.Steps {
+				for _, n := range stepSecrets(s) {
+					if s.Name != "Secrets present" {
+						used[n] = true
+						if first < 0 {
+							first = i
+						}
+					}
+				}
+			}
+			if first < 0 {
+				continue
+			}
+			sp := stepIndex(j, "Secrets present")
+			if sp < 0 || sp > first {
+				t.Errorf("%s job %s: Secrets present at %d, first secret-bearing step at %d", f.name, jn, sp, first)
+				continue
+			}
+			s := j.Steps[sp]
+			need := strings.Fields(s.Env["NEED"])
+			var named []string
+			for k, v := range s.Env {
+				if strings.HasPrefix(k, "GHYAML_") {
+					named = append(named, k)
+					if v != "${{ secrets."+k+" }}" {
+						t.Errorf("%s job %s Secrets present %s = %q", f.name, jn, k, v)
+					}
+				}
+			}
+			sort.Strings(named)
+			if !slices.Equal(slices.Sorted(slices.Values(need)), named) {
+				t.Errorf("%s job %s Secrets present NEED %v, env %v", f.name, jn, need, named)
+			}
+			for n := range used {
+				if !slices.Contains(need, n) {
+					t.Errorf("%s job %s uses %s; Secrets present does not check it", f.name, jn, n)
+				}
+			}
+			if s.Env["SCOPE"] != "${{ inputs.scope }}" {
+				t.Errorf("%s job %s Secrets present SCOPE = %q", f.name, jn, s.Env["SCOPE"])
+			}
+			// The script: every name non-empty; STATE_REPO only in public.
+			full := map[string]string{"NEED": s.Env["NEED"], "SCOPE": "private"}
+			for _, n := range need {
+				full[n] = "x"
+			}
+			if out, code := runStepScript(t, s, "", full, nil); code != 0 {
+				t.Errorf("%s job %s: all secrets set, exit %d\n%s", f.name, jn, code, out)
+			}
+			for _, n := range need {
+				for _, scope := range []string{"private", "public"} {
+					env := map[string]string{}
+					for k, v := range full {
+						env[k] = v
+					}
+					env[n], env["SCOPE"] = "", scope
+					out, code := runStepScript(t, s, "", env, nil)
+					want := 1
+					if n == "GHYAML_STATE_REPO" && scope != "public" {
+						want = 0
+					}
+					if code != want {
+						t.Errorf("%s job %s: %s empty in scope %s: exit %d, want %d\n%s", f.name, jn, n, scope, code, want, out)
+					}
+					if want == 1 && !strings.Contains(out, "::error::"+n+" is empty") {
+						t.Errorf("%s job %s: %s empty: output lacks the ::error:: line:\n%s", f.name, jn, n, out)
+					}
+				}
+			}
+		}
+		// Gating contexts (design §6.3).
+		plan := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
+		for name, ctx := range map[string]map[string]any{
+			"dependabot PR": callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputs("private", ""), plan),
+			"owner PR":      callCtx(t, f.w, "pull_request", "refs/pull/1/merge", testOwner, "private", callInputs("private", ""), plan),
+			"push":          callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", callInputs("private", ""), plan),
+			"schedule":      callCtx(t, f.w, "schedule", "refs/heads/main", testOwner, "private", callInputs("private", ""), plan),
+			"dispatch":      callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", callInputs("private", digestA), plan),
+		} {
+			for jn, j := range f.w.Jobs {
+				sp := stepIndex(j, "Secrets present")
+				for _, s := range j.Steps {
+					if s.Name == "Secrets present" || len(stepSecrets(s)) == 0 || !runsIn(t, s.If, ctx) {
+						continue
+					}
+					if sp < 0 || !runsIn(t, j.Steps[sp].If, ctx) {
+						t.Errorf("%s %s: job %s step %q runs with a secret, Secrets present does not", f.name, name, jn, s.Name)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A Dependabot run gets no secrets (design §6.3): skew and validate only.
+// Its rebase of a gomod PR the owner already fixed with upgrade goes green.
+func TestEngine_DependabotValidateOnly(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputs("private", ""), nil)
+	for _, jn := range []string{"preflight", "plan"} {
+		j := f.w.Jobs[jn]
+		if !runsIn(t, j.If, ctx) {
+			t.Errorf("job %s does not run for Dependabot", jn)
+		}
+		mustRun := []string{"Engine version"}
+		if jn == "plan" {
+			mustRun = append(mustRun, "Validate")
+		}
+		for _, n := range mustRun {
+			if !runsIn(t, stepByName(t, f.w, jn, n).If, ctx) {
+				t.Errorf("job %s: %s skipped for Dependabot", jn, n)
+			}
+		}
+		for _, s := range j.Steps {
+			if (s.Name == "Secrets present" || len(stepSecrets(s)) > 0) && runsIn(t, s.If, ctx) {
+				t.Errorf("job %s: step %q runs for Dependabot", jn, s.Name)
+			}
+		}
+	}
+	if v := stepByName(t, f.w, "plan", "Validate"); len(stepSecrets(v)) > 0 {
+		t.Error("Validate holds a secret")
+	}
+}
+
+// approveStep is the apply job's Approve step.
+func approveStep(t *testing.T) wfStep {
+	return stepByName(t, engineWorkflow(t, planApplyFile).w, "apply", "Approve")
+}
+
+func TestEngine_ApproveCheckScript(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := approveStep(t)
+	apply := f.w.Jobs["apply"]
+	ap, pa, al := stepIndex(apply, "Approve"), stepIndex(apply, "Plan again"), stepIndex(apply, "Apply")
+	if ap < 0 || pa < 0 || al < 0 || ap > pa || pa > al {
+		t.Errorf("apply steps: Approve %d, Plan again %d, Apply %d; want that order", ap, pa, al)
+	}
+	for i, prior := range apply.Steps[:ap] {
+		if prior.Name != "Secrets present" && len(stepSecrets(prior)) > 0 {
+			t.Errorf("apply step %d %q holds a secret before Approve", i, prior.Name)
+		}
+	}
+	if s.Env["VIS"] != "${{ github.event.repository.visibility }}" {
+		t.Errorf("Approve VIS = %q, want the live visibility", s.Env["VIS"])
+	}
+	for k, v := range s.Env {
+		if strings.Contains(v, "inputs.scope") {
+			t.Errorf("Approve env %s derives from inputs.scope: %q", k, v)
+		}
+	}
+	for k, want := range map[string]string{
+		"APPROVE": "${{ inputs.approve_digest }}",
+		"WANT":    "${{ needs.plan.outputs.plan_digest }}",
+		"CLASS":   "${{ needs.plan.outputs.class }}",
+	} {
+		if s.Env[k] != want {
+			t.Errorf("Approve %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	const format = "approve_digest must be the 64 lowercase hex digits printed by the held run"
+	const differs = "plan differs from the approved digest; nothing applied"
+	d := digestA
+	for _, tc := range []struct {
+		approve, class, vis string
+		code                int
+		msg                 string
+	}{
+		{"", "safe", "private", 0, ""},
+		{"", "unsafe", "private", 1, differs},
+		{d, "unsafe", "private", 0, ""},
+		{d, "safe", "private", 0, ""},
+		{digestB, "safe", "private", 1, differs},
+		{digestB, "unsafe", "public", 1, differs},
+		{"", "unsafe", "public", 0, ""},
+		{d, "unsafe", "public", 0, ""},
+		{"sha256:" + d, "unsafe", "private", 1, format},
+		{"sha256:" + d, "safe", "public", 1, format},
+		{strings.ToUpper(d), "unsafe", "private", 1, format},
+		{strings.ToUpper(d), "safe", "public", 1, format},
+		{d[:63], "safe", "private", 1, format},
+		{d + "\n" + d, "safe", "private", 1, format},
+		{" " + d, "safe", "private", 1, format},
+	} {
+		out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis}, nil)
+		if code != tc.code {
+			t.Errorf("(%q, %s, %s): exit %d, want %d\n%s", tc.approve, tc.class, tc.vis, code, tc.code, out)
+		}
+		if tc.msg != "" && !strings.Contains(out, tc.msg) {
+			t.Errorf("(%q, %s, %s): output lacks %q:\n%s", tc.approve, tc.class, tc.vis, tc.msg, out)
+		}
+		if tc.msg == differs && strings.Contains(out, format) {
+			t.Errorf("(%q, %s, %s): a well-formed digest got the format message:\n%s", tc.approve, tc.class, tc.vis, out)
+		}
+	}
+}
+
+// The design §6.3 gating table, on the live visibility: apply and
+// apply-skipped never both run, and the Approve check agrees with them.
+func TestEngine_Gating(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	apply, ok := f.w.Jobs["apply"]
+	if !ok {
+		t.Fatal("no apply job")
+	}
+	skipped, ok := f.w.Jobs["apply-skipped"]
+	if !ok {
+		t.Fatal("no apply-skipped job")
+	}
+	for name, cond := range map[string]string{"apply if": apply.If, "apply environment": apply.Environment, "apply-skipped if": skipped.If} {
+		if !strings.Contains(cond, "github.event.repository.visibility") || strings.Contains(cond, "inputs.scope") {
+			t.Errorf("%s = %q, want the live github.event.repository.visibility and no inputs.scope", name, cond)
+		}
+	}
+	approve := approveStep(t)
+	main := "refs/heads/main"
+	safe := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	unsafe := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
+	none := map[string]any{"changes": "false", "class": "safe", "plan_digest": digestA}
+	for _, tc := range []struct {
+		name            string
+		event, ref, vis string
+		scope, digest   string
+		plan            map[string]any
+		runs            bool
+		env             string
+		skipped         bool
+		approveExit     int
+	}{
+		{"private push safe", "push", main, "private", "private", "", safe, true, "apply", false, 0},
+		{"private push unsafe", "push", main, "private", "private", "", unsafe, false, "", true, 0},
+		{"private dispatch empty safe", "workflow_dispatch", main, "private", "private", "", safe, true, "apply", false, 0},
+		{"private dispatch empty unsafe", "workflow_dispatch", main, "private", "private", "", unsafe, false, "", true, 0},
+		{"private dispatch digest unsafe", "workflow_dispatch", main, "private", "private", digestA, unsafe, true, "apply", false, 0},
+		{"private dispatch wrong digest unsafe", "workflow_dispatch", main, "private", "private", digestB, unsafe, true, "apply", false, 1},
+		{"private dispatch wrong digest safe", "workflow_dispatch", main, "private", "private", digestB, safe, true, "apply", false, 1},
+		{"all scope private push unsafe", "push", main, "private", "all", "", unsafe, false, "", true, 0},
+		{"public push safe", "push", main, "public", "public", "", safe, true, "apply", false, 0},
+		{"public push unsafe", "push", main, "public", "public", "", unsafe, true, "apply-review", false, 0},
+		{"public dispatch empty unsafe", "workflow_dispatch", main, "public", "public", "", unsafe, true, "apply-review", false, 0},
+		{"public dispatch digest unsafe", "workflow_dispatch", main, "public", "public", digestA, unsafe, true, "apply-review", false, 0},
+		{"public dispatch wrong digest", "workflow_dispatch", main, "public", "public", digestB, unsafe, true, "apply-review", false, 1},
+		// One signal: the live visibility, whatever the scope input says.
+		{"scope all, live public, push unsafe", "push", main, "public", "all", "", unsafe, true, "apply-review", false, 0},
+		{"scope public, live private, push unsafe", "push", main, "private", "public", "", unsafe, false, "", true, 0},
+		{"no changes", "push", main, "private", "private", "", none, false, "", false, 0},
+		{"pull request", "pull_request", "refs/pull/1/merge", "public", "public", "", safe, false, "", false, 0},
+		{"schedule", "schedule", main, "private", "private", "", unsafe, false, "", false, 0},
+		// Review Focus 2: a dispatch off main never applies, digest or not.
+		{"dispatch off main with the right digest", "workflow_dispatch", "refs/heads/feature", "private", "private", digestA, unsafe, false, "", false, 0},
+		{"public dispatch off main", "workflow_dispatch", "refs/heads/feature", "public", "public", digestA, unsafe, false, "", false, 0},
+	} {
+		ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputs(tc.scope, tc.digest), tc.plan)
+		runs := runsIn(t, apply.If, ctx)
+		if runs != tc.runs {
+			t.Errorf("%s: apply runs = %v, want %v", tc.name, runs, tc.runs)
+		}
+		if got := runsIn(t, skipped.If, ctx); got != tc.skipped {
+			t.Errorf("%s: apply-skipped runs = %v, want %v", tc.name, got, tc.skipped)
+		}
+		if !tc.runs {
+			continue
+		}
+		env, err := evalExpr(apply.Environment, ctx)
+		if err != nil {
+			t.Fatalf("apply environment: %v", err)
+		}
+		if env != tc.env {
+			t.Errorf("%s: environment %v, want %s", tc.name, env, tc.env)
+		}
+		out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil)
+		if code != tc.approveExit {
+			t.Errorf("%s: Approve exit %d, want %d\n%s", tc.name, code, tc.approveExit, out)
+		}
+	}
+	// A pull request from another repository is refused in preflight.
+	fork := stepByName(t, f.w, "preflight", "Pull request from this repository")
+	for head, want := range map[string]int{"example-user/github-config": 0, "someone/github-config": 1} {
+		out, code := runStepScript(t, fork, "", map[string]string{"HEAD_REPO": head, "REPO": "example-user/github-config"}, nil)
+		if code != want {
+			t.Errorf("pull request from %s: exit %d, want %d\n%s", head, code, want, out)
+		}
+	}
+	// The drift run (schedule) also checks the watched workflows.
+	watch := stepByName(t, f.w, "plan", "Watch workflows")
+	for ev, want := range map[string]bool{"schedule": true, "push": false, "pull_request": false, "workflow_dispatch": false} {
+		ctx := callCtx(t, f.w, ev, main, testOwner, "private", callInputs("private", ""), nil)
+		if got := runsIn(t, watch.If, ctx); got != want {
+			t.Errorf("Watch workflows on %s runs = %v, want %v", ev, got, want)
+		}
+	}
+	if !strings.Contains(watch.Run, "go tool github-yaml watch-workflows --secrets env") || watch.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
+		t.Errorf("Watch workflows does not run watch-workflows with the read token:\n%s %v", watch.Run, watch.Env)
+	}
+	// The write token is used only inside the apply job (an environment).
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			if slices.Contains(stepSecrets(s), "GHYAML_WRITE_TOKEN") && jn != "apply" {
+				t.Errorf("job %s step %q uses the write token", jn, s.Name)
+			}
+		}
+	}
+}
+
+// The plan-apply preflight refuses a dispatch unless both actor and
+// triggering_actor (a re-run keeps the first run's actor) are the
+// repository owner, ignoring case.
+func TestEngine_DispatchActorCheck(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "preflight", "Dispatched by the owner")
+	if sp := stepIndex(f.w.Jobs["preflight"], "Secrets present"); sp >= 0 && stepIndex(f.w.Jobs["preflight"], s.Name) > sp {
+		t.Error("the dispatch check runs after Secrets present")
+	}
+	for ev, want := range map[string]bool{"workflow_dispatch": true, "push": false, "pull_request": false, "schedule": false} {
+		if got := runsIn(t, s.If, callCtx(t, f.w, ev, "refs/heads/main", testOwner, "private", nil, nil)); got != want {
+			t.Errorf("dispatch check on %s runs = %v, want %v", ev, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		actor, triggering string
+		code              int
+	}{
+		{testOwner, testOwner, 0},
+		{"Example-User", "EXAMPLE-USER", 0},
+		{"friend-user", testOwner, 1},
+		{testOwner, "friend-user", 1},
+		{"friend-user", "friend-user", 1},
+		{"", "", 1},
+	} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", tc.actor, "private", nil, nil)
+		ctx["github"].(map[string]any)["triggering_actor"] = tc.triggering
+		out, code := runStepScript(t, s, "", envIn(t, s, ctx), nil)
+		if code != tc.code {
+			t.Errorf("actor %q, triggering %q: exit %d, want %d\n%s", tc.actor, tc.triggering, code, tc.code, out)
+		}
+	}
+}
+
+func TestEngine_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
+	}
+	for _, f := range engineWorkflows(t) {
+		t.Run(f.name, func(t *testing.T) { testCollaboratorPreflight(t, f.w) })
+	}
+}
+
+// Every job that holds the write token runs after the collaborator
+// preflight.
+func TestEngine_WriteTokenJobsNeedPreflight(t *testing.T) {
+	for _, f := range engineWorkflows(t) {
+		if _, ok := f.w.Jobs["preflight"]; !ok {
+			t.Errorf("%s has no preflight job", f.name)
+			continue
+		}
+		stepByName(t, f.w, "preflight", "No collaborators besides the owner")
+		wc, _ := f.w.On["workflow_call"].(map[string]any)
+		sec, _ := wc["secrets"].(map[string]any)
+		_, declares := sec["GHYAML_WRITE_TOKEN"]
+		holders := 0
+		for jn, j := range f.w.Jobs {
+			holds := false
+			for _, s := range j.Steps {
+				holds = holds || slices.Contains(stepSecrets(s), "GHYAML_WRITE_TOKEN")
+			}
+			if !holds {
+				continue
+			}
+			holders++
+			if !dependsOn(f.w, jn, "preflight") {
+				t.Errorf("%s job %s holds the write token without needing preflight", f.name, jn)
+			}
+		}
+		if declares && holders == 0 {
+			t.Errorf("%s declares GHYAML_WRITE_TOKEN but no job holds it", f.name)
+		}
+	}
+}
+
+// uploadGate is the condition every artifact upload carries: the scope
+// input and the live visibility both not public.
+const uploadGate = "inputs.scope != 'public' && github.event.repository.visibility != 'public'"
+
+// An upload of state (or of adopted YAML) is gated on the scope input and
+// the live visibility; in plan-apply, a failed state push in a public run
+// points to README "After exit 75" instead.
+func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
+	combos := []struct {
+		scope, vis string
+		upload     bool
+	}{
+		{"private", "private", true},
+		{"all", "private", true},
+		{"public", "private", false},
+		{"private", "public", false},
+		{"all", "public", false},
+		{"public", "public", false},
+	}
+	for _, f := range engineWorkflows(t) {
+		uploads := 0
+		for jn, j := range f.w.Jobs {
+			for _, s := range j.Steps {
+				if !strings.Contains(s.Uses, "upload-artifact") {
+					continue
+				}
+				uploads++
+				if !strings.Contains(s.If, uploadGate) {
+					t.Errorf("%s job %s step %q if %q lacks %q", f.name, jn, s.Name, s.If, uploadGate)
+				}
+				for _, c := range combos {
+					ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, c.vis, callInputs(c.scope, ""), nil)
+					ctx["steps"] = map[string]any{"push": map[string]any{"outcome": "failure"}}
+					if got := runsIn(t, s.If, ctx); got != c.upload {
+						t.Errorf("%s job %s step %q scope %s live %s: uploads = %v, want %v", f.name, jn, s.Name, c.scope, c.vis, got, c.upload)
+					}
+				}
+			}
+		}
+		if uploads == 0 && f.name == planApplyFile {
+			t.Errorf("%s uploads no encrypted state", f.name)
+		}
+	}
+	f := engineWorkflow(t, planApplyFile)
+	var pointer *wfStep
+	for _, s := range f.w.Jobs["apply"].Steps {
+		if s.Uses == "" && strings.Contains(s.Run, "After exit 75") {
+			pointer = &s
+		}
+	}
+	if pointer == nil {
+		t.Fatal("apply job has no step pointing to README \"After exit 75\"")
+	}
+	for _, c := range combos {
+		for outcome, failed := range map[string]bool{"failure": true, "success": false} {
+			ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, c.vis, callInputs(c.scope, ""), nil)
+			ctx["steps"] = map[string]any{"push": map[string]any{"outcome": outcome}}
+			if got, want := runsIn(t, pointer.If, ctx), failed && !c.upload; got != want {
+				t.Errorf("pointer step, scope %s live %s push %s: runs = %v, want %v", c.scope, c.vis, outcome, got, want)
+			}
+		}
+	}
+	var up wfStep
+	for _, s := range f.w.Jobs["apply"].Steps {
+		if strings.Contains(s.Uses, "upload-artifact") {
+			up = s
+		}
+	}
+	if fmt.Sprint(up.With["path"]) != ".state/**/*.tfstate" {
+		t.Errorf("state upload path = %v, want encrypted state files only", up.With["path"])
+	}
+}
+
+// fakePlanGo is a go that, for `go tool github-yaml plan-all …`, writes
+// .plans/summary.txt and .plans/changes.txt from SUMMARY_FILE and
+// CHANGES_FILE and logs its arguments to ARGS_LOG.
+const fakePlanGo = `mkdir -p .plans
+cat "$SUMMARY_FILE" > .plans/summary.txt
+if [ -n "$CHANGES_FILE" ]; then cat "$CHANGES_FILE" > .plans/changes.txt; fi
+echo "$*" >> "$ARGS_LOG"`
+
+// planRun runs step s with the fake plan-all, in a fresh dir; it returns
+// the outputs, the step summary, the logged go arguments and the exit code.
+func planRun(t *testing.T, s wfStep, event, summary, changes string, env map[string]string) (map[string]string, string, string, int, string) {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	e := map[string]string{
+		"SUMMARY_FILE":        write("summary.in", summary),
+		"CHANGES_FILE":        write("changes.in", changes),
+		"ARGS_LOG":            filepath.Join(dir, "args.log"),
+		"GITHUB_OUTPUT":       write("github_output", ""),
+		"GITHUB_STEP_SUMMARY": write("step_summary", ""),
+		"EVENT":               event,
+	}
+	for k, v := range env {
+		e[k] = v
+	}
+	out, code := runStepScript(t, s, dir, e, map[string]string{"go": fakePlanGo})
+	sum, _ := os.ReadFile(e["GITHUB_STEP_SUMMARY"])
+	args, _ := os.ReadFile(e["ARGS_LOG"])
+	return readOutputs(t, e["GITHUB_OUTPUT"]), string(sum), string(args), code, out
+}
+
+// The plan job's Plan step and the apply job's Plan again step run as
+// written with a fake plan-all: plan_digest is the bare hex of the summary's
+// # digest: trailer (no hashing in bash), changes and class come from the
+// stack lines, a config repo that manages no stack yet passes, and Plan
+// again accepts the digest the Plan step produced and refuses another.
+func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	plan := stepByName(t, f.w, "plan", "Plan")
+	again := stepByName(t, f.w, "apply", "Plan again")
+	if plan.ID != "plan" {
+		t.Errorf("Plan step id = %q, want plan", plan.ID)
+	}
+	for _, o := range []string{"changes", "class", "plan_digest"} {
+		if f.w.Jobs["plan"].Outputs[o] != "${{ steps.plan.outputs."+o+" }}" {
+			t.Errorf("plan job output %s = %q", o, f.w.Jobs["plan"].Outputs[o])
+		}
+	}
+	if again.Env["WANT"] != "${{ needs.plan.outputs.plan_digest }}" {
+		t.Errorf("Plan again WANT = %q", again.Env["WANT"])
+	}
+	trailer := "# digest: sha256:" + digestA + "\n"
+	const change = "repos/a github_repository.this update after=0123456789ab\n"
+	for name, tc := range map[string]struct {
+		summary, changes, class string
+	}{
+		"no stacks":  {"# retries: 0, waited: 0s\n" + trailer, "", "false safe"},
+		"one stack":  {"repos/a: No changes. class=safe\n# retries: 0, waited: 0s\n" + trailer, "", "false safe"},
+		"one change": {"repos/a: 1 to change. class=safe\n# retries: 0, waited: 0s\n" + trailer, change, "true safe"},
+		"unsafe":     {"repos/a: 1 to destroy. class=unsafe(delete)\n# retries: 0, waited: 0s\n" + trailer, change, "true unsafe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outs, sum, args, code, out := planRun(t, plan, "push", tc.summary, tc.changes, nil)
+			if code != 0 {
+				t.Fatalf("Plan step failed (%d):\n%s", code, out)
+			}
+			if got := outs["changes"] + " " + outs["class"]; got != tc.class {
+				t.Errorf("changes class = %q, want %q", got, tc.class)
+			}
+			if outs["plan_digest"] != digestA {
+				t.Errorf("plan_digest = %q, want the trailer's bare hex", outs["plan_digest"])
+			}
+			if strings.Contains(args, "--require") {
+				t.Errorf("push run passed --require: %s", args)
+			}
+			for _, a := range []string{"tool github-yaml plan-all", "--secrets env", "--log summary", "--classify"} {
+				if !strings.Contains(args, a) {
+					t.Errorf("plan-all args %q lack %q", args, a)
+				}
+			}
+			// The step summary holds the digest and the stack counts, never
+			// changes.txt (that is the gated Held changes step).
+			if !strings.Contains(sum, digestA) || strings.Contains(sum, "github_repository.this") {
+				t.Errorf("Plan step summary:\n%s", sum)
+			}
+			if _, _, _, code, out := planRun(t, again, "push", tc.summary, tc.changes, map[string]string{"WANT": digestA}); code != 0 {
+				t.Errorf("Plan again refused the same plan (%d):\n%s", code, out)
+			}
+			other := strings.Replace(tc.summary, digestA, digestB, 1)
+			if _, _, _, code, out := planRun(t, again, "push", other, tc.changes, map[string]string{"WANT": digestA}); code == 0 || !strings.Contains(out, "::error::") {
+				t.Errorf("Plan again accepted a different digest (%d):\n%s", code, out)
+			}
+		})
+	}
+	// No trailer, or a malformed one: both steps fail.
+	for name, summary := range map[string]string{
+		"no trailer": "repos/a: 1 to change. class=safe\n",
+		"upper hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + strings.ToUpper(digestA) + "\n",
+		"short hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + digestA[:60] + "\n",
+		"no prefix":  "repos/a: 1 to change. class=safe\n# digest: " + digestA + "\n",
+	} {
+		if _, _, _, code, out := planRun(t, plan, "push", summary, "", nil); code == 0 {
+			t.Errorf("%s: Plan step passed:\n%s", name, out)
+		}
+		if _, _, _, code, out := planRun(t, again, "push", summary, "", map[string]string{"WANT": digestA}); code == 0 {
+			t.Errorf("%s: Plan again passed:\n%s", name, out)
+		}
+	}
+	// The daily run is the drift check.
+	if _, _, args, code, out := planRun(t, plan, "schedule", trailer, "", nil); code != 0 || !strings.Contains(args, "--require no-changes") {
+		t.Errorf("schedule: exit %d, args %q\n%s", code, args, out)
+	}
+	// A summary larger than a pipe buffer: a reader that exits at its first
+	// match must not turn the writer's SIGPIPE into "no match".
+	var unsafeFirst, manyChanges strings.Builder
+	unsafeFirst.WriteString("repos/a: 1 to destroy. class=unsafe(delete)\n")
+	for i := range 3000 {
+		fmt.Fprintf(&unsafeFirst, "repos/s%04d: No changes. class=safe\n", i)
+	}
+	for i := range 2000 {
+		fmt.Fprintf(&manyChanges, "repos/c%04d: 1 to change. class=safe\n", i)
+	}
+	for name, tc := range map[string]struct{ summary, want string }{
+		"large unsafe first": {unsafeFirst.String() + trailer, "unsafe"},
+		"large changes":      {manyChanges.String() + trailer, "safe"},
+	} {
+		outs, _, _, code, out := planRun(t, plan, "push", tc.summary, "", nil)
+		if code != 0 || outs["changes"] != "true" || outs["class"] != tc.want {
+			t.Errorf("%s: exit %d, outputs %v\n%s", name, code, outs, out)
+		}
+	}
+}
+
+// apply-skipped runs on a fresh runner, so the plan job passes changes.txt
+// as the job output changes_txt (private and all scope only, gated on the
+// live visibility too), capped at 512 KiB; apply-skipped prints it, the
+// digest and the dispatch command, reading every value through env.
+func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	planJob := f.w.Jobs["plan"]
+	ref := regexp.MustCompile(`^\$\{\{ steps\.([a-z_-]+)\.outputs\.changes_txt \}\}$`).FindStringSubmatch(planJob.Outputs["changes_txt"])
+	if ref == nil {
+		t.Fatalf("plan job output changes_txt = %q, want a step output", planJob.Outputs["changes_txt"])
+	}
+	var held wfStep
+	for _, s := range planJob.Steps {
+		if s.ID == ref[1] {
+			held = s
+		}
+	}
+	if held.Run == "" {
+		t.Fatalf("no plan step with id %s", ref[1])
+	}
+	if !strings.Contains(held.If, uploadGate) {
+		t.Errorf("step %q if %q lacks %q", held.Name, held.If, uploadGate)
+	}
+	for _, c := range []struct {
+		scope, vis, actor string
+		runs              bool
+	}{
+		{"private", "private", testOwner, true},
+		{"all", "private", testOwner, true},
+		{"public", "public", testOwner, false},
+		{"all", "public", testOwner, false},
+		{"public", "private", testOwner, false},
+		{"private", "private", "dependabot[bot]", false},
+	} {
+		ctx := callCtx(t, f.w, "push", "refs/heads/main", c.actor, c.vis, callInputs(c.scope, ""), nil)
+		if got := runsIn(t, held.If, ctx); got != c.runs {
+			t.Errorf("%s: scope %s live %s by %s: runs = %v, want %v", held.Name, c.scope, c.vis, c.actor, got, c.runs)
+		}
+	}
+	small := "repos/a github_repository.this update after=0123456789ab\nrepos/b api:merge update\n"
+	var big strings.Builder
+	for big.Len() <= 512*1024 {
+		fmt.Fprintf(&big, "repos/r%06d github_repository.this update after=0123456789ab\n", big.Len())
+	}
+	const tooLarge = "changes.txt is too large for a job output; see the plan job summary"
+	for name, tc := range map[string]struct{ changes, want string }{
+		"small": {small, strings.TrimSuffix(small, "\n")},
+		"empty": {"", ""},
+		"large": {big.String(), tooLarge},
+	} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".plans"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".plans", "changes.txt"), []byte(tc.changes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gout, gsum := filepath.Join(dir, "out"), filepath.Join(dir, "sum")
+		for _, p := range []string{gout, gsum} {
+			if err := os.WriteFile(p, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, code := runStepScript(t, held, dir, map[string]string{"GITHUB_OUTPUT": gout, "GITHUB_STEP_SUMMARY": gsum}, nil)
+		if code != 0 {
+			t.Fatalf("%s: %s failed (%d):\n%s", name, held.Name, code, out)
+		}
+		outs := readOutputs(t, gout)
+		if v, ok := outs["changes_txt"]; !ok || v != tc.want {
+			t.Errorf("%s: changes_txt = %.200q (set %v), want %.200q", name, v, ok, tc.want)
+		}
+		sum, _ := os.ReadFile(gsum)
+		if name == "small" && !strings.Contains(string(sum), "repos/b api:merge update") {
+			t.Errorf("job summary lacks changes.txt:\n%s", sum)
+		}
+	}
+	// apply-skipped prints through env only.
+	j := f.w.Jobs["apply-skipped"]
+	var print *wfStep
+	for _, s := range j.Steps {
+		if s.Env["CHANGES"] != "" {
+			print = &s
+		}
+	}
+	if print == nil {
+		t.Fatal("apply-skipped has no step with CHANGES in env")
+	}
+	if print.Env["CHANGES"] != "${{ needs.plan.outputs.changes_txt }}" || print.Env["DIGEST"] != "${{ needs.plan.outputs.plan_digest }}" {
+		t.Errorf("apply-skipped env = %v", print.Env)
+	}
+	sum := filepath.Join(t.TempDir(), "sum")
+	out, code := runStepScript(t, *print, "", map[string]string{"CHANGES": strings.TrimSuffix(small, "\n"), "DIGEST": digestA, "GITHUB_STEP_SUMMARY": sum}, nil)
+	if code != 0 {
+		t.Fatalf("apply-skipped print failed (%d):\n%s", code, out)
+	}
+	for _, w := range []string{"::notice::", "repos/a github_repository.this update", "repos/b api:merge update",
+		"gh workflow run github-as-code.yml --ref main -f approve_digest=" + digestA} {
+		if !strings.Contains(out, w) {
+			t.Errorf("apply-skipped output lacks %q:\n%s", w, out)
+		}
+	}
+	// Public scope: no changes_txt, the command still prints.
+	out, code = runStepScript(t, *print, "", map[string]string{"CHANGES": "", "DIGEST": digestA, "GITHUB_STEP_SUMMARY": sum}, nil)
+	if code != 0 || !strings.Contains(out, "approve_digest="+digestA) {
+		t.Errorf("apply-skipped with no changes_txt (%d):\n%s", code, out)
+	}
+}
+
+// The schedule notice names a newer engine release, and never fails.
+func TestEngine_UpdateNotice(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Engine update notice")
+	for ev, want := range map[string]bool{"schedule": true, "push": false} {
+		if got := runsIn(t, s.If, callCtx(t, f.w, ev, "refs/heads/main", testOwner, "private", nil, nil)); got != want {
+			t.Errorf("notice on %s runs = %v, want %v", ev, got, want)
+		}
+	}
+	fake := func(versions string) map[string]string {
+		return map[string]string{"go": `case "$*" in
+  *-versions*) echo "github.com/TohaUA/github-yaml ` + versions + `" ;;
+  "list -m -f"*) echo "$CUR" ;;
+  *) exit 2 ;;
+esac`}
+	}
+	for _, tc := range []struct {
+		cur, versions, want string
+	}{
+		{"v0.3.0", "v0.2.6 v0.3.0 v0.3.1-rc.1 v0.3.1 v0.4.0", "::notice::github-yaml v0.4.0 available"},
+		{"v0.3.0", "v0.2.6 v0.3.0 v0.3.1-rc.1", ""},
+		{"v0.3.0-rc.1", "v0.2.6 v0.3.0-rc.1", ""},
+		{"v0.3.0", "v0.2.6 v0.3.0", ""},
+	} {
+		out, code := runStepScript(t, s, "", map[string]string{"CUR": tc.cur}, fake(tc.versions))
+		if code != 0 {
+			t.Errorf("%s / %s: exit %d\n%s", tc.cur, tc.versions, code, out)
+		}
+		if tc.want == "" && strings.Contains(out, "::notice::") || tc.want != "" && !strings.Contains(out, tc.want) {
+			t.Errorf("%s / %s: output %q, want %q", tc.cur, tc.versions, out, tc.want)
+		}
+	}
+	if out, code := runStepScript(t, s, "", nil, map[string]string{"go": "exit 1"}); code != 0 {
+		t.Errorf("a failing go list failed the notice (%d):\n%s", code, out)
+	}
+}

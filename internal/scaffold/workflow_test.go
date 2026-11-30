@@ -34,34 +34,48 @@ func scaffoldedWith(t *testing.T, o InitOptions) map[string][]byte {
 	return tree(t, dir)
 }
 
-// workflow is the part of a workflow file the tests read.
+// workflow is the part of a workflow file the tests read: a config repo's
+// workflow (a caller) or one of the engine's reusable workflows (a callee).
 type workflow struct {
 	On          map[string]any    `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
+	Env         map[string]string `yaml:"env"`
 	Concurrency struct {
 		Group            string `yaml:"group"`
 		CancelInProgress bool   `yaml:"cancel-in-progress"`
 	} `yaml:"concurrency"`
-	Jobs map[string]struct {
-		If          string `yaml:"if"`
-		Concurrency struct {
-			Group            string `yaml:"group"`
-			CancelInProgress bool   `yaml:"cancel-in-progress"`
-		} `yaml:"concurrency"`
-		TimeoutMinutes int               `yaml:"timeout-minutes"`
-		Needs          any               `yaml:"needs"`
-		Environment    string            `yaml:"environment"`
-		Env            map[string]string `yaml:"env"`
-		Steps          []struct {
-			Name string            `yaml:"name"`
-			ID   string            `yaml:"id"`
-			If   string            `yaml:"if"`
-			Uses string            `yaml:"uses"`
-			Run  string            `yaml:"run"`
-			Env  map[string]string `yaml:"env"`
-			With map[string]any    `yaml:"with"`
-		} `yaml:"steps"`
-	} `yaml:"jobs"`
+	Jobs map[string]wfJob `yaml:"jobs"`
+}
+
+// wfJob is one job of a workflow.
+type wfJob struct {
+	If          string `yaml:"if"`
+	Concurrency struct {
+		Group            string `yaml:"group"`
+		CancelInProgress bool   `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
+	TimeoutMinutes int               `yaml:"timeout-minutes"`
+	Needs          any               `yaml:"needs"`
+	Environment    string            `yaml:"environment"`
+	Env            map[string]string `yaml:"env"`
+	RunsOn         any               `yaml:"runs-on"`
+	Permissions    any               `yaml:"permissions"`
+	Uses           string            `yaml:"uses"`
+	With           map[string]any    `yaml:"with"`
+	Secrets        any               `yaml:"secrets"`
+	Outputs        map[string]string `yaml:"outputs"`
+	Steps          []wfStep          `yaml:"steps"`
+}
+
+// wfStep is one step of a job.
+type wfStep struct {
+	Name string            `yaml:"name"`
+	ID   string            `yaml:"id"`
+	If   string            `yaml:"if"`
+	Uses string            `yaml:"uses"`
+	Run  string            `yaml:"run"`
+	Env  map[string]string `yaml:"env"`
+	With map[string]any    `yaml:"with"`
 }
 
 func parseWorkflow(t *testing.T, b []byte) workflow {
