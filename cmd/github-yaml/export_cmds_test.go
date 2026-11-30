@@ -579,6 +579,43 @@ func TestExportCheckUnsupported_NewHook(t *testing.T) {
 	}
 }
 
+// A count the token cannot read is unknown (Q1): the CI READ PAT cannot see
+// webhooks the owner's baseline counts, and that is no finding; --update
+// keeps the known count, and a reader that sees it replaces an unreadable
+// baseline line.
+func TestExportCheckUnsupported_UnreadableIsUnknown(t *testing.T) {
+	dir, set := adopted(t, map[string]string{"/repos/acme-org/a/hooks": hooksOne}, "a")
+	known := "repos/a: webhooks: 1 (not managed)\n"
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, known) {
+		t.Fatalf("baseline %q has no %q", got, known)
+	}
+	set("/repos/acme-org/a/hooks", `{"$status":403}`)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("live unreadable: code %d out %q err %q", code, out, errs)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, known) || strings.Contains(got, "not readable") {
+		t.Fatalf("--update with live unreadable: %q", got)
+	}
+	// The reverse: an unreadable baseline line against a live count.
+	unread := "repos/a: webhooks: not readable with this token (HTTP 403 Forbidden)\n"
+	os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte(unread), 0o644)
+	set("/repos/acme-org/a/hooks", `[{"id":1},{"id":2}]`)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("baseline unreadable: code %d out %q err %q", code, out, errs)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); got != "repos/a: webhooks: 2 (not managed)\n" {
+		t.Fatalf("--update with baseline unreadable: %q", got)
+	}
+	// Two known counts that differ are still findings.
+	set("/repos/acme-org/a/hooks", hooksOne)
+	code, out, _ := do("export", "--check-unsupported", "--dir", dir)
+	if code != 1 || out != "+ repos/a: webhooks: 1 (not managed)\n- repos/a: webhooks: 2 (not managed)\n" {
+		t.Fatalf("known counts differ: code %d out %q", code, out)
+	}
+}
+
 func TestExportCheckUnsupported_IgnoresYAMLEdits(t *testing.T) {
 	dir, _ := adopted(t, nil, "a")
 	p := filepath.Join(dir, "repos", "a.yaml")

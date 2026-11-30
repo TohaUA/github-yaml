@@ -491,39 +491,38 @@ func (x exporter) check() int {
 	return code
 }
 
-// checkUnsupported is export --check-unsupported [--update].
+// checkUnsupported is export --check-unsupported [--update]. A count the
+// token cannot read is unknown, not a difference (runner.DiffUnsupported,
+// runner.MergeUnsupported), so the CI READ PAT can run it (Q1).
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
 		return code
-	}
-	if update {
-		if err := runner.WriteUnsupported(x.uns, lines); err != nil {
-			fmt.Fprintln(x.stderr, "export:", err)
-			return exitError
-		}
-		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
-		return 0
 	}
 	base, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export:", err)
 		return exitError
 	}
-	code = 0
-	for _, l := range lines {
-		if !slices.Contains(base, l) {
-			fmt.Fprintln(x.stdout, "+", l)
-			code = exitFindings
+	if update {
+		if err := runner.WriteUnsupported(x.uns, runner.MergeUnsupported(base, lines)); err != nil {
+			fmt.Fprintln(x.stderr, "export:", err)
+			return exitError
 		}
+		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
+		return 0
 	}
-	for _, l := range base {
-		if !slices.Contains(lines, l) {
-			fmt.Fprintln(x.stdout, "-", l)
-			code = exitFindings
-		}
+	added, removed := runner.DiffUnsupported(base, lines)
+	for _, l := range added {
+		fmt.Fprintln(x.stdout, "+", l)
 	}
-	return code
+	for _, l := range removed {
+		fmt.Fprintln(x.stdout, "-", l)
+	}
+	if len(added)+len(removed) > 0 {
+		return exitFindings
+	}
+	return 0
 }
 
 func printUnsupported(w io.Writer, stack string, uns []string) {

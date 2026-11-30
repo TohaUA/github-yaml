@@ -123,3 +123,80 @@ func rewriteUnsupported(path string, f func(line string) (string, bool)) (bool, 
 	}
 	return true, WriteUnsupported(path, out)
 }
+
+// UnsupportedKey is the `<stack>: <what>` of a baseline line, where <what>
+// is the text up to the next ": ", and whether the rest says the token could
+// not read it (`not readable …`, export's unreadable). An environment's
+// count line `environment <env>: secrets: N (…)` (and `variables`) keys as
+// its unreadable twin `environment <env> secrets: not readable …` does.
+func UnsupportedKey(line string) (key string, unreadable bool) {
+	stack, rest, _ := strings.Cut(line, ": ")
+	what, tail, _ := strings.Cut(rest, ": ")
+	if strings.HasPrefix(what, "environment ") {
+		for _, k := range []string{"secrets", "variables"} {
+			if strings.HasPrefix(tail, k+": ") {
+				what += " " + k
+				tail = strings.TrimPrefix(tail, k+": ")
+			}
+		}
+	}
+	return stack + ": " + what, strings.HasPrefix(tail, "not readable")
+}
+
+// unreadableKeys is the set of keys lines report as not readable.
+func unreadableKeys(lines []string) map[string]bool {
+	m := map[string]bool{}
+	for _, l := range lines {
+		if k, u := UnsupportedKey(l); u {
+			m[k] = true
+		}
+	}
+	return m
+}
+
+// DiffUnsupported is export --check-unsupported: the live lines the
+// baseline lacks and the baseline lines live lacks. A count the token
+// cannot read is unknown (Q1), never a difference: an unreadable line is
+// not reported, and neither is a line whose key the other side reports as
+// unreadable.
+func DiffUnsupported(base, live []string) (added, removed []string) {
+	ub, ul := unreadableKeys(base), unreadableKeys(live)
+	onlyIn := func(lines, other []string, hidden map[string]bool) (out []string) {
+		for _, l := range lines {
+			k, u := UnsupportedKey(l)
+			if !u && !hidden[k] && !slices.Contains(other, l) {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	return onlyIn(live, base, ub), onlyIn(base, live, ul)
+}
+
+// MergeUnsupported is the baseline export --check-unsupported --update
+// writes: the live lines, except that where live cannot read a count the
+// baseline knows, the baseline's known line is kept. An unreadable baseline
+// line is replaced by the live line for its key, or dropped when live has
+// none. The result is sorted.
+func MergeUnsupported(base, live []string) []string {
+	known := map[string]bool{}
+	for _, l := range base {
+		if k, u := UnsupportedKey(l); !u {
+			known[k] = true
+		}
+	}
+	ul := unreadableKeys(live)
+	var out []string
+	for _, l := range live {
+		if k, u := UnsupportedKey(l); !u || !known[k] {
+			out = append(out, l)
+		}
+	}
+	for _, l := range base {
+		if k, u := UnsupportedKey(l); !u && ul[k] {
+			out = append(out, l)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
