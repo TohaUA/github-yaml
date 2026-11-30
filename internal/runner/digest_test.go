@@ -81,7 +81,7 @@ func TestChangeLines_Actions(t *testing.T) {
 	var got []string
 	for _, l := range lines {
 		f := strings.Fields(l)
-		if len(f) != 4 || f[0] != "repos/a" || !regexp.MustCompile(`^after=[0-9a-f]{12}$`).MatchString(f[3]) {
+		if len(f) != 4 || f[0] != "repos/a" || !regexp.MustCompile(`^after=[0-9a-f]{64}$`).MatchString(f[3]) {
 			t.Fatalf("malformed line %q", l)
 		}
 		got = append(got, f[1]+" "+f[2])
@@ -115,8 +115,10 @@ func TestAfterHash_SensitiveRedacted(t *testing.T) {
 		t.Fatal("after_sensitive not read from change")
 	}
 	ha, hb := afterHash(a), afterHash(b)
-	if !regexp.MustCompile(`^[0-9a-f]{12}$`).MatchString(ha) {
-		t.Fatalf("hash %q, want 12 hex", ha)
+	// The whole sha256: a truncated value would bind the approval digest to
+	// the planned values no more strongly than the truncation.
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ha) {
+		t.Fatalf("hash %q, want 64 hex", ha)
 	}
 	if ha != hb {
 		t.Fatalf("values that differ only where sensitive (top level and nested a[0].b) hash %s and %s", ha, hb)
@@ -205,7 +207,7 @@ func TestChangeLines_APIWant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`^repos/a api:security_policy PUT want=[0-9a-f]{12}$`)
+	re := regexp.MustCompile(`^repos/a api:security_policy PUT want=[0-9a-f]{64}$`)
 	if len(a) != 1 || len(b) != 1 || !re.MatchString(a[0]) || !re.MatchString(b[0]) {
 		t.Fatalf("lines a=%q b=%q", a, b)
 	}

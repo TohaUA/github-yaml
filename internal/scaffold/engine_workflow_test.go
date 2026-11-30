@@ -1149,7 +1149,7 @@ func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 		t.Errorf("Plan again WANT = %q", again.Env["WANT"])
 	}
 	trailer := "# digest: sha256:" + digestA + "\n"
-	const change = "repos/a github_repository.this update after=0123456789ab\n"
+	const change = "repos/a github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
 	for name, tc := range map[string]struct {
 		summary, changes, class string
 	}{
@@ -1269,10 +1269,10 @@ func TestEngine_ApplySkippedPrintsChanges(t *testing.T) {
 			t.Errorf("%s: scope %s live %s by %s: runs = %v, want %v", held.Name, c.scope, c.vis, c.actor, got, c.runs)
 		}
 	}
-	small := "repos/a github_repository.this update after=0123456789ab\nrepos/b api:merge update\n"
+	small := "repos/a github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nrepos/b api:merge update\n"
 	var big strings.Builder
 	for big.Len() <= 512*1024 {
-		fmt.Fprintf(&big, "repos/r%06d github_repository.this update after=0123456789ab\n", big.Len())
+		fmt.Fprintf(&big, "repos/r%06d github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", big.Len())
 	}
 	const tooLarge = "changes.txt is too large for a job output; see the plan job summary"
 	for name, tc := range map[string]struct{ changes, want string }{

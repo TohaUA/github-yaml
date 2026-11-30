@@ -40,15 +40,17 @@ var volatileAttrs = map[string][]string{
 
 // changeLines lists one stack's content lines, sorted (byte order):
 //
-//	<stack> <address> <create|update|delete|replace|import|forget|read> after=<12hex>
-//	<stack> api:<key> <method> want=<12hex>
+//	<stack> <address> <create|update|delete|replace|import|forget|read> after=<64hex>
+//	<stack> api:<key> <method> want=<64hex>
 //
 // The action is the change's single action, replace for a delete+create
 // pair in either order, and import for a no-op that imports. Other no-ops
 // are skipped, as are terraform_data.schema and terraform_data.guard (plan-
-// time guards with no remote object, as in planChanges). want= is the first
-// 12 hex of the sha256 of the canonical JSON of the API change's Want, so two
-// different writes to one key give different lines.
+// time guards with no remote object, as in planChanges). want= is the hex
+// sha256 of the canonical JSON of the API change's Want, so two different
+// writes to one key give different lines. Both hashes are whole: the digest
+// binds the planned values only through these lines, so a shortened hash
+// would be the strength of the approval.
 func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, error) {
 	p, err := parsePlan(planJSON)
 	if err != nil {
@@ -70,7 +72,7 @@ func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, err
 		if err != nil {
 			return nil, fmt.Errorf("API change %s: %w", ch.Key, err)
 		}
-		out = append(out, fmt.Sprintf("%s api:%s %s want=%s", stack, ch.Key, ch.Method, hash12(b)))
+		out = append(out, fmt.Sprintf("%s api:%s %s want=%s", stack, ch.Key, ch.Method, hashHex(b)))
 	}
 	sort.Strings(out)
 	return out, nil
@@ -93,8 +95,7 @@ func actionToken(rc resourceChange) (string, bool) {
 	}
 }
 
-// afterHash is the first 12 hex of the sha256 of change.after made
-// canonical: every path after_sensitive marks true becomes "(sensitive)",
+// afterHash is the hex sha256 of change.after made canonical: every path after_sensitive marks true becomes "(sensitive)",
 // every path after_unknown marks true is dropped (an object key is removed;
 // a list item becomes null, so the items after it keep their positions), at
 // any depth through objects and lists; then the top-level volatileAttrs of
@@ -120,7 +121,7 @@ func afterHash(rc resourceChange) string {
 		// Values decoded from JSON always marshal again.
 		b = []byte(fmt.Sprint(v))
 	}
-	return hash12(b)
+	return hashHex(b)
 }
 
 // canonicalAfter copies v, replacing the paths sensitive marks true with
@@ -165,9 +166,10 @@ func at(l []any, i int) any {
 	return nil
 }
 
-func hash12(b []byte) string {
+// hashHex is the hex sha256 of b, all 64 digits.
+func hashHex(b []byte) string {
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])[:12]
+	return hex.EncodeToString(sum[:])
 }
 
 // PlanDigest is the hex sha256 of nonComment(summary) + "\n" + changes +
