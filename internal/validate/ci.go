@@ -9,9 +9,11 @@ import (
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
-// hostedRunnerRe is the runner rule for a public-scope config repo: a
-// GitHub-hosted Ubuntu label, never a self-hosted runner set.
-var hostedRunnerRe = regexp.MustCompile(`^ubuntu-`)
+// hostedRunnerRe is the runner rule for a public-scope config repo: exactly
+// one of GitHub's standard hosted Ubuntu labels (ubuntu-latest, ubuntu-slim,
+// ubuntu-NN.NN, ubuntu-NN.NN-arm), never a self-hosted runner set. A prefix
+// match would pass a set that is merely named ubuntu-something.
+var hostedRunnerRe = regexp.MustCompile(`^ubuntu-(latest|slim|[0-9]{2}\.[0-9]{2}(-arm)?)$`)
 
 // CIProblems reports the github-yaml.yaml ci rules Load cannot: a
 // public-scope config repo must run its CI on a GitHub-hosted runner, since a
@@ -22,7 +24,7 @@ func CIProblems(c config.Config) []Problem {
 		return nil
 	}
 	return []Problem{{File: config.FileName, Path: "/ci/runner",
-		Message: fmt.Sprintf("ci.runner %s is not a GitHub-hosted runner (ubuntu-*); a public-scope config repo runs its CI on GitHub-hosted runners only", c.Runner())}}
+		Message: fmt.Sprintf("ci.runner %s is not a GitHub-hosted runner label (ubuntu-latest, ubuntu-slim, ubuntu-NN.NN or ubuntu-NN.NN-arm); a public-scope config repo runs its CI on GitHub-hosted runners only", c.Runner())}}
 }
 
 // SelectedActionsProblems warns for each named config repository whose

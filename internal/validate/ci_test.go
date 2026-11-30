@@ -15,10 +15,21 @@ func TestCIProblems_PublicNeedsHostedRunner(t *testing.T) {
 		!strings.Contains(probs[0].Message, "GitHub-hosted") {
 		t.Fatalf("problems = %+v", probs)
 	}
-	for _, r := range []string{"ubuntu-latest", "ubuntu-24.04", ""} {
+	for _, r := range []string{"ubuntu-latest", "ubuntu-slim", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-24.04-arm", ""} {
 		c.CI.Runner = r
 		if probs := CIProblems(c); len(probs) != 0 {
 			t.Errorf("runner %q: %+v", r, probs)
+		}
+	}
+	// The label is matched exactly: a self-hosted set whose name merely
+	// starts with ubuntu- is not GitHub-hosted, nor is a label GitHub does
+	// not offer.
+	for _, r := range []string{"ubuntu-arc-selfhosted", "ubuntu-", "ubuntu-latest-8-cores", "ubuntu-24.04-arm-set",
+		"ubuntu-latest-arm", "ubuntu-slim-arm", "ubuntu-2404", "ubuntu-24.4", "Ubuntu-latest", "my-ubuntu-latest",
+		"ubuntu-latest\n", "windows-latest", "macos-latest"} {
+		c.CI.Runner = r
+		if probs := CIProblems(c); len(probs) != 1 {
+			t.Errorf("runner %q accepted in scope public: %+v", r, probs)
 		}
 	}
 	// A private or all scope config may run on a self-hosted runner set.

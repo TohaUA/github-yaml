@@ -103,7 +103,7 @@
       "additionalProperties": false,
       "properties": {
         "runner": {
-          "description": "runs-on for every called job: a GitHub-hosted label or a runner scale-set name, never self-hosted. A public-scope config repo must use a GitHub-hosted ubuntu-* label.",
+          "description": "runs-on for every called job: a GitHub-hosted label or a runner scale-set name, never self-hosted. A public-scope config repo must use a GitHub-hosted Ubuntu label: ubuntu-latest, ubuntu-slim, ubuntu-NN.NN or ubuntu-NN.NN-arm.",
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,100}$",
           "not": {
