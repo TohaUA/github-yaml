@@ -1,0 +1,24 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {"address": "module.repository.github_repository_deploy_key.this[\"ci\"]", "mode": "managed", "type": "github_repository_deploy_key", "name": "this", "index": "ci",
+     "change": {"actions": ["create", "delete"], "before": {"title": "ci"}, "after": {"title": "ci"}, "after_unknown": {"id": true}, "after_sensitive": {}}},
+    {"address": "module.repository.github_repository_deploy_key.this[\"cd\"]", "mode": "managed", "type": "github_repository_deploy_key", "name": "this", "index": "cd",
+     "change": {"actions": ["delete", "create"], "before": {"title": "cd"}, "after": {"title": "cd"}, "after_unknown": {"id": true}, "after_sensitive": {}}},
+    {"address": "module.repository.github_repository.this", "mode": "managed", "type": "github_repository", "name": "this",
+     "change": {"actions": ["no-op"], "before": {"name": "a"}, "after": {"name": "a"}, "after_unknown": {}, "after_sensitive": {}, "importing": {"id": "a"}}},
+    {"address": "module.repository.github_branch_default.this", "mode": "managed", "type": "github_branch_default", "name": "this",
+     "change": {"actions": ["no-op"], "before": {"branch": "main"}, "after": {"branch": "main"}, "after_unknown": {}, "after_sensitive": {}}},
+    {"address": "module.repository.github_issue_labels.this[0]", "mode": "managed", "type": "github_issue_labels", "name": "this", "index": 0,
+     "change": {"actions": ["delete"], "before": {"repository": "a"}, "after": null, "after_unknown": {}, "after_sensitive": false}},
+    {"address": "module.repository.github_repository_environment.this[\"prod\"]", "mode": "managed", "type": "github_repository_environment", "name": "this", "index": "prod",
+     "change": {"actions": ["create"], "before": null, "after": {"environment": "prod"}, "after_unknown": {"repository_id": true}, "after_sensitive": {}}},
+    {"address": "module.repository.github_team.gone", "mode": "managed", "type": "github_team", "name": "gone",
+     "change": {"actions": ["forget"], "before": {"name": "gone"}, "after": null, "after_unknown": {}, "after_sensitive": false}},
+    {"address": "data.github_user.me", "mode": "data", "type": "github_user", "name": "me",
+     "change": {"actions": ["read"], "before": null, "after": {"username": "example-user"}, "after_unknown": {"id": true}, "after_sensitive": {}}},
+    {"address": "terraform_data.schema", "mode": "managed", "type": "terraform_data", "name": "schema",
+     "change": {"actions": ["delete", "create"], "before": {}, "after": {}, "after_unknown": {"id": true}, "after_sensitive": {}}}
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

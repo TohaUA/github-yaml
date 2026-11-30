@@ -1,0 +1,17 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository_environment.this[\"prod\"]",
+      "mode": "managed", "type": "github_repository_environment", "name": "this", "index": "prod",
+      "change": {
+        "actions": ["update"],
+        "before": {"environment": "prod", "value": "old", "a": [{"b": "old", "c": "keep"}]},
+        "after": {"environment": "prod", "value": "hidden-a", "a": [{"b": "nested-hidden-a", "c": "keep"}]},
+        "after_unknown": {},
+        "after_sensitive": {"value": true, "a": [{"b": true}]}
+      }
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}

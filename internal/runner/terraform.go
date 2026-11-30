@@ -77,6 +77,9 @@ type Result struct {
 	// ` class=unsafe(<reasons, comma-joined>)`.
 	Safe   bool
 	Unsafe []string
+	// ChangeLines are the stack's lines of ChangesFile (changeLines): one
+	// per resource change that is not a no-op and per API write, sorted.
+	ChangeLines []string
 
 	// stateBlob is the git blob ID of the stack's state file when it was
 	// planned ("" for none); git mode only (StateBlobsFile).
@@ -688,6 +691,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if api, err = e.planAPI(s, &res, pf); err != nil {
 			return res, err
 		}
+	}
+	if res.ChangeLines, err = changeLines(name, js, api); err != nil {
+		return res, err
 	}
 	if e.opt.Classify {
 		res.Safe, res.Unsafe = ClassifyStack(js, api, e.self)

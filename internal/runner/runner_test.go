@@ -508,7 +508,7 @@ func TestPlanAllRunsReposThenOrg(t *testing.T) {
 	if firstOrg < 0 || firstOrg < lastRepo {
 		t.Fatalf("org ran at call %d, last repo call %d", firstOrg, lastRepo)
 	}
-	sum := string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt")))
+	sum := withoutDigest(t, string(mustRead(t, filepath.Join(cfg.Dir, ".plans", "summary.txt"))))
 	want := "repos/a: No changes.\nrepos/b: No changes.\nrepos/c: No changes.\nrepos/d: No changes.\nrepos/e: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n"
 	if sum != want {
 		t.Fatalf("summary.txt\n%s\nwant\n%s", sum, want)
@@ -1247,7 +1247,7 @@ func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	sumPath := filepath.Join(cfg.Dir, ".plans", "summary.txt")
-	if got := string(mustRead(t, sumPath)); got != "repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n" {
+	if got := withoutDigest(t, string(mustRead(t, sumPath))); got != "repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n# retries: 0, waited: 0s\n" {
 		t.Fatalf("summary after plan-all:\n%s", got)
 	}
 

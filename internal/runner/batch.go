@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -48,8 +49,11 @@ func Stacks(cfg config.Config) ([]Stack, error) {
 //
 // The first repo stack is planned alone, so the provider is installed into
 // the plugin cache once; then the pool plans the rest. One budget, client and
-// gate pair serve every job. The summary ends with `# retries: <n>, waited:
-// <d>`, also printed to Stdout as `retries: <n>, waited: <d>`.
+// gate pair serve every job. Below the stack lines the summary carries
+// `# retries: <n>, waited: <d>` (also printed to Stdout as `retries: <n>,
+// waited: <d>`) and ends with the trailer `# digest: sha256:<64hex>`:
+// PlanDigest of the summary, of .plans/changes.txt (every planned stack's
+// ChangeLines, sorted; written first) and, in git mode, of the state blobs.
 //
 // With opt.Require (adopt-clean or no-changes), every planned stack is then
 // gated (CheckRequire): a stack that fails has its plan removed, its summary
@@ -169,6 +173,25 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	if err := os.MkdirAll(filepath.Join(e.dir, ".plans"), 0o755); err != nil {
 		return results, err
 	}
+	var lines []string
+	for _, res := range results {
+		lines = append(lines, res.ChangeLines...)
+	}
+	sort.Strings(lines)
+	var changes strings.Builder
+	for _, l := range lines {
+		changes.WriteString(l + "\n")
+	}
+	if err := os.WriteFile(filepath.Join(e.dir, ChangesFile), []byte(changes.String()), 0o644); err != nil {
+		return results, err
+	}
+	// The digest binds the state blobs only where plan-all records them
+	// (git mode, StateBlobsFile).
+	var digestBlobs map[string]string
+	if e.store != nil {
+		digestBlobs = blobs
+	}
+	sum.WriteString(digestTrailerPrefix + "sha256:" + PlanDigest([]byte(sum.String()), []byte(changes.String()), digestBlobs) + "\n")
 	if err := os.WriteFile(filepath.Join(e.dir, SummaryFile), []byte(sum.String()), 0o644); err != nil {
 		return results, err
 	}
@@ -189,21 +212,22 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	return results, errors.Join(all...)
 }
 
-// removeStalePlans deletes .plans/summary.txt, .plans/state-blobs.json,
-// every *.tfplan under .plans/, every UnmanageLabelsFile record and every
+// removeStalePlans deletes .plans/summary.txt, .plans/changes.txt,
+// .plans/state-blobs.json, every *.tfplan under .plans/, every UnmanageLabelsFile record and every
 // saved API diff (.plans/api/), and nothing else: .plans/imports/ must
 // survive, because a saved plan re-reads its imports file at apply. A missing
 // .plans/ is not an error.
 func removeStalePlans(dir string) error {
 	plans := filepath.Join(dir, ".plans")
 	summary := filepath.Join(dir, SummaryFile)
+	changes := filepath.Join(dir, ChangesFile)
 	blobs := filepath.Join(dir, StateBlobsFile)
 	api := filepath.Join(plans, "api") + string(filepath.Separator)
 	err := filepath.WalkDir(plans, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
+		if d.IsDir() || (p != summary && p != changes && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
 			return nil
 		}
 		return os.Remove(p)
@@ -226,8 +250,10 @@ func summaryEntry(s Stack, res Result, err error) string {
 
 // updateSummary replaces s's line in the config dir's summary.txt with
 // entry, or adds it after the stack lines when plan-all did not list s. The
-// `#` comment lines stay at the end. Without a summary (no plan-all yet) it
-// does nothing.
+// `#` comment lines stay at the end, except the `# digest:` trailer, which
+// it drops: after a single-stack plan, changes.txt and state-blobs.json no
+// longer describe the whole tree, so no digest would be honest (run plan-all
+// again for one). Without a summary (no plan-all yet) it does nothing.
 func updateSummary(dir string, s Stack, entry string) error {
 	path := filepath.Join(dir, SummaryFile)
 	b, err := os.ReadFile(path)
@@ -242,7 +268,7 @@ func updateSummary(dir string, s Stack, entry string) error {
 	found := false
 	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
 		switch {
-		case l == "":
+		case l == "", strings.HasPrefix(l, digestTrailerPrefix):
 		case strings.HasPrefix(l, "#"):
 			comments = append(comments, l)
 		case strings.HasPrefix(l, prefix):

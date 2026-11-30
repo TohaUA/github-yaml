@@ -458,7 +458,7 @@ func TestPlanAll_SummaryHasRetriesLine(t *testing.T) {
 	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	sum := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))
+	sum := withoutDigest(t, string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile))))
 	if !strings.HasSuffix(sum, "\n# retries: 1, waited: 41m5s\n") || !strings.HasPrefix(sum, "repos/a: No changes.\n") {
 		t.Errorf("summary:\n%s", sum)
 	}

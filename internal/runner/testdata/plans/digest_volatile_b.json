@@ -1,0 +1,11 @@
+{
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.repository.github_repository.this",
+      "mode": "managed", "type": "github_repository", "name": "this",
+      "change": {"actions": ["update"], "before": {"name": "a", "has_wiki": false, "etag": "W/\"0\""}, "after": {"name": "a", "has_wiki": true, "etag": "W/\"etag-b\"", "node_id": "R_node-b"}, "after_unknown": {}, "after_sensitive": {}}
+    }
+  ],
+  "planned_values": {"outputs": {"unmanaged": {"value": []}}}
+}
