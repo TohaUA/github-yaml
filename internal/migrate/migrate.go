@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
@@ -168,6 +169,12 @@ func chain(reg []Migration, from, to string) ([]Migration, error) {
 // Run applies the migrations from fromVersion to toVersion to every config
 // file of dir, then rewrites every `$schema` header to toVersion. It returns
 // the files it changed (slash paths), sorted.
+//
+// Every file is read and migrated before the first one is written, so a
+// file that does not parse fails the run with the config repo as it was.
+// github-yaml.yaml is written last: if a write fails, it does not yet hold
+// what a migration added (the default ci block), which a rerun could not
+// tell from what the owner wrote.
 func Run(dir, fromVersion, toVersion string) ([]string, error) {
 	steps, err := chain(Registry, fromVersion, toVersion)
 	if err != nil {
@@ -177,10 +184,13 @@ func Run(dir, fromVersion, toVersion string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var changed []string
+	type write struct {
+		file string
+		b    []byte
+	}
+	var writes, last []write
 	for i, f := range files {
-		full := filepath.Join(dir, filepath.FromSlash(f))
-		orig, err := os.ReadFile(full)
+		orig, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
 		if err != nil {
 			return nil, err
 		}
@@ -192,10 +202,18 @@ func Run(dir, fromVersion, toVersion string) ([]string, error) {
 		if bytes.Equal(b, orig) {
 			continue
 		}
-		if err := os.WriteFile(full, b, 0o644); err != nil {
+		if f == config.FileName {
+			last = append(last, write{f, b})
+			continue
+		}
+		writes = append(writes, write{f, b})
+	}
+	var changed []string
+	for _, w := range append(writes, last...) {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(w.file)), w.b, 0o644); err != nil {
 			return nil, err
 		}
-		changed = append(changed, f)
+		changed = append(changed, w.file)
 	}
 	sort.Strings(changed)
 	return changed, nil

@@ -1126,3 +1126,52 @@ func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
 		t.Errorf("adopt.yml is still there (stat: %v)", err)
 	}
 }
+
+// migrate fails on a config file that does not parse: nothing is written,
+// so no default ci.runner stands in github-yaml.yaml for the owner's choice,
+// and the rerun after the fix still takes the runner from the v0.2.6
+// workflows.
+func TestCmdUpgrade_MigrateFailureWritesNothingAndRerunKeepsLegacyRunner(t *testing.T) {
+	dir := v026(t, "private")
+	for _, f := range []string{ciCaller, rotateCaller} {
+		replaceIn(t, dir, f, `runs-on: ubuntu-latest`, "runs-on: example-runner-set")
+	}
+	header := strings.Replace(strings.SplitN(readFile(t, filepath.Join(dir, "github-yaml.yaml")), "\n", 2)[0], "config.schema.json", "repo.schema.json", 1)
+	bad := filepath.Join(dir, "repos", "zz.yaml")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte(header+"\ntopics: [a, b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, dir)
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "repos/zz.yaml") {
+		t.Fatalf("first run: code %d out %q err %q, want 2 naming repos/zz.yaml", code, out, errs)
+	}
+	after := snapshot(t, dir)
+	for p := range after {
+		if before[p] != after[p] {
+			t.Errorf("%s was written although migrate failed", p)
+		}
+	}
+
+	if err := os.WriteFile(bad, []byte(header+"\ntopics: [a, b]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("rerun: code %d out %q err %q", code, out, errs)
+	}
+	if got := readFile(t, filepath.Join(dir, "github-yaml.yaml")); !strings.Contains(got, "runner: example-runner-set\n") {
+		t.Errorf("the rerun lost the workflows' runner:\n%s", got)
+	}
+	for _, f := range []string{ciCaller, rotateCaller, ".github/workflows/adopt.yml"} {
+		if got := readFile(t, filepath.Join(dir, filepath.FromSlash(f))); !strings.Contains(got, "      runner: example-runner-set\n") {
+			t.Errorf("%s does not carry the workflows' runner:\n%s", f, got)
+		}
+	}
+	if strings.Contains(out, "note: ") {
+		t.Errorf("rerun noted a runner conflict the owner never made: %q", out)
+	}
+}

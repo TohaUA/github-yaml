@@ -310,3 +310,44 @@ func TestMigrate_RCTarget(t *testing.T) {
 		}
 	}
 }
+
+// A file that does not parse fails the run before any file is written.
+func TestMigrate_ParseFailureWritesNothing(t *testing.T) {
+	dir := copyTree(t, "testdata/v026_user_git")
+	bad := filepath.Join(dir, "repos", "zz.yaml")
+	if err := os.WriteFile(bad, []byte(strings.SplitN(readFile(t, dir, "repos/demo.yaml"), "\n", 2)[0]+"\ntopics: [a, b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/demo.yaml", "repos/zz.yaml"} {
+		before[f] = readFile(t, dir, f)
+	}
+	if _, err := Run(dir, "v0.2.6", "v0.3.0"); err == nil || !strings.Contains(err.Error(), "repos/zz.yaml") {
+		t.Fatalf("err = %v, want one naming repos/zz.yaml", err)
+	}
+	for f, want := range before {
+		if got := readFile(t, dir, f); got != want {
+			t.Errorf("%s was written although the run failed:\n%s", f, got)
+		}
+	}
+}
+
+// github-yaml.yaml is written last: when another file cannot be written,
+// it does not yet hold the default ci block, which a rerun could not tell
+// from one the owner wrote.
+func TestMigrate_WriteFailureLeavesConfigFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes read-only files")
+	}
+	dir := copyTree(t, "testdata/v026_user_git")
+	before := readFile(t, dir, "github-yaml.yaml")
+	if err := os.Chmod(filepath.Join(dir, "repos", "demo.yaml"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.2.6", "v0.3.0"); err == nil {
+		t.Fatal("Run succeeded although repos/demo.yaml is read-only")
+	}
+	if got := readFile(t, dir, "github-yaml.yaml"); got != before {
+		t.Errorf("github-yaml.yaml was written before the failing file:\n%s", got)
+	}
+}
