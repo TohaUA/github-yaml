@@ -81,6 +81,17 @@ var (
 	watchRe  = regexp.MustCompile(`^[-A-Za-z0-9_.]{1,100}/[-A-Za-z0-9_.]+\.ya?ml$`)
 )
 
+// ValidRunner refuses a ci.runner CI cannot use: anything but one plain
+// label or scale-set name, and the generic self-hosted in any case, since
+// runs-on labels match case-insensitively. init checks its --runner with it
+// too, since the value is rendered literally into the callers.
+func ValidRunner(r string) error {
+	if !runnerRe.MatchString(r) || strings.EqualFold(r, "self-hosted") {
+		return fmt.Errorf("runner %q must be one runner label or scale-set name (1-100 of A-Z a-z 0-9 . _ -), not self-hosted", r)
+	}
+	return nil
+}
+
 // CI configures the rendered CI callers (init and upgrade). Only kind user
 // with state.mode git has CI workflows, so ci is refused anywhere else.
 type CI struct {
@@ -141,8 +152,10 @@ func (c Config) checkCI() error {
 	if c.Kind != "user" || c.StateMode() != StateGit {
 		return fmt.Errorf("config: %s: ci is only for kind user with state.mode git (kind %s, state.mode %s)", FileName, c.Kind, c.StateMode())
 	}
-	if r := c.CI.Runner; r != "" && (!runnerRe.MatchString(r) || strings.EqualFold(r, "self-hosted")) {
-		return fmt.Errorf("config: %s: ci.runner %q must be one runner label or scale-set name (1-100 of A-Z a-z 0-9 . _ -), not self-hosted", FileName, r)
+	if r := c.CI.Runner; r != "" {
+		if err := ValidRunner(r); err != nil {
+			return fmt.Errorf("config: %s: ci.%w", FileName, err)
+		}
 	}
 	seen := map[string]bool{}
 	for _, w := range c.CI.Watch {

@@ -213,7 +213,7 @@ func TestUsage(t *testing.T) {
 func TestUsage_V02Forms(t *testing.T) {
 	_, _, errs := do("nope")
 	init := "init --owner O --kind user|org [--state git|s3] [--visibility public|private|all] " +
-		"[--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]"
+		"[--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z] [--runner R]"
 	if !strings.Contains(strings.Join(strings.Fields(errs), " "), init) {
 		t.Fatalf("top-level usage lacks %q:\n%s", init, errs)
 	}

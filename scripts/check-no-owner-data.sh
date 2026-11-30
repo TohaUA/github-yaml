@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Fails if owner-specific data leaked into the public engine.
 # The engine's own addresses are the only allowed mentions of its publisher:
-# its Go module path and its published schema URLs (schema $id and the
-# yaml-language-server header every config file carries).
+# its Go module path, its published schema URLs (schema $id and the
+# yaml-language-server header every config file carries) and its reusable
+# workflows' address (the uses: line of every rendered caller, in golden
+# files, tests and docs).
 #
 # Usage: check-no-owner-data.sh            scan the working tree
 #        check-no-owner-data.sh --history  scan every commit's diff and message
@@ -22,7 +24,7 @@ set -u
 cd "$(dirname "$0")/.."
 
 PATTERN=${OWNER_DATA_PATTERN:-}
-ALLOW='github\.com/TohaUA/github-yaml|raw\.githubusercontent\.com/TohaUA/github-yaml/'
+ALLOW='github\.com/TohaUA/github-yaml|raw\.githubusercontent\.com/TohaUA/github-yaml/|TohaUA/github-yaml/\.github/workflows/'
 
 if [ -z "$PATTERN" ]; then
   echo "OWNER_DATA_PATTERN is not set" >&2

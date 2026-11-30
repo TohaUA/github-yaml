@@ -1,0 +1,18 @@
+# Managed by github-yaml v0.1.0 (render sha256:5acb812fbad2df7cc2aa61da98802cc7f99f76c68bf212335e843b8a8d8a6907). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# gomod only: the workflows' only uses: lines are the engine workflow pins,
+# which move together with go.mod through upgrade (a pin moved alone fails
+# the engine version check). An engine bump therefore fails CI until
+# `go tool github-yaml upgrade` runs on its branch.
+version: 2
+updates:
+  # The engine is a tool dependency; `go get -tool` records it as
+  # `// indirect`, which Dependabot skips unless every dependency type is
+  # allowed.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all

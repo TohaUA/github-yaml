@@ -1,10 +1,17 @@
-# Rotate the state key (github-yaml; README "Rotate the state key").
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Rotate the state key (github-yaml; README "Rotate the state key"). The
+# jobs run in the engine's reusable workflow, pinned below to a tagged
+# commit; go.mod must pin the same engine release.
 #
 # Needs GHYAML_STATE_KEY_NEXT (<new-key-id>:<passphrase>) set next to
 # GHYAML_STATE_KEY. rekey rewrites every state file with the next key and
 # prints counts only. Then set GHYAML_STATE_KEY to the next value and delete
 # GHYAML_STATE_KEY_NEXT. purge_history (after a suspected key leak only)
 # replaces the state branch with one commit of the current files.
+{%- if eq .Visibility "public"%}
+# GHYAML_STATE_REPO names the private state repository.
+{%- end%}
 name: rotate-state-key
 
 on:
@@ -15,8 +22,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
+permissions: {}
 
 # A run waits for an earlier run of this workflow on the same ref. GitHub
 # keeps one pending run per group and cancels the older pending one, so a
@@ -25,97 +31,20 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  # The same collaborator check as github-as-code.yml: rekey holds the write
-  # token and the purge force-pushes the state branch.
-  preflight:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: No collaborators besides the owner
-        env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
-          REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          others=$(gh api --paginate "repos/$REPO/collaborators?affiliation=direct" |
-            jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
-          if [ "$others" != 0 ]; then
-            echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
-            exit 1
-          fi
-
-  rekey:
-    needs: preflight
-    # A public repository gets a required reviewer; in a private one only a
-    # write principal (the owner) can dispatch this workflow.
-    environment: ${{ github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    # The jobs that write state (apply in github-as-code.yml, rekey in
-    # rotate-state-key.yml) run one at a time.
-    concurrency:
-      group: state
-      cancel-in-progress: false
-    steps:
-      - uses: {%.Uses "checkout"%}
-        with:
-          persist-credentials: false
-      - uses: {%.Uses "setup-go"%}
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: OpenTofu version from the engine
-        id: tofu
-        run: |
-          set -euo pipefail
-          go mod download
-          echo "version=$(cat "$(go list -m -f '{{.Dir}}' {%.EnginePath%})/.opentofu-version")" >> "$GITHUB_OUTPUT"
-      - uses: {%.Uses "setup-opentofu"%}
-        with:
-          tofu_version: ${{ steps.tofu.outputs.version }}
-          tofu_wrapper: false
-      - name: Rekey
-        env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
-          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-          GITHUB_YAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
+  rotate:
+    permissions:
+      contents: read
+    uses: {%.WorkflowRef "ghyaml-rotate.yml"%}
+    with:
+      runner: {%.Runner%}
+      scope: {%.Visibility%}
+      purge_history: ${{ inputs.purge_history }}
+    secrets:
+      GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+      GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
 {%- if eq .Visibility "public"%}
-          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+      GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
 {%- end%}
-        run: go tool github-yaml rekey --secrets env
-      - name: FORCE PUSH tfstate (purge the state branch history)
-        if: inputs.purge_history
-        env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
-        run: |
-          set -euo pipefail
-          cd .state
-          # The branch the rekey step pushed: the one the clone has checked
-          # out, whatever state branch that step's env named.
-          b=$(git symbolic-ref --short HEAD)
-          # The commit the rekey step pushed: the force push is leased on
-          # it, so a state commit pushed since is never overwritten.
-          tip=$(git rev-parse HEAD)
-          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          git checkout --quiet --orphan purged
-          git rm -r --cached --quiet .
-          find . -path ./.git -prune -o -type f \( -name '*.tfstate' -o -name unsupported.txt \) -print0 |
-            xargs -0 git add --
-          for f in README.md .gitignore; do
-            if [ -e "$f" ]; then git add -- "$f"; fi
-          done
-          git -c user.name=github-yaml -c user.email=github-yaml@localhost commit --quiet -m "state: purge history"
-          if ! git -c credential.helper= push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then
-            echo "::error::the state branch moved after the rekey (or the push failed); nothing was purged. Run the rotation with purge_history again"
-            exit 1
-          fi
-          echo "state branch replaced by one commit"

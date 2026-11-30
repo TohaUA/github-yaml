@@ -1,0 +1,52 @@
+# Managed by github-yaml v0.1.0 (render sha256:8b442f1ac7b1463d47f565f9bdb89f2f8afaf8efd3d1a189b5bba64615d37f59). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Plan on pull requests, apply on main, check drift daily (github-yaml;
+# README "CI"). The jobs run in the engine's reusable workflow, pinned below
+# to a tagged commit; go.mod must pin the same engine release.
+#
+# Secrets (repository secrets unless noted; README "CI" lists their tokens):
+#   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight)
+#   GHYAML_WRITE_TOKEN  write PAT, an environment secret of the apply
+#                       environments only
+#   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>
+# An unsafe plan in a private repository is applied only by a dispatch from
+# main with the digest the held run printed.
+name: github-as-code
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # on.schedule cannot live in a called workflow.
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      approve_digest:
+        type: string
+        default: ""
+        description: "Digest printed by the held run; empty applies safe changes only"
+
+permissions: {}
+
+# A run waits for an earlier run of this workflow on the same ref. GitHub
+# keeps one pending run per group and cancels the older pending one, so a
+# pending run on main can be replaced by a newer one (README "CI").
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    permissions:
+      contents: read
+    uses: TohaUA/github-yaml/.github/workflows/ghyaml-plan-apply.yml@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+    with:
+      runner: example-runner-set
+      scope: private
+      approve_digest: ${{ inputs.approve_digest || '' }}
+    secrets:
+      GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}

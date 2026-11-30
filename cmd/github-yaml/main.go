@@ -73,6 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n"+
 		"  init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]\n"+
 		"       [--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]\n"+
+		"       [--runner R]\n"+
 		"  (each takes --dir, default .; plan, apply, refresh, plan-all and apply-all also take\n"+
 		"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m);\n"+
 		"  those five and unmanaged take --log full|summary (summary: stack names, counts and\n"+

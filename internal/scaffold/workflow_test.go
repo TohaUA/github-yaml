@@ -1,11 +1,13 @@
 package scaffold
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,11 +19,18 @@ import (
 const (
 	ciWorkflow     = ".github/workflows/github-as-code.yml"
 	rotateWorkflow = ".github/workflows/rotate-state-key.yml"
+	adoptWorkflow  = ".github/workflows/adopt.yml"
+	// placeholderSHA stands in for the engine commit a caller pins: the
+	// tests never ask the Go proxy or GitHub.
+	placeholderSHA = "0123456789abcdef0123456789abcdef01234567"
 )
+
+// fakeResolveSHA resolves every version to placeholderSHA, offline.
+func fakeResolveSHA(string) (string, error) { return placeholderSHA, nil }
 
 // gitOpts is a user config repo in git state mode with scope vis.
 func gitOpts(vis string) InitOptions {
-	return InitOptions{Owner: "example-user", Kind: "user", State: "git", Visibility: vis, EngineVersion: "v0.1.0"}
+	return InitOptions{Owner: "example-user", Kind: "user", State: "git", Visibility: vis, EngineVersion: "v0.1.0", ResolveSHA: fakeResolveSHA}
 }
 
 func scaffoldedWith(t *testing.T, o InitOptions) map[string][]byte {
@@ -116,157 +125,21 @@ func TestInit_PublicScopeWorkflowHasNoStateRepoName(t *testing.T) {
 			t.Errorf("%s contains a real op:// reference %q", p, m)
 		}
 	}
-	// The state repository reaches the workflow only as a secret.
-	w := parseWorkflow(t, got[ciWorkflow])
-	for name, job := range w.Jobs {
-		for k, v := range job.Env {
-			if k == "GITHUB_YAML_STATE_REPO" && v != "${{ secrets.GHYAML_STATE_REPO }}" {
-				t.Errorf("job %s: GITHUB_YAML_STATE_REPO = %q, want the GHYAML_STATE_REPO secret", name, v)
+	// The state repository reaches the called workflow only as a secret.
+	for _, p := range []string{ciWorkflow, rotateWorkflow} {
+		w := parseWorkflow(t, got[p])
+		for name, job := range w.Jobs {
+			sec, _ := job.Secrets.(map[string]any)
+			if v := sec["GHYAML_STATE_REPO"]; v != "${{ secrets.GHYAML_STATE_REPO }}" {
+				t.Errorf("%s job %s: GHYAML_STATE_REPO = %v, want the GHYAML_STATE_REPO secret", p, name, v)
 			}
 		}
-	}
-	if !strings.Contains(string(got[ciWorkflow]), "GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}") {
-		t.Error("public-scope workflow does not map GHYAML_STATE_REPO")
 	}
 	// A private config repo keeps its state on its own branch: no state repo.
 	priv := scaffoldedWith(t, gitOpts("private"))
-	if strings.Contains(string(priv[ciWorkflow]), "STATE_REPO") {
-		t.Error("private-scope workflow names a state repository")
-	}
-}
-
-var pinnedUses = regexp.MustCompile(`^uses: [^@\s]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
-
-func TestInit_WorkflowsPinActionsBySHA(t *testing.T) {
-	got := scaffoldedWith(t, gitOpts("public"))
-	for _, p := range []string{ciWorkflow, rotateWorkflow} {
-		n := 0
-		for _, line := range strings.Split(string(got[p]), "\n") {
-			l := strings.TrimPrefix(strings.TrimSpace(line), "- ")
-			if !strings.HasPrefix(l, "uses:") {
-				continue
-			}
-			n++
-			if !pinnedUses.MatchString(l) {
-				t.Errorf("%s: %q is not pinned by commit SHA with a # vX.Y.Z comment", p, l)
-			}
-		}
-		if n == 0 {
-			t.Errorf("%s uses no action", p)
-		}
-	}
-}
-
-func TestInit_WorkflowNeverPullRequestTarget(t *testing.T) {
-	for _, vis := range []string{"public", "private", "all"} {
-		got := scaffoldedWith(t, gitOpts(vis))
-		for _, p := range []string{ciWorkflow, rotateWorkflow} {
-			w := parseWorkflow(t, got[p])
-			if _, ok := w.On["pull_request_target"]; ok {
-				t.Errorf("%s (%s) triggers on pull_request_target", p, vis)
-			}
-		}
-	}
-}
-
-// The engine prefers GH_TOKEN; the workflows export only GITHUB_TOKEN.
-func TestInit_WorkflowNeverSetsGHToken(t *testing.T) {
-	for _, vis := range []string{"public", "private"} {
-		got := scaffoldedWith(t, gitOpts(vis))
-		for _, p := range []string{ciWorkflow, rotateWorkflow} {
-			w := parseWorkflow(t, got[p])
-			for jn, job := range w.Jobs {
-				if _, ok := job.Env["GH_TOKEN"]; ok {
-					t.Errorf("%s (%s) job %s sets GH_TOKEN", p, vis, jn)
-				}
-				for _, s := range job.Steps {
-					if _, ok := s.Env["GH_TOKEN"]; ok || strings.Contains(s.Run, "GH_TOKEN") {
-						t.Errorf("%s (%s) job %s step %q sets GH_TOKEN", p, vis, jn, s.Name)
-					}
-				}
-			}
-			var top struct {
-				Env map[string]string `yaml:"env"`
-			}
-			if err := yaml.Unmarshal(got[p], &top); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := top.Env["GH_TOKEN"]; ok {
-				t.Errorf("%s (%s) sets GH_TOKEN for every job", p, vis)
-			}
-		}
-	}
-}
-
-// The state secrets reach only the steps that run the engine on state, never
-// a job's env, which every step of the job (checkout, setup-go,
-// setup-opentofu, upload-artifact) would see.
-func TestInit_StateSecretsOnlyInStepEnv(t *testing.T) {
-	want := map[string]map[string][]string{
-		ciWorkflow: {
-			"plan":  {"Plan"},
-			"apply": {"Plan again", "Apply", "Push state"},
-		},
-		rotateWorkflow: {"rekey": {"Rekey"}},
-	}
-	for _, vis := range []string{"public", "private"} {
-		got := scaffoldedWith(t, gitOpts(vis))
-		for p, jobs := range want {
-			w := parseWorkflow(t, got[p])
-			for jn, job := range w.Jobs {
-				for k, v := range job.Env {
-					if strings.Contains(v, "secrets.GHYAML_STATE_") {
-						t.Errorf("%s (%s) job %s puts %s in job env", p, vis, jn, k)
-					}
-				}
-				steps := map[string]bool{}
-				for _, s := range jobs[jn] {
-					steps[s] = true
-				}
-				for _, s := range job.Steps {
-					var key, repo bool
-					for k, v := range s.Env {
-						if strings.Contains(v, "secrets.GHYAML_STATE_") {
-							if !steps[s.Name] {
-								t.Errorf("%s (%s) job %s step %q gets state secret %s", p, vis, jn, s.Name, k)
-							}
-							key = key || k == "GITHUB_YAML_STATE_KEY"
-							repo = repo || k == "GITHUB_YAML_STATE_REPO"
-						}
-					}
-					if steps[s.Name] && (!key || repo != (vis == "public")) {
-						t.Errorf("%s (%s) job %s step %q: state key %v, state repo %v", p, vis, jn, s.Name, key, repo)
-					}
-				}
-			}
-		}
-		r := parseWorkflow(t, got[rotateWorkflow])
-		_, env := stepRun(t, r, "rekey", "Rekey")
-		if env["GITHUB_YAML_STATE_KEY_NEXT"] != "${{ secrets.GHYAML_STATE_KEY_NEXT }}" {
-			t.Errorf("rotate (%s) Rekey step lacks GITHUB_YAML_STATE_KEY_NEXT", vis)
-		}
-	}
-}
-
-// Every job has a timeout below GitHub's 6 h default, so a hung tofu or git
-// call cannot hold the state group for hours; the engine jobs' timeout stays
-// above the CLI's default retry budget (2h) for each engine command it runs,
-// so the budget runs out first.
-func TestInit_EveryJobHasATimeout(t *testing.T) {
-	engine := map[string]bool{"plan": true, "apply": true, "rekey": true}
-	got := scaffoldedWith(t, gitOpts("public"))
-	for _, p := range []string{ciWorkflow, rotateWorkflow} {
-		for jn, job := range parseWorkflow(t, got[p]).Jobs {
-			m := job.TimeoutMinutes
-			switch {
-			case m <= 0 || m >= 360:
-				t.Errorf("%s job %s timeout-minutes = %d, want 1..359", p, jn, m)
-			case engine[jn] && m <= 120:
-				t.Errorf("%s job %s timeout-minutes = %d, want more than the 2h retry budget", p, jn, m)
-			case jn == "apply" && m <= 240:
-				// plan-all and apply-all each get the budget.
-				t.Errorf("%s job apply timeout-minutes = %d, want more than two 2h retry budgets", p, m)
-			}
+	for _, p := range callerFiles {
+		if strings.Contains(string(priv[p]), "STATE_REPO") {
+			t.Errorf("private-scope %s names a state repository", p)
 		}
 	}
 }
@@ -285,104 +158,17 @@ func runCtx(event, visibility, ref string, inputs map[string]any, plan map[strin
 	}
 }
 
-// The apply job's `if` and `environment` decide who may apply what. An
-// unsafe plan never applies on its own in a private repository (required
-// reviewers work only in public repositories on Free/Pro/Team): only a
-// workflow_dispatch with apply_unsafe does, in environment apply; in a
-// public repository it goes to apply-review. A safe plan applies in apply.
-func TestInit_UnsafeApplyNeedsDispatchWhileRepoPrivate(t *testing.T) {
-	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
-	apply, ok := w.Jobs["apply"]
-	if !ok {
-		t.Fatal("no apply job")
-	}
-	notice, ok := w.Jobs["apply-skipped"]
-	if !ok {
-		t.Fatal("no apply-skipped job (the ::notice:: for a skipped unsafe apply)")
-	}
-	if !strings.Contains(strings.Join(func() []string {
-		var r []string
-		for _, s := range notice.Steps {
-			r = append(r, s.Run)
-		}
-		return r
-	}(), "\n"), "::notice::") {
-		t.Error("apply-skipped prints no ::notice::")
-	}
-	main := "refs/heads/main"
-	safe := map[string]any{"changes": "true", "class": "safe", "plan_digest": "d"}
-	unsafe := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": "d"}
-	none := map[string]any{"changes": "false", "class": "safe", "plan_digest": "d"}
-	dispatch := map[string]any{"apply_unsafe": true}
-	noDispatch := map[string]any{"apply_unsafe": false}
-	for name, tc := range map[string]struct {
-		ctx    map[string]any
-		runs   bool
-		env    string
-		notice bool
-	}{
-		"private push safe":                {runCtx("push", "private", main, nil, safe), true, "apply", false},
-		"private push unsafe":              {runCtx("push", "private", main, nil, unsafe), false, "", true},
-		"private dispatch unsafe no input": {runCtx("workflow_dispatch", "private", main, noDispatch, unsafe), false, "", true},
-		"private dispatch unsafe input":    {runCtx("workflow_dispatch", "private", main, dispatch, unsafe), true, "apply", false},
-		"public push unsafe":               {runCtx("push", "public", main, nil, unsafe), true, "apply-review", false},
-		"public push safe":                 {runCtx("push", "public", main, nil, safe), true, "apply", false},
-		"public dispatch unsafe input":     {runCtx("workflow_dispatch", "public", main, dispatch, unsafe), true, "apply-review", false},
-		"no changes":                       {runCtx("push", "private", main, nil, none), false, "", false},
-		"pull request":                     {runCtx("pull_request", "public", "refs/pull/1/merge", nil, safe), false, "", false},
-		"schedule":                         {runCtx("schedule", "private", main, nil, safe), false, "", false},
-		"dispatch off main":                {runCtx("workflow_dispatch", "private", "refs/heads/x", dispatch, unsafe), false, "", false},
-	} {
-		v, err := evalExpr(apply.If, tc.ctx)
-		if err != nil {
-			t.Fatalf("apply if: %v", err)
-		}
-		if truthy(v) != tc.runs {
-			t.Errorf("%s: apply runs = %v, want %v", name, truthy(v), tc.runs)
-		}
-		if tc.runs {
-			env, err := evalExpr(apply.Environment, tc.ctx)
-			if err != nil {
-				t.Fatalf("apply environment: %v", err)
-			}
-			if env != tc.env {
-				t.Errorf("%s: environment %v, want %s", name, env, tc.env)
-			}
-		}
-		n, err := evalExpr(notice.If, tc.ctx)
-		if err != nil {
-			t.Fatalf("apply-skipped if: %v", err)
-		}
-		if truthy(n) != tc.notice {
-			t.Errorf("%s: apply-skipped runs = %v, want %v", name, truthy(n), tc.notice)
-		}
-	}
-	// The write token is used only inside the apply job (an environment).
-	for jn, job := range w.Jobs {
-		for _, s := range job.Steps {
-			for _, v := range s.Env {
-				if strings.Contains(v, "GHYAML_WRITE_TOKEN") && jn != "apply" {
-					t.Errorf("job %s step %q uses the write token", jn, s.Name)
-				}
-			}
-		}
-		for _, v := range job.Env {
-			if strings.Contains(v, "GHYAML_WRITE_TOKEN") {
-				t.Errorf("job %s puts the write token in job env", jn)
-			}
-		}
-	}
-}
-
-// The CI shape: triggers, read-only default token, a per-ref workflow
-// concurrency group, and one state group, for the jobs that write state
-// only, that never cancels a running job. Design sections 6 and 8 put every
-// run in one workflow-level group `state`; commit 07878cf deviated from that
-// on purpose, since a pending plan run could cancel a pending apply or
-// rotation there.
+// The caller shape (design §6.2): triggers, a token with no permissions at
+// the workflow level, a per-ref workflow concurrency group that never
+// cancels, and nothing that runs in the caller itself. The jobs, their
+// permissions and the state group live in the engine's workflows
+// (engine_workflow_test.go).
 func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("private"))
 	w := parseWorkflow(t, got[ciWorkflow])
+	if len(w.On) != 4 {
+		t.Errorf("github-as-code.yml triggers = %v, want pull_request, push, workflow_dispatch, schedule", w.On)
+	}
 	for _, ev := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
 		if _, ok := w.On[ev]; !ok {
 			t.Errorf("github-as-code.yml does not trigger on %s", ev)
@@ -394,9 +180,15 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	}
 	wd, _ := w.On["workflow_dispatch"].(map[string]any)
 	in, _ := wd["inputs"].(map[string]any)
-	au, _ := in["apply_unsafe"].(map[string]any)
-	if au["type"] != "boolean" || au["default"] != false {
-		t.Errorf("apply_unsafe input = %v, want boolean default false", au)
+	if len(in) != 1 {
+		t.Errorf("github-as-code.yml dispatch inputs = %v, want approve_digest only", in)
+	}
+	ad, _ := in["approve_digest"].(map[string]any)
+	if ad["type"] != "string" || ad["default"] != "" {
+		t.Errorf("approve_digest input = %v, want string default \"\"", ad)
+	}
+	if got := w.Jobs["run"].With["approve_digest"]; got != "${{ inputs.approve_digest || '' }}" {
+		t.Errorf("approve_digest passed as %v", got)
 	}
 	r := parseWorkflow(t, got[rotateWorkflow])
 	if len(r.On) != 1 {
@@ -405,168 +197,344 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	rd, _ := r.On["workflow_dispatch"].(map[string]any)
 	rin, _ := rd["inputs"].(map[string]any)
 	ph, _ := rin["purge_history"].(map[string]any)
-	if ph["type"] != "boolean" || ph["default"] != false {
-		t.Errorf("purge_history input = %v, want boolean default false", ph)
+	if len(rin) != 1 || ph["type"] != "boolean" || ph["default"] != false {
+		t.Errorf("rotate-state-key.yml dispatch inputs = %v, want purge_history boolean default false", rin)
 	}
-	for name, wf := range map[string]workflow{"github-as-code.yml": w, "rotate-state-key.yml": r} {
-		if len(wf.Permissions) != 1 || wf.Permissions["contents"] != "read" {
-			t.Errorf("%s permissions = %v, want contents: read", name, wf.Permissions)
+	if got := r.Jobs["rotate"].With["purge_history"]; got != "${{ inputs.purge_history }}" {
+		t.Errorf("purge_history passed as %v", got)
+	}
+	a := parseWorkflow(t, got[adoptWorkflow])
+	if len(a.On) != 1 {
+		t.Errorf("adopt.yml triggers = %v, want workflow_dispatch only", a.On)
+	}
+	ar, _ := a.On["workflow_dispatch"].(map[string]any)
+	ain, _ := ar["inputs"].(map[string]any)
+	repos, _ := ain["repos"].(map[string]any)
+	if len(ain) != 1 || repos["type"] != "string" || repos["required"] != true || repos["description"] != "space-separated names, or `missing`" {
+		t.Errorf("adopt.yml dispatch inputs = %v, want repos, a required string", ain)
+	}
+	if got := a.Jobs["adopt"].With["repos"]; got != "${{ inputs.repos }}" {
+		t.Errorf("repos passed as %v", got)
+	}
+	for _, p := range callerFiles {
+		wf := parseWorkflow(t, got[p])
+		if _, ok := wf.On["pull_request_target"]; ok {
+			t.Errorf("%s triggers on pull_request_target", p)
 		}
 		// A run waits only for an earlier run of the same workflow on the
-		// same ref: pull request plans never queue in (or cancel a pending
-		// run of) the state group.
+		// same ref; the state group is taken inside the called workflow.
 		if wf.Concurrency.Group != "${{ github.workflow }}-${{ github.ref }}" || wf.Concurrency.CancelInProgress {
-			t.Errorf("%s concurrency = %+v, want a per-ref group, no cancel", name, wf.Concurrency)
+			t.Errorf("%s concurrency = %+v, want a per-ref group, no cancel", p, wf.Concurrency)
 		}
-	}
-	// Only the jobs that write state share the state group, across both
-	// workflows; it never cancels the job that holds it.
-	for name, c := range map[string]struct {
-		w     workflow
-		state string
-	}{"github-as-code.yml": {w, "apply"}, "rotate-state-key.yml": {r, "rekey"}} {
-		for jn, job := range c.w.Jobs {
-			got := job.Concurrency
-			if jn == c.state {
-				if got.Group != "state" || got.CancelInProgress {
-					t.Errorf("%s job %s concurrency = %+v, want group state, no cancel", name, jn, got)
-				}
-			} else if got.Group != "" {
-				t.Errorf("%s job %s is in concurrency group %q; only %s writes state", name, jn, got.Group, c.state)
-			}
+		var raw map[string]any
+		if err := yaml.Unmarshal(got[p], &raw); err != nil {
+			t.Fatal(err)
 		}
-	}
-	// The purge is the one force push, named so, and runs only on request.
-	var purge bool
-	for _, s := range r.Jobs["rekey"].Steps {
-		if strings.Contains(s.Run, "--force") {
-			purge = true
-			if !strings.Contains(s.Name, "FORCE PUSH tfstate") || s.If != "inputs.purge_history" {
-				t.Errorf("force-push step %q (if %q) is not the named, opt-in purge", s.Name, s.If)
-			}
-		}
-	}
-	if !purge {
-		t.Error("rotate-state-key.yml has no purge step")
-	}
-	// The purge replaces the branch the rekey step just pushed: the one the
-	// .state/ clone has checked out, read before the orphan checkout. It
-	// never names a branch itself, so a GITHUB_YAML_STATE_BRANCH set only on
-	// the Rekey step cannot send the purge to another branch.
-	purgeRun, _ := stepRun(t, r, "rekey", "FORCE PUSH tfstate (purge the state branch history)")
-	read := strings.Index(purgeRun, "b=$(git symbolic-ref --short HEAD)\n")
-	orphan := strings.Index(purgeRun, "git checkout --quiet --orphan")
-	if read < 0 || orphan < 0 || read > orphan {
-		t.Errorf("purge does not read the clone's branch before the orphan checkout:\n%s", purgeRun)
-	}
-	if !strings.Contains(purgeRun, `push --quiet --force-with-lease="refs/heads/$b:$tip" origin "HEAD:refs/heads/$b"; then`+"\n") || strings.Contains(purgeRun, "GITHUB_YAML_STATE_BRANCH") || strings.Contains(purgeRun, "refs/heads/tfstate") {
-		t.Errorf("purge does not push to the clone's branch alone:\n%s", purgeRun)
-	}
-	for _, vis := range []struct{ v, env string }{{"public", "apply-review"}, {"private", "apply"}} {
-		env, err := evalExpr(r.Jobs["rekey"].Environment, runCtx("workflow_dispatch", vis.v, "refs/heads/main", nil, nil))
-		if err != nil || env != vis.env {
-			t.Errorf("rotate in a %s repo: environment %v (%v), want %s", vis.v, env, err, vis.env)
+		if perm, ok := raw["permissions"].(map[string]any); !ok || len(perm) != 0 {
+			t.Errorf("%s permissions = %v, want {}", p, raw["permissions"])
 		}
 	}
 }
 
-// The purge step runs as written, with real git against a local bare
-// remote, in a .state/ clone of the branch the rekey step pushed. A state
-// commit another run pushed after the rekey must survive: the force push is
-// leased on the commit the clone pushed, and a rejected lease fails the step.
-// Without that commit the branch becomes one commit of the current files.
-func TestInit_PurgeLeasesTheRekeyedTip(t *testing.T) {
-	r := parseWorkflow(t, scaffoldedWith(t, gitOpts("private"))[rotateWorkflow])
-	script, _ := stepRun(t, r, "rekey", "FORCE PUSH tfstate (purge the state branch history)")
-	for name, concurrent := range map[string]bool{"concurrent push": true, "quiet remote": false} {
-		t.Run(name, func(t *testing.T) {
-			tmp := t.TempDir()
-			env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull,
-				"GIT_CONFIG_NOSYSTEM=1", "GITHUB_TOKEN=x"}
-			git := func(dir string, args ...string) string {
-				t.Helper()
-				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
-				cmd.Dir, cmd.Env = dir, env
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, out)
+// pinnedUses is a step uses: pinned by commit SHA with its release tag.
+var pinnedUses = regexp.MustCompile(`^uses: [^@\s]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
+
+// callerFiles are the caller workflows of a private or all scope config
+// repo (public scope has no adopt.yml).
+var callerFiles = []string{ciWorkflow, rotateWorkflow, adoptWorkflow}
+
+// callee maps each caller to the engine workflow it calls.
+var callee = map[string]string{ciWorkflow: planApplyFile, rotateWorkflow: rotateFile, adoptWorkflow: adoptFile}
+
+// callerPin is a caller's uses: an engine workflow at a full commit SHA with
+// its release tag (design §8.1). The tag may be a release candidate: the
+// canary pins one.
+var callerPin = regexp.MustCompile(`^[^@\s]+/\.github/workflows/ghyaml-[a-z-]+\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+(-rc\.\d+)?$`)
+
+// scopeCallers renders a config repo of scope vis with runner and returns
+// its caller workflows, parsed and raw, keyed by path.
+func scopeCallers(t *testing.T, vis, runner string) (map[string]workflow, map[string][]byte) {
+	t.Helper()
+	o := gitOpts(vis)
+	o.Runner = runner
+	got := scaffoldedWith(t, o)
+	ws := map[string]workflow{}
+	raw := map[string][]byte{}
+	for p, b := range got {
+		if strings.HasPrefix(p, ".github/workflows/") {
+			ws[p] = parseWorkflow(t, b)
+			raw[p] = b
+		}
+	}
+	return ws, raw
+}
+
+// Each caller passes only inputs and secrets its engine workflow declares
+// (an undeclared one fails the call) and every one that workflow requires
+// (design §8.5).
+func TestCallers_ContractSubset(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		ws, _ := scopeCallers(t, vis, "")
+		for p, w := range ws {
+			if len(w.Jobs) != 1 {
+				t.Errorf("%s (%s): %d jobs, want one calling job", p, vis, len(w.Jobs))
+			}
+			for jn, job := range w.Jobs {
+				name, ok := callee[p]
+				if !ok {
+					t.Errorf("%s (%s): no engine workflow known for this caller", p, vis)
+					continue
 				}
-				return strings.TrimSpace(string(out))
-			}
-			commitPush := func(file string) {
-				w := t.TempDir()
-				git(w, "clone", "--quiet", "--branch", "tfstate", "file://"+filepath.Join(tmp, "remote.git"), ".")
-				if err := os.WriteFile(filepath.Join(w, file), []byte("{}"), 0o644); err != nil {
-					t.Fatal(err)
+				if !strings.Contains(job.Uses, "/.github/workflows/"+name+"@") {
+					t.Errorf("%s (%s) job %s uses %q, want %s", p, vis, jn, job.Uses, name)
 				}
-				git(w, "add", "--", file)
-				git(w, "commit", "--quiet", "-m", "state: "+file)
-				git(w, "push", "--quiet", "origin", "HEAD:refs/heads/tfstate")
-			}
-			bare := filepath.Join(tmp, "remote.git")
-			git(tmp, "init", "--quiet", "--bare", "--initial-branch=tfstate", bare)
-			seed := t.TempDir()
-			git(seed, "init", "--quiet", "--initial-branch=tfstate")
-			if err := os.WriteFile(filepath.Join(seed, "a.tfstate"), []byte("{}"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			git(seed, "add", "--", "a.tfstate")
-			git(seed, "commit", "--quiet", "-m", "state: rekey")
-			git(seed, "push", "--quiet", "file://"+bare, "HEAD:refs/heads/tfstate")
-			cfg := filepath.Join(tmp, "cfg")
-			git(tmp, "clone", "--quiet", "--branch", "tfstate", "file://"+bare, cfg+"/.state")
-			if concurrent {
-				commitPush("b.tfstate")
-			}
-			before := git(bare, "rev-parse", "refs/heads/tfstate")
-			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
-			cmd.Dir, cmd.Env = cfg, env
-			out, err := cmd.CombinedOutput()
-			if concurrent {
-				if err == nil {
-					t.Fatalf("purge passed over a state commit pushed after the rekey:\n%s", out)
+				wc, _ := engineWorkflow(t, name).w.On["workflow_call"].(map[string]any)
+				sec, _ := job.Secrets.(map[string]any)
+				for kind, passed := range map[string]map[string]any{"inputs": job.With, "secrets": sec} {
+					declared, _ := wc[kind].(map[string]any)
+					for k := range passed {
+						if _, ok := declared[k]; !ok {
+							t.Errorf("%s (%s) passes %s %s, which %s does not declare", p, vis, kind, k, name)
+						}
+					}
+					for k, v := range declared {
+						spec, _ := v.(map[string]any)
+						if _, ok := passed[k]; spec["required"] == true && !ok {
+							t.Errorf("%s (%s) does not pass %s %s, which %s requires", p, vis, kind, k, name)
+						}
+					}
 				}
-				if got := git(bare, "rev-parse", "refs/heads/tfstate"); got != before {
-					t.Errorf("remote tip %s, want the concurrent commit %s kept", got, before)
+				for k, v := range sec {
+					if v != "${{ secrets."+k+" }}" {
+						t.Errorf("%s (%s) passes secret %s as %v, want the repository secret of that name", p, vis, k, v)
+					}
 				}
-				if !strings.Contains(string(out), "::error::") {
-					t.Errorf("rejected purge has no ::error:: line:\n%s", out)
-				}
-				return
 			}
-			if err != nil {
-				t.Fatalf("purge: %v\n%s", err, out)
-			}
-			if got := git(bare, "rev-list", "--count", "refs/heads/tfstate"); got != "1" {
-				t.Errorf("%s commits on the purged branch, want 1", got)
-			}
-			if got := git(bare, "ls-tree", "--name-only", "refs/heads/tfstate"); got != "a.tfstate" {
-				t.Errorf("purged tree %q, want a.tfstate", got)
-			}
-		})
+		}
 	}
 }
 
-// A rekey that reports failed>0 exits non-zero; no later step of the rekey
-// job may then run (GitHub's implicit success() holds unless a step's if
-// says always(), failure() or cancelled()), so the purge never runs on a
-// partly rekeyed branch.
-func TestInit_NothingRunsAfterAFailedRekey(t *testing.T) {
+// Every caller pins its engine workflow by the tagged commit, built from
+// the engine's module path (never a typed owner name, design §9).
+func TestCallers_UsesPinnedTaggedSHA(t *testing.T) {
 	for _, vis := range []string{"public", "private"} {
-		r := parseWorkflow(t, scaffoldedWith(t, gitOpts(vis))[rotateWorkflow])
-		after := false
-		for _, s := range r.Jobs["rekey"].Steps {
-			if after && (strings.Contains(s.If, "always()") || strings.Contains(s.If, "failure()") || strings.Contains(s.If, "cancelled()")) {
-				t.Errorf("%s: step %q runs after a failed rekey (if: %s)", vis, s.Name, s.If)
+		ws, raw := scopeCallers(t, vis, "")
+		for p, w := range ws {
+			for jn := range w.Jobs {
+				// The parsed uses: drops the # comment; the raw line keeps it.
+				line := ""
+				for _, l := range strings.Split(string(raw[p]), "\n") {
+					if s, ok := strings.CutPrefix(strings.TrimSpace(l), "uses: "); ok {
+						line = s
+					}
+				}
+				if !callerPin.MatchString(line) {
+					t.Errorf("%s (%s) job %s: uses %q is not <engine>/.github/workflows/ghyaml-*.yml@<sha> # <tag>", p, vis, jn, line)
+				}
+				want := InitOptions{EngineVersion: "v0.1.0", EngineSHA: placeholderSHA}.WorkflowRef(callee[p])
+				if line != want {
+					t.Errorf("%s (%s) uses %q, want %q", p, vis, line, want)
+				}
 			}
-			if s.Name == "Rekey" {
-				after = true
-			}
-		}
-		if !after {
-			t.Fatalf("%s: no Rekey step", vis)
 		}
 	}
+	if got, want := (InitOptions{EngineVersion: "v0.3.0-rc.1", EngineSHA: placeholderSHA}).WorkflowRef("ghyaml-rotate.yml"),
+		"TohaUA/github-yaml/.github/workflows/ghyaml-rotate.yml@"+placeholderSHA+" # v0.3.0-rc.1"; got != want {
+		t.Errorf("WorkflowRef = %q, want %q", got, want)
+	}
+	for _, tmpl := range []string{"workflow-github-as-code.yml.tmpl", "workflow-rotate-state-key.yml.tmpl", "workflow-adopt.yml.tmpl"} {
+		b, err := templates.ReadFile("templates/" + tmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := strings.TrimPrefix(InitOptions{}.EnginePath(), "github.com/")
+		owner, _, _ := strings.Cut(addr, "/")
+		if strings.Contains(string(b), owner) || strings.Contains(string(b), "github-yaml/.github") {
+			t.Errorf("templates/%s types the engine address; build it with WorkflowRef", tmpl)
+		}
+	}
+}
+
+// The callers hold no job logic (design §6.2): one calling job each with
+// its own permissions, the runner and scope as inputs, the cron only in
+// github-as-code.yml, adopt.yml only where CI adoption exists, and the state
+// repository secret only in scope public.
+func TestCallers_Shape(t *testing.T) {
+	for _, vis := range []string{"public", "private", "all"} {
+		for _, runner := range []string{"", testRunner} {
+			if vis == "public" && runner != "" {
+				continue // refused: TestInit_RefusesSelfHostedRunnerInPublicScope
+			}
+			ws, raw := scopeCallers(t, vis, runner)
+			want := runner
+			if want == "" {
+				want = "ubuntu-latest"
+			}
+			if _, ok := ws[adoptWorkflow]; ok != (vis != "public") {
+				t.Errorf("%s: adopt.yml written = %v", vis, ok)
+			}
+			if len(ws) != 2+map[bool]int{true: 1}[vis != "public"] {
+				t.Errorf("%s: workflows %v", vis, keysOf(ws))
+			}
+			for p, w := range ws {
+				_, sched := w.On["schedule"]
+				if sched != (p == ciWorkflow) {
+					t.Errorf("%s (%s) has a schedule = %v", p, vis, sched)
+				}
+				if p == ciWorkflow {
+					s, _ := w.On["schedule"].([]any)
+					c, _ := s[0].(map[string]any)
+					if len(s) != 1 || c["cron"] != "23 5 * * *" {
+						t.Errorf("%s (%s) schedule = %v", p, vis, w.On["schedule"])
+					}
+				}
+				for jn, job := range w.Jobs {
+					if job.Environment != "" || job.RunsOn != nil || len(job.Steps) > 0 || job.TimeoutMinutes != 0 || job.Concurrency.Group != "" || job.If != "" || len(job.Env) > 0 {
+						t.Errorf("%s (%s) job %s runs something itself: %+v", p, vis, jn, job)
+					}
+					if job.With["runner"] != want || job.With["scope"] != vis {
+						t.Errorf("%s (%s) job %s with = %v, want runner %s, scope %s", p, vis, jn, job.With, want, vis)
+					}
+					perm, _ := job.Permissions.(map[string]any)
+					wantPerm := map[string]any{"contents": "read"}
+					if p == adoptWorkflow {
+						wantPerm = map[string]any{"contents": "write", "pull-requests": "write"}
+					}
+					if fmt.Sprint(perm) != fmt.Sprint(wantPerm) {
+						t.Errorf("%s (%s) job %s permissions = %v, want %v", p, vis, jn, job.Permissions, wantPerm)
+					}
+					sec, _ := job.Secrets.(map[string]any)
+					if _, ok := sec["GHYAML_STATE_REPO"]; ok != (vis == "public") {
+						t.Errorf("%s (%s) passes GHYAML_STATE_REPO = %v", p, vis, ok)
+					}
+				}
+				if strings.Contains(string(raw[p]), "GHYAML_STATE_REPO") != (vis == "public") {
+					t.Errorf("%s (%s) names GHYAML_STATE_REPO = %v", p, vis, !(vis == "public"))
+				}
+				if first, _, _ := strings.Cut(string(raw[p]), "\n"); !strings.HasPrefix(first, headerPrefix+"v0.1.0 (render sha256:") {
+					t.Errorf("%s (%s) line 1 = %q, want the managed header", p, vis, first)
+				}
+				if m, ok := checkHeader(raw[p]); !m || !ok {
+					t.Errorf("%s (%s): checkHeader = (%v, %v)", p, vis, m, ok)
+				}
+			}
+		}
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Dependabot keeps the gomod entry (the engine bump is the security signal)
+// and has no github-actions entry: moving a caller's engine pin alone would
+// always fail the skew check (design §8.2, Q4). In a config repo with
+// callers it is a managed file.
+func TestDependabot_NoGithubActions(t *testing.T) {
+	for name, o := range map[string]InitOptions{"user git": gitOpts("private"), "user s3": opts("user"), "org s3": opts("org")} {
+		b := scaffoldedWith(t, o)[".github/dependabot.yml"]
+		var d struct {
+			Updates []struct {
+				Ecosystem string `yaml:"package-ecosystem"`
+			} `yaml:"updates"`
+		}
+		if err := yaml.Unmarshal(b, &d); err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Updates) != 1 || d.Updates[0].Ecosystem != "gomod" {
+			t.Errorf("%s: dependabot updates = %+v, want gomod only:\n%s", name, d.Updates, b)
+		}
+		if strings.Contains(string(b), "github-actions") {
+			t.Errorf("%s: dependabot.yml mentions github-actions:\n%s", name, b)
+		}
+		m, ok := checkHeader(b)
+		if want := o.Workflows(); m != want || ok != want {
+			t.Errorf("%s: dependabot.yml checkHeader = (%v, %v), want managed = %v", name, m, ok, want)
+		}
+	}
+}
+
+// A public-scope config repo runs its CI on GitHub-hosted runners only
+// (design §6.2 validate rules): init refuses another runner before it writes
+// or resolves anything; a runner is refused outside user git, and one that
+// is not a plain label is refused everywhere.
+func TestInit_RefusesSelfHostedRunnerInPublicScope(t *testing.T) {
+	useFakeGo(t)
+	for name, tc := range map[string]struct {
+		o    InitOptions
+		want string
+	}{
+		"public scale set": {func() InitOptions { o := gitOpts("public"); o.Runner = testRunner; return o }(), "GitHub-hosted"},
+		"self-hosted":      {func() InitOptions { o := gitOpts("private"); o.Runner = "Self-Hosted"; return o }(), "self-hosted"},
+		"not a label":      {func() InitOptions { o := gitOpts("private"); o.Runner = "a: b"; return o }(), "runner"},
+		"org":              {func() InitOptions { o := opts("org"); o.Runner = "ubuntu-latest"; return o }(), "--runner"},
+	} {
+		resolved := false
+		tc.o.ResolveSHA = func(string) (string, error) { resolved = true; return placeholderSHA, nil }
+		dir := filepath.Join(t.TempDir(), "c")
+		err := Init(dir, tc.o)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want one naming %q", name, err, tc.want)
+		}
+		if resolved {
+			t.Errorf("%s: the engine SHA was resolved before the refusal", name)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s: refused init created %s", name, dir)
+		}
+	}
+}
+
+// Init resolves the engine commit only when it renders callers, with the
+// version it pins, and before it runs or writes anything: a failed
+// resolution leaves no directory behind.
+func TestInit_ResolvesEngineSHAOnlyForCallers(t *testing.T) {
+	useFakeGo(t)
+	for name, tc := range map[string]struct {
+		o    InitOptions
+		want bool
+	}{
+		"user git": {gitOpts("public"), true},
+		"user s3":  {opts("user"), false},
+		"org s3":   {opts("org"), false},
+		"org git":  {InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"}, false},
+	} {
+		var got []string
+		tc.o.ResolveSHA = func(v string) (string, error) { got = append(got, v); return placeholderSHA, nil }
+		if err := Init(filepath.Join(t.TempDir(), "c"), tc.o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if (len(got) == 1 && got[0] == "v0.1.0") != tc.want || len(got) > 1 {
+			t.Errorf("%s: resolved %v, want a call for v0.1.0 = %v", name, got, tc.want)
+		}
+	}
+	o := gitOpts("private")
+	o.ResolveSHA = func(string) (string, error) { return "", errors.New("refusing to guess") }
+	log := useFakeGo(t)
+	dir := filepath.Join(t.TempDir(), "c")
+	if err := Init(dir, o); err == nil || !strings.Contains(err.Error(), "refusing to guess") {
+		t.Errorf("failed resolution: err = %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("failed resolution created %s", dir)
+	}
+	if b, _ := os.ReadFile(log); len(b) > 0 {
+		t.Errorf("failed resolution ran go:\n%s", b)
+	}
+}
+
+// The private-scope user config repo in git mode, with a runner scale set,
+// as a golden tree (go test -update rewrites it).
+func TestInitScaffold_UserGitPrivate(t *testing.T) {
+	o := gitOpts("private")
+	o.Runner = testRunner
+	got := scaffoldedWith(t, o)
+	compareTree(t, got, filepath.Join("testdata", "init_user_git_private"))
 }
 
 // needsOf is a job's needs, as a list (a bare string is one job).
@@ -607,77 +575,6 @@ func dependsOn(w workflow, job, want string) bool {
 	return walk(job)
 }
 
-// Every job that holds the write token runs after the collaborator
-// preflight (design section 6: every CI run starts with it), in both
-// workflows; the rotation's purge is the one force push.
-func TestInit_WriteTokenJobsNeedPreflight(t *testing.T) {
-	for _, vis := range []string{"public", "private", "all"} {
-		got := scaffoldedWith(t, gitOpts(vis))
-		for _, p := range []string{ciWorkflow, rotateWorkflow} {
-			w := parseWorkflow(t, got[p])
-			if _, ok := w.Jobs["preflight"]; !ok {
-				t.Errorf("%s (%s) has no preflight job", p, vis)
-				continue
-			}
-			var collab bool
-			for _, s := range w.Jobs["preflight"].Steps {
-				if s.Name == "No collaborators besides the owner" {
-					collab = true
-				}
-			}
-			if !collab {
-				t.Errorf("%s (%s) preflight has no collaborator check", p, vis)
-			}
-			holders := 0
-			for jn, job := range w.Jobs {
-				holds := false
-				for _, v := range job.Env {
-					holds = holds || strings.Contains(v, "GHYAML_WRITE_TOKEN")
-				}
-				for _, s := range job.Steps {
-					for _, v := range s.Env {
-						holds = holds || strings.Contains(v, "GHYAML_WRITE_TOKEN")
-					}
-				}
-				if !holds {
-					continue
-				}
-				holders++
-				if !dependsOn(w, jn, "preflight") {
-					t.Errorf("%s (%s) job %s holds the write token without needing preflight", p, vis, jn)
-				}
-			}
-			if holders == 0 {
-				t.Errorf("%s (%s): no job holds the write token", p, vis)
-			}
-		}
-	}
-}
-
-// A public config repository's artifacts are public: in scope public the
-// apply job never uploads the encrypted state; it points to the runbook
-// instead. Private and all keep the encrypted-state artifact.
-func TestInit_PublicScopeUploadsNoState(t *testing.T) {
-	for _, vis := range []string{"public", "private", "all"} {
-		w := parseWorkflow(t, scaffoldedWith(t, gitOpts(vis))[ciWorkflow])
-		var uploads, pointer bool
-		for _, s := range w.Jobs["apply"].Steps {
-			if strings.Contains(s.Uses, "upload-artifact") || strings.Contains(fmt.Sprint(s.With["path"]), ".state") {
-				uploads = true
-			}
-			if s.Name == "Keep the unpushed state" && strings.Contains(s.Run, "After exit 75") {
-				pointer = true
-			}
-		}
-		if uploads != (vis != "public") {
-			t.Errorf("%s: apply job uploads the state = %v", vis, uploads)
-		}
-		if pointer != (vis == "public") {
-			t.Errorf("%s: apply job points to \"After exit 75\" = %v", vis, pointer)
-		}
-	}
-}
-
 // stepRun returns the run script of the step named name in job.
 func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]string) {
 	t.Helper()
@@ -688,22 +585,6 @@ func stepRun(t *testing.T, w workflow, job, name string) (string, map[string]str
 	}
 	t.Fatalf("job %s has no step %q", job, name)
 	return "", nil
-}
-
-// The collaborator preflight runs as written, with a fake gh that serves
-// pages of collaborators: the repository owner alone passes (GitHub lists
-// the owner of a personal repository as a direct collaborator); anyone else,
-// or a failing API call, fails.
-func TestInit_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
-	}
-	got := scaffoldedWith(t, gitOpts("public"))
-	for _, p := range []string{ciWorkflow, rotateWorkflow} {
-		t.Run(filepath.Base(p), func(t *testing.T) {
-			testCollaboratorPreflight(t, parseWorkflow(t, got[p]))
-		})
-	}
 }
 
 func testCollaboratorPreflight(t *testing.T, w workflow) {
@@ -742,109 +623,6 @@ func testCollaboratorPreflight(t *testing.T, w workflow) {
 	}
 	if err := run(`exit 1`); err == nil {
 		t.Error("a failing API call passed")
-	}
-}
-
-// The plan job's Plan step and the apply job's Plan again step run as
-// written, under bash -e -o pipefail like GitHub's run shell, with a fake
-// `go` that writes .plans/summary.txt. A config repo that manages no stack
-// yet (a fresh init) writes only the "# retries" comment line; both steps
-// must pass on it, and Plan again must accept the digest the Plan step
-// produced for the same summary and refuse another one.
-func TestInit_PlanStepsRunOnEmptySummary(t *testing.T) {
-	sha, err := exec.LookPath("sha256sum")
-	if err != nil {
-		t.Skip("sha256sum not on PATH (GitHub-hosted runners have it)")
-	}
-	w := parseWorkflow(t, scaffoldedWith(t, gitOpts("public"))[ciWorkflow])
-	plan, _ := stepRun(t, w, "plan", "Plan")
-	again, _ := stepRun(t, w, "apply", "Plan again")
-	bin := t.TempDir()
-	if err := os.Symlink(sha, filepath.Join(bin, "sha256sum")); err != nil {
-		t.Fatal(err)
-	}
-	// The summary comes from a file: a large one does not fit in one
-	// environment variable on every platform.
-	fakeGo := "#!/bin/sh\nmkdir -p .plans\ncat \"$SUMMARY_FILE\" > .plans/summary.txt\n"
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	run := func(script, summary string, env ...string) (string, error) {
-		dir := t.TempDir()
-		out := filepath.Join(dir, "github_output")
-		cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", script)
-		cmd.Dir = dir
-		sf := filepath.Join(dir, "summary")
-		if err := os.WriteFile(sf, []byte(summary), 0o600); err != nil {
-			return "", err
-		}
-		cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin", "SUMMARY_FILE=" + sf, "GITHUB_OUTPUT=" + out, "EVENT=push"}, env...)
-		if b, err := cmd.CombinedOutput(); err != nil {
-			return "", &exec.ExitError{ProcessState: cmd.ProcessState, Stderr: b}
-		}
-		b, _ := os.ReadFile(out)
-		return string(b), nil
-	}
-	digestOf := func(t *testing.T, outputs string) string {
-		t.Helper()
-		for _, l := range strings.Split(outputs, "\n") {
-			if d, ok := strings.CutPrefix(l, "plan_digest="); ok && len(d) == 64 {
-				return d
-			}
-		}
-		t.Fatalf("no plan_digest in outputs:\n%s", outputs)
-		return ""
-	}
-	for name, summary := range map[string]string{
-		"no stacks":  "# retries: 0, waited: 0s\n",
-		"one stack":  "repos/a: No changes. class=safe\n# retries: 0, waited: 0s\n",
-		"one change": "repos/a: 1 to change. class=safe\n# retries: 0, waited: 0s\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			outputs, err := run(plan, summary)
-			if err != nil {
-				t.Fatalf("Plan step failed: %v\n%s", err, err.(*exec.ExitError).Stderr)
-			}
-			want := "changes=false"
-			if name == "one change" {
-				want = "changes=true"
-			}
-			if !strings.Contains(outputs, want+"\n") {
-				t.Errorf("outputs lack %s:\n%s", want, outputs)
-			}
-			d := digestOf(t, outputs)
-			if _, err := run(again, summary, "WANT="+d); err != nil {
-				t.Errorf("Plan again refused the same summary: %v\n%s", err, err.(*exec.ExitError).Stderr)
-			}
-			if _, err := run(again, "repos/b: 1 to add. class=safe\n", "WANT="+d); err == nil {
-				t.Error("Plan again accepted a different summary")
-			}
-		})
-	}
-	// A summary larger than a pipe buffer: a reader that exits at its first
-	// match must not turn the writer's SIGPIPE into "no match" under
-	// pipefail.
-	var unsafeFirst, manyChanges strings.Builder
-	unsafeFirst.WriteString("repos/a: 1 to destroy. class=unsafe reasons=delete\n")
-	for i := range 3000 {
-		fmt.Fprintf(&unsafeFirst, "repos/s%04d: No changes. class=safe\n", i)
-	}
-	for i := range 2000 {
-		fmt.Fprintf(&manyChanges, "repos/c%04d: 1 to change. class=safe\n", i)
-	}
-	for name, tc := range map[string]struct{ summary, want string }{
-		"large unsafe first": {unsafeFirst.String(), "class=unsafe"},
-		"large changes":      {manyChanges.String(), "changes=true"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			outputs, err := run(plan, tc.summary)
-			if err != nil {
-				t.Fatalf("Plan step failed: %v\n%s", err, err.(*exec.ExitError).Stderr)
-			}
-			if !strings.Contains(outputs, tc.want+"\n") {
-				t.Errorf("outputs lack %s:\n%s", tc.want, outputs)
-			}
-		})
 	}
 }
 

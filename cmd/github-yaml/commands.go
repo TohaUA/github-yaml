@@ -421,6 +421,11 @@ func repoNames(dir string) ([]string, error) {
 // engineVersion is the running engine version export, init and upgrade use.
 var engineVersion = version
 
+// resolveEngineSHA resolves the commit an engine release tag points to,
+// which init and upgrade pin in the callers; tests swap it so they never ask
+// the Go proxy or GitHub.
+var resolveEngineSHA = scaffold.ResolveEngineSHA
+
 // reportRunErr prints a runner error and returns its exit code. An exit-75
 // error goes through runner.Logf (runner.Stderr, `github-yaml: ` prefix,
 // the log mutex) with no command prefix, so its `stopped mid-way` or `state

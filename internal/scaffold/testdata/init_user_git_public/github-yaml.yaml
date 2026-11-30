@@ -6,3 +6,6 @@ state:
 repos:
   visibility: public
 env_file: op.env
+ci:
+  runner: ubuntu-latest
+  watch: []

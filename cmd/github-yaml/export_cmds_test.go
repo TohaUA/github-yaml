@@ -237,6 +237,60 @@ func TestInitCommand(t *testing.T) {
 	}
 }
 
+// placeholderSHA stands in for the engine commit a caller pins.
+const placeholderSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// setResolveEngineSHA swaps the engine commit resolver, like
+// setEngineVersion swaps the build version, so no test asks the Go proxy or
+// GitHub.
+func setResolveEngineSHA(t *testing.T, f func(string) (string, error)) {
+	t.Helper()
+	prev := resolveEngineSHA
+	resolveEngineSHA = f
+	t.Cleanup(func() { resolveEngineSHA = prev })
+}
+
+// A public-scope config repo runs CI on GitHub-hosted runners only: init
+// refuses a scale-set runner there, with every other flag present, so the
+// exit comes from the runner rule.
+func TestInit_RefusesHostedOnlyRunnerViolation(t *testing.T) {
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	dir := filepath.Join(t.TempDir(), "d")
+	code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--state", "git",
+		"--visibility", "public", "--runner", "example-runner-set", "--engine-version", "v0.1.0")
+	if code != 2 || !strings.Contains(errs, "GitHub-hosted") {
+		t.Fatalf("code %d err %q, want 2 and the GitHub-hosted rule", code, errs)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("refused init created the directory")
+	}
+	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--runner", "ubuntu-latest", "--engine-version", "v0.1.0"); code != 2 || !strings.Contains(errs, "--runner") {
+		t.Fatalf("org with --runner: code %d err %q", code, errs)
+	}
+}
+
+// cmdInit resolves the caller pin through the resolveEngineSHA seam, with
+// the version it pins, before it runs go or writes anything.
+func TestInitCommand_ResolvesEngineSHA(t *testing.T) {
+	var asked []string
+	setResolveEngineSHA(t, func(v string) (string, error) {
+		asked = append(asked, v)
+		return "", fmt.Errorf("refusing to guess the engine commit for %s", v)
+	})
+	dir := filepath.Join(t.TempDir(), "d")
+	code, _, errs := do("init", "--dir", dir, "--owner", "example-user", "--kind", "user", "--visibility", "private",
+		"--runner", "example-runner-set", "--engine-version", "v0.3.0")
+	if code != 2 || !strings.Contains(errs, "refusing to guess") {
+		t.Fatalf("code %d err %q, want 2 and the resolver's error", code, errs)
+	}
+	if len(asked) != 1 || asked[0] != "v0.3.0" {
+		t.Errorf("resolver asked for %v, want [v0.3.0]", asked)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("init created the directory although the pin did not resolve")
+	}
+}
+
 func TestUpgradeCommand(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	old := strings.Replace(hdr, "/main/", "/v0.0.9/", 1)
