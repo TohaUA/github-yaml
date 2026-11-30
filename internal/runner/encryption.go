@@ -24,7 +24,10 @@ const EnvStateKeyNext = statestore.EnvStateKeyNext
 // than the 16 OpenTofu's pbkdf2 key provider requires.
 const minPassphrase = 32
 
-var keyIDRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+// keyIDRe: the id names a key provider and a method in TF_ENCRYPTION
+// (key_provider.pbkdf2.<id>), so it must be an OpenTofu identifier: a letter
+// first, then letters, digits or '-'.
+var keyIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
 // StateKey is one state key. ID names the key provider and the method in
 // TF_ENCRYPTION, so it is written into every state file's metadata
@@ -32,7 +35,7 @@ var keyIDRe = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 type StateKey struct{ ID, Passphrase string }
 
 // ParseStateKey reads `<id>:<passphrase>`: the id matches
-// ^[a-z0-9-]{1,32}$ and the passphrase is at least 32 characters; only the
+// ^[a-z][a-z0-9-]{0,31}$ (an OpenTofu identifier) and the passphrase is at least 32 characters; only the
 // first ':' separates them. Leading or trailing whitespace (a secret pasted
 // with its newline) is an error. No error holds any part of s: before the
 // first ':' may be passphrase text when the separator was left out.
@@ -48,7 +51,7 @@ func ParseStateKey(s string) (StateKey, error) {
 		return StateKey{}, errors.New("state key: no ':'; want <id>:<passphrase>")
 	}
 	if !keyIDRe.MatchString(id) {
-		return StateKey{}, errors.New("state key: the id (before the first ':') must match ^[a-z0-9-]{1,32}$")
+		return StateKey{}, errors.New("state key: the id (before the first ':') must match ^[a-z][a-z0-9-]{0,31}$: a lower-case letter first, since OpenTofu reads it as an identifier")
 	}
 	if n := utf8.RuneCountInString(pass); n < minPassphrase {
 		return StateKey{}, fmt.Errorf("state key: the passphrase has %d characters; it needs at least %d", n, minPassphrase)
@@ -111,7 +114,7 @@ func EncryptionConfig(primary StateKey, fallback *StateKey) ([]byte, error) {
 	}
 	for _, k := range keys {
 		if !keyIDRe.MatchString(k.ID) {
-			return nil, errors.New("state key: an id must match ^[a-z0-9-]{1,32}$")
+			return nil, errors.New("state key: an id must match ^[a-z][a-z0-9-]{0,31}$")
 		}
 		c.KeyProvider["pbkdf2"][k.ID] = encPassphrase{Passphrase: k.Passphrase}
 		c.Method["aes_gcm"][k.ID] = encKeys{Keys: "key_provider.pbkdf2." + k.ID}

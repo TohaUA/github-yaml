@@ -61,6 +61,9 @@ func TestParseStateKey_BadID(t *testing.T) {
 		"k_1:" + pass,                        // underscore
 		"k.1:" + pass,                        // dot
 		strings.Repeat("a", 33) + ":" + pass, // too long
+		"2026-11:" + pass,                    // starts with a digit: not an OpenTofu identifier
+		"1k:" + pass,                         // starts with a digit
+		"-k1:" + pass,                        // starts with '-'
 	} {
 		if _, err := ParseStateKey(s); err == nil || !strings.HasPrefix(err.Error(), "state key: ") {
 			t.Errorf("ParseStateKey(%q) err = %v, want a state key: error", s, err)
@@ -337,6 +340,55 @@ func TestPlan_WrongKeyIDIsClearError(t *testing.T) {
 				t.Errorf("%s calls %d, want 1 (never retried)", tc.cmd, n)
 			}
 		})
+	}
+}
+
+// The id names a key provider and a method in TF_ENCRYPTION
+// (key_provider.pbkdf2.<id>), so every id ParseStateKey accepts must be one
+// the real OpenTofu takes as an identifier there: `tofu init` with the
+// engine's TF_ENCRYPTION succeeds for each.
+func TestEncryption_RealTofu_AcceptedIDsInit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real tofu: skipped under -short")
+	}
+	tofu, err := exec.LookPath(tofuBin)
+	if err != nil {
+		t.Skip("tofu not on PATH")
+	}
+	pass := strings.Repeat("p", 32)
+	for _, id := range []string{"k1", "key-2026", "a", "k2026-11", "z-", strings.Repeat("a", 32)} {
+		k, err := ParseStateKey(id + ":" + pass)
+		if err != nil {
+			t.Fatalf("ParseStateKey(%q): %v", id, err)
+		}
+		enc, err := EncryptionConfig(k, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte("terraform {\n  backend \"local\" {}\n}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(tofu, "-chdir="+root, "init", "-input=false", "-backend=true")
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root, "TF_DATA_DIR=" + filepath.Join(root, ".data"), "TF_ENCRYPTION=" + string(enc)}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("id %q: tofu init failed: %v\n%s", id, err, out)
+		}
+	}
+	// Control: the same config with an id starting with a digit fails in
+	// OpenTofu, so the loop above can fail.
+	k, _ := ParseStateKey("k1:" + pass)
+	enc, _ := EncryptionConfig(k, nil)
+	bad := strings.ReplaceAll(string(enc), ".k1", ".2026-11")
+	bad = strings.ReplaceAll(bad, `"k1"`, `"2026-11"`)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte("terraform {\n  backend \"local\" {}\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(tofu, "-chdir="+root, "init", "-input=false", "-backend=true")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root, "TF_DATA_DIR=" + filepath.Join(root, ".data"), "TF_ENCRYPTION=" + bad}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "static variable reference") {
+		t.Errorf("control: id 2026-11 did not fail tofu init as expected: %v\n%s", err, out)
 	}
 }
 
