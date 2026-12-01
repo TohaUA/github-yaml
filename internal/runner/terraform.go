@@ -865,12 +865,17 @@ func (e *engine) pullState(chdir, dataDir string, log io.Writer) (*tfState, erro
 	return parseState(out)
 }
 
-// parseState reads `tofu state pull` output; empty output is no state.
+// parseState reads `tofu state pull` output. Empty output is no state, and
+// so is the empty document an s3 backend returns when no object exists at
+// the key (no lineage, serial 0, no resources).
 func parseState(out []byte) (*tfState, error) {
 	if len(bytes.TrimSpace(out)) == 0 {
 		return nil, nil
 	}
 	var st tfState
+	if err := json.Unmarshal(out, &st); err == nil && st.Lineage == "" && st.Serial == 0 && len(st.Resources) == 0 {
+		return nil, nil
+	}
 	if err := json.Unmarshal(out, &st); err != nil || st.Lineage == "" {
 		return nil, errors.New("runner: `tofu state pull` did not return a state")
 	}
