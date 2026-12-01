@@ -249,7 +249,13 @@ that uses it.
 | `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | Apply |
 | `GHYAML_S3_WRITE_ACCESS_KEY`, `GHYAML_S3_WRITE_SECRET_KEY` | a read-write key of the state store | environment `apply` | Apply |
 
-The environment `apply` must be deployable from `main` only. The apply job
+The environment `apply` must be deployable from `main` only, and the four
+write secrets must live only there: a repository or organization secret
+reaches every job, pull request runs included, so the plan job's Secrets
+present step fails (`a write secret of kind org ... is a repository or
+organization secret; move it to the environment apply`) when any of them is
+set outside the environment. It sees only whether one is set, never its
+value. The apply job
 plans again with the read App and the read-only key (so its digest matches
 the plan job's), then mints the write App token and applies. The write
 App and the read-write key never reach a pull request run. The read App

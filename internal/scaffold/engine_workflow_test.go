@@ -222,8 +222,13 @@ func envIn(t *testing.T, s wfStep, ctx map[string]any) map[string]string {
 
 var secretRef = regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`)
 
-// stepSecrets are the secret names step s's env and with: (a token step's
-// inputs) reference.
+// presenceOnly is a whole value that only tests secrets for non-empty: one
+// ${{ }} of `secrets.X != ''` terms joined by ||. It evaluates to true or
+// false; no secret value reaches the step.
+var presenceOnly = regexp.MustCompile(`^\$\{\{ secrets\.[A-Za-z0-9_]+ != '' (\|\| secrets\.[A-Za-z0-9_]+ != '' )*\}\}$`)
+
+// stepSecrets are the secret names whose values step s's env and with: (a
+// token step's inputs) reference; a presenceOnly value references none.
 func stepSecrets(s wfStep) []string {
 	var out []string
 	vals := make([]string, 0, len(s.Env)+len(s.With))
@@ -236,6 +241,9 @@ func stepSecrets(s wfStep) []string {
 		}
 	}
 	for _, v := range vals {
+		if presenceOnly.MatchString(v) {
+			continue
+		}
 		for _, m := range secretRef.FindAllStringSubmatch(v, -1) {
 			out = append(out, m[1])
 		}
@@ -3066,6 +3074,91 @@ func TestEngine_OrgSkipsStateGitSteps(t *testing.T) {
 				if got := runsIn(t, stepByName(t, f.w, "apply", n).If, ctx); got != want {
 					t.Errorf("%s %s: %s runs = %v, want %v", kind, vis, n, got, want)
 				}
+			}
+		}
+	}
+}
+
+// writeOutsideApply is the plan job's presence-only test of the org write
+// secrets: a boolean, never a value.
+const writeOutsideApply = "${{ secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' || secrets.GHYAML_S3_WRITE_ACCESS_KEY != '' || secrets.GHYAML_S3_WRITE_SECRET_KEY != '' }}"
+
+// The final review's finding 2: an org write secret stored as a repository
+// or organization secret (not in the environment apply) reaches every job,
+// pull request runs included. The plan job, which has no environment, sees
+// only those, so any of them non-empty there fails the run.
+func TestEngine_OrgWriteSecretsOutsideApplyRefused(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Secrets present")
+	if got := s.Env["WRITE_SECRET_OUTSIDE_APPLY"]; got != writeOutsideApply {
+		t.Fatalf("plan Secrets present WRITE_SECRET_OUTSIDE_APPLY = %q, want %q", got, writeOutsideApply)
+	}
+	// The apply job runs in the environment, where the write secrets are
+	// expected: it must not carry the test.
+	for jn, j := range f.w.Jobs {
+		for _, st := range j.Steps {
+			if _, ok := st.Env["WRITE_SECRET_OUTSIDE_APPLY"]; ok && (jn != "plan" || st.Name != "Secrets present") {
+				t.Errorf("job %s step %q carries WRITE_SECRET_OUTSIDE_APPLY", jn, st.Name)
+			}
+		}
+	}
+	const msg = "::error::a write secret of kind org (GHYAML_WRITE_APP_*, GHYAML_S3_WRITE_*) is a repository or organization secret; move it to the environment apply"
+	write := []string{"GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_S3_WRITE_ACCESS_KEY", "GHYAML_S3_WRITE_SECRET_KEY"}
+	for _, kind := range []string{"org", "user"} {
+		for _, leaked := range append([]string{""}, write...) {
+			for _, ev := range []string{"pull_request", "push", "schedule", "workflow_dispatch"} {
+				ctx := callCtx(t, f.w, ev, "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), nil)
+				sec := ctx["secrets"].(map[string]any)
+				for _, n := range write {
+					sec[n] = ""
+				}
+				if leaked != "" {
+					sec[leaked] = "leaked-value"
+				}
+				env := envIn(t, s, ctx)
+				out, code := runStepScript(t, s, "", env, nil)
+				want := 0
+				if kind == "org" && leaked != "" {
+					want = 1
+				}
+				if code != want {
+					t.Errorf("kind %s %s, %q set outside apply: exit %d, want %d\n%s", kind, ev, leaked, code, want, out)
+				}
+				if want == 1 && !strings.Contains(out, msg) {
+					t.Errorf("kind %s %s, %s set: output lacks %q:\n%s", kind, ev, leaked, msg, out)
+				}
+				if strings.Contains(out, "leaked-value") {
+					t.Errorf("kind %s %s: output prints the secret value:\n%s", kind, ev, out)
+				}
+			}
+		}
+	}
+}
+
+// stepSecrets counts a secret whose value reaches a step; the one
+// presence-only form, a whole ${{ }} of `secrets.X != ”` joined by ||, is
+// a boolean and not a value. Anything else that names a secret counts.
+func TestEngine_StepSecretsPresenceOnlyForm(t *testing.T) {
+	for v, want := range map[string][]string{
+		"${{ secrets.GHYAML_WRITE_APP_KEY }}":       {"GHYAML_WRITE_APP_KEY"},
+		writeOutsideApply:                           nil,
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' }}": nil,
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' && secrets.GHYAML_WRITE_APP_KEY || '' }}": {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_KEY"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' || secrets.GHYAML_WRITE_APP_ID }}":        {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_ID"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != 'x' }}":                                      {"GHYAML_WRITE_APP_KEY"},
+		"${{ format('{0}', secrets.GHYAML_WRITE_APP_KEY != '') }}":                        {"GHYAML_WRITE_APP_KEY"},
+		"x ${{ secrets.GHYAML_WRITE_APP_KEY != '' }}":                                     {"GHYAML_WRITE_APP_KEY"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' }}${{ secrets.GHYAML_WRITE_APP_ID }}":     {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_ID"},
+	} {
+		for _, where := range []string{"env", "with"} {
+			s := wfStep{Name: "x"}
+			if where == "env" {
+				s.Env = map[string]string{"V": v}
+			} else {
+				s.With = map[string]any{"v": v}
+			}
+			if got := stepSecrets(s); !slices.Equal(got, want) {
+				t.Errorf("%s %q: stepSecrets = %v, want %v", where, v, got, want)
 			}
 		}
 	}

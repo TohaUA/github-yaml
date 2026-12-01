@@ -1092,7 +1092,9 @@ The organization owners set up, once (owner go): the read App (installed on
 all repositories; it needs Contents read and write, because GitHub shows
 merge settings only to that permission) and the write App; the two store
 keys, scoped to `backend.key_prefix`; the repository secrets above; and the
-environment `apply`, deployable from `main` only, with its four secrets. An
+environment `apply`, deployable from `main` only, with its four secrets
+(only there: the plan fails while any of them is also a repository or
+organization secret, which every run, pull requests included, would get). An
 organization on GitHub Free cannot configure environments on a private
 repository
 (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
