@@ -294,8 +294,10 @@ read and write.
 repository, the engine version, the secrets of the kind), the preflight
 checks, with a read App token:
 
-- the repository is private (`an organization config repository must be
-  private` otherwise);
+- the repository is private or internal, read from `GET /repos/{repo}`
+  (`.visibility`; a schedule event carries no repository object). Any other
+  value, an empty one or a failed call fails with `an organization config
+  repository must be private or internal`;
 - every user with write access to it is an active organization owner: each
   entry of `repos/{repo}/collaborators?affiliation=all` (direct grants,
   team grants, the base permission and outside collaborators) with

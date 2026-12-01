@@ -1053,7 +1053,8 @@ protect `main` with a ruleset that requires a pull request, with no bypass.
 - **Preflight**, every run: a pull request must come from this repository,
   the engine version in `go.mod` must match the workflow's, and the read App
   secrets must be set. With a read App token, it then checks that this
-  repository is private, that every user with write access to it (directly,
+  repository is private or internal (read from the API; it fails closed),
+  that every user with write access to it (directly,
   through a team, through the base permission or as an outside
   collaborator) is one of the organization owners, and that a push or a
   run started by hand was started, and re-run, by organization owners

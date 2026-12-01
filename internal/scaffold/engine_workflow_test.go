@@ -2891,7 +2891,10 @@ func TestEngine_TokensMintedNextToUse(t *testing.T) {
 }
 
 // R5: every user with write on an org config repo is an organization owner,
-// and the repository is private. The log never names a login.
+// and the repository is private (or internal). The visibility is read from
+// the API with the read App token, not from github.event, which a schedule
+// run lacks (finding 3); anything but private or internal fails, an API
+// error too. The log never names a login.
 func TestEngine_OrgOwnersOnlyPreflight(t *testing.T) {
 	jq := jqFake(t)
 	f := engineWorkflow(t, planApplyFile)
@@ -2900,10 +2903,14 @@ func TestEngine_OrgOwnersOnlyPreflight(t *testing.T) {
 		"GITHUB_TOKEN": "${{ steps.read_app.outputs.token }}",
 		"REPO":         "${{ github.repository }}",
 		"OWNER":        "${{ github.repository_owner }}",
-		"VIS":          "${{ github.event.repository.visibility }}",
 	} {
 		if s.Env[k] != want {
 			t.Errorf("env %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	for k, v := range s.Env {
+		if strings.Contains(v, "github.event") {
+			t.Errorf("env %s = %q reads github.event; the visibility comes from the API", k, v)
 		}
 	}
 	pre := f.w.Jobs["preflight"]
@@ -2921,7 +2928,8 @@ func TestEngine_OrgOwnersOnlyPreflight(t *testing.T) {
 	const gh = `for a in "$@"; do
   case $a in
     orgs/*) [ -z "$FAIL_ORGS" ] || exit 1; printf '%s\n' "$ADMINS"; exit 0 ;;
-    repos/*) [ -z "$FAIL_REPOS" ] || exit 1; printf '%s\n' "$COLLABS"; exit 0 ;;
+    repos/*/collaborators*) [ -z "$FAIL_REPOS" ] || exit 1; printf '%s\n' "$COLLABS"; exit 0 ;;
+    "repos/$REPO") [ -z "$FAIL_VIS" ] || exit 1; printf '%s\n' "$VIS"; exit 0 ;;
   esac
 done
 exit 2`
@@ -2929,9 +2937,12 @@ exit 2`
 	const reader = `{"login":"reader","permissions":{"push":false}}`
 	const member = `{"login":"team-dev","permissions":{"push":true}}`
 	for _, tc := range []struct {
-		name, admins, collabs, vis, failOrgs, failRepos string
-		ok                                              bool
+		name, admins, collabs, vis, failOrgs, failRepos, failVis string
+		ok                                                       bool
 	}{
+		{name: "visibility empty", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: ""},
+		{name: "visibility unknown", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "secret"},
+		{name: "visibility call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failVis: "1"},
 		{name: "owners only", admins: `[{"login":"Owner-A"}]`, collabs: "[" + owner + "," + reader + "]", vis: "private", ok: true},
 		{name: "owner on the admins' second page", admins: `[{"login":"someone"}]` + "\n" + `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "internal", ok: true},
 		{name: "team member with write", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "," + member + "]", vis: "private"},
@@ -2941,7 +2952,7 @@ exit 2`
 		{name: "members call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failOrgs: "1"},
 	} {
 		env := map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": tc.vis,
-			"ADMINS": tc.admins, "COLLABS": tc.collabs, "FAIL_ORGS": tc.failOrgs, "FAIL_REPOS": tc.failRepos}
+			"ADMINS": tc.admins, "COLLABS": tc.collabs, "FAIL_ORGS": tc.failOrgs, "FAIL_REPOS": tc.failRepos, "FAIL_VIS": tc.failVis}
 		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh, "jq": jq})
 		if (code == 0) != tc.ok {
 			t.Errorf("%s: exit %d, want ok=%v\n%s", tc.name, code, tc.ok, out)

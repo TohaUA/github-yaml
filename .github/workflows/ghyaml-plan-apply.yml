@@ -248,20 +248,24 @@ jobs:
       # Kind org: every user with write on this repository (direct, team,
       # base permission or outside collaborator: affiliation=all) must be an
       # organization owner, the principals that already hold every power
-      # here. Counts only; no login is printed.
+      # here. Counts only; no login is printed. The visibility comes from
+      # the API (a schedule event carries no repository object); anything
+      # but private or internal fails, and so does a failed call.
       - name: Only organization owners can write
         if: github.actor != 'dependabot[bot]' && inputs.kind == 'org'
         env:
           GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
-          VIS: ${{ github.event.repository.visibility }}
         run: |
           set -euo pipefail
-          if [ "$VIS" = public ]; then
-            echo "::error::an organization config repository must be private"
-            exit 1
-          fi
+          vis=$(gh api "repos/$REPO" --jq .visibility) || vis=''
+          case $vis in
+            private|internal) ;;
+            *)
+              echo "::error::an organization config repository must be private or internal (visibility: ${vis:-unknown})"
+              exit 1 ;;
+          esac
           admins=$(gh api --paginate "orgs/$OWNER/members?role=admin" | jq -s -c '[.[][] | .login | ascii_downcase]')
           n=$(gh api --paginate "repos/$REPO/collaborators?affiliation=all" |
             jq -s --argjson admins "$admins" '[.[][] | select(.permissions.push == true) | (.login | ascii_downcase) as $l | select(($admins | index($l)) == null)] | length')
