@@ -1012,8 +1012,12 @@ it, the run prints a compare link instead of opening the pull request).{{end}}
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`,
 `GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`{{if $pub}},
-`GITHUB_YAML_STATE_REPO`{{end}}). The read PAT must be able to list this
-repository's collaborators (the preflight fails closed otherwise). Whenever
+`GITHUB_YAML_STATE_REPO`{{end}}). The preflight lists this repository's
+collaborators with the workflow's own `GITHUB_TOKEN`, not the read PAT, and
+fails closed when it cannot. {{if $pub}}The read PAT needs this repository in
+its selection only while `repos/` manages it or `ci.watch` names one of its
+workflows.{{else}}The read PAT still needs this repository in its selection:
+the plan reads the state branch with it.{{end}} Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.

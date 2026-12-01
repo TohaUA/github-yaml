@@ -726,8 +726,15 @@ token is the exception: GitHub answers 200 without the merge settings.
 - A preflight fails unless a pull request comes from the same repository, a
   run started by hand was started by the owner, the engine version in
   `go.mod` matches the workflow's `ENGINE_VERSION`, every secret is set, and
-  the repository has no collaborator besides its owner. Dependabot runs only
-  validate.
+  the repository has no collaborator besides its owner. The collaborator
+  check calls "List repository collaborators" with the workflow's own
+  `GITHUB_TOKEN`, not the read PAT: GitHub lists that endpoint under the
+  "Metadata" repository permission (read) for installation access tokens
+  ([Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps?apiVersion=2022-11-28#repository-permissions-for-metadata)),
+  and `GITHUB_TOKEN` is one. The read PAT still needs the config repository
+  in its selection where the plan reads it: the state branch in scope
+  `private` or `all`, and its stack when `repos/` manages it. Dependabot
+  runs only validate.
 - The plan job runs `plan-all --secrets env --log summary --classify` with
   the read token and outputs whether any stack changes, whether any is
   `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line
@@ -927,7 +934,8 @@ start: <cause>` with the hint to install the 1Password CLI (`op`) or pass
 `--secrets env`; when `op` exits before github-yaml runs inside it (a
 denied authorization, a bad `op://` reference), it prints `op run failed
 before github-yaml started` with the hint to fix the `op` error printed
-above it or pass `--secrets env`.
+above it or pass `--secrets env`. Both exit 2, a runtime error, whatever
+`op`'s own exit code (1 would read as findings).
 
 `--secrets env` (the default when `CI=true` and the env file is absent)
 takes the credentials from the environment instead and never runs `op`. CI

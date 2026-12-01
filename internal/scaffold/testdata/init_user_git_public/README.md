@@ -736,8 +736,11 @@ public repositories, so CI from a private config repo needs GitHub Pro
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`,
 `GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`,
-`GITHUB_YAML_STATE_REPO`). The read PAT must be able to list this
-repository's collaborators (the preflight fails closed otherwise). Whenever
+`GITHUB_YAML_STATE_REPO`). The preflight lists this repository's
+collaborators with the workflow's own `GITHUB_TOKEN`, not the read PAT, and
+fails closed when it cannot. The read PAT needs this repository in
+its selection only while `repos/` manages it or `ci.watch` names one of its
+workflows. Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.

@@ -60,8 +60,8 @@ const opHint = "pass --secrets env to take credentials from the environment"
 // OpRunError is an `op run` that failed before github-yaml ran inside it:
 // op could not start (Started false; not on PATH, say), or op exited
 // non-zero without starting it (not signed in, a bad op:// reference).
-// Nothing else reports it, so the CLI prints it; ExitCode gives op's own
-// exit code, or 2 when op did not start.
+// Nothing else reports it, so the CLI prints it; ExitCode gives 2 (a
+// runtime error) whatever op's own code, since 1 means findings.
 type OpRunError struct {
 	Started bool
 	Err     error
@@ -225,12 +225,16 @@ func EnsureInOp(cfg config.Config, fromEnv bool) (reexeced bool, err error) {
 	return true, nil
 }
 
-// ExitCode is the exit status to return for an EnsureInOp error: the
-// child's own code when it exited non-zero, 2 for any other failure, 0 for
-// nil.
+// ExitCode is the exit status to return for an EnsureInOp error: 2 for an
+// *OpRunError (op's own code, often 1, would read as findings), the child's
+// own code when it exited non-zero, 2 for any other failure, 0 for nil.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
+	}
+	var oe *OpRunError
+	if errors.As(err, &oe) {
+		return 2
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() > 0 {

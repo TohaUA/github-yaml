@@ -729,8 +729,10 @@ Actions, "Allow GitHub Actions to create and approve pull requests" (without
 it, the run prints a compare link instead of opening the pull request).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`,
-`GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`). The read PAT must be able to list this
-repository's collaborators (the preflight fails closed otherwise). Whenever
+`GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`). The preflight lists this repository's
+collaborators with the workflow's own `GITHUB_TOKEN`, not the read PAT, and
+fails closed when it cannot. The read PAT still needs this repository in its selection:
+the plan reads the state branch with it. Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.

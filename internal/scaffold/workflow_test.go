@@ -593,8 +593,11 @@ func testCollaboratorPreflight(t *testing.T, w workflow) {
 	if strings.Contains(script, "${{") {
 		t.Fatalf("preflight script interpolates an expression; it must read env only:\n%s", script)
 	}
-	if env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
-		t.Errorf("preflight token = %q, want the read token", env["GITHUB_TOKEN"])
+	// The workflow's own token: "List repository collaborators" needs only
+	// Metadata read for an installation access token, which GITHUB_TOKEN is,
+	// so the read PAT need not select the config repo for this check.
+	if env["GITHUB_TOKEN"] != "${{ github.token }}" {
+		t.Errorf("preflight token = %q, want github.token", env["GITHUB_TOKEN"])
 	}
 	bin := t.TempDir()
 	jq, _ := exec.LookPath("jq")
