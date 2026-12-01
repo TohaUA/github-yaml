@@ -3375,3 +3375,41 @@ func TestEngine_OrgTokenNeverFallsBackToPAT(t *testing.T) {
 		t.Fatal("no step maps a GHYAML_ secret onto GITHUB_TOKEN")
 	}
 }
+
+// Kind org keeps its state on this repository's state branch (org CI is
+// scope private or all only), so no step passes GHYAML_STATE_REPO on as
+// GITHUB_YAML_STATE_REPO, even when that secret is set. Kind user still
+// passes it (scope public names the state repository with it).
+func TestEngine_OrgNeverTakesStateRepoSecret(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	n := 0
+	for _, event := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
+		for _, kind := range []string{"org", "user"} {
+			ref := "refs/heads/main"
+			if event == "pull_request" {
+				ref = "refs/pull/1/merge"
+			}
+			ctx := callCtx(t, f.w, event, ref, testOwner, "private", callInputsKind(kind, "private", digestA), nil)
+			ctx["secrets"].(map[string]any)["GHYAML_STATE_REPO"] = "other/state"
+			for jn, j := range f.w.Jobs {
+				for _, s := range j.Steps {
+					if _, ok := s.Env["GITHUB_YAML_STATE_REPO"]; !ok {
+						continue
+					}
+					n++
+					got := envIn(t, s, ctx)["GITHUB_YAML_STATE_REPO"]
+					want := ""
+					if kind == "user" {
+						want = "other/state"
+					}
+					if got != want {
+						t.Errorf("%s %s: job %s step %q GITHUB_YAML_STATE_REPO = %q, want %q", event, kind, jn, s.Name, got, want)
+					}
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no step sets GITHUB_YAML_STATE_REPO")
+	}
+}

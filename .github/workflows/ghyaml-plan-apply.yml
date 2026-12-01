@@ -371,7 +371,7 @@ jobs:
           owner: ${{ github.repository_owner }}
       # An empty GITHUB_YAML_STATE_REPO (scope private or all) is unset to
       # the engine: the state stays on this repository's state branch (kind
-      # org passes none). The App variables are empty for kind user; the
+      # org passes none, whatever GHYAML_STATE_REPO holds). The App variables are empty for kind user; the
       # engine drops GITHUB_APP_* for user stacks. GITHUB_TOKEN is also the
       # token git clones the state branch with.
       - name: Plan
@@ -380,7 +380,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -662,7 +662,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -715,7 +715,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
@@ -745,7 +745,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
-          GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app_push.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
