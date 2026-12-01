@@ -228,20 +228,28 @@ func TestLoad_CIBlock(t *testing.T) {
 			t.Fatalf("%q in user git: ci %+v err %v", body, c.CI, err)
 		}
 	}
+	c, err = Load(write(t, ok+"ci: {runner: example-runner-set, watch: [some-repo/github-as-code.yml]}\n"))
+	if err != nil || c.CI.Runner != "example-runner-set" {
+		t.Fatalf("org s3 ci: ci %+v err %v", c.CI, err)
+	}
 	// Each case names the substring its refusal must carry, so a case
 	// refused by another rule fails.
 	refused := map[string]struct{ body, want string }{
-		"runner self-hosted":   {userGitOK + "ci: {runner: self-hosted}\n", "ci.runner"},
-		"runner Self-Hosted":   {userGitOK + "ci: {runner: Self-Hosted}\n", "ci.runner"},
-		"runner with space":    {userGitOK + "ci: {runner: \"a b\"}\n", "ci.runner"},
-		"runner expression":    {userGitOK + "ci: {runner: \"${{ x }}\"}\n", "ci.runner"},
-		"runner too long":      {userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n", "ci.runner"},
-		"watch other owner":    {userGitOK + "ci: {watch: [other/repo/x.yml]}\n", "ci.watch entry"},
-		"watch not yaml":       {userGitOK + "ci: {watch: [repo/x.txt]}\n", "ci.watch entry"},
-		"watch dot-dot repo":   {userGitOK + "ci: {watch: [../x.yml]}\n", "ci.watch entry"},
-		"watch duplicate":      {userGitOK + "ci: {watch: [repo/x.yml, repo/x.yml]}\n", "ci.watch lists"},
-		"ci on kind org":       {gitOK + "ci: {runner: example-runner-set}\n", "only for kind user"},
-		"ci with s3 state":     {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n", "only for kind user"},
+		"runner self-hosted": {userGitOK + "ci: {runner: self-hosted}\n", "ci.runner"},
+		"runner Self-Hosted": {userGitOK + "ci: {runner: Self-Hosted}\n", "ci.runner"},
+		"runner with space":  {userGitOK + "ci: {runner: \"a b\"}\n", "ci.runner"},
+		"runner expression":  {userGitOK + "ci: {runner: \"${{ x }}\"}\n", "ci.runner"},
+		"runner too long":    {userGitOK + "ci: {runner: " + strings.Repeat("r", 101) + "}\n", "ci.runner"},
+		"watch other owner":  {userGitOK + "ci: {watch: [other/repo/x.yml]}\n", "ci.watch entry"},
+		"watch not yaml":     {userGitOK + "ci: {watch: [repo/x.txt]}\n", "ci.watch entry"},
+		"watch dot-dot repo": {userGitOK + "ci: {watch: [../x.yml]}\n", "ci.watch entry"},
+		"watch duplicate":    {userGitOK + "ci: {watch: [repo/x.yml, repo/x.yml]}\n", "ci.watch lists"},
+		"ci on kind org":     {gitOK + "ci: {runner: example-runner-set}\n", "only for kind user with state.mode git or kind org with state.mode s3"},
+		"ci with s3 state":   {strings.Replace(ok, "kind: org", "kind: user", 1) + "ci: {runner: example-runner-set}\n", "only for kind user with state.mode git or kind org with state.mode s3"},
+		// Kind org with state s3 has CI only when ci.runner names a runner.
+		"org s3 empty ci":      {ok + "ci: {}\n", "ci.runner is required for kind org"},
+		"org s3 null ci":       {ok + "ci:\n", "ci.runner is required for kind org"},
+		"org s3 watch only":    {ok + "ci: {watch: [r/x.yml]}\n", "ci.runner is required for kind org"},
 		"unknown key under ci": {userGitOK + "ci: {runners: x}\n", "field runners not found"},
 		// A bare `ci:` (null) is a present ci key, refused where ci: {} is.
 		"null ci on kind org":    {gitOK + "ci:\n", "only for kind user"},

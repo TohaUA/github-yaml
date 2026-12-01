@@ -98,7 +98,7 @@
       }
     },
     "ci": {
-      "description": "The rendered CI callers (init and upgrade). Only for kind user with state.mode git.",
+      "description": "The rendered CI callers (init and upgrade). Only for kind user with state.mode git, or kind org with state.mode s3 (ci.runner required).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -131,25 +131,48 @@
   },
   "dependentSchemas": {
     "ci": {
-      "description": "CI workflows exist only for kind user with state.mode git.",
-      "required": [
-        "state"
-      ],
-      "properties": {
-        "kind": {
-          "const": "user"
-        },
-        "state": {
+      "description": "Only for kind user with state.mode git, or kind org with state.mode s3 (ci.runner required).",
+      "anyOf": [
+        {
           "required": [
-            "mode"
+            "state"
           ],
           "properties": {
-            "mode": {
-              "const": "git"
+            "kind": {
+              "const": "user"
+            },
+            "state": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "git"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "org"
+            },
+            "state": {
+              "properties": {
+                "mode": {
+                  "const": "s3"
+                }
+              }
+            },
+            "ci": {
+              "required": [
+                "runner"
+              ]
             }
           }
         }
-      }
+      ]
     }
   },
   "if": {
