@@ -2956,10 +2956,19 @@ exit 2`
 	}
 }
 
-// R6: an org dispatch needs both actors to be active organization owners.
-func TestEngine_OrgDispatchByOrgOwner(t *testing.T) {
+// orgOwnerStep is the org owner check of a run that can apply.
+const orgOwnerStep = "Started by an organization owner"
+
+// orgOwnerError is its ::error:: line.
+const orgOwnerError = "::error::a push or dispatch run must be started, and re-run, by an organization owner"
+
+// R6, and the final review's finding 1: every org run that can apply (a
+// push or a dispatch; not a pull request, not the drift schedule) needs both
+// actors to be active organization owners. The read App has Contents write
+// and can push to main; a push by an App or a bot must never apply.
+func TestEngine_OrgApplyingRunsStartedByOrgOwner(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
-	s := stepByName(t, f.w, "preflight", "Dispatched by an organization owner")
+	s := stepByName(t, f.w, "preflight", orgOwnerStep)
 	user := stepByName(t, f.w, "preflight", "Dispatched by the owner")
 	for k, want := range map[string]string{
 		"GITHUB_TOKEN":     "${{ steps.read_app.outputs.token }}",
@@ -2977,8 +2986,10 @@ func TestEngine_OrgDispatchByOrgOwner(t *testing.T) {
 	}{
 		{"workflow_dispatch", "org", true, false},
 		{"workflow_dispatch", "user", false, true},
-		{"push", "org", false, false},
+		{"push", "org", true, false},
+		{"push", "user", false, false},
 		{"pull_request", "org", false, false},
+		{"schedule", "org", false, false},
 	} {
 		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", testOwner, "private", callInputsKind(tc.kind, "private", ""), nil)
 		if got := runsIn(t, s.If, ctx); got != tc.org {
@@ -3002,6 +3013,9 @@ exit 2`
 		code              int
 	}{
 		{"boss", "boss", 0},
+		// A push by the read App's installation token.
+		{"ghyaml-read[bot]", "ghyaml-read[bot]", 1},
+		{"boss", "ghyaml-read[bot]", 1},
 		{"member", "member", 1},
 		{"pending", "pending", 1},
 		{"boss", "member", 1},
@@ -3014,7 +3028,7 @@ exit 2`
 		if code != tc.code {
 			t.Errorf("actor %q, triggering %q: exit %d, want %d\n%s", tc.actor, tc.triggering, code, tc.code, out)
 		}
-		if tc.code != 0 && !strings.Contains(out, "::error::only an organization owner may dispatch this workflow") {
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
 			t.Errorf("actor %q, triggering %q: output lacks the ::error:: line:\n%s", tc.actor, tc.triggering, out)
 		}
 	}

@@ -131,7 +131,8 @@ jobs:
               exit 1 ;;
           esac
       # A re-run keeps the first run's actor; triggering_actor is who re-ran.
-      # An organization's dispatch is checked below, with the read App.
+      # An organization's push or dispatch is checked below, with the read
+      # App.
       - name: Dispatched by the owner
         if: github.event_name == 'workflow_dispatch' && inputs.kind != 'org'
         env:
@@ -200,10 +201,13 @@ jobs:
           app-id: ${{ secrets.GHYAML_READ_APP_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
           owner: ${{ github.repository_owner }}
-      # In an organization the owner is the org: both actors must be active
-      # organization owners.
-      - name: Dispatched by an organization owner
-        if: github.event_name == 'workflow_dispatch' && inputs.kind == 'org'
+      # In an organization the owner is the org: both actors of a run that
+      # can apply (every event but a pull request and the drift schedule)
+      # must be active organization owners. The read App has Contents write
+      # and can push to main; a push by an App or a bot never applies. A
+      # re-run keeps the first run's actor; triggering_actor is who re-ran.
+      - name: Started by an organization owner
+        if: inputs.kind == 'org' && github.event_name != 'pull_request' && github.event_name != 'schedule'
         env:
           GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
           ACTOR: ${{ github.actor }}
@@ -217,7 +221,7 @@ jobs:
               r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
             fi
             if [ "$r" != "active admin" ]; then
-              echo "::error::only an organization owner may dispatch this workflow"
+              echo "::error::a push or dispatch run must be started, and re-run, by an organization owner"
               exit 1
             fi
           done

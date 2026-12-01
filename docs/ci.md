@@ -251,8 +251,12 @@ that uses it.
 
 The environment `apply` must be deployable from `main` only. The apply job
 plans again with the read App and the read-only key (so its digest matches
-the plan job's), then mints the write App token and applies. A pull
-request run never holds the write App or the read-write key.
+the plan job's), then mints the write App token and applies. The write
+App and the read-write key never reach a pull request run. The read App
+has Contents write (below), so it can push, also to `main`; a push by
+anyone other than an active organization owner never applies (the
+preflight below). As defense in depth, protect `main` with a ruleset that
+requires a pull request, with no bypass.
 
 **Read App permissions.** Repository: Metadata read, Administration read,
 Actions read, Contents **read and write** (GitHub shows merge settings only
@@ -293,9 +297,11 @@ checks, with a read App token:
   owners already hold every power over the repository (its secrets, its
   workflows), so they are the only write principals CI accepts. The step
   prints counts, never a login;
-- a run started by hand was started, and re-run, by an organization owner:
+- a run that can apply (every event but `pull_request` and `schedule`:
+  a push or a dispatch) was started, and re-run, by an organization owner:
   `orgs/{org}/memberships/{actor}` must be `active` with role `admin` for
-  both `github.actor` and `github.triggering_actor`.
+  both `github.actor` and `github.triggering_actor`. A push by an App's
+  installation token (its actor is the App's bot) fails here.
 
 **Token lifetime.** An installation token lasts 1 hour. A plan or an apply
 step that runs longer than that fails with GitHub's 401 from that point on;
