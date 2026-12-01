@@ -186,6 +186,16 @@ func callInputsKind(kind, scope, digest string) map[string]any {
 	return map[string]any{"runner": testRunner, "scope": scope, "approve_digest": digest, "kind": kind}
 }
 
+// callInputsUnsafe is callInputsKind with the unsafe input; an empty unsafe
+// leaves it out, as a caller that does not pass it.
+func callInputsUnsafe(kind, scope, digest, unsafe string) map[string]any {
+	in := callInputsKind(kind, scope, digest)
+	if unsafe != "" {
+		in["unsafe"] = unsafe
+	}
+	return in
+}
+
 // runsIn reports whether an if: (a job's or a step's) is true in ctx; an
 // empty if: is GitHub's implicit success(), true here.
 func runsIn(t *testing.T, cond string, ctx map[string]any) bool {
@@ -491,7 +501,7 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 	}
 	want := map[string]contract{
 		planApplyFile: {
-			inputs:   []string{"approve_digest", "kind", "runner", "scope"},
+			inputs:   []string{"approve_digest", "kind", "runner", "scope", "unsafe"},
 			required: []string{"runner", "scope"},
 			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
 				"GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
@@ -564,6 +574,12 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			k, _ := in["kind"].(map[string]any)
 			if k["type"] != "string" || k["default"] != "user" {
 				t.Errorf("kind input = %v, want string default \"user\"", k)
+			}
+			// A caller without unsafe (every caller of a config without
+			// ci.unsafe auto) holds unsafe plans, as before.
+			u, _ := in["unsafe"].(map[string]any)
+			if u["type"] != "string" || u["default"] != "hold" {
+				t.Errorf("unsafe input = %v, want string default \"hold\"", u)
 			}
 			for _, o := range c.outputs {
 				v, _ := out[o].(map[string]any)
@@ -838,6 +854,7 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 		"APPROVE": "${{ inputs.approve_digest }}",
 		"WANT":    "${{ needs.plan.outputs.plan_digest }}",
 		"CLASS":   "${{ needs.plan.outputs.class }}",
+		"UNSAFE":  "${{ inputs.unsafe }}",
 	} {
 		if s.Env[k] != want {
 			t.Errorf("Approve %s = %q, want %q", k, s.Env[k], want)
@@ -867,6 +884,13 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 		{d + "\n" + d, "safe", "private", 1, format},
 		{" " + d, "safe", "private", 1, format},
 	} {
+		// UNSAFE hold, or absent, is today's gate.
+		for _, unsafe := range []string{"", "hold"} {
+			out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis, "UNSAFE": unsafe}, nil)
+			if code != tc.code {
+				t.Errorf("(%q, %s, %s, unsafe %q): exit %d, want %d\n%s", tc.approve, tc.class, tc.vis, unsafe, code, tc.code, out)
+			}
+		}
 		out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis}, nil)
 		if code != tc.code {
 			t.Errorf("(%q, %s, %s): exit %d, want %d\n%s", tc.approve, tc.class, tc.vis, code, tc.code, out)
@@ -876,6 +900,33 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 		}
 		if tc.msg == differs && strings.Contains(out, format) {
 			t.Errorf("(%q, %s, %s): a well-formed digest got the format message:\n%s", tc.approve, tc.class, tc.vis, out)
+		}
+	}
+	// UNSAFE auto: an unsafe plan needs no approve_digest, but a given one
+	// must still be well formed and equal the plan job's. Only the exact
+	// value auto lifts the hold.
+	for _, tc := range []struct {
+		approve, class, vis, unsafe string
+		code                        int
+		msg                         string
+	}{
+		{"", "unsafe", "private", "auto", 0, ""},
+		{"", "safe", "private", "auto", 0, ""},
+		{d, "unsafe", "private", "auto", 0, ""},
+		{digestB, "unsafe", "private", "auto", 1, differs},
+		{digestB, "safe", "private", "auto", 1, differs},
+		{"sha256:" + d, "unsafe", "private", "auto", 1, format},
+		{"", "unsafe", "public", "auto", 0, ""},
+		{"", "unsafe", "private", "Auto", 1, differs},
+		{"", "unsafe", "private", "auto ", 1, differs},
+		{"", "unsafe", "private", "always", 1, differs},
+	} {
+		out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis, "UNSAFE": tc.unsafe}, nil)
+		if code != tc.code {
+			t.Errorf("(%q, %s, %s, unsafe %q): exit %d, want %d\n%s", tc.approve, tc.class, tc.vis, tc.unsafe, code, tc.code, out)
+		}
+		if tc.msg != "" && !strings.Contains(out, tc.msg) {
+			t.Errorf("(%q, %s, %s, unsafe %q): output lacks %q:\n%s", tc.approve, tc.class, tc.vis, tc.unsafe, tc.msg, out)
 		}
 	}
 }
@@ -935,9 +986,12 @@ func TestEngine_Gating(t *testing.T) {
 		{"dispatch off main with the right digest", "workflow_dispatch", "refs/heads/feature", "private", "private", digestA, unsafe, false, "", false, 0},
 		{"public dispatch off main", "workflow_dispatch", "refs/heads/feature", "public", "public", digestA, unsafe, false, "", false, 0},
 	} {
-		for _, kind := range []string{"user", "org"} {
-			name := kind + ": " + tc.name
-			ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputsKind(kind, tc.scope, tc.digest), tc.plan)
+		// The unsafe input absent (a caller of a config without ci.unsafe)
+		// or hold: today's gating table, unchanged.
+		for _, ku := range [][2]string{{"user", ""}, {"org", ""}, {"user", "hold"}, {"org", "hold"}} {
+			kind := ku[0]
+			name := kind + " unsafe=" + ku[1] + ": " + tc.name
+			ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputsUnsafe(kind, tc.scope, tc.digest, ku[1]), tc.plan)
 			runs := runsIn(t, apply.If, ctx)
 			if runs != tc.runs {
 				t.Errorf("%s: apply runs = %v, want %v", name, runs, tc.runs)
@@ -987,6 +1041,130 @@ func TestEngine_Gating(t *testing.T) {
 				t.Errorf("job %s step %q uses the write token", jn, s.Name)
 			}
 		}
+	}
+}
+
+// ci.unsafe auto (the unsafe input auto): an unsafe plan on a push to main,
+// or a dispatch from main, applies like a safe one, in environment apply,
+// and apply-skipped never runs; a live public repository still takes it to
+// apply-review. Pull requests, the schedule and other refs never apply.
+func TestEngine_GatingUnsafeAuto(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	apply, skipped := f.w.Jobs["apply"], f.w.Jobs["apply-skipped"]
+	approve := approveStep(t)
+	main := "refs/heads/main"
+	safe := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	unsafe := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
+	none := map[string]any{"changes": "false", "class": "safe", "plan_digest": digestA}
+	for _, tc := range []struct {
+		name            string
+		event, ref, vis string
+		scope, digest   string
+		plan            map[string]any
+		runs            bool
+		env             string
+		approveExit     int
+	}{
+		{"private push safe", "push", main, "private", "private", "", safe, true, "apply", 0},
+		{"private push unsafe", "push", main, "private", "private", "", unsafe, true, "apply", 0},
+		{"all scope private push unsafe", "push", main, "private", "all", "", unsafe, true, "apply", 0},
+		{"private dispatch empty unsafe", "workflow_dispatch", main, "private", "private", "", unsafe, true, "apply", 0},
+		{"private dispatch digest unsafe", "workflow_dispatch", main, "private", "private", digestA, unsafe, true, "apply", 0},
+		{"private dispatch wrong digest unsafe", "workflow_dispatch", main, "private", "private", digestB, unsafe, true, "apply", 1},
+		{"private dispatch wrong digest safe", "workflow_dispatch", main, "private", "private", digestB, safe, true, "apply", 1},
+		// A live public repository keeps its reviewer, whatever the input.
+		{"scope all, live public, push unsafe", "push", main, "public", "all", "", unsafe, true, "apply-review", 0},
+		{"no changes", "push", main, "private", "private", "", none, false, "", 0},
+		{"pull request unsafe", "pull_request", "refs/pull/1/merge", "private", "private", "", unsafe, false, "", 0},
+		{"pull request safe", "pull_request", "refs/pull/1/merge", "private", "private", "", safe, false, "", 0},
+		{"pull request with digest", "pull_request", "refs/pull/1/merge", "private", "private", digestA, unsafe, false, "", 0},
+		{"schedule unsafe", "schedule", main, "private", "private", "", unsafe, false, "", 0},
+		{"push off main", "push", "refs/heads/feature", "private", "private", "", unsafe, false, "", 0},
+		{"dispatch off main", "workflow_dispatch", "refs/heads/feature", "private", "private", "", unsafe, false, "", 0},
+	} {
+		for _, kind := range []string{"user", "org"} {
+			name := kind + ": " + tc.name
+			ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputsUnsafe(kind, tc.scope, tc.digest, "auto"), tc.plan)
+			if got := runsIn(t, apply.If, ctx); got != tc.runs {
+				t.Errorf("%s: apply runs = %v, want %v", name, got, tc.runs)
+			}
+			if runsIn(t, skipped.If, ctx) {
+				t.Errorf("%s: apply-skipped runs with unsafe auto", name)
+			}
+			if !tc.runs {
+				continue
+			}
+			env, err := evalExpr(apply.Environment, ctx)
+			if err != nil {
+				t.Fatalf("apply environment: %v", err)
+			}
+			if env != tc.env {
+				t.Errorf("%s: environment %v, want %s", name, env, tc.env)
+			}
+			out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil)
+			if code != tc.approveExit {
+				t.Errorf("%s: Approve exit %d, want %d\n%s", name, code, tc.approveExit, out)
+			}
+		}
+	}
+	// Any other unsafe input never applies an unsafe plan (preflight
+	// refuses it before that). GitHub compares strings ignoring case, so
+	// Auto passes the job if: the Approve script, which compares exactly,
+	// then fails before anything is planned again or applied.
+	for _, u := range []string{"Auto", "AUTO", "always", "true"} {
+		ctx := callCtx(t, f.w, "push", main, testOwner, "private", callInputsUnsafe("user", "private", "", u), unsafe)
+		a, s := runsIn(t, apply.If, ctx), runsIn(t, skipped.If, ctx)
+		if a == s {
+			t.Errorf("unsafe %q: apply runs %v, apply-skipped runs %v; want exactly one", u, a, s)
+		}
+		if !a {
+			continue
+		}
+		if out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil); code == 0 {
+			t.Errorf("unsafe %q: Approve passed an unsafe plan without a digest:\n%s", u, out)
+		}
+	}
+}
+
+// The unsafe input is hold or auto, nothing else, and auto is refused in
+// scope public (a public config repo keeps its apply-review reviewer),
+// before anything else runs.
+func TestEngine_UnsafeInputChecked(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "preflight", "Unsafe input")
+	if s.If != "" || s.Env["UNSAFE"] != "${{ inputs.unsafe }}" || s.Env["SCOPE"] != "${{ inputs.scope }}" {
+		t.Errorf("Unsafe input if %q env %v, want no if, UNSAFE ${{ inputs.unsafe }} and SCOPE ${{ inputs.scope }}", s.If, s.Env)
+	}
+	pre := f.w.Jobs["preflight"]
+	if stepIndex(pre, "Unsafe input") > stepIndex(pre, "Secrets present") {
+		t.Error("Unsafe input runs after Secrets present")
+	}
+	for _, tc := range []struct {
+		unsafe, scope string
+		want          int
+	}{
+		{"hold", "private", 0}, {"hold", "all", 0}, {"hold", "public", 0},
+		{"auto", "private", 0}, {"auto", "all", 0},
+		{"auto", "public", 1},
+		{"", "private", 1}, {"Auto", "private", 1}, {"always", "private", 1}, {"auto ", "private", 1},
+	} {
+		out, code := runStepScript(t, s, "", map[string]string{"UNSAFE": tc.unsafe, "SCOPE": tc.scope}, nil)
+		if code != tc.want {
+			t.Errorf("unsafe %q scope %s: exit %d, want %d\n%s", tc.unsafe, tc.scope, code, tc.want, out)
+		}
+		if tc.want == 1 && !strings.Contains(out, "::error::") {
+			t.Errorf("unsafe %q scope %s: no ::error:: line:\n%s", tc.unsafe, tc.scope, out)
+		}
+	}
+}
+
+// The plan job binds the unsafe input to github-yaml.yaml ci.unsafe before
+// any plan.
+func TestEngine_PlanValidatesUnsafe(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Validate")
+	if s.Env["UNSAFE"] != "${{ inputs.unsafe }}" || !strings.Contains(s.Run, `--ci-unsafe "$UNSAFE"`) {
+		t.Errorf("Validate env %v run %q, want UNSAFE and --ci-unsafe \"$UNSAFE\"", s.Env, s.Run)
 	}
 }
 
