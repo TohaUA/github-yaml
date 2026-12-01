@@ -126,6 +126,11 @@ type InitOptions struct {
 	// allows only the GitHub-hosted Ubuntu labels validate.CIProblems
 	// accepts.
 	Runner string
+	// Unsafe is ci.unsafe: empty or hold (the default) renders no unsafe
+	// input, so the callers stay those of a config without it; auto
+	// renders with.unsafe: auto into the plan-apply caller and
+	// ci.unsafe: auto into github-yaml.yaml. Refused in scope public.
+	Unsafe string
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
 	// renders callers.
@@ -210,6 +215,16 @@ func (o *InitOptions) check() error {
 	}
 	if err := o.checkRunner(); err != nil {
 		return err
+	}
+	switch o.Unsafe {
+	case "", config.UnsafeHold, config.UnsafeAuto:
+	default:
+		return fmt.Errorf("init: unsafe must be hold or auto, got %q", o.Unsafe)
+	}
+	if o.Unsafe == config.UnsafeAuto && o.Visibility == config.ScopePublic {
+		// config.Load refuses ci.unsafe auto there: a public config repo
+		// keeps the apply-review reviewer for its unsafe plans.
+		return errors.New("init: unsafe auto is refused in --visibility public")
 	}
 	if o.Module == "" {
 		o.Module = "github.com/" + o.Owner + "/github-config"

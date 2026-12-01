@@ -197,10 +197,11 @@ const (
 // owner, kind, state mode and scope at version. The callers' runner is
 // cfg.Runner() for kind user (ubuntu-latest when ci.runner is absent) and
 // ci.runner as written for kind org, where an absent one means no callers.
+// ci.unsafe is carried as written (auto renders with.unsafe: auto).
 func callerOptions(cfg config.Config, version string) InitOptions {
 	o := InitOptions{
 		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
-		EngineVersion: version, Runner: cfg.Runner(),
+		EngineVersion: version, Runner: cfg.Runner(), Unsafe: cfg.CI.Unsafe,
 	}
 	if cfg.Kind == "org" {
 		o.Runner = cfg.CI.Runner
