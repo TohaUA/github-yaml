@@ -436,3 +436,36 @@ func TestEngineReleaseNotesV031(t *testing.T) {
 		t.Error("docs/upgrading.md: no v0.3.0 to v0.3.1 section")
 	}
 }
+
+// TestEngineOrgCIDocs: docs/ci.md names every secret ghyaml-plan-apply.yml
+// declares and the org CI facts the workflow relies on; the release notes
+// say how an org config repo turns CI on.
+func TestEngineOrgCIDocs(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	secrets := engineBetween(t, "workflow_call secrets", wf, "\n    secrets:\n", "\n    outputs:\n")
+	names := regexp.MustCompile(`(?m)^      (GHYAML_[A-Z0-9_]+):$`).FindAllStringSubmatch(secrets, -1)
+	if len(names) < 9 {
+		t.Fatalf("found %d secrets in ghyaml-plan-apply.yml, want 9", len(names))
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	for _, m := range names {
+		if !strings.Contains(ci, "`"+m[1]+"`") {
+			t.Errorf("docs/ci.md: secret %s not named", m[1])
+		}
+	}
+	for _, want := range []string{"inputs.kind", "create-github-app-token", "organization owner", "`tfstate`", "Contents: read and write", "1 hour"} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+	// Organization CI keeps its state in state mode git: no state store key.
+	if strings.Contains(ci, "GHYAML_S3_") || strings.Contains(ci, "tflock") {
+		t.Error("docs/ci.md names a state store key or lock for organization CI")
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"--ci-kind", "ci.runner", "kind: org", "mode: git"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+}

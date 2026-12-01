@@ -1,7 +1,11 @@
 # CI for config repositories
 
 Applies to a **user** config repository in **git** state mode (`init --kind
-user --state git`). Organization and S3 config repositories run locally only.
+user --state git`) and to an **organization** config repository in **git**
+state mode that sets `ci.runner` (`init --kind org --state git --runner
+<label>`, or `ci.runner` plus `upgrade`; see
+[Organizations](#organizations)). A config repository in s3 state mode, of
+either kind, runs locally only.
 
 ## Architecture
 
@@ -11,8 +15,8 @@ The engine repository holds three reusable workflows, triggered only by
 | Engine workflow | Called by (config repo) | Jobs |
 |---|---|---|
 | `.github/workflows/ghyaml-plan-apply.yml` | `.github/workflows/github-as-code.yml` (pull requests, pushes to `main`, a daily schedule, `workflow_dispatch`) | `preflight`, `plan`, `apply-skipped`, `apply` |
-| `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch`) | `preflight`, `rekey` |
-| `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch`; not rendered in scope `public`) | `preflight`, `export-plan`, `open-pr` |
+| `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch`; kind user only) | `preflight`, `rekey` |
+| `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch`; kind user only, not rendered in scope `public`) | `preflight`, `export-plan`, `open-pr` |
 
 The config repository keeps only the callers. `init` writes them and
 `upgrade` owns them, together with `.github/dependabot.yml`: each managed
@@ -71,16 +75,23 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | all | `runner` | string, required | `ci.runner` |
 | all | `scope` | string, required | `repos.visibility`; see below |
 | plan-apply | `approve_digest` | string, default empty | the digest of a held unsafe plan (64 lowercase hex, no `sha256:` prefix) |
+| plan-apply | `kind` | string, default `user` | `user` or `org`; must equal `kind` in `github-yaml.yaml` (`inputs.kind`, checked by `validate --ci-kind`) |
 | rotate | `purge_history` | boolean, default false | squash the state branch's history after the rekey |
 | adopt | `repos` | string, required | repository names separated by spaces, or `missing`; at most 20 |
 
 | Secret | plan-apply | rotate | adopt | Where it lives |
 |---|---|---|---|---|
-| `GHYAML_READ_TOKEN` | required | required | required | repository secret |
+| `GHYAML_READ_TOKEN` | kind `user` | required | required | repository secret |
 | `GHYAML_STATE_KEY` | required | required | required | repository secret |
-| `GHYAML_WRITE_TOKEN` | required | required | — | environment secret of `apply` (and `apply-review`) |
+| `GHYAML_WRITE_TOKEN` | kind `user` | required | — | environment secret of `apply` (and `apply-review`) |
 | `GHYAML_STATE_KEY_NEXT` | — | required | — | repository secret, during a rotation only |
-| `GHYAML_STATE_REPO` | scope `public` | scope `public` | — | repository secret |
+| `GHYAML_STATE_REPO` | kind `user`, scope `public` | scope `public` | — | repository secret |
+| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY`, `GHYAML_BILLING_EMAIL` | kind `org` | — | — | repository secrets ([Organizations](#organizations)) |
+| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | — | — | environment secrets of `apply` |
+
+At the `workflow_call` boundary plan-apply requires only `GHYAML_STATE_KEY`;
+each of its jobs checks the names of the caller's kind in its "Secrets
+present" step and fails on an empty one.
 
 What each workflow does with `scope`:
 
@@ -211,6 +222,114 @@ permission, read, for installation access tokens), so no PAT needs the
 config repository for it. The read PAT still needs the config repository
 where the plan reads it: in scope `private` or `all` the state branch is on
 it, and its stack when `repos/` manages it.
+
+## Organizations
+
+An organization config repository in state mode git gets one caller,
+`github-as-code.yml`, which passes `kind: org` (`inputs.kind`) to
+`ghyaml-plan-apply.yml`. `ci.runner` is required for kind `org`: it is what
+turns the caller on, and `init --kind org --state git` without `--runner`,
+or an org config without `ci.runner`, has no callers. Org CI is for
+`repos.visibility` `private` or `all` only (`ci:` with scope `public` is
+refused): the state stays on the config repository's own `tfstate` branch,
+encrypted with the state key, exactly as for a user in those scopes, so
+the organization passes no `GHYAML_STATE_REPO`. An organization in state
+mode s3 has no CI. There is no `rotate-state-key.yml` or `adopt.yml` for an
+organization: rotate the state key locally, and adopt with `task
+adopt-repo` and a pull request.
+
+Two GitHub Apps split read from write. The CLI does not mint App tokens;
+each job mints an installation token with `actions/create-github-app-token`
+(pinned by commit, `app-id`, `private-key` and `owner: ${{
+github.repository_owner }}`, so the token covers every repository the App
+is installed on) right before the step that uses it. The token is that
+step's `GITHUB_TOKEN`: the CLI's GitHub reads use it, and git clones and
+pushes the state branch with it (an `AUTHORIZATION: basic` header of
+`x-access-token:<token>`, the form GitHub documents for HTTP Git access
+with an installation token). OpenTofu never gets it; it authenticates as
+the App from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
+`GITHUB_APP_PEM_FILE`.
+
+| Secret | Holds | Where it lives | Used by |
+|---|---|---|---|
+| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | preflight, Plan, Plan again, Watch workflows; clones the state branch |
+| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | Plan, Plan again, Apply, Push state |
+| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | Plan, Plan again, Apply (`TF_VAR_billing_email`) |
+| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | Apply, Push state; pushes the state branch |
+
+The environment `apply` must be deployable from `main` only, and the two
+write secrets must live only there: a repository or organization secret
+reaches every job, pull request runs included, so the plan job's Secrets
+present step fails (`a write secret of kind org (GHYAML_WRITE_APP_*) is a
+repository or organization secret; move it to the environment apply`) when
+either is set outside the environment. It sees only whether one is set,
+never its value. The apply job plans again with the read App (so its
+digest matches the plan job's), then mints the write App token and
+applies; `apply-all` pushes the state as it goes. Push state, the final
+step, mints a write App token of its own (Apply's may be past its hour) and
+pushes what is left; see "After exit 75" in the config repository's README
+when it fails. The write App never reaches a pull request run. The read App
+has Contents write (below), so it can push, also to `main` and to the
+`tfstate` branch; a push by anyone other than an active organization owner
+never applies (the preflight below). As defense in depth, protect `main`
+with a ruleset that requires a pull request, with no bypass.
+
+**Read App permissions.** Repository: Metadata read, Administration read,
+Actions read, Contents: read and write (GitHub shows merge settings only to
+contents:write, so a plan without it reads every merge setting as unset;
+git clones the state branch with it), Issues read, Variables read, Pages
+read. Organization: Administration read, Members read, Self-hosted runners
+read. Install it on all repositories. With Contents write, the read App can
+still push to the organization's repositories; it cannot administer them
+or the organization.
+
+**Write App permissions.** Repository: Actions read, Administration read
+and write, Contents: read and write (it pushes the state branch of the
+config repository), Issues read and write, Pages read and write, Variables
+read and write, Metadata read. Organization: Administration read and
+write, Members read and write, Self-hosted runners read and write. It must
+be installed on the config repository.
+
+**Preflight.** Besides the checks every run makes (a pull request from this
+repository, the engine version, the secrets of the kind), the preflight
+checks, with a read App token:
+
+- the repository is private or internal, read from `GET /repos/{repo}`
+  (`.visibility`; a schedule event carries no repository object). Any other
+  value, an empty one or a failed call fails with `an organization config
+  repository must be private or internal`;
+- every user with write access to it is an active organization owner: each
+  entry of `repos/{repo}/collaborators?affiliation=all` (direct grants,
+  team grants, the base permission and outside collaborators) whose
+  `permissions.push` is not `false` (a missing value counts as write) must
+  be in `orgs/{org}/members?role=admin`, and an empty list (the owners
+  always appear) fails. Organization owners already hold every power over
+  the repository (its secrets, its workflows), so they are the only write
+  principals CI accepts. The step prints counts, never a login;
+- a run that can apply (every event but `pull_request` and `schedule`:
+  a push or a dispatch) was started, and re-run, by an organization owner:
+  `orgs/{org}/memberships/{actor}` must be `active` with role `admin` for
+  both `github.actor` and `github.triggering_actor`. A push by an App's
+  installation token (its actor is the App's bot) fails here. "Re-run
+  this job" on apply reruns apply alone and keeps the preflight's result,
+  so the apply job runs the same check again after Plan again, before it
+  mints either write App token; Push state runs only after that check
+  passed.
+
+**Token lifetime.** An installation token lasts 1 hour. A plan or an apply
+step that runs longer than that fails with GitHub's 401 from that point on
+(the CLI's reads and git; OpenTofu mints its own App tokens from the key);
+the plan job's timeout is longer than an hour, so time the first plan of a
+large organization.
+
+**Locking.** The apply jobs run one at a time (the `state` concurrency
+group). A local run pushes to the same `tfstate` branch: the push rebases
+onto the remote and refuses a state file that changed since its plan
+(`state moved`), as for a user config repository.
+
+**Runner.** A runner scale set registered to the config repository alone
+(repository level, so no organization runner group is needed); it needs
+`bash`, `git`, `gh`, `jq` and `openssl`, and network reach to GitHub.
 
 ## Drift and disabled schedules
 
