@@ -124,8 +124,15 @@ func printFlagUsage(fl *flag.FlagSet, w io.Writer) {
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("validate", stderr)
 	ciScope := fl.String("ci-scope", "", "the calling workflow's scope (private, public or all); fails when github-yaml.yaml repos.visibility differs")
+	ciKind := fl.String("ci-kind", "", "the calling workflow's kind (user or org); fails when github-yaml.yaml kind differs")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
+	}
+	switch *ciKind {
+	case "", "user", "org":
+	default:
+		fmt.Fprintf(stderr, "validate: --ci-kind must be user or org, got %q\n", *ciKind)
+		return exitError
 	}
 	switch *ciScope {
 	case "", config.ScopePrivate, config.ScopePublic, config.ScopeAll:
@@ -157,6 +164,10 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		if *ciScope != "" && *ciScope != cfg.Scope() {
 			probs = append(probs, validate.Problem{File: config.FileName, Path: "/repos/visibility",
 				Message: fmt.Sprintf("workflow scope %s differs from repos.visibility %s", *ciScope, cfg.Scope())})
+		}
+		if *ciKind != "" && *ciKind != cfg.Kind {
+			probs = append(probs, validate.Problem{File: config.FileName, Path: "/kind",
+				Message: fmt.Sprintf("workflow kind %s differs from kind %s", *ciKind, cfg.Kind)})
 		}
 		probs = append(probs, validate.CIProblems(cfg)...)
 		probs = append(probs, validate.SelectedActionsProblems(*dir, configRepos(cfg), engineWorkflowsPattern())...)
