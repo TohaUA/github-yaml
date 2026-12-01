@@ -504,6 +504,7 @@ func TestConfigCI(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"org git runner":    "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {runner: example-runner-set}\n",
+		"org git private":   "owner: acme-org\nkind: org\nstate: {mode: git}\nrepos: {visibility: private}\nci: {runner: example-runner-set}\n",
 		"user git empty ci": "owner: example-user\nkind: user\nstate: {mode: git}\nci: {}\n",
 	} {
 		if probs := tree(t, cfgTree(body)); len(probs) != 0 {
@@ -512,6 +513,7 @@ func TestConfigCI(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"org git empty ci":       "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {}\n",
+		"org git public ci":      "owner: acme-org\nkind: org\nstate: {mode: git}\nrepos: {visibility: public}\nci: {runner: example-runner-set}\n",
 		"org s3 runner":          "owner: acme-org\nkind: org\n" + backend + "ci: {runner: example-runner-set}\n",
 		"org explicit s3 runner": "owner: acme-org\nkind: org\nstate: {mode: s3}\n" + backend + "ci: {runner: example-runner-set}\n",
 		"user s3 ci":             "owner: example-user\nkind: user\n" + backend + "ci: {runner: example-runner-set}\n",

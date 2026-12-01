@@ -260,6 +260,9 @@ func TestLoad_CIBlock(t *testing.T) {
 		"org git null ci":    {gitOK + "ci:\n", "ci.runner is required for kind org"},
 		"org git tilde ci":   {gitOK + "ci: ~\n", "ci.runner is required for kind org"},
 		"org git watch only": {gitOK + "ci: {watch: [r/x.yml]}\n", "ci.runner is required for kind org"},
+		// Org CI keeps the state on the config repo's own state branch; scope
+		// public would need a separate state repository.
+		"org git public ci": {gitOK + "repos: {visibility: public}\nci: {runner: example-runner-set}\n", "ci for kind org is only for repos.visibility private or all"},
 	}
 	for name, tc := range refused {
 		t.Run(name, func(t *testing.T) {
