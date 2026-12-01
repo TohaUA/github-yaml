@@ -770,3 +770,57 @@ func TestCmdPlanAll_OnlyParses(t *testing.T) {
 		t.Errorf("no --only: code %d ran %v stderr %q Only %q, want a run with no filter", code, ran, errs, got)
 	}
 }
+
+// Without op on PATH, a command that runs under op says so on stderr and
+// names both ways out (install op, or --secrets env) instead of exiting 2
+// with no output. The exit code stays 2.
+func TestOpMissing_StderrNamesOpAndSecretsEnv(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("CI", "")
+	t.Setenv("PATH", t.TempDir())
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n"},
+		"ci:\n  watch: [demo/ci.yml]\n")
+	if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte("GITHUB_TOKEN=op://Vault/item/field\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"plan", "--repo", "demo"},
+		{"plan-all"},
+		{"rekey", "--secrets", "op"},
+		{"watch-workflows"},
+	} {
+		args = append(args, "--dir", dir)
+		code, _, errs := do(args...)
+		if code != 2 || !strings.Contains(errs, `"op"`) || !strings.Contains(errs, "1Password CLI (op)") ||
+			!strings.HasSuffix(errs, "or pass --secrets env to take credentials from the environment\n") {
+			t.Errorf("%q: code %d stderr %q", args, code, errs)
+		}
+	}
+}
+
+// plan-all prints "digest: sha256:<64 hex>", the summary.txt trailer's
+// value, right after "retries: N, waited: D", in both log modes.
+func TestCmdPlanAll_PrintsDigest(t *testing.T) {
+	fakeTofu(t)
+	dir := userTree(t)
+	for _, mode := range []string{"full", "summary"} {
+		code, out, errs := do("plan-all", "--dir", dir, "--log", mode)
+		if code != 0 {
+			t.Fatalf("%s: code %d stderr %q", mode, code, errs)
+		}
+		sum, err := os.ReadFile(filepath.Join(dir, ".plans", "summary.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, trailer, ok := strings.Cut(strings.TrimSuffix(string(sum), "\n"), "\n# digest: ")
+		if !ok || len(trailer) != len("sha256:")+64 {
+			t.Fatalf("%s: summary.txt %q", mode, sum)
+		}
+		if !strings.Contains(out, "retries: 0, waited: 0s\ndigest: "+trailer+"\n") {
+			t.Errorf("%s: stdout lacks the retries line then digest: %s\n%s", mode, trailer, out)
+		}
+	}
+	if code, out, _ := do("plan", "--dir", dir, "--repo", "x"); code != 0 || strings.Contains(out, "digest: ") {
+		t.Errorf("plan: code %d prints a digest line:\n%s", code, out)
+	}
+}

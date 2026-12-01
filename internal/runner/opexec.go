@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
@@ -14,6 +15,66 @@ import (
 
 // InOpEnv marks a process that already runs inside `op run`.
 const InOpEnv = "GITHUB_YAML_IN_OP"
+
+// opMarkerEnv names a file EnsureInOp creates before `op run` and the
+// re-executed github-yaml removes as it starts (clearOpMarker, from init).
+// A file still there when op exits non-zero means op failed before
+// github-yaml ran, so op's failure is the one to report.
+const opMarkerEnv = "GITHUB_YAML_OP_MARKER"
+
+// opMarkerPattern is the os.CreateTemp pattern of the marker, which
+// EnsureInOp creates in os.TempDir(); os.CreateTemp replaces the "*" with
+// decimal digits.
+const opMarkerPattern = "github-yaml-op-*"
+
+func init() { clearOpMarker() }
+
+// opMarkerName matches the base name os.CreateTemp gives opMarkerPattern.
+var opMarkerName = regexp.MustCompile(`^` + strings.TrimSuffix(opMarkerPattern, "*") + `[0-9]+$`)
+
+// clearOpMarker removes the file opMarkerEnv names, if set and only if it
+// can be EnsureInOp's marker (isOpMarker), and unsets the variable either
+// way, so the OpenTofu children never see it.
+func clearOpMarker() {
+	if m := os.Getenv(opMarkerEnv); m != "" && isOpMarker(m) {
+		_ = os.Remove(m)
+	}
+	_ = os.Unsetenv(opMarkerEnv)
+}
+
+// isOpMarker reports whether path is a regular file (not a directory or a
+// symlink) directly in os.TempDir() whose name matches opMarkerName: the
+// only kind of file EnsureInOp creates. Any other path a stray or hostile
+// GITHUB_YAML_OP_MARKER names is left alone.
+func isOpMarker(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Dir(path) != filepath.Clean(os.TempDir()) || !opMarkerName.MatchString(filepath.Base(path)) {
+		return false
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// opHint ends every *OpRunError.
+const opHint = "pass --secrets env to take credentials from the environment"
+
+// OpRunError is an `op run` that failed before github-yaml ran inside it:
+// op could not start (Started false; not on PATH, say), or op exited
+// non-zero without starting it (not signed in, a bad op:// reference).
+// Nothing else reports it, so the CLI prints it; ExitCode gives op's own
+// exit code, or 2 when op did not start.
+type OpRunError struct {
+	Started bool
+	Err     error
+}
+
+func (e *OpRunError) Error() string {
+	if !e.Started {
+		return fmt.Sprintf("runner: op run could not start: %v; install the 1Password CLI (op), or %s", e.Err, opHint)
+	}
+	return fmt.Sprintf("runner: op run failed before github-yaml started (%v); fix the 1Password CLI (op) error above, or %s", e.Err, opHint)
+}
+
+func (e *OpRunError) Unwrap() error { return e.Err }
 
 // Hooks for tests: the executable and arguments EnsureInOp re-executes.
 var (
@@ -98,7 +159,8 @@ func requiredEnv(cfg config.Config) []string {
 //	op run --env-file=<cfg.Dir>/<cfg.EnvFile> -- <self> <same args>
 //
 // with GITHUB_YAML_IN_OP=1, waits for it and returns reexeced=true; err is
-// the child's failure (see ExitCode). Inside one it returns false, nil and
+// the child's failure (see ExitCode), or an *OpRunError when op could not
+// start or exited before the child started. Inside one it returns false, nil and
 // the caller does the work; every OpenTofu child inherits that environment,
 // so one invocation costs one 1Password request however many stacks it runs.
 //
@@ -144,8 +206,20 @@ func EnsureInOp(cfg config.Config, fromEnv bool) (reexeced bool, err error) {
 	args := append([]string{"run", "--env-file=" + envFile, "--", self}, reexecArgs()...)
 	cmd := exec.Command("op", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), InOpEnv+"=1")
-	if err := cmd.Run(); err != nil {
+	marker, err := os.CreateTemp("", opMarkerPattern)
+	if err != nil {
+		return false, fmt.Errorf("runner: op run marker: %w", err)
+	}
+	_ = marker.Close()
+	defer os.Remove(marker.Name())
+	cmd.Env = append(os.Environ(), InOpEnv+"=1", opMarkerEnv+"="+marker.Name())
+	if err := cmd.Start(); err != nil {
+		return true, &OpRunError{Err: err}
+	}
+	if err := cmd.Wait(); err != nil {
+		if _, serr := os.Stat(marker.Name()); serr == nil {
+			return true, &OpRunError{Started: true, Err: err}
+		}
 		return true, fmt.Errorf("runner: op run: %w", err)
 	}
 	return true, nil

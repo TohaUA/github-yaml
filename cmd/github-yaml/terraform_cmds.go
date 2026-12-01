@@ -37,13 +37,24 @@ func inOp(name, dir, secrets string, stderr io.Writer) (cfg config.Config, done 
 	}
 	re, err := runner.EnsureInOp(cfg, fromEnv)
 	if re {
-		return cfg, true, runner.ExitCode(err)
+		return cfg, true, opExit(name, err, stderr)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return cfg, true, exitError
 	}
 	return cfg, false, 0
+}
+
+// opExit is the exit code after a re-execution under op (runner.ExitCode).
+// The child prints its own errors; an *runner.OpRunError (op did not start,
+// or failed before the child ran) has no one else to print it.
+func opExit(name string, err error, stderr io.Writer) int {
+	var oe *runner.OpRunError
+	if errors.As(err, &oe) {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+	}
+	return runner.ExitCode(err)
 }
 
 // Seams: the CLI tests replace them to drive the real command functions.
@@ -133,8 +144,8 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	require := requireFlag(fl, runner.RequireAdoptClean, runner.RequireNoChanges, runner.RequireCreatesRepo)
 	logMode := logFlag(fl)
 	classify := classifyFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	s, err := stack()
 	if err != nil {
@@ -190,8 +201,8 @@ func cmdRefresh(args []string, stdout, stderr io.Writer) int {
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	logMode := logFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	s, err := stack()
 	if err != nil {
@@ -288,8 +299,8 @@ func cmdApply(args []string, stdout, stderr io.Writer) int {
 	stack := stackFlags(fl)
 	retry := retryFlags(fl)
 	logMode := logFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	s, err := stack()
 	if err != nil {
@@ -351,8 +362,8 @@ func cmdPlanAll(args []string, stdout, stderr io.Writer) int {
 	logMode := logFlag(fl)
 	classify := classifyFlag(fl)
 	only := fl.String("only", "", "plan only these stacks: comma-separated repos/<r> or org")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	logArg, err := logMode()
 	if err != nil {
@@ -411,8 +422,8 @@ func cmdApplyAll(args []string, stdout, stderr io.Writer) int {
 	secrets := secretsFlag(fl)
 	retry := retryFlags(fl)
 	logMode := logFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	opt, err := retry()
 	if err != nil {
@@ -441,8 +452,8 @@ func cmdRename(args []string, stdout, stderr io.Writer) int {
 	secrets := secretsFlag(fl)
 	from := fl.String("from", "", "current repository name")
 	to := fl.String("to", "", "new repository name")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if *from == "" || *to == "" {
 		fmt.Fprintln(stderr, "rename: --from A and --to B are required")
@@ -472,8 +483,8 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", "", "repository that left this owner or this config repo's visibility scope")
 	reason := fl.String("reason", "", "transferred | other | moved (visibility flipped out of repos.visibility)")
 	loc := fl.String("new-location", "", "owner/repo it moved to")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if *repo == "" || !slices.Contains(runner.ForgetReasons, *reason) {
 		fmt.Fprintln(stderr, "forget: --repo R and --reason "+strings.Join(runner.ForgetReasons, "|")+" are required")
@@ -498,14 +509,19 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 // cmdState is `state push`: commit and push what a failed run left in the
 // git state clone (.state/), without planning or applying.
 func cmdState(args []string, stdout, stderr io.Writer) int {
+	const stateUsage = "usage: github-yaml state push [--dir D] [--secrets op|env]"
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(stdout, stateUsage)
+		return 0
+	}
 	if len(args) == 0 || args[0] != "push" {
-		fmt.Fprintln(stderr, "usage: github-yaml state push [--dir D] [--secrets op|env]")
+		fmt.Fprintln(stderr, stateUsage)
 		return exitError
 	}
 	fl, dir := newFlags("state push", stderr)
 	secrets := secretsFlag(fl)
-	if err := fl.Parse(args[1:]); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args[1:], stdout); stop {
+		return code
 	}
 	cfg, done, code := inOp("state push", *dir, *secrets, stderr)
 	if done {
@@ -526,8 +542,8 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 func cmdRekey(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("rekey", stderr)
 	secrets := secretsFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if fl.NArg() > 0 {
 		fmt.Fprintln(stderr, "usage: github-yaml rekey [--dir D] [--secrets op|env]")

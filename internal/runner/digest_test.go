@@ -424,3 +424,32 @@ func withoutDigest(t *testing.T, sum string) string {
 	}
 	return body + "\n"
 }
+
+// plan-all prints the digest on stdout, after the retries line, as
+// "digest: sha256:<64 hex>": the same value as the summary.txt trailer, so
+// a reviewer compares it with approve_digest without opening the file.
+// plan (one stack) prints neither line.
+func TestPlanAll_PrintsDigestLine(t *testing.T) {
+	setup(t)
+	cfg := userTree(t, "a")
+	if _, err := PlanAll(cfg, 1, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	sum := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))
+	_, trailer, ok := strings.Cut(strings.TrimSuffix(sum, "\n"), "\n# digest: ")
+	if !ok || !strings.HasPrefix(trailer, "sha256:") || len(trailer) != len("sha256:")+64 {
+		t.Fatalf("summary.txt trailer %q", trailer)
+	}
+	lines := strings.Split(strings.TrimSuffix(stdoutText(), "\n"), "\n")
+	if n := len(lines); n < 2 || lines[n-2] != "retries: 0, waited: 0s" || lines[n-1] != "digest: "+trailer {
+		t.Fatalf("stdout ends\n%q\nwant retries: 0, waited: 0s then digest: %s", lines, trailer)
+	}
+
+	Stdout = &strings.Builder{}
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if out := stdoutText(); strings.Contains(out, "digest: ") || strings.Contains(out, "retries: ") {
+		t.Fatalf("plan stdout has a plan-all line:\n%s", out)
+	}
+}

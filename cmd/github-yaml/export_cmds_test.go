@@ -1230,3 +1230,47 @@ func TestCmdUpgrade_NullCIIsAnEmptyBlock(t *testing.T) {
 		}
 	}
 }
+
+// init's closing line names the steps that remain: create the GitHub
+// repository and push to it as origin (state mode git reads origin, except
+// in scope public, where GITHUB_YAML_STATE_REPO names the state repository),
+// fill in op.env, then task adopt (the runbook's first adoption).
+func TestInitCommand_NextStepLine(t *testing.T) {
+	setResolveEngineSHA(t, func(string) (string, error) { return placeholderSHA, nil })
+	prev := initExec
+	t.Cleanup(func() { initExec = prev })
+	initExec = func(dir, name string, args ...string) error {
+		if args[0] == "mod" {
+			return os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n"), 0o644)
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--owner", "example-user", "--kind", "user"},
+			"next: git init and commit it, create the GitHub repository and push it as origin (state mode git reads origin), fill in op.env, then run task adopt\n"},
+		{[]string{"--owner", "example-user", "--kind", "user", "--visibility", "private"},
+			"next: git init and commit it, create the GitHub repository and push it as origin (state mode git reads origin), fill in op.env, then run task adopt\n"},
+		{[]string{"--owner", "example-user", "--kind", "user", "--visibility", "public"},
+			"next: git init and commit it, create the GitHub repository and push it as origin (scope public keeps the state in the private repository GITHUB_YAML_STATE_REPO names, not origin), fill in op.env, then run task adopt\n"},
+		{[]string{"--owner", "acme-org", "--kind", "org", "--state", "s3", "--bucket", "state",
+			"--endpoint", "https://s3.example.test", "--region", "main", "--key-prefix", "github/acme-org"},
+			"next: git init and commit it, create the GitHub repository and push it as origin, fill in op.env, then run task adopt\n"},
+	} {
+		dir := filepath.Join(t.TempDir(), "cfg")
+		args := append([]string{"init", "--dir", dir, "--engine-version", "v0.3.0"}, tc.args...)
+		code, out, errs := do(args...)
+		if code != 0 {
+			t.Fatalf("%q: code %d stderr %q", args, code, errs)
+		}
+		first, _, _ := strings.Cut(out, "\n")
+		if want := "created config repository in " + dir + " (engine v0.3.0); " + tc.want; first+"\n" != want {
+			t.Errorf("%q: first line\n %q\nwant %q", args, first+"\n", want)
+		}
+		if strings.Contains(out, "then export") {
+			t.Errorf("%q: still says then export: %q", args, out)
+		}
+	}
+}

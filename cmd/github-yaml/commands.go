@@ -80,17 +80,52 @@ func onlyTemp(err error) bool {
 }
 
 func newFlags(name string, stderr io.Writer) (*flag.FlagSet, *string) {
-	fl := flag.NewFlagSet(name, flag.ContinueOnError)
-	fl.SetOutput(stderr)
+	fl := newFlagSet(name, stderr)
 	dir := fl.String("dir", ".", "config repository root")
 	return fl, dir
+}
+
+// newFlagSet is a flag set whose usage parseFlags prints: the flag package
+// itself prints only a parse error (to stderr), never the usage.
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fl := flag.NewFlagSet(name, flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	fl.Usage = func() {}
+	return fl
+}
+
+// parseFlags parses args into fl (from newFlagSet). -h, -help or --help
+// print the usage to stdout and stop with exit 0; any other parse error
+// (the flag package has printed it to stderr) adds the usage on stderr and
+// stops with exitError. stop is false when the command should go on.
+func parseFlags(fl *flag.FlagSet, args []string, stdout io.Writer) (code int, stop bool) {
+	err := fl.Parse(args)
+	switch {
+	case err == nil:
+		return 0, false
+	case errors.Is(err, flag.ErrHelp):
+		printFlagUsage(fl, stdout)
+		return 0, true
+	}
+	printFlagUsage(fl, fl.Output())
+	return exitError, true
+}
+
+// printFlagUsage writes "usage: github-yaml <name> [flags]" and fl's flags
+// to w.
+func printFlagUsage(fl *flag.FlagSet, w io.Writer) {
+	out := fl.Output()
+	defer fl.SetOutput(out)
+	fmt.Fprintf(w, "usage: github-yaml %s [flags]\n", fl.Name())
+	fl.SetOutput(w)
+	fl.PrintDefaults()
 }
 
 func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("validate", stderr)
 	ciScope := fl.String("ci-scope", "", "the calling workflow's scope (private, public or all); fails when github-yaml.yaml repos.visibility differs")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	switch *ciScope {
 	case "", config.ScopePrivate, config.ScopePublic, config.ScopeAll:
@@ -162,8 +197,8 @@ func configRepos(cfg config.Config) []string {
 func cmdChanged(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("changed", stderr)
 	base := fl.String("base", "", "git ref to diff against (required)")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if *base == "" {
 		fmt.Fprintln(stderr, "changed: --base REF is required")
@@ -294,8 +329,8 @@ func listRepoInfo(ctx context.Context, c *ghapi.Client, cfg config.Config) ([]re
 func cmdUnmanaged(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("unmanaged", stderr)
 	logMode := logFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	logArg, err := logMode()
 	if err != nil {
@@ -418,6 +453,10 @@ var engineVersion = version
 // which init and upgrade pin in the callers; tests swap it so they never ask
 // the Go proxy or GitHub.
 var resolveEngineSHA = scaffold.ResolveEngineSHA
+
+// initExec runs init's go commands (scaffold.InitOptions.Exec); nil runs
+// them for real. The CLI tests replace it so init runs offline.
+var initExec scaffold.CommandRunner
 
 // reportRunErr prints a runner error and returns its exit code. An exit-75
 // error goes through runner.Logf (runner.Stderr, `github-yaml: ` prefix,

@@ -99,6 +99,21 @@ decides; nothing is applied without it. Commit a file written by `export`,
 
 Run once, after `init` and after the `op://` references are in `op.env`.
 
+State is in git, and the engine finds this repository through its `origin`
+remote (or `GITHUB_REPOSITORY`), so first create it on GitHub and push it
+(owner go). Its `tfstate` branch holds the state, and the engine refuses a
+public state repository.
+
+```sh
+git init -b main && git add -A && git commit -m "init"
+gh repo create <owner>/<name> --private --source . --push
+```
+
+The push to `main` starts `github-as-code.yml` before any CI secret is set,
+so that first run fails in its preflight with `GHYAML_READ_TOKEN is empty`;
+this is expected, and CI runs need the secrets and environment that
+"CI" lists.
+
 ```sh
 task validate
 task adopt                           # writes every missing repos/<repo>.yaml, then plans every stack adopt-clean
@@ -360,8 +375,11 @@ tells the cases apart.
 
   In CI the apply job's "Push state" step failed, and the job uploaded the
   encrypted state files as the artifact `encrypted-state` (kept 7 days,
-  paths relative to the state branch root). Rerunning the job does not help:
-  a new runner has no `.state/`. Push the files from the artifact instead
+  paths relative to the state branch root). It uploads them only while this
+  repository is private: artifacts of a public repository are public, and
+  the engine refuses a public state repository anyway (`state: the state
+  repository is public or is this repository`). Rerunning the job does not
+  help: a new runner has no `.state/`. Push the files from the artifact instead
   (owner go), outside this repository:
 
   ```sh
@@ -540,10 +558,13 @@ plaintext outside a temporary directory the engine removes.
   files it changed, on success and on
   failure, and pushes; it never force-pushes. `plan` never pushes.
 - **Encryption.** Always on: `GITHUB_YAML_STATE_KEY` is `<key-id>:<passphrase>`
-  (`key-id` is 1 to 32 of `a-z`, `0-9` and `-`; the passphrase at least 32
-  characters, for example from `openssl rand -base64 33`), kept in
-  1Password. The engine builds OpenTofu's encryption settings from it at
-  run time; no key material is in any file. Keep every retired key: old
+  (`key-id` matches `^[a-z][a-z0-9-]{0,31}$`: a lower-case letter first,
+  then up to 31 of `a-z`, `0-9` and `-`, so a date such as `2026-12` is
+  refused; the passphrase at least 32 characters, without `${` or `%{`,
+  which OpenTofu reads as template sequences, for example from
+  `openssl rand -base64 33`), kept in 1Password. The engine builds
+  OpenTofu's encryption settings from it at run time; no key material is
+  in any file. Keep every retired key: old
   state commits need it.
 - **Locking.** There is no state lock to clear: CI runs one state-writing
   job at a time (the apply job and the rekey job share the concurrency
@@ -646,16 +667,21 @@ table, the adopt flow, the digest) is
 
 - **Preflight**, every run: a pull request must come from this repository, a
   run started by hand must be started by the owner, the engine version in
-  `go.mod` must match the workflow's, every secret must be set, and the
-  repository may have no collaborator besides its owner. The preflight does
+  `go.mod` must match the workflow's, `GHYAML_READ_TOKEN` must be set, and
+  the repository may have no collaborator besides its owner. The plan job
+  checks the state secrets and the apply job the write token before using
+  them. The preflight does
   not see GitHub App installations: no GitHub App with Contents or Workflows
   write may be installed on this repository or the state repository.
   Dependabot runs get no Actions secrets, so they only validate.
 - **Plan** (read PAT): `validate`, then `plan-all --classify`. The log shows
-  stack names, counts, class and gate results only, and ends with
-  `# digest: sha256:<hex>`: a hash of what each stack changes (address,
-  action, a redacted hash of the new values) and of the state it planned
-  against. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
+  stack names, counts, class and gate results only, then
+  `retries: <n>, waited: <d>` and `digest: sha256:<hex>`, and ends with
+  `changes=<true|false> class=<safe|unsafe> digest=<hex>`. The digest is a
+  hash of what each stack changes (address, action, a redacted hash of the
+  new values) and of the state it planned against; `.plans/summary.txt`
+  ends with it as `# digest: sha256:<hex>`. Each stack is `class=safe` or
+  `class=unsafe(<reasons>)`: deletes,
   replaces, forgets, a shrinking label set, a lowered or removed ruleset or
   one whose rules, conditions or bypass list loosen, a loosened branch
   protection, archiving, a visibility change, a removed collaborator, a
@@ -666,7 +692,8 @@ table, the adopt flow, the digest) is
   environment `apply`. (Prevent self-review only matters on a public repository's
   `apply-review`: leave it off there.) An unsafe plan is never applied on push: the run shows a notice
   with its digest; the owner reads the plan (`task plan-all -- --classify`
-  prints the same digest locally), then applies exactly that plan:
+  prints it locally as `digest: sha256:<hex>`; `approve_digest` takes the
+  64 hex digits after `sha256:`), then applies exactly that plan:
 
   ```sh
   gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
@@ -695,7 +722,9 @@ table, the adopt flow, the digest) is
 
 The owner sets up, once (owner go): the repository secrets
 `GHYAML_READ_TOKEN` and `GHYAML_STATE_KEY`; the environment `apply`, deployable from `main` only, each with the
-secret `GHYAML_WRITE_TOKEN`. For `adopt.yml`, Settings,
+secret `GHYAML_WRITE_TOKEN`. GitHub Free configures environments only for
+public repositories, so CI from a private config repo needs GitHub Pro
+(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>). For `adopt.yml`, Settings,
 Actions, "Allow GitHub Actions to create and approve pull requests" (without
 it, the run prints a compare link instead of opening the pull request).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is

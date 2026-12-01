@@ -226,7 +226,8 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	if e.store != nil {
 		digestBlobs = blobs
 	}
-	sum.WriteString(digestTrailerPrefix + "sha256:" + PlanDigest([]byte(sum.String()), []byte(changes.String()), digestBlobs) + "\n")
+	digest := "sha256:" + PlanDigest([]byte(sum.String()), []byte(changes.String()), digestBlobs)
+	sum.WriteString(digestTrailerPrefix + digest + "\n")
 	if err := os.WriteFile(filepath.Join(e.dir, SummaryFile), []byte(sum.String()), 0o644); err != nil {
 		return results, err
 	}
@@ -236,6 +237,9 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 		}
 	}
 	fmt.Fprintln(stdWriter{}, stats)
+	// The same digest as the summary.txt trailer, for comparing with a
+	// workflow's approve_digest without opening the file.
+	fmt.Fprintln(stdWriter{}, "digest: "+digest)
 	// A failed gate is joined with the stacks' errors, never dropped: the
 	// CLI exits 1 on it even when every stack error is temporary.
 	if len(failed) > 0 {

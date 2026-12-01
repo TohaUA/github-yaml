@@ -280,9 +280,17 @@ func transientWait(k int) time.Duration {
 type LockedError struct {
 	Stack  Stack
 	LockID string
+	// GitState is state mode git: the lock is OpenTofu's OS file lock on
+	// the local .state/ file, held only while the process that took it
+	// runs, so it is never force-unlocked (config README "After exit 75").
+	GitState bool
 }
 
 func (e *LockedError) Error() string {
+	if e.GitState {
+		return fmt.Sprintf(`%s: state locked by another run (lock ID %s); another github-yaml run on this machine holds the lock: wait for it to end and rerun the same command; never remove the lock by hand (config repo README "After exit 75")`,
+			StackName(e.Stack), e.LockID)
+	}
 	return fmt.Sprintf(`%s: state locked by another run (lock ID %s); if no other run is active, the owner runs tofu force-unlock %s for this stack (config repo README "After exit 75")`,
 		StackName(e.Stack), e.LockID, e.LockID)
 }
@@ -355,7 +363,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			if g := lockIDRe.FindStringSubmatch(out); g != nil {
 				id = g[1]
 			}
-			return &LockedError{Stack: s, LockID: id}
+			return &LockedError{Stack: s, LockID: id, GitState: e.cfg.StateMode() == config.StateGit}
 		}
 		if isApply && writeStartedRe.MatchString(out) {
 			removePlanFiles(e.dir, s)

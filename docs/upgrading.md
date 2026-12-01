@@ -101,6 +101,15 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.3.0 to v0.3.1
+
+v0.3.1 is a patch release: every v0.3.0 file stays valid. `go tool
+github-yaml upgrade` rewrites the `$schema` headers and the managed files as
+usual. `upgrade` does not rewrite `README.md`, and the v0.3.0 one states a
+wrong key-id rule, omits the passphrase ban, says `plan-all` prints the
+digest, and omits that a public repository gets no state artifact: fix it by
+hand as [docs/releases/v0.3.1.md](releases/v0.3.1.md) lists.
+
 ## v0.2.6 to v0.3.0
 
 v0.3.0 is a minor release: the CI workflows move into the engine.

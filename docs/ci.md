@@ -87,8 +87,11 @@ What each workflow does with `scope`:
 - **plan-apply**: the `plan` job runs `validate --ci-scope <scope>`, which
   fails when `scope` differs from `repos.visibility` in `github-yaml.yaml`;
   no apply job runs without that job. In scope `public`,
-  `GHYAML_STATE_REPO` must be set, the plan job does not list the held
-  changes, and a failed state push uploads nothing.
+  `GHYAML_STATE_REPO` must be set and the plan job does not list the held
+  changes. In scope `public`, or when the repository is public, a failed
+  state push uploads nothing (a public repository's artifacts are public); elsewhere the apply job
+  uploads the encrypted state files as the artifact `encrypted-state`
+  (7 days).
 - **adopt**: `preflight` refuses scope `public` (and a config repository
   that is public, whatever the scope); `export-plan` runs `validate
   --ci-scope <scope>`.
@@ -140,14 +143,18 @@ can never be approved.
 `plan-all` writes `.plans/changes.txt`, one line per planned change: stack,
 resource address, action, and a SHA-256 of the new values with sensitive
 values redacted at every depth and provider-computed attributes left out (so
-two runs of the same plan agree). It ends `.plans/summary.txt` with `# digest:
-sha256:<hex>`: a hash of the summary lines, of `changes.txt`, and of the state
-blob each stack planned against. Two plans with equal counts but different
+two runs of the same plan agree). It ends `.plans/summary.txt` with `#
+retries: <n>, waited: <d>` and, as its last line, `# digest: sha256:<hex>`: a
+hash of the summary's stack lines, of `changes.txt`, and of the state blob
+each stack planned against. `plan-all` prints the same value on stdout as
+`digest: sha256:<hex>`, after its `retries: <n>, waited: <d>` line. A later single `plan` drops the `# digest`
+line from `summary.txt`. Two plans with equal counts but different
 changes, or planned against different state, have different digests.
 
 Cross-check a held plan locally before approving it: `task plan-all --
---classify` prints the same digest when the tree and the state match what CI
-planned.
+--classify` prints `digest: sha256:<hex>` with the same value when the tree
+and the state match what CI planned. Pass the 64 hex digits, without
+`sha256:`, as `approve_digest`.
 
 ## Adopt
 

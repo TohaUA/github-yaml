@@ -929,3 +929,38 @@ func TestPreflight_TokenExpiryUserPrivateOnly(t *testing.T) {
 		})
 	}
 }
+
+// In state mode git the lock is an OS file lock held only while another
+// local run is active, and the config README's git-mode runbook says never
+// to remove it by hand: the message must not offer tofu force-unlock. S3
+// mode keeps force-unlock. Both name "After exit 75".
+func TestLockedError_ModeAware(t *testing.T) {
+	git := (&LockedError{Stack: RepoStack("a"), LockID: "x", GitState: true}).Error()
+	if want := `repos/a: state locked by another run (lock ID x); another github-yaml run on this machine holds the lock: wait for it to end and rerun the same command; never remove the lock by hand (config repo README "After exit 75")`; git != want {
+		t.Errorf("git mode:\n got %s\nwant %s", git, want)
+	}
+	if strings.Contains(git, "force-unlock") {
+		t.Errorf("git mode offers force-unlock: %s", git)
+	}
+	s3 := (&LockedError{Stack: RepoStack("a"), LockID: "x"}).Error()
+	if !strings.Contains(s3, "tofu force-unlock x") || !strings.Contains(s3, `"After exit 75"`) {
+		t.Errorf("s3 mode: %s", s3)
+	}
+}
+
+// A held lock in a git-mode run is reported in the git-mode wording.
+func TestLockErrorGitModeRun(t *testing.T) {
+	const id = "3c2e7a1b-0000-0000-0000-000000000000"
+	e := setup(t)
+	cfg := userTree(t, "a")
+	gitMode(t, e, &cfg)
+	script(t, e, "plan", 1, "", lockOutputs()["plain"], 1)
+	_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+	var le *LockedError
+	if !errors.As(err, &le) || !le.GitState || le.LockID != id {
+		t.Fatalf("plan: err %T %v", err, err)
+	}
+	if strings.Contains(err.Error(), "force-unlock") || !strings.Contains(err.Error(), "never remove the lock by hand") {
+		t.Errorf("plan: err %v", err)
+	}
+}

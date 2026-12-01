@@ -106,6 +106,22 @@ decides; nothing is applied without it. Commit a file written by `export`,
 
 Run once, after `init` and after the `op://` references are in `op.env`.
 
+State is in git, and the engine finds this repository through its `origin`
+remote (or `GITHUB_REPOSITORY`), so first create it on GitHub and push it
+(owner go). The state goes to the separate private repository that
+`GITHUB_YAML_STATE_REPO` names, which must exist already. This repository
+may start private (see "CI").
+
+```sh
+git init -b main && git add -A && git commit -m "init"
+gh repo create <owner>/<name> --private --source . --push
+```
+
+The push to `main` starts `github-as-code.yml` before any CI secret is set,
+so that first run fails in its preflight with `GHYAML_READ_TOKEN is empty`;
+this is expected, and CI runs need the secrets and environments that
+"CI" lists.
+
 ```sh
 task validate
 task adopt                           # writes every missing repos/<repo>.yaml, then plans every stack adopt-clean
@@ -551,10 +567,13 @@ plaintext outside a temporary directory the engine removes.
   files it changed and the baseline, on success and on
   failure, and pushes; it never force-pushes. `plan` never pushes.
 - **Encryption.** Always on: `GITHUB_YAML_STATE_KEY` is `<key-id>:<passphrase>`
-  (`key-id` is 1 to 32 of `a-z`, `0-9` and `-`; the passphrase at least 32
-  characters, for example from `openssl rand -base64 33`), kept in
-  1Password. The engine builds OpenTofu's encryption settings from it at
-  run time; no key material is in any file. Keep every retired key: old
+  (`key-id` matches `^[a-z][a-z0-9-]{0,31}$`: a lower-case letter first,
+  then up to 31 of `a-z`, `0-9` and `-`, so a date such as `2026-12` is
+  refused; the passphrase at least 32 characters, without `${` or `%{`,
+  which OpenTofu reads as template sequences, for example from
+  `openssl rand -base64 33`), kept in 1Password. The engine builds
+  OpenTofu's encryption settings from it at run time; no key material is
+  in any file. Keep every retired key: old
   state commits need it.
 - **Locking.** There is no state lock to clear: CI runs one state-writing
   job at a time (the apply job and the rekey job share the concurrency
@@ -657,16 +676,21 @@ table, the adopt flow, the digest) is
 
 - **Preflight**, every run: a pull request must come from this repository, a
   run started by hand must be started by the owner, the engine version in
-  `go.mod` must match the workflow's, every secret must be set, and the
-  repository may have no collaborator besides its owner. The preflight does
+  `go.mod` must match the workflow's, `GHYAML_READ_TOKEN` must be set, and
+  the repository may have no collaborator besides its owner. The plan job
+  checks the state secrets and the apply job the write token before using
+  them. The preflight does
   not see GitHub App installations: no GitHub App with Contents or Workflows
   write may be installed on this repository or the state repository.
   Dependabot runs get no Actions secrets, so they only validate.
 - **Plan** (read PAT): `validate`, then `plan-all --classify`. The log shows
-  stack names, counts, class and gate results only, and ends with
-  `# digest: sha256:<hex>`: a hash of what each stack changes (address,
-  action, a redacted hash of the new values) and of the state it planned
-  against. Each stack is `class=safe` or `class=unsafe(<reasons>)`: deletes,
+  stack names, counts, class and gate results only, then
+  `retries: <n>, waited: <d>` and `digest: sha256:<hex>`, and ends with
+  `changes=<true|false> class=<safe|unsafe> digest=<hex>`. The digest is a
+  hash of what each stack changes (address, action, a redacted hash of the
+  new values) and of the state it planned against; `.plans/summary.txt`
+  ends with it as `# digest: sha256:<hex>`. Each stack is `class=safe` or
+  `class=unsafe(<reasons>)`: deletes,
   replaces, forgets, a shrinking label set, a lowered or removed ruleset or
   one whose rules, conditions or bypass list loosen, a loosened branch
   protection, archiving, a visibility change, a removed collaborator, a
@@ -706,7 +730,9 @@ The owner sets up, once (owner go): the repository secrets
 `GHYAML_STATE_REPO`; the environments `apply` and
 `apply-review` (required reviewer: the owner; for Prevent self-review,
 leave it off), deployable from `main` only, each with the
-secret `GHYAML_WRITE_TOKEN`.
+secret `GHYAML_WRITE_TOKEN`. GitHub Free configures environments only for
+public repositories, so CI from a private config repo needs GitHub Pro
+(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`,
 `GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`,

@@ -18,9 +18,42 @@ repo). That repo contains no `.tf` code; this engine owns all of it.
 - OpenTofu (`tofu`) `>= 1.13` on `PATH` (the roots' `required_version`; CI
   and the engine's checks use the version in `.opentofu-version`). The engine
   runs `tofu`, never `terraform`.
-- The 1Password CLI `op`, the GitHub CLI `gh` (the scaffolded Taskfile runs
-  `gh auth token`), [go-task](https://taskfile.dev) and git.
+- The GitHub CLI `gh` (the scaffolded Taskfile runs `gh auth token`),
+  [go-task](https://taskfile.dev) and git.
+- The 1Password CLI `op`, or `--secrets env` instead: the commands that run
+  OpenTofu then read the credentials below from the environment and never
+  run `op` (see [1Password](#1password)).
 - Optional: `afplay` (macOS), for `GITHUB_YAML_SOUND=1`.
+
+Besides the tools, a user config repo in git state mode (what `init`
+writes) needs:
+
+- A GitHub repository for the config repo, created on GitHub and set as the
+  `origin` remote of the local clone; CI runs from it. The state branch
+  (`tfstate`) is pushed to it, unless `GITHUB_YAML_STATE_REPO` names another
+  repository (required in scope `public`). The state repository must exist
+  and be private: the engine refuses a public one, or one the token cannot
+  read, before any state is read (see [State in git](#state-in-git)).
+- A write PAT: a fine-grained personal access token that `op.env`'s
+  `GITHUB_TOKEN` line references; local plans and applies use it. In CI it
+  is the environment secret `GHYAML_WRITE_TOKEN`. Its permissions are in
+  [CI](#ci).
+- For CI, a second, read PAT: the repository secret `GHYAML_READ_TOKEN`,
+  which the plan, drift and adopt jobs use.
+- A state key, `GITHUB_YAML_STATE_KEY` (locally) and `GHYAML_STATE_KEY` (CI):
+  `<key-id>:<passphrase>`, see [Encryption](#encryption).
+- For CI from a private config repo, a GitHub plan with environments on
+  private repositories. GitHub: "Users with GitHub Free plans can only
+  configure environments for public repositories", and "Organizations with
+  GitHub Team and users with GitHub Pro can configure environments for
+  private repositories"
+  ([Managing environments for deployment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)).
+  The engine's CI applies in environment `apply` (an unsafe plan in a
+  public repository in environment `apply-review`).
+
+An organization authenticates as its GitHub App instead of a PAT
+(`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PEM_FILE`); its
+CI is not built yet.
 
 ## Quick start
 
@@ -226,10 +259,15 @@ and `git ls-remote` before it writes anything, so it needs the network (as
 and state-repository auth are not built yet. `go.mod` and `go.sum` come from
 `go mod init <module>` (`--module`, default `github.com/<owner>/github-config`)
 and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
-`init` pins the version the binary reports. A `go build` from a checkout
-reports a pseudo-version (`v0.0.0-<date>-<sha>`), and a build without VCS data
-reports `(devel)`, which `init` refuses. Pass `--engine-version vX.Y.Z` to pin
-a release.
+`init` pins the version the binary reports, which is the version Go records
+in the build info. A binary from `go run …@vX.Y.Z` or `go install …@vX.Y.Z`
+reports `vX.Y.Z`. A `go build` from a git checkout reports what Go derives
+from the commit: a checkout at a release tag reports that tag; a commit
+after the latest tag reports a pseudo-version, for example
+`v0.3.1-0.<yyyymmddhhmmss>-<12-hex commit>` after `v0.3.0`; either gets
+`+dirty` when the tree has uncommitted changes. A build without VCS data
+(`-buildvcs=false`) reports `(devel)`, which `init` refuses. Pass
+`--engine-version vX.Y.Z` to pin a release.
 
 `upgrade` moves a config repo to the running engine version. It reads the
 config's version from the `$schema` headers (they must agree; `--from`
@@ -262,7 +300,8 @@ supported`; to go back, see "Rollback" in docs/upgrading.md).
 ## Running OpenTofu
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push` and `rekey` run inside exactly one `op run --env-file=<env_file> --`
+`state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
+run inside exactly one `op run --env-file=<env_file> --`
 (unless credentials come from the environment, see [1Password](#1password)): unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
 the same on every OS), and every `tofu` child inherits that environment.
@@ -272,7 +311,8 @@ first, when `afplay` exists.
 The embedded modules and roots, with a `backend.tf` for the state mode
 (`local` for git, `s3` for s3), are extracted to
 `$XDG_CACHE_HOME/github-yaml/<version>-<mode>/`
-(`~/.cache` when unset); a `(devel)` build re-extracts on every run. Each
+(`~/.cache` when unset); a `(devel)` or `+dirty` build re-extracts on
+every run. Each
 extraction is written to a temporary directory beside the target and renamed
 into place, so concurrent runs never see or remove a half-written tree. The
 extraction also writes each root's import blocks, embedded as
@@ -311,7 +351,9 @@ child is also cleaned (OpenTofu reads the same `TF_*` names):
 and writes `.plans/summary.txt`: one `<stack>: <summary line>` or
 `<stack>: error: …` line per stack it attempted. A single `plan --repo R` /
 `plan --org` rewrites that stack's line (appending it when plan-all did not
-list the stack; with no summary yet it writes none). A failed plan, at any
+list the stack; with no summary yet it writes none) and drops the `# digest`
+line, since the digest no longer describes the whole tree. A failed plan,
+at any
 step, leaves no plan file.
 
 `apply-all` takes the stacks the summary lists, refuses when one line is an
@@ -477,8 +519,11 @@ lists live objects the YAML does not declare (each is printed as
 
 A stack that fails its gate has its plan file removed and its summary line
 becomes `<stack>: error: gate <req> failed: <reason>`, so neither `apply` nor
-`apply-all` applies anything from it; the command exits 1. A token expiring
-within 30 days also adds `# warning: …` to `summary.txt`.
+`apply-all` applies anything from it; the command exits 1. The token-expiry
+check of `no-changes` is the exception: it keeps every plan file and summary
+line (so `apply` and `apply-all` can still apply them), prints `token
+expires <date>; rotate it` and exits 1. A token expiring within 30 days
+also adds `# warning: …` to `summary.txt`.
 
 ### State moves
 
@@ -557,9 +602,11 @@ repository; there is no backend service.
   `GITHUB_YAML_STATE_PATH` (default `.`). The scaffolded workflows set
   neither, so an override reaches CI only when both workflows set it too
   (the key rotation's history purge pushes to the same
-  `GITHUB_YAML_STATE_BRANCH`). A `public` config repo requires
-  `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository or
-  is public, and refuses to run when it cannot tell the config repository
+  `GITHUB_YAML_STATE_BRANCH`). In every scope the state repository must be
+  private: one whose live visibility is public, or that the token cannot
+  read, is refused. A `public` config repo requires
+  `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository,
+  and refuses to run when it cannot tell the config repository
   (no `GITHUB_REPOSITORY` and no parsable `origin` remote); no error prints
   its name. Every push, `state push` included, checks the state repository
   first.
@@ -589,7 +636,7 @@ so OpenTofu refuses S3 state already written in plaintext and every plan
 fails until the key is unset: there is no plaintext-to-encrypted migration,
 and an S3 config repo that has applied without the key (every v0.1 one)
 leaves it unset. The key is `<key-id>:<passphrase>` (`key-id`
-matches `[a-z][a-z0-9-]{0,31}`: a lower-case letter first, since OpenTofu reads it as an identifier; the passphrase has at least 32 characters and
+matches `^[a-z][a-z0-9-]{0,31}$`: a lower-case letter first, since OpenTofu reads it as an identifier; the passphrase has at least 32 characters and
 holds neither `${` nor `%{`, which OpenTofu would read as a template). The
 engine builds `TF_ENCRYPTION` from it for every `tofu` child, with `pbkdf2`
 key derivation and `aes_gcm`, `enforced = true` for state and plan, and the
@@ -684,20 +731,24 @@ token is the exception: GitHub answers 200 without the merge settings.
 - The plan job runs `plan-all --secrets env --log summary --classify` with
   the read token and outputs whether any stack changes, whether any is
   `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line
-  `plan-all` writes, a hash of `changes.txt` (each change's address, action
-  and a redacted hash of its new values) and of the state it planned
-  against, so two plans with equal counts but different changes differ.
+  `plan-all` writes last in `.plans/summary.txt`, a hash of the summary's
+  stack lines, of `changes.txt` (each change's address, action and a
+  redacted hash of its new values) and of the state it planned against,
+  so two plans with equal counts but different changes differ.
 - The apply job (`main` only) runs in environment `apply` for a safe plan;
   an unsafe one needs environment `apply-review` (a public repository) or,
   in a private one, a `workflow_dispatch` from `main` with `approve_digest`
   set to the digest the held run printed (the owner reads the plan first;
-  `task plan-all -- --classify` prints the same digest locally). It plans
+  `task plan-all -- --classify` prints the same value on stdout, as
+  `digest: sha256:<hex>`, when the tree and the state match what CI
+  planned). It plans
   again, refuses when the digest differs from the plan job's or the
   approved one, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
   state files as the artifact `encrypted-state` (7 days), except in scope
-  `public`, where the repository's artifacts are public: there it uploads
-  nothing and points to the runbook entry "After exit 75".
+  `public` or when the repository is public, since a public repository's
+  artifacts are public: there it uploads nothing and points to the runbook
+  entry "After exit 75".
 - A daily run plans with `--require no-changes` and never applies; with
   `ci.watch` it also runs `watch-workflows` and fails when a watched
   workflow is disabled (a public repository's scheduled workflows stop
@@ -823,17 +874,22 @@ pushed`.
 `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
 [1Password](#1password)).
 
-`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and
-prints `retries: <n>, waited: <d>`.
+`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
+as its last line, `# digest: sha256:<hex>` (see [CI](#ci)); on stdout it
+prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`, the same
+value.
 
 ### Exit 75
 
-The CLI exits 0 on success; 1 on findings (`validate` problems, unmanaged
-repos, `changed` refusing a diff, `export --check`/`--check-unsupported`
-differences, a failed `--require` gate, `new` on an existing repo, a
-hand-edited managed file that `upgrade` left alone, a name `adopt-check`
-refuses, a workflow `watch-workflows` finds not active); 2 on a
-usage or runtime error; 75 on a temporary failure. When `plan-all` hits
+The CLI exits 0 on success; 1 on findings (`validate` problems,
+repositories `unmanaged` lists, `changed` refusing a diff, `export
+--check`/`--check-unsupported` differences, a failed `--require` gate, `new`
+on an existing repo, a hand-edited managed file that `upgrade` left alone, a
+name `adopt-check` refuses, a workflow `watch-workflows` finds not active,
+`rekey` with `failed=` not 0); 2 on a usage or runtime error (an unknown
+flag included); 75 on a temporary failure. `-h` or `--help`, on its own or
+after any command, prints the usage on stdout and exits 0. When `plan-all`
+hits
 several errors, the code is 1 if any `--require` gate failed (a gate failure
 wins over 2 and 75); else 75 if every error is temporary; else 2. The two
 temporary failures are told apart by their stderr line (prefixed
@@ -846,9 +902,13 @@ temporary failures are told apart by their stderr line (prefixed
   `task apply -- --repo X`. Batch: `task plan-all`, then (owner go)
   `task apply-all`.
 - `state locked by another run`: `Error acquiring the state lock`, never
-  retried. If no other run is active, the owner runs `tofu force-unlock
-  <ID>` for that stack (S3 state; a git-mode lock ends with its process);
-  the CLI never runs it.
+  retried; nothing was changed. In git mode another github-yaml run on this
+  machine holds the lock: wait for it to end and rerun the same command;
+  never remove the lock by hand. OpenTofu's lock on a local state file is
+  held only while its process runs. With S3 state, if no other run is
+  active, the owner runs `tofu force-unlock <ID>` for that stack; the CLI
+  never runs it. The config repo runbook covers both modes under "After
+  exit 75".
 
 In git mode, `state not pushed` means GitHub was changed and the
 state commit is kept in `.state/`: run `state push` before anything else.
@@ -861,7 +921,13 @@ go-task reports 201 for any failing command: read the stderr line, or run
 Each invocation runs one interactive `op run`. Its failures (a denied
 authorization or a timeout) need the owner, and a retry would only raise
 another prompt, so they are never retried: `op`'s stderr is passed through
-and the command fails once.
+and the command fails once. When `op` cannot start (it is not installed
+or not on `PATH`), the CLI prints `<command>: runner: op run could not
+start: <cause>` with the hint to install the 1Password CLI (`op`) or pass
+`--secrets env`; when `op` exits before github-yaml runs inside it (a
+denied authorization, a bad `op://` reference), it prints `op run failed
+before github-yaml started` with the hint to fix the `op` error printed
+above it or pass `--secrets env`.
 
 `--secrets env` (the default when `CI=true` and the env file is absent)
 takes the credentials from the environment instead and never runs `op`. CI
