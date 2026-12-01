@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
 )
 
 // opTestCfg is a config with an existing op.env, run outside op, with the
@@ -174,5 +176,36 @@ func TestClearOpMarker_LeavesOtherPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("symlink target removed: %v", err)
+	}
+}
+
+// requiredEnv is what CI's step env must carry (the org path of
+// ghyaml-plan-apply.yml maps the App and its token step onto these): pinned
+// per kind and state mode.
+func TestRequiredEnv_ByKindAndState(t *testing.T) {
+	for _, tc := range []struct {
+		kind, mode string
+		want       []string
+	}{
+		{"user", config.StateGit, []string{"GITHUB_TOKEN", "GITHUB_YAML_STATE_KEY"}},
+		{"user", config.StateS3, []string{"GITHUB_TOKEN"}},
+		{"org", config.StateS3, []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"}},
+	} {
+		got := requiredEnv(config.Config{Kind: tc.kind, State: config.State{Mode: tc.mode}})
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s/%s: requiredEnv = %v, want %v", tc.kind, tc.mode, got, tc.want)
+		}
+	}
+}
+
+// --secrets env for an org in state s3 names each missing App variable and
+// never a value.
+func TestEnsureInOp_EnvOrgS3(t *testing.T) {
+	t.Setenv("GITHUB_APP_ID", "app-id-value")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "")
+	t.Setenv("GITHUB_APP_PEM_FILE", "")
+	_, err := EnsureInOp(config.Config{Kind: "org", State: config.State{Mode: config.StateS3}}, true)
+	if err == nil || !strings.Contains(err.Error(), "GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PEM_FILE") || strings.Contains(err.Error(), "app-id-value") {
+		t.Fatalf("err = %v, want the two missing names and no value", err)
 	}
 }
