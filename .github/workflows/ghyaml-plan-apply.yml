@@ -688,6 +688,29 @@ jobs:
             echo "::error::the plan changed since the plan job; nothing was applied"
             exit 1
           fi
+      # "Re-run this job" reruns apply alone and keeps the preflight's
+      # result: check again, before the write App token, that the actors
+      # (triggering_actor is who re-ran) are organization owners. A failed
+      # call fails the step; the read token is the one Plan again used.
+      - name: Started by an organization owner
+        if: inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for a in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            r=''
+            if [ -n "$a" ]; then
+              r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
+            fi
+            if [ "$r" != "active admin" ]; then
+              echo "::error::a push or dispatch run must be started, and re-run, by an organization owner"
+              exit 1
+            fi
+          done
       # Minted after Plan again, so its hour starts with Apply.
       - name: Write App token
         id: write_app

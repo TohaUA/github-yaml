@@ -575,9 +575,11 @@ protect `main` with a ruleset that requires a pull request, with no bypass.
   ```
 
   The apply job plans again with the read credentials and applies only when
-  that plan's digest equals the plan job's (and the approved one), then
-  mints the write App token and runs `apply-all` with the write App and the
-  read-write store key. The state stays in the store; nothing is pushed.
+  that plan's digest equals the plan job's (and the approved one), checks
+  again that the run was started, and re-run, by organization owners (a
+  re-run of the apply job alone skips the preflight), then mints the write
+  App token and runs `apply-all` with the write App and the read-write
+  store key. The state stays in the store; nothing is pushed.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it.
 - **Tokens**: each App installation token lasts 1 hour and is minted right

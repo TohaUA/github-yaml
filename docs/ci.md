@@ -311,7 +311,10 @@ checks, with a read App token:
   a push or a dispatch) was started, and re-run, by an organization owner:
   `orgs/{org}/memberships/{actor}` must be `active` with role `admin` for
   both `github.actor` and `github.triggering_actor`. A push by an App's
-  installation token (its actor is the App's bot) fails here.
+  installation token (its actor is the App's bot) fails here. "Re-run
+  this job" on apply reruns apply alone and keeps the preflight's result,
+  so the apply job runs the same check again after Plan again, before it
+  mints the write App token.
 
 **Token lifetime.** An installation token lasts 1 hour. A plan or an apply
 step that runs longer than that fails with GitHub's 401 from that point on;

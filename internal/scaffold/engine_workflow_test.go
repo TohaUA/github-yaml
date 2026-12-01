@@ -3186,3 +3186,80 @@ func TestEngine_StepSecretsPresenceOnlyForm(t *testing.T) {
 		}
 	}
 }
+
+// The final review's finding 5: "Re-run this job" on apply reruns apply
+// alone and reuses the preflight's result, so the apply job checks again,
+// with the preflight's script, that both actors (triggering_actor is who
+// re-ran) are active organization owners, before the write App token is
+// minted. The only earlier step that names a write secret is Secrets
+// present, which tests it non-empty.
+func TestEngine_OrgApplyRerunByOrgOwner(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	apply := f.w.Jobs["apply"]
+	pre := stepByName(t, f.w, "preflight", orgOwnerStep)
+	s := stepByName(t, f.w, "apply", orgOwnerStep)
+	if s.Run != pre.Run {
+		t.Errorf("apply %q script differs from the preflight's", orgOwnerStep)
+	}
+	for k, want := range pre.Env {
+		if s.Env[k] != want {
+			t.Errorf("apply %q env %s = %q, want %q", orgOwnerStep, k, s.Env[k], want)
+		}
+	}
+	c, r, w, a := stepIndex(apply, orgOwnerStep), stepIndex(apply, "Read App token"), stepIndex(apply, "Write App token"), stepIndex(apply, "Apply")
+	if c < r || c > w || c > a {
+		t.Errorf("apply: Read App token %d, %s %d, Write App token %d, Apply %d; want the check after the read token, before the write token", r, orgOwnerStep, c, w, a)
+	}
+	write := func(n string) bool {
+		return n == "GHYAML_WRITE_TOKEN" || strings.HasPrefix(n, "GHYAML_WRITE_APP_") || strings.HasPrefix(n, "GHYAML_S3_WRITE_")
+	}
+	for i, prior := range apply.Steps[:c] {
+		if prior.Name != "Secrets present" && slices.ContainsFunc(stepSecrets(prior), write) {
+			t.Errorf("apply step %d %q holds a write secret before %s", i, prior.Name, orgOwnerStep)
+		}
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	for _, tc := range []struct {
+		event, kind string
+		want        bool
+	}{
+		{"push", "org", true}, {"workflow_dispatch", "org", true}, {"push", "user", false}, {"workflow_dispatch", "user", false},
+	} {
+		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", testOwner, "private", callInputsKind(tc.kind, "private", digestA), plan)
+		if !runsIn(t, apply.If, ctx) {
+			t.Fatalf("%s %s: apply does not run", tc.event, tc.kind)
+		}
+		if got := runsIn(t, s.If, ctx); got != tc.want {
+			t.Errorf("%s %s: apply %s runs = %v, want %v", tc.event, tc.kind, orgOwnerStep, got, tc.want)
+		}
+	}
+	// A re-run of apply by someone who is not an owner fails; the token is
+	// the read App's, as in the preflight.
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+	for _, tc := range []struct {
+		triggering string
+		code       int
+	}{{"boss", 0}, {"member", 1}, {"ghyaml-read[bot]", 1}, {"", 1}} {
+		ctx := callCtx(t, f.w, "push", "refs/heads/main", "boss", "private", callInputsKind("org", "private", ""), plan)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" {
+			t.Errorf("apply %s GITHUB_TOKEN = %q, want the read App token", orgOwnerStep, env["GITHUB_TOKEN"])
+		}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+		if code != tc.code {
+			t.Errorf("re-run by %q: exit %d, want %d\n%s", tc.triggering, code, tc.code, out)
+		}
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+			t.Errorf("re-run by %q: output lacks %q:\n%s", tc.triggering, orgOwnerError, out)
+		}
+	}
+}
