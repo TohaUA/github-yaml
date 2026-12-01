@@ -2690,8 +2690,8 @@ func TestEngine_KindInputChecked(t *testing.T) {
 }
 
 // Each org secret reaches only the steps that need it (spec credentials
-// table): the read App and the read MinIO key never reach Apply, the write
-// App and the read-write MinIO key only Apply.
+// table): the read App and the read state-store key never reach Apply, the write
+// App and the read-write state-store key only Apply.
 func TestEngine_OrgCredentialsOnlyWhereNeeded(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	allowed := map[string]map[string][]string{
