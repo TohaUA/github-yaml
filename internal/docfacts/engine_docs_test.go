@@ -554,3 +554,48 @@ func TestEngineUpgradingOrgGitTaskfile(t *testing.T) {
 		t.Errorf("found %d tasks with a state line in the org git Taskfile, want at least 15", n)
 	}
 }
+
+// TestEngineUnsafeAutoDocs: ci.unsafe auto is opt-in and changes the gate,
+// so docs/ci.md (inputs and gating table), the release notes, the engine
+// README's config table and the rendered READMEs of every scope that may
+// set it say what it does: apply-skipped never runs for an unsafe plan, a
+// merged destructive change applies at once, and scope public refuses it.
+func TestEngineUnsafeAutoDocs(t *testing.T) {
+	ci := engineDoc(t, "docs/ci.md")
+	gating := engineFlat(engineSection(t, "docs/ci.md", "## Gating"))
+	for _, want := range []string{"`unsafe`", "--ci-unsafe", "`ci.unsafe: auto`"} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto` |",
+		"`apply-skipped` never runs for an unsafe plan",
+		"a merged destructive change applies immediately",
+		"`ci.unsafe: auto` is refused in scope `public`",
+	} {
+		if !strings.Contains(gating, want) {
+			t.Errorf("docs/ci.md Gating: missing %q", want)
+		}
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"`ci.unsafe`", "--ci-unsafe", "`unsafe`", "applies immediately", "scope `public`"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+	if readme := engineDoc(t, "README.md"); !strings.Contains(readme, "| `ci.unsafe` | no |") {
+		t.Error("README.md: the configuration table has no ci.unsafe row")
+	}
+	for _, golden := range []string{"init_user_git_private", "init_org_git_ci"} {
+		readme := engineFlat(templateREADME(t, golden))
+		for _, want := range []string{"`ci.unsafe: auto`", "`apply-skipped` never runs", "applies immediately"} {
+			if !strings.Contains(readme, want) {
+				t.Errorf("%s README: missing %q", golden, want)
+			}
+		}
+	}
+	if readme := engineFlat(templateREADME(t, "init_user_git_public")); !strings.Contains(readme, "`ci.unsafe: auto` is refused in scope `public`") {
+		t.Error("init_user_git_public README: does not say ci.unsafe auto is refused in scope public")
+	}
+}

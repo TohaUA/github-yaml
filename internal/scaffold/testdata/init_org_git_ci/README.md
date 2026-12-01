@@ -708,6 +708,12 @@ request, with no bypass.
   gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
   ```
 
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies on merge like a
+  safe one: the pull request review is the only gate, `apply-skipped` never
+  runs for an unsafe plan, and a merged destructive change applies
+  immediately.
+
   The apply job plans again with the read App and applies only when that
   plan's digest equals the plan job's (and the approved one), checks again
   that the run was started, and re-run, by organization owners (a re-run of

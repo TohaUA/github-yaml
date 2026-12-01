@@ -988,6 +988,16 @@ table, the adopt flow, the digest) is
   the one approved (and, for any run, the plan job's), then runs
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
+{{- if $pub}}
+  `ci.unsafe: auto` is refused in scope `public`: an unsafe plan here keeps
+  its reviewer.
+{{- else}}
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies on merge in
+  environment `apply` like a safe one, after the same digest check: the pull
+  request review is the only gate, `apply-skipped` never runs for an unsafe
+  plan, and a merged destructive change applies immediately.
+{{- end}}
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state"). With `ci.watch`, it also reports a watched workflow that GitHub
@@ -1084,6 +1094,12 @@ request, with no bypass.
   ```sh
   gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
   ```
+
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies on merge like a
+  safe one: the pull request review is the only gate, `apply-skipped` never
+  runs for an unsafe plan, and a merged destructive change applies
+  immediately.
 
   The apply job plans again with the read App and applies only when that
   plan's digest equals the plan job's (and the approved one), checks again

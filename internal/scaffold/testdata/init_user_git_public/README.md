@@ -712,6 +712,8 @@ table, the adopt flow, the digest) is
   the one approved (and, for any run, the plan job's), then runs
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
+  `ci.unsafe: auto` is refused in scope `public`: an unsafe plan here keeps
+  its reviewer.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state"). With `ci.watch`, it also reports a watched workflow that GitHub

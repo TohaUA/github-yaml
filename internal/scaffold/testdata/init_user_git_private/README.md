@@ -703,6 +703,11 @@ table, the adopt flow, the digest) is
   the one approved (and, for any run, the plan job's), then runs
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies on merge in
+  environment `apply` like a safe one, after the same digest check: the pull
+  request review is the only gate, `apply-skipped` never runs for an unsafe
+  plan, and a merged destructive change applies immediately.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state"). With `ci.watch`, it also reports a watched workflow that GitHub
