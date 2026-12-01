@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.3.2/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.0/schema/repo.schema.json
 # Every repos/<repo>.yaml inherits these keys unless it sets them itself.
 # Archived repos ignore this file.
 # This config repo manages public repositories only (repos.visibility: public).

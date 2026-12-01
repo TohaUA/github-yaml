@@ -16,16 +16,16 @@ func TestCheckReleaseScript(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
-	for _, tag := range []string{"v0.3.2", "v0.3.2-rc.1"} {
+	for _, tag := range []string{"v0.4.0", "v0.4.0-rc.1"} {
 		if out, err := run(tag); err != nil {
 			t.Errorf("%s: %v\n%s", tag, err, out)
 		}
 	}
-	out, err := run("v0.3.3")
+	out, err := run("v0.4.1")
 	if err == nil {
-		t.Fatalf("v0.3.3 passed:\n%s", out)
+		t.Fatalf("v0.4.1 passed:\n%s", out)
 	}
-	if want := "ENGINE_VERSION v0.3.2 in ghyaml-plan-apply.yml does not match tag v0.3.3"; !strings.Contains(out, want) {
+	if want := "ENGINE_VERSION v0.4.0 in ghyaml-plan-apply.yml does not match tag v0.4.1"; !strings.Contains(out, want) {
 		t.Errorf("output %q lacks %q", out, want)
 	}
 	if out, err := run(""); err == nil {
