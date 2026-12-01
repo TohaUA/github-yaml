@@ -61,17 +61,31 @@ func (o InitOptions) Uses(a string) (string, error) {
 // EnginePath is the engine's Go module path, as the workflows fetch it.
 func (o InitOptions) EnginePath() string { return strings.TrimSuffix(ToolPackage, "/cmd/github-yaml") }
 
-// Workflows reports whether init writes the config-repo CI workflows: only
-// for kind user with state git (design "Decisions during implementation"
-// 4). Org CI and org state-repo auth are not built yet.
+// Workflows reports whether init writes the config-repo CI workflows: for
+// kind user with state git (design "Decisions during implementation" 4),
+// and for kind org with state s3 when Runner names a runner (ci.runner is
+// what turns an org's callers on). Org CI in state git and org
+// state-repo auth are not built yet.
 func (o InitOptions) Workflows() bool {
-	return o.Kind == "user" && (o.State == config.StateGit || o.State == "")
+	switch o.Kind {
+	case "user":
+		return o.State == config.StateGit || o.State == ""
+	case "org":
+		return o.State == config.StateS3 && o.Runner != ""
+	}
+	return false
 }
 
 // Notes are the lines init prints after a successful run.
 func Notes(o InitOptions) []string {
-	if o.Kind == "org" && (o.State == config.StateGit || o.State == "") {
+	if o.Kind != "org" {
+		return nil
+	}
+	if o.State == config.StateGit || o.State == "" {
 		return []string{"note: CI workflows and state-repository auth for organizations are not built yet; this config repo runs locally only (README \"CI\")"}
+	}
+	if !o.Workflows() {
+		return []string{"note: no --runner, so no CI workflows were written; to add them, set ci.runner in github-yaml.yaml and run go tool github-yaml upgrade (README \"CI\")"}
 	}
 	return nil
 }
@@ -105,9 +119,10 @@ type InitOptions struct {
 	// Exec runs the go commands; nil runs them for real.
 	Exec CommandRunner
 	// Runner is ci.runner, rendered (RunnerYAML) into the callers as every
-	// called job's runs-on (kind user with state git only); default
-	// config.DefaultRunner. Scope public allows only the GitHub-hosted
-	// Ubuntu labels validate.CIProblems accepts.
+	// called job's runs-on: for kind user with state git (default
+	// config.DefaultRunner) and for kind org with state s3, where it is
+	// required to get callers at all. Scope public allows only the
+	// GitHub-hosted Ubuntu labels validate.CIProblems accepts.
 	Runner string
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
@@ -137,7 +152,7 @@ var files = []file{
 	{tmpl: "Taskfile.yml.tmpl", path: "Taskfile.yml"},
 	{tmpl: "README.md.tmpl", path: "README.md"},
 	{tmpl: "dependabot.yml.tmpl", path: ".github/dependabot.yml"},
-	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml", kind: "user"},
+	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml"},
 	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml", kind: "user"},
 	// CI adoption is not available in scope public yet (design §6.1.3).
 	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml", kind: "user", notPublic: true},
@@ -247,7 +262,7 @@ func (o *InitOptions) checkBackend() error {
 func (o *InitOptions) checkRunner() error {
 	if !o.Workflows() {
 		if o.Runner != "" {
-			return errors.New("init: --runner is only for --kind user with --state git (the config repos with CI workflows)")
+			return errors.New("init: --runner is only for --kind user with --state git or --kind org with --state s3 (the config repos with CI workflows)")
 		}
 		return nil
 	}

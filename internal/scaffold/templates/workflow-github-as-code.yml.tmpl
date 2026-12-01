@@ -4,6 +4,22 @@
 # README "CI"). The jobs run in the engine's reusable workflow, pinned below
 # to a tagged commit; go.mod must pin the same engine release.
 #
+{%- if eq .Kind "org"%}
+# Secrets (repository secrets unless noted; README "CI" lists the Apps and
+# the state store keys):
+#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY      read App (plan, drift,
+#                                                preflight)
+#   GHYAML_S3_READ_ACCESS_KEY, GHYAML_S3_READ_SECRET_KEY
+#                                                read-only state store key
+#   GHYAML_STATE_KEY                             the state key
+#   GHYAML_BILLING_EMAIL                         the organization's billing
+#                                                email
+#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY    write App, secrets of the
+#                                                apply environment only
+#   GHYAML_S3_WRITE_ACCESS_KEY, GHYAML_S3_WRITE_SECRET_KEY
+#                                                read-write state store key,
+#                                                apply environment only
+{%- else%}
 # Secrets (repository secrets unless noted; README "CI" lists their tokens):
 #   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight)
 #   GHYAML_WRITE_TOKEN  write PAT, an environment secret of the apply
@@ -11,6 +27,7 @@
 #   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>
 {%- if eq .Visibility "public"%}
 #   GHYAML_STATE_REPO   owner/name of the private state repository
+{%- end%}
 {%- end%}
 # An unsafe plan in a private repository is applied only by a dispatch from
 # main with the digest the held run printed.
@@ -48,10 +65,25 @@ jobs:
       runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       approve_digest: ${{ inputs.approve_digest || '' }}
+{%- if eq .Kind "org"%}
+      kind: org
+    secrets:
+      GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+      GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+      GHYAML_S3_READ_ACCESS_KEY: ${{ secrets.GHYAML_S3_READ_ACCESS_KEY }}
+      GHYAML_S3_READ_SECRET_KEY: ${{ secrets.GHYAML_S3_READ_SECRET_KEY }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
+      GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+      GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}
+      GHYAML_S3_WRITE_ACCESS_KEY: ${{ secrets.GHYAML_S3_WRITE_ACCESS_KEY }}
+      GHYAML_S3_WRITE_SECRET_KEY: ${{ secrets.GHYAML_S3_WRITE_SECRET_KEY }}
+{%- else%}
     secrets:
       GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
       GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
       GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
 {%- if eq .Visibility "public"%}
       GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
 {%- end%}

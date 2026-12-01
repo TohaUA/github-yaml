@@ -26,7 +26,9 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 {{- if $git}}
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
 {{- end}}
-{{- if and $git (not $org)}}
+{{- if and .Workflows $org}}
+| `.github/workflows/` | `github-as-code.yml` (plan and apply): the caller of the engine's reusable workflow, rendered by `upgrade` (see "CI") |
+{{- else if .Workflows}}
 | `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml`{{if not $pub}} and `adopt.yml`{{end}}: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
 {{- end}}
 
@@ -1021,12 +1023,94 @@ the plan reads the state branch with it.{{end}} Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.
+{{- else if and $org .Workflows}}
+
+`.github/workflows/github-as-code.yml` is a thin caller that `upgrade`
+renders and owns (do not edit it: change `ci:` in `github-yaml.yaml` and
+run `go tool github-yaml upgrade`). The jobs run in the engine's reusable
+workflow, pinned to the commit of the engine release in `go.mod`, on the
+runner in `ci.runner`; the runner needs `bash`, `git`, `gh`, `jq` and
+`openssl`, and must reach the S3 endpoint in `backend`. The full reference
+(the Apps' permissions, the state store policies, the gating table, the
+digest) is
+[docs/ci.md](https://{{.EnginePath}}/blob/{{.EngineVersion}}/docs/ci.md).
+
+Two GitHub Apps and two state store keys keep every credential that can
+write out of the runs a pull request starts:
+
+| Secret | Holds | Where |
+|---|---|---|
+| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift | repository secret |
+| `GHYAML_S3_READ_ACCESS_KEY`, `GHYAML_S3_READ_SECRET_KEY` | a read-only key of the state store | repository secret |
+| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret |
+| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret |
+| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply | secret of environment `apply` |
+| `GHYAML_S3_WRITE_ACCESS_KEY`, `GHYAML_S3_WRITE_SECRET_KEY` | a read-write key of the state store | secret of environment `apply` |
+
+- **Preflight**, every run: a pull request must come from this repository,
+  the engine version in `go.mod` must match the workflow's, and the read App
+  secrets must be set. With a read App token, it then checks that this
+  repository is private, that every user with write access to it (directly,
+  through a team, through the base permission or as an outside
+  collaborator) is one of the organization owners, and that a run started
+  by hand was started, and re-run, by organization owners. Organization
+  owners already hold every power here (secrets, workflow edits), so they
+  are the only write principals CI accepts. Dependabot runs get no Actions
+  secrets, so they only validate.
+- **Plan** (read App, read-only store key): `validate`, then
+  `plan-all --classify`, with the same log, class and digest as described in
+  docs/ci.md.
+- **Apply** (`main` only, when the plan has changes, in environment
+  `apply`): a safe plan applies on merge. An unsafe plan is never applied
+  on push: the run shows a notice with its digest; an organization owner
+  reads the plan, then applies exactly that plan:
+
+  ```sh
+  gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
+  ```
+
+  The apply job plans again with the read credentials and applies only when
+  that plan's digest equals the plan job's (and the approved one), then
+  mints the write App token and runs `apply-all` with the write App and the
+  read-write store key. The state stays in the store; nothing is pushed.
+- **Drift**: a daily run plans with `--require no-changes` and never
+  applies; any change fails it.
+- **Tokens**: each App installation token lasts 1 hour and is minted right
+  before the step that uses it. A plan or an apply that runs longer fails
+  with GitHub's 401 from then on; read its log before running it again.
+- **Locking**: the apply jobs run one at a time. With `backend.lock: true`,
+  OpenTofu also takes a lock file (`<key>.tflock`) in the store, so even a
+  plan needs the read-only key to write and delete `*.tflock` objects
+  (docs/ci.md). With `backend.lock` off, do not apply locally while CI is
+  on.
+
+The organization owners set up, once (owner go): the read App (installed on
+all repositories; it needs Contents read and write, because GitHub shows
+merge settings only to that permission) and the write App; the two store
+keys, scoped to `backend.key_prefix`; the repository secrets above; and the
+environment `apply`, deployable from `main` only, with its four secrets. An
+organization on GitHub Free cannot configure environments on a private
+repository
+(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
+GitHub refuses secret names that start with `GITHUB_`, so each secret is
+mapped onto the variable the engine reads (`GITHUB_APP_ID`,
+`GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PEM_FILE`, `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `GITHUB_YAML_STATE_KEY`, `TF_VAR_billing_email`).
 {{- else if $git}}
 
 CI workflows and state-repository auth for organizations are
 not built yet: `init` writes no workflows for an organization, and this
 config repo runs locally only. A later engine release covers organization state auth
 before an organization's CI.
+{{- else if $org}}
+
+This config repo has no CI workflows yet; it runs locally. To add them
+(plan on pull requests, apply on `main`, a daily drift check), set
+`ci.runner` in `github-yaml.yaml` to a runner label or scale-set name that
+reaches the S3 endpoint, and run `go tool github-yaml upgrade`. `upgrade`
+does not rewrite this README: the Apps, the state store keys, the secrets
+and the `apply` environment CI needs are in
+[docs/ci.md](https://{{.EnginePath}}/blob/{{.EngineVersion}}/docs/ci.md).
 {{- else}}
 
 The CI workflows are scaffolded only for `state.mode: git` (kind user);

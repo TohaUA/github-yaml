@@ -524,5 +524,10 @@ source's scope, instead of checking that the repository is gone. In a
 
 ### CI
 
-The CI workflows are scaffolded only for `state.mode: git` (kind user);
-this config repo keeps its state in S3 and runs locally.
+This config repo has no CI workflows yet; it runs locally. To add them
+(plan on pull requests, apply on `main`, a daily drift check), set
+`ci.runner` in `github-yaml.yaml` to a runner label or scale-set name that
+reaches the S3 endpoint, and run `go tool github-yaml upgrade`. `upgrade`
+does not rewrite this README: the Apps, the state store keys, the secrets
+and the `apply` environment CI needs are in
+[docs/ci.md](https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md).
