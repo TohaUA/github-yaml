@@ -2643,8 +2643,8 @@ var (
 )
 
 // The CLI's token (its GitHub reads, and git on the state branch): the
-// minted App token for kind org, or '' when there is none (never the PAT),
-// the PAT for kind user.
+// minted App token for kind org, or an empty string when there is none
+// (never the PAT); the PAT for kind user.
 const (
 	readTokenExpr  = "${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
 	writeTokenExpr = "${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
@@ -3338,8 +3338,8 @@ exit 2`
 
 // For kind org no step's GITHUB_TOKEN can resolve to a user PAT secret
 // (GHYAML_READ_TOKEN, GHYAML_WRITE_TOKEN), even when the App token step
-// left its output empty: the expression yields '' (fails closed) instead of
-// falling back. Kind user still gets its PAT.
+// left its output empty: the expression yields an empty string (fails
+// closed) instead of falling back. Kind user still gets its PAT.
 func TestEngine_OrgTokenNeverFallsBackToPAT(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	n := 0
