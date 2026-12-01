@@ -117,7 +117,7 @@ organization in state mode s3 has no CI.
 `upgrade` does not rewrite `Taskfile.yml`. In an organization config
 repository in state mode git written by an earlier `init`, the state tasks
 (`plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey`,
-`state-push`) give git no token, so they cannot clone a private state
+`state-push`, `rename`) give git no token, so they cannot clone a private state
 branch. Replace each of their command prefixes with the one a fresh
 `init --kind org --state git` writes: `t=$(env -u GITHUB_TOKEN gh auth
 token) && GITHUB_TOKEN=$t env -u GH_TOKEN`.

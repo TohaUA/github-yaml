@@ -1047,11 +1047,15 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 
 // An org config repo in state git: op.env holds only the App, so every
 // command that opens the state branch (plan, plan-all, refresh, forget,
-// apply, apply-all, rekey, state push; export too in scope public, inside
-// op run without the state keys) gets the operator's gh token as
+// apply, apply-all, rekey, state push, rename; export too in scope public,
+// inside op run without the state keys) gets the operator's gh token as
 // GITHUB_TOKEN, the token git clones and pushes with, and no GH_TOKEN; the
 // other GitHub readers keep it as GH_TOKEN. No line falls back to a token
-// from the shell. The lines are run, with fake gh, op and go.
+// from the shell. The lines are run, with fake gh, op and go. A line whose
+// subcommand the test does not classify fails it: only validate and upgrade
+// are exempt, since neither opens state (validate reads the YAML files only;
+// upgrade rewrites scaffolded files from the engine's templates), and so are
+// the non-CLI lines of task upgrade (go get, go mod tidy).
 func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 	bin := t.TempDir()
 	for name, body := range map[string]string{
@@ -1081,7 +1085,7 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 				sub := subcommandOf(line)
 				var want string
 				switch sub {
-				case "plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state":
+				case "plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "rename":
 					want = "GH_TOKEN=[]\nGITHUB_TOKEN=[gh-token]\n"
 				case "export":
 					want = "GH_TOKEN=[gh-token]\nGITHUB_TOKEN=[]\n"
@@ -1090,7 +1094,15 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 					}
 				case "unmanaged", "new", "label-rename":
 					want = "GH_TOKEN=[gh-token]\nGITHUB_TOKEN=[]\n"
+				case "validate", "upgrade":
+					continue
+				case "":
+					if strings.Contains(line, "github-yaml ") && !strings.HasPrefix(line, "go get -tool ") {
+						t.Errorf("%s task %s: %q runs the CLI in a form the test cannot classify", vis, name, line)
+					}
+					continue
 				default:
+					t.Errorf("%s task %s: %q runs %s, which this test does not classify; add it to the state-opening case or justify an exemption", vis, name, line, sub)
 					continue
 				}
 				seen[sub] = true
@@ -1103,14 +1115,14 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 				}
 			}
 		}
-		for _, sub := range []string{"plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "export"} {
+		for _, sub := range []string{"plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "rename", "export"} {
 			if !seen[sub] {
 				t.Errorf("%s: no Taskfile line runs %s", vis, sub)
 			}
 		}
 		readme := strings.Join(strings.Fields(string(files["README.md"])), " ")
 		for _, w := range []string{
-			"`plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey` and `state push` get the `gh` token as `GITHUB_TOKEN`",
+			"`plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`",
 			"git clones and pushes the state branch with it",
 		} {
 			if !strings.Contains(readme, w) {
@@ -1121,7 +1133,7 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 			t.Errorf("%s: README says not built yet", vis)
 		}
 		tfText := string(files["Taskfile.yml"])
-		if !strings.Contains(tfText, "# plan, plan-all, refresh, forget, apply, apply-all, rekey and state-push get the gh\n# token as GITHUB_TOKEN") || strings.Contains(tfText, "not built yet") {
+		if !strings.Contains(tfText, "# plan, plan-all, refresh, forget, apply, apply-all, rekey, state-push and\n# rename get the gh token as GITHUB_TOKEN") || !strings.Contains(tfText, "# validate and upgrade never take it.") || strings.Contains(tfText, "not built yet") {
 			t.Errorf("%s: Taskfile comment does not say the gh token is GITHUB_TOKEN for the state commands:\n%s", vis, tfText)
 		}
 	}

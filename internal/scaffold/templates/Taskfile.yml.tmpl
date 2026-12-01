@@ -40,11 +40,11 @@ env:
 # GITHUB_YAML_STATE_KEY_NEXT are removed before it starts.
 {{- end}}
 {{- if $orggit}}
-# plan, plan-all, refresh, forget, apply, apply-all, rekey and state-push get the gh
-# token as GITHUB_TOKEN (and no GH_TOKEN): op.env holds only the GitHub App,
-# which only OpenTofu uses, so the CLI's own GitHub reads (preflight, import
-# resolution, forget's checks) and git, which clones and pushes the state
-# branch, need the gh token.
+# plan, plan-all, refresh, forget, apply, apply-all, rekey, state-push and
+# rename get the gh token as GITHUB_TOKEN (and no GH_TOKEN): op.env holds only
+# the GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
+# (preflight, import resolution, forget's checks) and git, which clones and
+# pushes the state branch, need the gh token.
 {{- else if $org}}
 # plan, plan-all, refresh and forget use the gh token too: op.env holds only the
 # GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
@@ -55,7 +55,7 @@ env:
 # for them, since the CLI would prefer it over GITHUB_TOKEN.
 {{- end}}
 {{- if $orggit}}
-# validate, rename and upgrade never take it. The gh token is for local runs
+# validate and upgrade never take it. The gh token is for local runs
 # only: the CI workflows (.github/workflows/) call go tool github-yaml with
 # the organization's App tokens and never run task.
 {{- else}}
@@ -109,7 +109,7 @@ tasks:
   rename:
     desc: "Follow a repository rename: task rename -- --from A --to B"
     cmds:
-      - go tool github-yaml rename {{$a}}
+      - {{$w}}go tool github-yaml rename {{$a}}
   label-rename:
     desc: "Rename a label on GitHub (issues keep it), then its key in repos/R.yaml: task label-rename -- --repo R --from A --to B"
     cmds:

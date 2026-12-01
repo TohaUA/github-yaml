@@ -417,7 +417,7 @@ a fine-grained token or GitHub App. The scaffolded Taskfile always passes the op
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh` and `forget`; for an organization in state mode git it
 passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those four and to
-`apply`, `apply-all`, `rekey` and `state push`, because git clones and
+`apply`, `apply-all`, `rekey`, `state push` and `rename`, because git clones and
 pushes the state branch with `GITHUB_TOKEN` and the organization's `op.env`
 holds only the App. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the

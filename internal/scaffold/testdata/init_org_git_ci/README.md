@@ -60,7 +60,7 @@ and stops at the first one that fails, so its exit status is the result.
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
 for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh`, `forget`, `apply`,
-`apply-all`, `rekey` and `state push` get the `gh` token as `GITHUB_TOKEN`
+`apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`
 (the task removes `GH_TOKEN`): the CLI's own reads (preflight, import
 resolution, forget's checks) use it, and git clones and pushes the state
 branch with it, so the token needs Contents read and write on this

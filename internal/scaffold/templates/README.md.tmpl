@@ -91,7 +91,7 @@ removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
 starts.
 {{- end}}
 {{- if $org}}{{if $git}} `plan`, `plan-all`, `refresh`, `forget`, `apply`,
-`apply-all`, `rekey` and `state push` get the `gh` token as `GITHUB_TOKEN`
+`apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`
 (the task removes `GH_TOKEN`): the CLI's own reads (preflight, import
 resolution, forget's checks) use it, and git clones and pushes the state
 branch with it, so the token needs Contents read and write on this
