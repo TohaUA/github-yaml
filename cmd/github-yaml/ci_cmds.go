@@ -192,8 +192,8 @@ func checkAdoptLive(ctx context.Context, c *ghapi.Client, cfg config.Config, n s
 func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("adopt-check", stderr)
 	repos := fl.String("repos", "", `names separated by whitespace, or "missing"`)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	usage := func(msg string) int {
 		fmt.Fprintln(stderr, "adopt-check:", msg)
@@ -278,8 +278,8 @@ func watchWorkflows(ctx context.Context, c *ghapi.Client, cfg config.Config) (ba
 func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("watch-workflows", stderr)
 	secrets := secretsFlag(fl)
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if fl.NArg() > 0 {
 		fmt.Fprintln(stderr, "watch-workflows: unexpected argument "+fl.Arg(0)+"; usage: github-yaml watch-workflows [--secrets op|env] [--dir D]")
@@ -307,7 +307,7 @@ func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 	if !fromEnv {
 		re, err := runner.EnsureInOp(cfg, false)
 		if re {
-			return runner.ExitCode(err)
+			return opExit("watch-workflows", err, stderr)
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "watch-workflows:", err)

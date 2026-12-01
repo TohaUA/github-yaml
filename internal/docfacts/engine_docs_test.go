@@ -1,0 +1,438 @@
+package docfacts
+
+// Facts the engine docs (README.md, docs/ci.md, docs/upgrading.md and
+// docs/releases/) state, checked against the engine code they describe.
+// Docs are compared with whitespace collapsed, so a re-wrapped line does not
+// break a check.
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"unicode"
+)
+
+// engineRead returns the repository file at rel (slash-separated, relative
+// to the repository root) as text.
+func engineRead(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, strings.Split(rel, "/")...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// engineFlat collapses every run of whitespace to one space.
+func engineFlat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// engineDoc returns a doc with its whitespace collapsed.
+func engineDoc(t *testing.T, rel string) string { return engineFlat(engineRead(t, rel)) }
+
+// engineSection returns the text under the Markdown heading line equal to
+// heading, up to the next heading of the same or a higher level, flattened.
+func engineSection(t *testing.T, rel, heading string) string {
+	t.Helper()
+	doc := engineRead(t, rel)
+	level := strings.IndexFunc(heading, func(r rune) bool { return r != '#' })
+	lines := strings.Split(doc, "\n")
+	for i, l := range lines {
+		if l != heading {
+			continue
+		}
+		var out []string
+		for _, m := range lines[i+1:] {
+			if n := strings.IndexFunc(m, func(r rune) bool { return r != '#' }); n > 0 && n <= level && strings.HasPrefix(m[n:], " ") {
+				break
+			}
+			out = append(out, m)
+		}
+		return engineFlat(strings.Join(out, "\n"))
+	}
+	t.Fatalf("%s: no heading %q", rel, heading)
+	return ""
+}
+
+// engineBetween returns the text of s from the first start up to (not
+// including) the next end after it.
+func engineBetween(t *testing.T, what, s, start, end string) string {
+	t.Helper()
+	i := strings.Index(s, start)
+	if i < 0 {
+		t.Fatalf("%s: %q not found", what, start)
+	}
+	j := strings.Index(s[i:], end)
+	if j < 0 {
+		t.Fatalf("%s: %q not found after %q", what, end, start)
+	}
+	return s[i : i+j]
+}
+
+// engineFuncBody returns the source of the top-level func whose declaration
+// line starts with decl, up to the next top-level func.
+func engineFuncBody(t *testing.T, src, decl string) string {
+	t.Helper()
+	i := strings.Index(src, "\n"+decl)
+	if i < 0 {
+		t.Fatalf("source: %q not found", decl)
+	}
+	rest := src[i+1:]
+	if j := strings.Index(rest[1:], "\nfunc "); j >= 0 {
+		return rest[:j+1]
+	}
+	return rest
+}
+
+// engineKebab turns a cmd function suffix (WatchWorkflows) into its command
+// name (watch-workflows).
+func engineKebab(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if unicode.IsUpper(r) {
+			if i > 0 {
+				b.WriteByte('-')
+			}
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// TestEngineDigestDocs: plan-all writes `# digest: sha256:<hex>` as the last
+// line of .plans/summary.txt, after `# retries: …`, and prints it on stdout
+// as `digest: sha256:<hex>` after the `retries: …` line; the docs say so.
+func TestEngineDigestDocs(t *testing.T) {
+	digest := engineRead(t, "internal/runner/digest.go")
+	if !strings.Contains(digest, `const digestTrailerPrefix = "# digest: "`) {
+		t.Fatal(`internal/runner/digest.go: digestTrailerPrefix is no longer "# digest: "; update this test and the docs`)
+	}
+	batch := engineRead(t, "internal/runner/batch.go")
+	retries := strings.Index(batch, `sum.WriteString("# " + stats + "\n")`)
+	trailer := strings.Index(batch, `sum.WriteString(digestTrailerPrefix + `)
+	if retries < 0 || trailer < 0 || trailer < retries {
+		t.Fatalf("internal/runner/batch.go: want the # retries line written before the # digest trailer (indexes %d, %d)", retries, trailer)
+	}
+	statsOut := strings.Index(batch, "fmt.Fprintln(stdWriter{}, stats)")
+	digestOut := regexp.MustCompile(`fmt\.Fprintln\(stdWriter\{\}, "digest: "`).FindStringIndex(batch)
+	if statsOut < 0 || digestOut == nil || digestOut[0] < statsOut {
+		t.Error(`internal/runner/batch.go: plan-all does not print "digest: sha256:<hex>" on stdout after the retries line, which the docs state`)
+	}
+
+	readme := engineDoc(t, "README.md")
+	for _, want := range []string{
+		"`# retries: <n>, waited: <d>` and, as its last line, `# digest: sha256:<hex>`",
+		"prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md: missing %q", want)
+		}
+	}
+	if strings.Contains(readme, "`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and prints") {
+		t.Error("README.md still says summary.txt ends with # retries; the digest line comes last")
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	for _, want := range []string{
+		"its last line, `# digest: sha256:<hex>`",
+		"prints the same value on stdout as `digest: sha256:<hex>`",
+	} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+	// A single-stack plan drops the trailer (updateSummary skips it).
+	if !strings.Contains(batch, "case l == \"\", strings.HasPrefix(l, digestTrailerPrefix):") {
+		t.Fatal("internal/runner/batch.go: updateSummary no longer drops the digest trailer; update this test and the docs")
+	}
+	if !strings.Contains(readme, "drops the `# digest` line") {
+		t.Error("README.md: does not say a single plan drops the # digest line from summary.txt")
+	}
+}
+
+// TestEngineKeyIDRule: the README states the key-id rule as the regexp
+// ParseStateKey uses, and the passphrase ban on "${" and "%{".
+func TestEngineKeyIDRule(t *testing.T) {
+	enc := engineRead(t, "internal/runner/encryption.go")
+	m := regexp.MustCompile("keyIDRe = regexp.MustCompile\\(`([^`]+)`\\)").FindStringSubmatch(enc)
+	if m == nil {
+		t.Fatal("internal/runner/encryption.go: keyIDRe not found")
+	}
+	for _, ban := range []string{`strings.Contains(pass, "${")`, `strings.Contains(pass, "%{")`} {
+		if !strings.Contains(enc, ban) {
+			t.Fatalf("internal/runner/encryption.go: %s not found; update this test and the docs", ban)
+		}
+	}
+	for _, doc := range []string{"README.md", "docs/releases/v0.3.1.md"} {
+		text := engineDoc(t, doc)
+		if !strings.Contains(text, "`"+m[1]+"`") {
+			t.Errorf("%s: the key-id rule `%s` (internal/runner/encryption.go) is not stated", doc, m[1])
+		}
+		if !strings.Contains(text, "`${`") || !strings.Contains(text, "`%{`") {
+			t.Errorf("%s: the passphrase ban on `${` and `%%{` is not stated", doc)
+		}
+	}
+	if strings.Contains(engineDoc(t, "README.md"), "1 to 32 of") {
+		t.Error("README.md: states the false key-id rule \"1 to 32 of …\"")
+	}
+}
+
+// TestEngineGateKeepsPlanOnTokenExpiry: a failed gate deletes the plan,
+// except the token-expiry check, which keeps it (terraform.go and batch.go).
+func TestEngineGateKeepsPlanOnTokenExpiry(t *testing.T) {
+	tf := engineRead(t, "internal/runner/terraform.go")
+	if !strings.Contains(tf, `if err != nil || (len(failed) > 0 && failed[0] != "token") {`) {
+		t.Fatal("internal/runner/terraform.go: the plan-removal condition changed; update this test and the docs")
+	}
+	readme := engineDoc(t, "README.md")
+	gates := engineSection(t, "README.md", "### Gates (`--require`)")
+	if !strings.Contains(gates, "The token-expiry check of `no-changes` is the exception: it keeps every plan file and summary line") {
+		t.Error("README.md, Gates: does not say the token-expiry gate keeps the plan")
+	}
+	if strings.Contains(readme, "so neither `apply` nor `apply-all` applies anything from it; the command exits 1. A token") {
+		t.Error("README.md still says every failed gate deletes the plan")
+	}
+}
+
+// TestEngineArtifactRule: the encrypted state is uploaded only when neither
+// the scope nor the repository is public (ghyaml-plan-apply.yml).
+func TestEngineArtifactRule(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	if !strings.Contains(wf, "steps.push.outcome == 'failure' && inputs.scope != 'public' && github.event.repository.visibility != 'public'") {
+		t.Fatal("ghyaml-plan-apply.yml: the upload condition changed; update this test and the docs")
+	}
+	if !strings.Contains(engineDoc(t, "README.md"), "except in scope `public` or when the repository is public") {
+		t.Error("README.md: the artifact rule omits the public repository case")
+	}
+	if !strings.Contains(engineDoc(t, "docs/ci.md"), "In scope `public`, or when the repository is public, a failed state push uploads nothing") {
+		t.Error("docs/ci.md: the artifact rule omits the public repository case")
+	}
+}
+
+// TestEngineCheckoutVersion: the version a checkout build reports is Go's
+// build-info version (cmd/github-yaml/main.go versionFrom), and a +dirty
+// build re-extracts like (devel) (internal/runner/extract.go devVersion).
+func TestEngineCheckoutVersion(t *testing.T) {
+	main := engineRead(t, "cmd/github-yaml/main.go")
+	if !strings.Contains(main, "return bi.Main.Version") {
+		t.Fatal("cmd/github-yaml/main.go: versionFrom no longer returns bi.Main.Version; update this test and the docs")
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/extract.go"), `strings.Contains(v, "+dirty")`) {
+		t.Fatal("internal/runner/extract.go: devVersion no longer covers +dirty; update this test and the docs")
+	}
+	readme := engineDoc(t, "README.md")
+	if strings.Contains(readme, "v0.0.0-<date>-<sha>") {
+		t.Error("README.md: still says a checkout build reports v0.0.0-<date>-<sha>")
+	}
+	for _, want := range []string{
+		"a checkout at a release tag reports that tag",
+		"`v0.3.1-0.<yyyymmddhhmmss>-<12-hex commit>`",
+		"`+dirty`",
+		"a `(devel)` or `+dirty` build re-extracts on every run",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md: missing %q", want)
+		}
+	}
+}
+
+// TestEngineOpRunCommands: the README names every command that runs inside
+// `op run` (the ones calling inOp, plus watch-workflows, which calls
+// runner.EnsureInOp itself).
+func TestEngineOpRunCommands(t *testing.T) {
+	var names []string
+	for _, m := range regexp.MustCompile(`inOp\("([a-z -]+)"`).FindAllStringSubmatch(engineRead(t, "cmd/github-yaml/terraform_cmds.go"), -1) {
+		names = append(names, m[1])
+	}
+	if !strings.Contains(engineFuncBody(t, engineRead(t, "cmd/github-yaml/ci_cmds.go"), "func cmdWatchWorkflows("), "runner.EnsureInOp(") {
+		t.Fatal("cmd/github-yaml/ci_cmds.go: watch-workflows no longer calls runner.EnsureInOp; update this test")
+	}
+	names = append(names, "watch-workflows")
+	if len(names) < 10 {
+		t.Fatalf("found %d op-run commands, want at least 10: %v", len(names), names)
+	}
+	para := engineBetween(t, "README.md", engineSection(t, "README.md", "## Running OpenTofu"), "", "re-executes itself")
+	for _, n := range names {
+		if !strings.Contains(para, "`"+n+"`") {
+			t.Errorf("README.md, Running OpenTofu: `%s` runs inside op run but is not listed", n)
+		}
+	}
+}
+
+// TestEngineExitOneCommands: every command that returns exitFindings is
+// named in the README's list of exit-1 findings.
+func TestEngineExitOneCommands(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "cmd", "github-yaml", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	declRe := regexp.MustCompile(`^func cmd([A-Z][A-Za-z]*)\(`)
+	// export's findings come from methods of its exporter type.
+	methodCmd := map[string]string{"func (x exporter) ": "export"}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := ""
+		for _, l := range strings.Split(string(b), "\n") {
+			if m := declRe.FindStringSubmatch(l); m != nil {
+				cur = engineKebab(m[1])
+			} else if strings.HasPrefix(l, "func ") {
+				cur = ""
+				for p, c := range methodCmd {
+					if strings.HasPrefix(l, p) {
+						cur = c
+					}
+				}
+			}
+			if cur != "" && (strings.Contains(l, "exitFindings") || strings.TrimSpace(l) == "return 1") {
+				seen[cur] = true
+			}
+		}
+	}
+	var names []string
+	for n := range seen {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) < 8 {
+		t.Fatalf("found %d commands returning exitFindings, want at least 8: %v", len(names), names)
+	}
+	list := engineBetween(t, "README.md", engineDoc(t, "README.md"), "1 on findings (", "; 2 on")
+	for _, n := range names {
+		if !strings.Contains(list, "`"+n) {
+			t.Errorf("README.md, exit codes: `%s` exits 1 on findings but is not in the list", n)
+		}
+	}
+}
+
+// TestEngineLockMessage: the README's lock entry tells git mode to wait and
+// rerun, and keeps tofu force-unlock for S3 state only.
+func TestEngineLockMessage(t *testing.T) {
+	bullet := engineBetween(t, "README.md", engineDoc(t, "README.md"), "- `state locked by another run`", "In git mode, `state not pushed`")
+	for _, want := range []string{
+		"In git mode another github-yaml run on this machine holds the lock: wait for it to end and rerun the same command; never remove the lock by hand.",
+		"With S3 state, if no other run is active, the owner runs `tofu force-unlock <ID>`",
+		`"After exit 75"`,
+	} {
+		if !strings.Contains(bullet, want) {
+			t.Errorf("README.md, state locked: missing %q", want)
+		}
+	}
+}
+
+// TestEnginePrerequisites: the README's Prerequisites list what a user
+// needs beyond tools, each backed by the code or workflow that needs it.
+func TestEnginePrerequisites(t *testing.T) {
+	if !strings.Contains(engineRead(t, "internal/statestore/store.go"), "(set GITHUB_REPOSITORY or an origin remote)") {
+		t.Fatal("internal/statestore/store.go: the state repository no longer falls back to origin; update this test and the docs")
+	}
+	if !strings.Contains(engineRead(t, ".github/workflows/ghyaml-plan-apply.yml"), "&& 'apply-review' || 'apply' }}") {
+		t.Fatal("ghyaml-plan-apply.yml: the apply job no longer uses environment apply; update this test and the docs")
+	}
+	opexec := engineRead(t, "internal/runner/opexec.go")
+	for _, s := range []string{`names = []string{"GITHUB_TOKEN"}`, "names = append(names, EnvStateKey)"} {
+		if !strings.Contains(opexec, s) {
+			t.Fatalf("internal/runner/opexec.go: requiredEnv no longer has %s; update this test and the docs", s)
+		}
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/statestore.go"), `case r.Visibility == "public", r.Visibility == "" && r.Private != nil && !*r.Private:`) {
+		t.Fatal("internal/runner/statestore.go: checkStateRepo no longer refuses a public state repository in every scope; update this test and the docs")
+	}
+	if !strings.Contains(engineSection(t, "README.md", "## State in git"), "In every scope the state repository must be private") {
+		t.Error("README.md, State in git: does not say the state repository must be private in every scope")
+	}
+	pre := engineSection(t, "README.md", "## Prerequisites")
+	for _, want := range []string{
+		"`origin`",
+		"The state repository must exist and be private",
+		"`GITHUB_TOKEN`",
+		"`GHYAML_WRITE_TOKEN`",
+		"`GHYAML_READ_TOKEN`",
+		"`GITHUB_YAML_STATE_KEY`",
+		"\"Users with GitHub Free plans can only configure environments for public repositories\"",
+		"environment `apply`",
+		"`--secrets env`",
+	} {
+		if !strings.Contains(pre, want) {
+			t.Errorf("README.md, Prerequisites: missing %q", want)
+		}
+	}
+}
+
+// TestEngineHelpAndOpHint: where the README discusses exit codes and op, it
+// says -h/--help exits 0 (flag.ErrHelp handled in cmd/github-yaml) and that
+// an op that cannot start names --secrets env.
+func TestEngineHelpAndOpHint(t *testing.T) {
+	cmd := engineRead(t, "cmd/github-yaml/commands.go")
+	if !strings.Contains(cmd, "flag.ErrHelp") {
+		t.Error("cmd/github-yaml/commands.go: flag.ErrHelp is not handled, but README says -h exits 0")
+	}
+	readme := engineDoc(t, "README.md")
+	if !strings.Contains(readme, "`-h` or `--help`, on its own or after any command, prints the usage on stdout and exits 0") {
+		t.Error("README.md: does not say -h/--help exits 0")
+	}
+	opexec := engineRead(t, "internal/runner/opexec.go")
+	for _, s := range []string{"op run could not start: %v; install the 1Password CLI (op)", "op run failed before github-yaml started", `"pass --secrets env`} {
+		if !strings.Contains(opexec, s) {
+			t.Errorf("internal/runner/opexec.go: OpRunError no longer says %q, which README states", s)
+		}
+	}
+	op := engineSection(t, "README.md", "### 1Password")
+	for _, want := range []string{
+		"`<command>: runner: op run could not start: <cause>` with the hint to install the 1Password CLI (`op`) or pass `--secrets env`",
+		"`op run failed before github-yaml started` with the hint to fix the `op` error printed above it or pass `--secrets env`",
+	} {
+		if !strings.Contains(op, want) {
+			t.Errorf("README.md, 1Password: missing %q", want)
+		}
+	}
+}
+
+// TestEngineReleaseNotesV031: the v0.3.1 notes tell owners which statements
+// of their init-written README are false, with the corrected text.
+func TestEngineReleaseNotesV031(t *testing.T) {
+	notes := engineDoc(t, "docs/releases/v0.3.1.md")
+	for _, want := range []string{
+		"`upgrade` does not rewrite",
+		"1 to 32 of `a-z`, `0-9` and `-`",
+		"`digest: sha256:<hex>`",
+		"in scope `public` or when the repository is public it uploads nothing",
+		"force-unlock",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.3.1.md: missing %q", want)
+		}
+	}
+	// v0.3.0 inOp returned runner.ExitCode(err) for a re-execution and printed
+	// nothing itself: op's own stderr and code when op ran, 2 and silence
+	// when it could not start.
+	flat := strings.Join(strings.Fields(notes), " ")
+	for _, want := range []string{
+		"when `op` could not start, the command exited 2 with no output",
+		"when `op` started and failed before github-yaml ran, it showed only `op`'s own error and exited with `op`'s exit code",
+		// Both v0.3.0 CI statements, each with its replacement.
+		"In the Plan bullet, replace \"and ends with `# digest: sha256:<hex>`: a hash of what each stack changes",
+		"then `retries: <n>, waited: <d>` and `digest: sha256:<hex>`, and ends with `changes=<true|false> class=<safe|unsafe> digest=<hex>`",
+		"In the Apply bullet, replace \"prints the same digest locally\" with",
+		// init's closing line in scope public.
+		"`GITHUB_YAML_STATE_REPO`",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("docs/releases/v0.3.1.md: missing %q", want)
+		}
+	}
+	if strings.Contains(flat, "Before, the command exited 2 with no output.") {
+		t.Error("docs/releases/v0.3.1.md: says both op failures exited 2 with no output in v0.3.0")
+	}
+	if !strings.Contains(engineDoc(t, "docs/upgrading.md"), "## v0.3.0 to v0.3.1") {
+		t.Error("docs/upgrading.md: no v0.3.0 to v0.3.1 section")
+	}
+}

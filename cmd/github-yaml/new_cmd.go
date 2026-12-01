@@ -33,8 +33,8 @@ import (
 func cmdNew(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("new", stderr)
 	repo := fl.String("repo", "", "repository to create: repos/R.yaml")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if *repo == "" {
 		fmt.Fprintln(stderr, "new: --repo R is required")

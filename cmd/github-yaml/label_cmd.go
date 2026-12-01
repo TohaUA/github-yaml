@@ -34,8 +34,8 @@ func cmdLabelRename(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", "", "repository whose label is renamed")
 	from := fl.String("from", "", "current label name, as GitHub and repos/<repo>.yaml spell it")
 	to := fl.String("to", "", "new label name")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	if *repo == "" || *from == "" || *to == "" || *from == *to {
 		fmt.Fprintln(stderr, "label-rename: --repo R, --from A and --to B (B differs from A) are required")

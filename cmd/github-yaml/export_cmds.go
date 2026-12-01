@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,8 +80,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
 	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
 	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	usage := func(msg string) int {
 		fmt.Fprintln(stderr, "export:", msg)
@@ -538,8 +537,7 @@ func printUnsupported(w io.Writer, stack string, uns []string) {
 }
 
 func cmdInit(args []string, stdout, stderr io.Writer) int {
-	fl := flag.NewFlagSet("init", flag.ContinueOnError)
-	fl.SetOutput(stderr)
+	fl := newFlagSet("init", stderr)
 	dir := fl.String("dir", ".", "directory of the new config repository")
 	var o scaffold.InitOptions
 	fl.StringVar(&o.Owner, "owner", "", "GitHub user or organization login (required)")
@@ -553,8 +551,8 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 	fl.StringVar(&o.Module, "module", "", "Go module path of the config repo (default github.com/<owner>/github-config)")
 	fl.StringVar(&o.EngineVersion, "engine-version", "", "engine release to pin (default: the running version)")
 	fl.StringVar(&o.Runner, "runner", "", "runs-on for the CI workflows, written to ci.runner: a GitHub-hosted label or a runner scale-set name (default ubuntu-latest; --kind user --state git only; never ubuntu-slim; scope public: ubuntu-latest, ubuntu-NN.NN or ubuntu-NN.NN-arm only)")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	var missing []string
 	required := []struct{ name, v string }{{"owner", o.Owner}, {"kind", o.Kind}}
@@ -576,22 +574,40 @@ func cmdInit(args []string, stdout, stderr io.Writer) int {
 		o.EngineVersion = engineVersion()
 	}
 	o.ResolveSHA = resolveEngineSHA
+	o.Exec = initExec
 	if err := scaffold.Init(*dir, o); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
-	fmt.Fprintf(stdout, "created config repository in %s (engine %s); next: fill in op.env, then export\n", *dir, o.EngineVersion)
+	fmt.Fprintf(stdout, "created config repository in %s (engine %s); next: %s\n", *dir, o.EngineVersion, initNext(o.State, o.Visibility))
 	for _, n := range scaffold.Notes(o) {
 		fmt.Fprintln(stdout, n)
 	}
 	return 0
 }
 
+// initNext is what init leaves to the owner, in order. init runs no git
+// command, and state mode git finds the config repository through its origin
+// remote (statestore.SelfRepo) unless GITHUB_YAML_STATE_REPO is set, which
+// scope public requires (statestore.LocationFromEnv); task adopt is the
+// config README's first adoption.
+func initNext(state, scope string) string {
+	push := "git init and commit it, create the GitHub repository and push it as origin"
+	if state == config.StateGit || state == "" {
+		if scope == config.ScopePublic {
+			push += " (scope public keeps the state in the private repository GITHUB_YAML_STATE_REPO names, not origin)"
+		} else {
+			push += " (state mode git reads origin)"
+		}
+	}
+	return push + ", fill in op.env, then run task adopt"
+}
+
 func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("upgrade", stderr)
 	from := fl.String("from", "", "engine version the config was written for (default: read from the $schema headers)")
-	if err := fl.Parse(args); err != nil {
-		return exitError
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
 	}
 	to := engineVersion()
 	switch to {

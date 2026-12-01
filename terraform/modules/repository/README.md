@@ -36,9 +36,9 @@ creation, code scanning default setup) has no provider 6.13.0 resource and is
 not part of `var.config`: the engine's API step (`internal/apistep`) sets it
 through the REST API after the apply.
 
-Provider `integrations/github ~> 6.11`; Terraform `>= 1.9` (a `var.config`
-validation reads `var.owner_kind`). The module has no
-lock file: the roots pin the provider.
+Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
+The engine's CI workflows install OpenTofu `1.13.9`, the version in
+`.opentofu-version`. The module has no lock file: the roots pin the provider.
 
 ## Defaults
 
@@ -261,11 +261,14 @@ passes, not what the provider plans. The mock provider applies no SDK defaults.
 `mock_provider "github" {}` and `command = plan`, except the
 `archiving_keeps_children*` pair, which applies with mocks and then plans the
 archive on the same state.
-Run with a data dir outside the tree so nothing lands in the embedded
-`terraform/`:
+Run `tofu test` with a data dir outside the tree so nothing lands in the
+embedded `terraform/`. The tests need no real credentials. The CI `terraform`
+job runs `tofu test` here with dummy GitHub App variables
+(`.github/workflows/ci.yml`); to run it the same way, from this directory:
 
 ```sh
 export TF_DATA_DIR=$(mktemp -d)
-terraform init -backend=false && terraform test
+export GITHUB_APP_ID=1 GITHUB_APP_INSTALLATION_ID=1 GITHUB_APP_PEM_FILE=dummy
+tofu init -backend=false && tofu test
 rm -f .terraform.lock.hcl
 ```

@@ -30,8 +30,10 @@ module "organization" {
 
 Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key).
 
-Provider `integrations/github ~> 6.11`; Terraform `>= 1.9`. The module has no
-lock file: `terraform/root/org` pins the provider.
+Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
+The engine's CI workflows install OpenTofu `1.13.9`, the version in
+`.opentofu-version`. The module has no lock file: `terraform/root/org` pins
+the provider.
 
 ## Guard
 
@@ -92,7 +94,7 @@ is not yet verified against a live org (checked at the first org adoption).
 If it cannot, every plan would show `billing_email` as a change. The fallback then is
 `lifecycle { ignore_changes = [billing_email] }` on
 `github_organization_settings.this`, documented here. With that, the
-configured value is sent only on create. After that, Terraform plans the value
+configured value is sent only on create. After that, OpenTofu plans the value
 from state, and the provider sends whatever non-empty value that is
 (`buildOrganizationSettings` always includes a set `billing_email`).
 
@@ -185,7 +187,20 @@ stacks authenticate only as the org's App.
 
 ## Tests
 
-`terraform test` (mock provider), with TF_DATA_DIR outside the tree. Mock
+`tofu test` (mock provider), with TF_DATA_DIR outside the tree. Mock
 providers do not apply SDK schema defaults, so the tests check that the
 module leaves an absent value as null. They do not check the provider's
 default.
+
+They need no real credentials. The CI `terraform` job runs `tofu test` here with dummy GitHub App variables
+(`.github/workflows/ci.yml`); to run it the same way, from this directory:
+
+```sh
+export TF_DATA_DIR=$(mktemp -d)
+export GITHUB_APP_ID=1 GITHUB_APP_INSTALLATION_ID=1 GITHUB_APP_PEM_FILE=dummy
+tofu init -backend=false && tofu test
+rm -f .terraform.lock.hcl errored_test.tfstate
+```
+
+Teardown cannot destroy a `prevent_destroy` resource, so a passing run can
+leave `errored_test.tfstate` here; delete it, as CI does.

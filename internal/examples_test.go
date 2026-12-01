@@ -3,6 +3,7 @@ package internal
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -69,5 +70,61 @@ func TestExamplesValidate(t *testing.T) {
 	}
 	if n < 2 {
 		t.Fatalf("found %d example directories under %s, want at least 2 (user, org)", n, root)
+	}
+}
+
+// TestExampleSchemaHeadersMatchEngineVersion: every examples/**/*.yaml
+// $schema header names the release the engine workflows pin (ENGINE_VERSION
+// in .github/workflows/ghyaml-*.yml), so a release bump moves both and the
+// examples validate without a version warning on that release.
+func TestExampleSchemaHeadersMatchEngineVersion(t *testing.T) {
+	wfs, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "ghyaml-*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envRe := regexp.MustCompile(`(?m)^\s*ENGINE_VERSION:\s*"?(v[0-9][^"\s]*)"?\s*$`)
+	engine := ""
+	for _, wf := range wfs {
+		b, err := os.ReadFile(wf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := envRe.FindSubmatch(b)
+		if m == nil {
+			t.Fatalf("%s has no ENGINE_VERSION", wf)
+		}
+		if engine == "" {
+			engine = string(m[1])
+		} else if string(m[1]) != engine {
+			t.Fatalf("%s ENGINE_VERSION %s, other engine workflows %s", wf, m[1], engine)
+		}
+	}
+	if engine == "" {
+		t.Fatal("no .github/workflows/ghyaml-*.yml found")
+	}
+	hdrRe := regexp.MustCompile(`\$schema=https://raw\.githubusercontent\.com/[^/]+/[^/]+/([^/]+)/schema/`)
+	n := 0
+	err = filepath.WalkDir(filepath.Join("..", "examples"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || (filepath.Ext(p) != ".yaml" && filepath.Ext(p) != ".yml") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		n++
+		m := hdrRe.FindSubmatch(b)
+		if m == nil {
+			t.Errorf("%s: no $schema header", p)
+		} else if string(m[1]) != engine {
+			t.Errorf("%s: $schema header version %s, engine workflows pin %s", p, m[1], engine)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("no example YAML files found")
 	}
 }
