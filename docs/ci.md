@@ -305,12 +305,20 @@ checks, with a read App token:
   be in `orgs/{org}/members?role=admin`, and an empty list (the owners
   always appear) fails. Organization owners already hold every power over
   the repository (its secrets, its workflows), so they are the only write
-  principals CI accepts. The step prints counts, never a login;
-- a run that can apply (every event but `pull_request` and `schedule`:
-  a push or a dispatch) was started, and re-run, by an organization owner:
-  `orgs/{org}/memberships/{actor}` must be `active` with role `admin` for
-  both `github.actor` and `github.triggering_actor`. A push by an App's
-  installation token (its actor is the App's bot) fails here. "Re-run
+  principals CI accepts. The step prints counts, never a login.
+  Installed GitHub Apps and deploy keys are not users, so this check does
+  not see them: an App installed with Contents write, or a deploy key with
+  write access, can still push a branch;
+- every run but the drift schedule and a Dependabot pull request (a push,
+  a dispatch or a pull request) was started, and re-run, by an organization
+  owner: `orgs/{org}/memberships/{actor}` must be `active` with role
+  `admin` for both `github.actor` and `github.triggering_actor`. A push by
+  an App's installation token (its actor is the App's bot) fails here, and
+  so does a pull request an App opened or pushed to: a pull request's plan
+  runs code its branch chose (`go.mod` can replace the engine) while it
+  holds the read App key. Open and update pull requests as an organization
+  owner. Dependabot's pull requests skip the check: they get no secrets and
+  only validate. The drift schedule runs `main`'s code. "Re-run
   this job" on apply reruns apply alone and keeps the preflight's result,
   so the apply job runs the same check again after Plan again, before it
   mints either write App token; Push state runs only after that check

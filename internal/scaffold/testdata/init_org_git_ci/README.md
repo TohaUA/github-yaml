@@ -685,10 +685,16 @@ request, with no bypass.
   repository is private or internal (read from the API; it fails closed),
   that every user with write access to it (directly, through a team,
   through the base permission or as an outside collaborator) is one of the
-  organization owners, and that a push or a run started by hand was
-  started, and re-run, by organization owners (an App or a bot never is).
+  organization owners, and that every run but the drift schedule and a
+  Dependabot pull request (a push, a dispatch or a pull request) was
+  started, and re-run, by an organization owner (an App or a bot never is).
   Organization owners already hold every power here (secrets, workflow
-  edits), so they are the only write principals CI accepts. Dependabot runs
+  edits), so they are the only write principals CI accepts. Installed
+  GitHub Apps and deploy keys are not users, so this check does not see
+  them: one with write access can still push a branch, and a pull request
+  it opens or pushes to fails the preflight, since its plan would run the
+  branch's code (`go.mod` can replace the engine) with the read App key.
+  Open and update pull requests as an organization owner. Dependabot runs
   get no Actions secrets, so they only validate.
 - **Plan** (read App): `validate`, then `plan-all --classify` against the
   state branch, with the same log, class and digest as described in

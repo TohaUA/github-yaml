@@ -3021,16 +3021,23 @@ exit 2`
 	}
 }
 
-// orgOwnerStep is the org owner check of a run that can apply.
+// orgOwnerStep is the org owner check of a run that can apply, or that
+// plans a pull request with the read App.
 const orgOwnerStep = "Started by an organization owner"
 
 // orgOwnerError is its ::error:: line.
-const orgOwnerError = "::error::a push or dispatch run must be started, and re-run, by an organization owner"
+const orgOwnerError = "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
 
 // R6, and the final review's finding 1: every org run that can apply (a
-// push or a dispatch; not a pull request, not the drift schedule) needs both
-// actors to be active organization owners. The read App has Contents write
-// and can push to main; a push by an App or a bot must never apply.
+// push or a dispatch) needs both actors to be active organization owners.
+// The read App has Contents write and can push to main; a push by an App or
+// a bot must never apply. A pull request is checked too: its plan runs code
+// the branch chose (go.mod can replace the engine) while it holds the read
+// App key, and a writer that is not a user (an installed App with Contents
+// write, a deploy key) is not in the collaborator list "Only organization
+// owners can write" checks. Dependabot's pull requests are exempt: they are
+// validate only and get no secret (TestEngine_DependabotValidateOnly). The
+// drift schedule runs main's code and is not checked.
 func TestEngine_OrgApplyingRunsStartedByOrgOwner(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	s := stepByName(t, f.w, "preflight", orgOwnerStep)
@@ -3053,7 +3060,8 @@ func TestEngine_OrgApplyingRunsStartedByOrgOwner(t *testing.T) {
 		{"workflow_dispatch", "user", false, true},
 		{"push", "org", true, false},
 		{"push", "user", false, false},
-		{"pull_request", "org", false, false},
+		{"pull_request", "org", true, false},
+		{"pull_request", "user", false, false},
 		{"schedule", "org", false, false},
 	} {
 		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", testOwner, "private", callInputsKind(tc.kind, "private", ""), nil)
@@ -3063,6 +3071,12 @@ func TestEngine_OrgApplyingRunsStartedByOrgOwner(t *testing.T) {
 		if got := runsIn(t, user.If, ctx); got != tc.usr {
 			t.Errorf("%s %s: owner dispatch check runs = %v, want %v", tc.event, tc.kind, got, tc.usr)
 		}
+	}
+	// A Dependabot pull request is validate only: the check, which needs the
+	// read App token Dependabot never gets, does not run for it.
+	dep := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputsKind("org", "private", ""), nil)
+	if runsIn(t, s.If, dep) {
+		t.Error("org dependabot pull request: org owner check runs")
 	}
 	const gh = `for a in "$@"; do
   case $a in
@@ -3087,8 +3101,22 @@ exit 2`
 		{"member", "boss", 1},
 		{"stranger", "stranger", 1},
 		{"", "", 1},
+		// A pull request opened, or pushed to, by an installed App.
+		{"other-app[bot]", "other-app[bot]", 1},
+		{"boss", "other-app[bot]", 1},
 	} {
-		env := map[string]string{"GITHUB_TOKEN": "x", "OWNER": "acme-org", "ACTOR": tc.actor, "TRIGGERING_ACTOR": tc.triggering}
+		// Each pair as a pull request run, with the env the workflow binds.
+		ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", tc.actor, "private", callInputsKind("org", "private", ""), nil)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		if !runsIn(t, s.If, ctx) {
+			t.Errorf("pull request by %q, %q: org owner check does not run", tc.actor, tc.triggering)
+			continue
+		}
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" || env["ACTOR"] != tc.actor || env["TRIGGERING_ACTOR"] != tc.triggering || env["OWNER"] != "acme-org" {
+			t.Errorf("pull request by %q, %q: env %v", tc.actor, tc.triggering, env)
+		}
 		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
 		if code != tc.code {
 			t.Errorf("actor %q, triggering %q: exit %d, want %d\n%s", tc.actor, tc.triggering, code, tc.code, out)

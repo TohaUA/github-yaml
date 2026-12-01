@@ -469,3 +469,27 @@ func TestEngineOrgCIDocs(t *testing.T) {
 		}
 	}
 }
+
+// TestEngineOrgPullRequestOwnerDocs: for an organization, the preflight's
+// actor check covers pull requests too (ghyaml-plan-apply.yml "Started by an
+// organization owner" skips only the schedule and Dependabot), because the
+// collaborator check sees users only: docs/ci.md and the org README say
+// both.
+func TestEngineOrgPullRequestOwnerDocs(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	if !strings.Contains(wf, "if: inputs.kind == 'org' && github.event_name != 'schedule' && github.actor != 'dependabot[bot]'") {
+		t.Fatal("ghyaml-plan-apply.yml: the preflight org owner check does not cover pull requests")
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	readme := engineFlat(templateREADME(t, "init_org_git_ci"))
+	for _, d := range []struct{ name, text string }{{"docs/ci.md", ci}, {"init_org_git_ci README", readme}} {
+		for _, want := range []string{
+			"Installed GitHub Apps and deploy keys are not users, so this check does not see them",
+			"every run but the drift schedule and a Dependabot pull request (a push, a dispatch or a pull request) was started, and re-run, by an organization owner",
+		} {
+			if !strings.Contains(d.text, want) {
+				t.Errorf("%s: missing %q", d.name, want)
+			}
+		}
+	}
+}
