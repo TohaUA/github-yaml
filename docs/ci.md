@@ -162,7 +162,8 @@ and the state match what CI planned. Pass the 64 hex digits, without
 adopt.yml -f repos="web api"`):
 
 1. **preflight**: the owner started it, the secrets are set, no collaborator
-   besides the owner.
+   besides the owner (listed with the workflow's own `GITHUB_TOKEN`, not a
+   PAT).
 2. **export-plan** (read PAT, `contents: read`): `adopt-check` validates the
    names (valid, not already in `repos/` in any case spelling, owned by this
    owner, in this config repository's scope; `missing` resolves to every
@@ -203,6 +204,13 @@ permissions plus Contents read and write (GitHub shows merge settings only to
 contents:write), and Actions read for `ci.watch`. The write PAT is an
 environment secret of the apply environments only. See the README, "CI", for
 the permission table.
+
+The preflight's collaborator check uses the workflow's own `GITHUB_TOKEN`
+(GitHub lists "List repository collaborators" under the Metadata repository
+permission, read, for installation access tokens), so no PAT needs the
+config repository for it. The read PAT still needs the config repository
+where the plan reads it: in scope `private` or `all` the state branch is on
+it, and its stack when `repos/` manages it.
 
 ## Drift and disabled schedules
 

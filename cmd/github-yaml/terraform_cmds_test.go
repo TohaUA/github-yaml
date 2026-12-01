@@ -408,11 +408,12 @@ func TestSecretsEnv_RunsWithoutOp(t *testing.T) {
 	if ran() {
 		t.Fatal("op ran in env mode")
 	}
-	// --secrets op still goes through op (the fake one here, exit 97).
+	// --secrets op still goes through op (the fake one here, exit 97 before
+	// it runs github-yaml: an op failure, exit 2).
 	if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte("GITHUB_TOKEN=op://Vault/item/field\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, errs := do("rekey", "--dir", dir, "--secrets", "op"); code != 97 || !ran() || calls != 2 {
+	if code, _, errs := do("rekey", "--dir", dir, "--secrets", "op"); code != 2 || !ran() || calls != 2 || !strings.Contains(errs, "exit status 97") {
 		t.Fatalf("--secrets op: code %d calls %d stderr %q", code, calls, errs)
 	}
 }
@@ -795,6 +796,28 @@ func TestOpMissing_StderrNamesOpAndSecretsEnv(t *testing.T) {
 			!strings.HasSuffix(errs, "or pass --secrets env to take credentials from the environment\n") {
 			t.Errorf("%q: code %d stderr %q", args, code, errs)
 		}
+	}
+}
+
+// op on PATH but failing before github-yaml runs inside it (exit 1, as
+// for a bad op:// reference): the CLI prints the op error and exits 2, a
+// runtime error, never op's 1, which means findings.
+func TestOpMissing_OpFailsBeforeChildExits2(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("GITHUB_YAML_SOUND", "")
+	t.Setenv("CI", "")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	dir := privateUserTree(t, map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n"}, "")
+	if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte("GITHUB_TOKEN=op://Vault/item/field\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := do("plan-all", "--dir", dir)
+	if code != 2 || !strings.Contains(errs, "before github-yaml started") || !strings.Contains(errs, "exit status 1") {
+		t.Errorf("code %d stderr %q, want 2 and the op error", code, errs)
 	}
 }
 

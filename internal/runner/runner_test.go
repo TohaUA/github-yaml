@@ -900,7 +900,9 @@ func TestEnsureInOpPropagatesExit(t *testing.T) {
 	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
 	oldArgs, oldExe := reexecArgs, reexecExe
 	reexecExe = func() (string, error) { return "/bin/sh", nil }
-	reexecArgs = func() []string { return []string{"-c", "exit 7"} }
+	// The child clears the marker, as this package's init does in a real
+	// child; otherwise its exit is op failing before the child (exit 2).
+	reexecArgs = func() []string { return []string{"-c", `rm -f "$` + opMarkerEnv + `"; exit 7`} }
 	t.Cleanup(func() { reexecArgs, reexecExe = oldArgs, oldExe })
 	re, err := EnsureInOp(cfg, false)
 	if !re || ExitCode(err) != 7 {

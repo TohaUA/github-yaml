@@ -46,27 +46,30 @@ func TestEnsureInOp_OpMissing(t *testing.T) {
 }
 
 // op starts but exits before it runs github-yaml (not signed in, a bad
-// op:// reference): an *OpRunError with op's own exit code.
+// op:// reference): an *OpRunError that exits 2 whatever op's own code, so
+// op's exit 1 never reads as the CLI's "findings".
 func TestEnsureInOp_OpFailsBeforeChild(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\necho '[ERROR] not signed in' >&2\nexit 6\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := secretsCfg(t, "user", "", true)
-	opTestCfg(t, bin+":/usr/bin:/bin", "/bin/sh", "-c", "exit 0")
-	re, err := EnsureInOp(cfg, false)
-	var oe *OpRunError
-	if !re || !errors.As(err, &oe) {
-		t.Fatalf("re %v err %T %v, want an *OpRunError", re, err, err)
-	}
-	msg := err.Error()
-	for _, want := range []string{"before github-yaml started", "exit status 6", "1Password CLI (op)", "--secrets env"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("error lacks %q: %s", want, msg)
+	for _, opCode := range []string{"1", "6"} {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\necho '[ERROR] not signed in' >&2\nexit "+opCode+"\n"), 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if got := ExitCode(err); got != 6 {
-		t.Errorf("exit code %d, want op's 6", got)
+		cfg := secretsCfg(t, "user", "", true)
+		opTestCfg(t, bin+":/usr/bin:/bin", "/bin/sh", "-c", "exit 0")
+		re, err := EnsureInOp(cfg, false)
+		var oe *OpRunError
+		if !re || !errors.As(err, &oe) {
+			t.Fatalf("op exit %s: re %v err %T %v, want an *OpRunError", opCode, re, err, err)
+		}
+		msg := err.Error()
+		for _, want := range []string{"before github-yaml started", "exit status " + opCode, "1Password CLI (op)", "--secrets env"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("op exit %s: error lacks %q: %s", opCode, want, msg)
+			}
+		}
+		if got := ExitCode(err); got != 2 {
+			t.Errorf("op exit %s: exit code %d, want 2", opCode, got)
+		}
 	}
 }
 
