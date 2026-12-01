@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"gopkg.in/yaml.v3"
 )
 
 // engineRead returns the repository file at rel (slash-separated, relative
@@ -491,5 +493,64 @@ func TestEngineOrgPullRequestOwnerDocs(t *testing.T) {
 				t.Errorf("%s: missing %q", d.name, want)
 			}
 		}
+	}
+}
+
+// TestEngineUpgradingOrgGitTaskfile: docs/upgrading.md "v0.3.2 to v0.4.0"
+// lists, per task, every line of the rendered org state-git Taskfile (the
+// init_org_git_ci golden, which the scaffold golden test keeps equal to the
+// template) that opens the state branch, so an existing Taskfile can be
+// fixed by hand: a bullet "- `<task>`: `<line>` ..." per task, the line
+// with {{.CLI_ARGS}} written as … (a trailing one dropped).
+func TestEngineUpgradingOrgGitTaskfile(t *testing.T) {
+	var tf struct {
+		Tasks map[string]struct {
+			Cmds []string `yaml:"cmds"`
+		} `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal([]byte(engineRead(t, "internal/scaffold/testdata/init_org_git_ci/Taskfile.yml")), &tf); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "t=$(env -u GITHUB_TOKEN gh auth token) && GITHUB_TOKEN=$t env -u GH_TOKEN "
+	const cli = "go tool github-yaml "
+	state := map[string]bool{"plan": true, "plan-all": true, "refresh": true, "forget": true, "apply": true, "apply-all": true, "rekey": true, "state": true, "rename": true}
+	sec := engineSection(t, "docs/upgrading.md", "## v0.3.2 to v0.4.0")
+	if !strings.Contains(sec, "`"+strings.TrimSpace(prefix)+"`") {
+		t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: does not give the prefix %q", prefix)
+	}
+	n := 0
+	for name, task := range tf.Tasks {
+		var lines []string
+		for _, l := range task.Cmds {
+			_, rest, ok := strings.Cut(l, cli)
+			if !ok || !state[strings.Fields(rest)[0]] {
+				continue
+			}
+			if !strings.HasPrefix(l, prefix+cli) {
+				t.Errorf("Taskfile task %s: %q lacks the prefix", name, l)
+			}
+			rest = strings.TrimSuffix(strings.TrimSpace(rest), " {{.CLI_ARGS}}")
+			lines = append(lines, strings.ReplaceAll(rest, "{{.CLI_ARGS}}", "…"))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		n++
+		_, after, ok := strings.Cut(sec, "- `"+name+"`: ")
+		if !ok {
+			t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: no bullet for task %s (lines %q)", name, lines)
+			continue
+		}
+		if i := strings.Index(after, " - `"); i >= 0 {
+			after = after[:i]
+		}
+		for _, l := range lines {
+			if !strings.Contains(after, "`"+l+"`") {
+				t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: task %s bullet lacks `%s`: %q", name, l, after)
+			}
+		}
+	}
+	if n < 15 {
+		t.Errorf("found %d tasks with a state line in the org git Taskfile, want at least 15", n)
 	}
 }
