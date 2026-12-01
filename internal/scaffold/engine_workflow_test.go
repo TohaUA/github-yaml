@@ -223,8 +223,8 @@ func envIn(t *testing.T, s wfStep, ctx map[string]any) map[string]string {
 var secretRef = regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`)
 
 // presenceOnly is a whole value that only tests secrets for non-empty: one
-// ${{ }} of `secrets.X != ''` terms joined by ||. It evaluates to true or
-// false; no secret value reaches the step.
+// ${{ }} of terms that compare secrets.X with the empty string (!=), joined
+// by ||. It evaluates to true or false; no secret value reaches the step.
 var presenceOnly = regexp.MustCompile(`^\$\{\{ secrets\.[A-Za-z0-9_]+ != '' (\|\| secrets\.[A-Za-z0-9_]+ != '' )*\}\}$`)
 
 // stepSecrets are the secret names whose values step s's env and with: (a
