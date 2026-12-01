@@ -2643,11 +2643,12 @@ var (
 )
 
 // The CLI's token (its GitHub reads, and git on the state branch): the
-// minted App token for kind org, the PAT for kind user.
+// minted App token for kind org, or '' when there is none (never the PAT),
+// the PAT for kind user.
 const (
-	readTokenExpr  = "${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}"
-	writeTokenExpr = "${{ inputs.kind == 'org' && steps.write_app.outputs.token || secrets.GHYAML_WRITE_TOKEN }}"
-	pushTokenExpr  = "${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || secrets.GHYAML_WRITE_TOKEN }}"
+	readTokenExpr  = "${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	writeTokenExpr = "${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
+	pushTokenExpr  = "${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
 )
 
 // pushStateIf runs Push state always for kind user, and for kind org only
@@ -3332,5 +3333,45 @@ exit 2`
 		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
 			t.Errorf("re-run by %q: output lacks %q:\n%s", tc.triggering, orgOwnerError, out)
 		}
+	}
+}
+
+// For kind org no step's GITHUB_TOKEN can resolve to a user PAT secret
+// (GHYAML_READ_TOKEN, GHYAML_WRITE_TOKEN), even when the App token step
+// left its output empty: the expression yields '' (fails closed) instead of
+// falling back. Kind user still gets its PAT.
+func TestEngine_OrgTokenNeverFallsBackToPAT(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	n := 0
+	for _, event := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
+		for _, kind := range []string{"org", "user"} {
+			ref := "refs/heads/main"
+			if event == "pull_request" {
+				ref = "refs/pull/1/merge"
+			}
+			ctx := callCtx(t, f.w, event, ref, testOwner, "private", callInputsKind(kind, "private", digestA), nil)
+			for _, app := range []string{"read_app", "write_app", "write_app_push"} {
+				ctx["steps"].(map[string]any)[app] = map[string]any{"outputs": map[string]any{"token": "", "installation-id": ""}}
+			}
+			for jn, j := range f.w.Jobs {
+				for _, s := range j.Steps {
+					v, ok := s.Env["GITHUB_TOKEN"]
+					if !ok || !strings.Contains(v, "secrets.GHYAML_") {
+						continue
+					}
+					n++
+					got := envIn(t, s, ctx)["GITHUB_TOKEN"]
+					switch {
+					case kind == "org" && got != "":
+						t.Errorf("%s org: job %s step %q GITHUB_TOKEN = %q with no App token, want ''", event, jn, s.Name, got)
+					case kind == "user" && got != "read" && got != "write":
+						t.Errorf("%s user: job %s step %q GITHUB_TOKEN = %q, want a PAT", event, jn, s.Name, got)
+					}
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no step maps a GHYAML_ secret onto GITHUB_TOKEN")
 	}
 }

@@ -21,7 +21,9 @@
 # Kind org (inputs.kind org; scope private or all, so the state stays on
 # this repository's state branch); each App token is minted by
 # create-github-app-token right before the step that uses it, and is the
-# GITHUB_TOKEN of that step:
+# GITHUB_TOKEN of that step. A kind org step never falls back to a user PAT
+# secret: without its App token its GITHUB_TOKEN is empty, which
+# --secrets env refuses:
 #   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY    read App (repository secrets):
 #                       preflight, plan, Plan again, watch; clones the state
 #   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY  write App, secrets of the
@@ -376,7 +378,7 @@ jobs:
         id: plan
         if: needs.preflight.outputs.validate_only != 'true'
         env:
-          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
@@ -458,7 +460,7 @@ jobs:
       - name: Watch workflows
         if: ${{ !cancelled() && github.event_name == 'schedule' && needs.preflight.outputs.validate_only != 'true' }}
         env:
-          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
         run: go tool github-yaml watch-workflows --secrets env
       - name: Engine update notice
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
@@ -658,7 +660,7 @@ jobs:
       # the read credentials, as the plan job did.
       - name: Plan again
         env:
-          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
@@ -711,7 +713,7 @@ jobs:
           owner: ${{ github.repository_owner }}
       - name: Apply
         env:
-          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app.outputs.token || secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
@@ -741,7 +743,7 @@ jobs:
         id: push
         if: always() && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')
         env:
-          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
