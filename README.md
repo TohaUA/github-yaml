@@ -366,7 +366,8 @@ stack's environment and applies, one at a time, those that are not
 `github-yaml.yaml`; then `init` passes `-backend-config=use_lockfile=true`.
 Turn it on only once locking is proven on the state store (it is not yet, see
 [Status](#status)); until then, run one operator at a time. See
-[Limits](#limits).
+[Limits](#limits). With organization CI enabled and `backend.lock` off, do
+not apply locally: CI may apply at the same time ([docs/ci.md](docs/ci.md#organizations-state-s3)).
 
 ### Preflight
 
@@ -419,7 +420,10 @@ reads with the operator's token (a classic token with `repo` sees merge
 settings; a fine-grained one needs Contents read and write), not the App:
 the organization's GitHub App, and any read-only App a future organization
 CI plans with, needs the repository permission Contents: read and write
-too, or its plans read every merge setting as unset. For a user outside `repos.visibility: public`,
+too, or its plans read every merge setting as unset. In CI, an
+organization config repository in state mode s3 with `ci.runner` set plans
+and applies with two GitHub Apps whose installation tokens the workflow
+mints (see [docs/ci.md](docs/ci.md#organizations-state-s3)). For a user outside `repos.visibility: public`,
 `unmanaged` and a full or `--missing` export list the token holder's own
 repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
 /user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`

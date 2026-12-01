@@ -101,6 +101,17 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.3.2 to v0.4.0
+
+v0.4.0 adds CI for organization config repositories in state mode s3
+([docs/releases/v0.4.0.md](releases/v0.4.0.md)). Every v0.3.2 file stays
+valid, and a user config repository's callers are unchanged apart from the
+pins. To turn CI on for an organization config repository, set `ci.runner`
+in `github-yaml.yaml` and run `go tool github-yaml upgrade`: it writes
+`.github/workflows/github-as-code.yml` and takes over the
+`.github/dependabot.yml` that `init` wrote. Create the Apps, the store keys,
+the secrets and the `apply` environment first ([docs/ci.md](ci.md#organizations-state-s3)).
+
 ## v0.3.1 to v0.3.2
 
 v0.3.2 is a patch release: every v0.3.1 file stays valid. It fixes the
