@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/config"
 )
 
 // opTestCfg is a config with an existing op.env, run outside op, with the
@@ -174,5 +176,45 @@ func TestClearOpMarker_LeavesOtherPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("symlink target removed: %v", err)
+	}
+}
+
+// requiredEnv is what CI's step env must carry (the org path of
+// ghyaml-plan-apply.yml maps the App and its token steps onto these): pinned
+// per kind and state mode. In state mode git, git clones and pushes the
+// state branch with GITHUB_TOKEN, so an org needs it as well as its App.
+func TestRequiredEnv_ByKindAndState(t *testing.T) {
+	for _, tc := range []struct {
+		kind, mode string
+		want       []string
+	}{
+		{"user", config.StateGit, []string{"GITHUB_TOKEN", "GITHUB_YAML_STATE_KEY"}},
+		{"user", config.StateS3, []string{"GITHUB_TOKEN"}},
+		{"org", config.StateS3, []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"}},
+		{"org", config.StateGit, []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE", "GITHUB_TOKEN", "GITHUB_YAML_STATE_KEY"}},
+	} {
+		got := requiredEnv(config.Config{Kind: tc.kind, State: config.State{Mode: tc.mode}})
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s/%s: requiredEnv = %v, want %v", tc.kind, tc.mode, got, tc.want)
+		}
+	}
+}
+
+// --secrets env for an org in state git names each missing variable, the
+// state branch's GITHUB_TOKEN included, and never a value.
+func TestEnsureInOp_EnvOrgGit(t *testing.T) {
+	t.Setenv("GITHUB_APP_ID", "app-id-value")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "")
+	t.Setenv("GITHUB_APP_PEM_FILE", "pem-value")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_YAML_STATE_KEY", "key-value")
+	_, err := EnsureInOp(config.Config{Kind: "org", State: config.State{Mode: config.StateGit}}, true)
+	if err == nil || !strings.Contains(err.Error(), "GITHUB_APP_INSTALLATION_ID, GITHUB_TOKEN not set") {
+		t.Fatalf("err = %v, want the two missing names", err)
+	}
+	for _, v := range []string{"app-id-value", "pem-value", "key-value"} {
+		if strings.Contains(err.Error(), v) {
+			t.Fatalf("err = %v names a value", err)
+		}
 	}
 }
