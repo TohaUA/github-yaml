@@ -106,14 +106,20 @@ func compareTree(t *testing.T, got map[string][]byte, goldenDir string) {
 
 func checkInit(t *testing.T, kind string) map[string][]byte {
 	t.Helper()
+	return checkInitWith(t, opts(kind), "init_"+kind)
+}
+
+// checkInitWith runs Init with o and compares the tree with
+// testdata/<golden>.
+func checkInitWith(t *testing.T, o InitOptions, golden string) map[string][]byte {
+	t.Helper()
 	log := useFakeGo(t)
 	dir := filepath.Join(t.TempDir(), "github-config")
-	o := opts(kind)
 	if err := Init(dir, o); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	got := tree(t, dir)
-	compareTree(t, got, filepath.Join("testdata", "init_"+kind))
+	compareTree(t, got, filepath.Join("testdata", golden))
 	// Import IDs are resolved at plan time into the git-ignored .plans/;
 	// a config repo never holds imports/.
 	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
@@ -177,6 +183,27 @@ func TestInitScaffold_Org(t *testing.T) {
 	}
 	if _, ok := got["org/.gitkeep"]; !ok {
 		t.Error("org config repo lacks org/")
+	}
+}
+
+// Kind org with state git and a runner: the plan-apply caller only (no
+// rotate or adopt callers, spec non-goals), a managed dependabot.yml, and
+// ci.runner in github-yaml.yaml.
+func TestInitScaffold_OrgCI(t *testing.T) {
+	got := checkInitWith(t, orgGitOpts(testRunner), "init_org_git_ci")
+	if _, ok := got[ciWorkflow]; !ok {
+		t.Errorf("no %s", ciWorkflow)
+	}
+	for _, p := range []string{rotateWorkflow, adoptWorkflow} {
+		if _, ok := got[p]; ok {
+			t.Errorf("org CI repo has %s", p)
+		}
+	}
+	if m, ok := checkHeader(got[".github/dependabot.yml"]); !m || !ok {
+		t.Errorf("dependabot.yml: checkHeader = (%v, %v), want managed and intact", m, ok)
+	}
+	if cfg := string(got["github-yaml.yaml"]); !strings.Contains(cfg, "\nci:\n  runner: example-runner-set\n  watch: []\n") {
+		t.Errorf("github-yaml.yaml lacks the ci block:\n%s", cfg)
 	}
 }
 

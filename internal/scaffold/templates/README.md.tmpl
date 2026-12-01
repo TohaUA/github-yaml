@@ -26,7 +26,9 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 {{- if $git}}
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
 {{- end}}
-{{- if and $git (not $org)}}
+{{- if and .Workflows $org}}
+| `.github/workflows/` | `github-as-code.yml` (plan and apply): the caller of the engine's reusable workflow, rendered by `upgrade` (see "CI") |
+{{- else if .Workflows}}
 | `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml`{{if not $pub}} and `adopt.yml`{{end}}: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
 {{- end}}
 
@@ -64,7 +66,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task rekey` | `rekey` (see "Rotate the state key") | 1 |
 | `task state-push` | `state push` (see "After exit 75") | 1 |
 {{- end}}
-| `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify`{{if and $git (not $org)}}. `upgrade` exits 1, and the task stops before `validate`, when a managed file was edited by hand (see "Upgrade the engine"){{end}} | 0 |
+| `task upgrade -- vX.Y.Z` | `go get -tool …@vX.Y.Z` → `go mod tidy` → `upgrade` → `validate`; then run `task verify`{{if .Workflows}}. `upgrade` exits 1, and the task stops before `validate`, when a managed file was edited by hand (see "Upgrade the engine"){{end}} | 0 |
 | `task adopt` | `validate` → `export --missing` → `plan-all --require adopt-clean` | {{if $xp}}2{{else}}1{{end}} |
 | `task adopt-repo -- R` | `export --repo R` → `plan --repo R --require adopt-clean`{{if $org}} → `plan --org --require no-changes`{{end}} | {{if $xp}}{{if $org}}3{{else}}2{{end}}{{else}}{{if $org}}2{{else}}1{{end}}{{end}} |
 | `task new-repo -- R` | `new --repo R` → `plan --repo R --require creates-repo` | 1 |
@@ -81,16 +83,21 @@ for the command and fails when `gh auth token` fails.
 {{- if $xp}} `export` also opens
 the private state repository before it reads anything, so its tasks run it
 inside `op run --env-file=op.env` (one 1Password prompt): `op.env` supplies
-`GITHUB_YAML_STATE_REPO`{{if $org}} (state-repository auth for organizations
-is not built yet; see "CI"){{else}} and the `GITHUB_TOKEN` git clones the
-state with{{end}}, while the API reads keep the `gh` token. `op run` resolves
+`GITHUB_YAML_STATE_REPO`{{if $org}}, and the task passes the `gh` token as
+`GITHUB_TOKEN`, which git clones the state with and the API reads use{{else}} and the `GITHUB_TOKEN` git clones the
+state with, while the API reads keep the `gh` token{{end}}. `op run` resolves
 the state keys in `op.env` too; `export` never decrypts state, so the task
 removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
 starts.
 {{- end}}
-{{- if $org}} `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
+{{- if $org}}{{if $git}} `plan`, `plan-all`, `refresh`, `forget`, `apply`,
+`apply-all`, `rekey` and `state push` get the `gh` token as `GITHUB_TOKEN`
+(the task removes `GH_TOKEN`): the CLI's own reads (preflight, import
+resolution, forget's checks) use it, and git clones and pushes the state
+branch with it, so the token needs Contents read and write on this
+repository and `read:org`{{else}} `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
 for the CLI's own reads (preflight, import resolution, forget's checks), so
-the token needs `read:org` (and `admin:org_hook` for `export --org`). Exporting
+the token needs `read:org`{{end}} (and `admin:org_hook` for `export --org`). Exporting
 the organization's repositories also reads its runner groups, which needs
 `admin:org` on a classic PAT or OAuth token, or the organization "Self-hosted
 runners" read permission on a fine-grained token or GitHub App. OpenTofu itself authenticates only as the
@@ -108,7 +115,7 @@ its 1Password prompt; be at the machine to approve it.
 
 ### Exit codes
 
-The CLI exits 0 on success, 1 when a gate or check fails{{if and $git (not $org)}} or `upgrade`
+The CLI exits 0 on success, 1 when a gate or check fails{{if .Workflows}} or `upgrade`
 left a hand-edited managed file alone{{end}}, 75 when an apply
 stopped mid-way or the state is locked, and 2 on any other error. When
 `plan-all` hits several errors, the code is 1 if any gate failed; else 75
@@ -296,7 +303,7 @@ git add -A && git commit -m "engine: vX.Y.Z"
 
 `upgrade` runs the YAML migrations and rewrites the `$schema` header of
 every YAML file.
-{{- if and $git (not $org)}} It also re-renders the files it manages from
+{{- if .Workflows}} It also re-renders the files it manages from
 `github-yaml.yaml`: the workflows in `.github/workflows/`, pinned to the
 commit of the new release, and `.github/dependabot.yml`. It needs the
 network to resolve that commit. A managed file that is missing is written
@@ -319,10 +326,10 @@ then re-renders the workflows.
 {{- end}}
 
 Dependabot opens a `gomod` pull request for each engine release; it changes
-only `go.mod` and `go.sum`{{if and $git (not $org)}}, so its CI fails the engine-version check: the
+only `go.mod` and `go.sum`{{if .Workflows}}, so its CI fails the engine-version check: the
 workflows still pin the old release{{end}}. Check out its branch and run the same
 steps with the version it names, so the YAML migrations and the `$schema`
-headers move too{{if and $git (not $org)}}, and the workflows with them{{end}}; push, then merge it.
+headers move too{{if .Workflows}}, and the workflows with them{{end}}; push, then merge it.
 
 If `task verify` fails at `plan-all` after an upgrade, the new release plans
 changes:
@@ -339,10 +346,10 @@ written by a development build: run `go tool github-yaml upgrade --from vX.Y.Z`
 with the release they match, then `task validate`.
 
 To roll back, revert the upgrade commit (`git revert <commit>`): it restores
-`go.mod`, `go.sum`{{if and $git (not $org)}}, the `$schema` headers, `ci:` in `github-yaml.yaml` and the
+`go.mod`, `go.sum`{{if .Workflows}}, the `$schema` headers, `ci:` in `github-yaml.yaml` and the
 workflows{{else}} and the `$schema` headers{{end}} together. Pinning the previous version in `go.mod` alone is
 not a rollback: `upgrade` does not go down (`downgrades are not
-supported`){{if and $git (not $org)}}, and every CI job fails its engine-version check while the
+supported`){{if .Workflows}}, and every CI job fails its engine-version check while the
 workflows pin the newer release{{end}}. The revert is safe until something has been
 applied with the newer release: what was applied stays on GitHub and in the
 state, and that release's upgrade notes say whether the older engine still
@@ -879,7 +886,8 @@ commits the remote lacks; run `task -x state-push` first.
    with the key){{if not $org}}: `gh secret set GHYAML_STATE_KEY` with the
    next value, `gh secret delete GHYAML_STATE_KEY_NEXT`, and the same in
    1Password for `op.env`{{else}}, in 1Password for `op.env`; comment out
-   `GITHUB_YAML_STATE_KEY_NEXT` again{{end}}. Keep the retired key.
+   `GITHUB_YAML_STATE_KEY_NEXT` again{{if .Workflows}}; and for CI, `gh secret
+   set GHYAML_STATE_KEY` with the next value{{end}}{{end}}. Keep the retired key.
 4. `rekey` has already reopened every state file, `forgotten/` included,
    with the new key alone; `task verify` now confirms the stacks plan with
    it.
@@ -1021,12 +1029,109 @@ the plan reads the state branch with it.{{end}} Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.
-{{- else if $git}}
+{{- else if and $org .Workflows}}
 
-CI workflows and state-repository auth for organizations are
-not built yet: `init` writes no workflows for an organization, and this
-config repo runs locally only. A later engine release covers organization state auth
-before an organization's CI.
+`.github/workflows/github-as-code.yml` is a thin caller that `upgrade`
+renders and owns (do not edit it: change `ci:` in `github-yaml.yaml` and
+run `go tool github-yaml upgrade`). The jobs run in the engine's reusable
+workflow, pinned to the commit of the engine release in `go.mod`, on the
+runner in `ci.runner`; the runner needs `bash`, `git`, `gh`, `jq` and
+`openssl`. The full reference (the Apps' permissions, the gating table,
+the digest) is
+[docs/ci.md](https://{{.EnginePath}}/blob/{{.EngineVersion}}/docs/ci.md).
+
+Two GitHub Apps split read from write: the write App never reaches a run a
+pull request starts. The state stays encrypted on this repository's
+`tfstate` branch (see "State in git"): the read App's token clones it, the
+write App's token pushes it, so both Apps need the repository permission
+Contents: read and write on this repository. The read App can therefore
+push, but a push by anyone other than an organization owner never applies.
+As defense in depth, protect `main` with a ruleset that requires a pull
+request, with no bypass.
+
+| Secret | Holds | Where |
+|---|---|---|
+| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift | repository secret |
+| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret |
+| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret |
+| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply, and the state push | secret of environment `apply` |
+
+- **Preflight**, every run: a pull request must come from this repository,
+  the engine version in `go.mod` must match the workflow's, and the read App
+  secrets must be set. With a read App token, it then checks that this
+  repository is private or internal (read from the API; it fails closed),
+  that every user with write access to it (directly, through a team,
+  through the base permission or as an outside collaborator) is one of the
+  organization owners, and that a push or a run started by hand was
+  started, and re-run, by organization owners (an App or a bot never is).
+  Organization owners already hold every power here (secrets, workflow
+  edits), so they are the only write principals CI accepts. Dependabot runs
+  get no Actions secrets, so they only validate.
+- **Plan** (read App): `validate`, then `plan-all --classify` against the
+  state branch, with the same log, class and digest as described in
+  docs/ci.md.
+- **Apply** (`main` only, when the plan has changes, in environment
+  `apply`): a safe plan applies on merge. An unsafe plan is never applied
+  on push: the run shows a notice with its digest; an organization owner
+  reads the plan, then applies exactly that plan:
+
+  ```sh
+  gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
+  ```
+
+  The apply job plans again with the read App and applies only when that
+  plan's digest equals the plan job's (and the approved one), checks again
+  that the run was started, and re-run, by organization owners (a re-run of
+  the apply job alone skips the preflight), then mints the write App token
+  and runs `apply-all` with the write App. It pushes the state in a final
+  step that always runs once that check passed, with a write App token of
+  its own; see "After exit 75" (`state not pushed`) when that step fails.
+- **Drift**: a daily run plans with `--require no-changes` and never
+  applies; any change fails it.
+- **Tokens**: each App installation token lasts 1 hour and is minted right
+  before the step that uses it. A plan or an apply that runs longer fails
+  with GitHub's 401 from then on; read its log before running it again.
+- **Queueing**: runs on the same ref wait for each other, and the apply
+  jobs wait for each other; a local apply pushes to the same state branch,
+  which takes one push at a time (see "State in git", Locking).
+
+There is no rotation or adoption workflow for an organization: rotate the
+state key locally ("Rotate the state key"), and adopt with `task adopt` or
+`task adopt-repo` and a pull request.
+
+The organization owners set up, once (owner go): the read App (installed on
+all repositories; it needs Contents read and write, because GitHub shows
+merge settings only to that permission and git clones the state with it)
+and the write App (Contents read and write on this repository too, for the
+state push); the repository secrets above; and the environment `apply`,
+deployable from `main` only, with the two write App secrets (only there:
+the plan fails while either is also a repository or organization secret,
+which every run, pull requests included, would get). An organization on
+GitHub Free cannot configure environments on a private repository
+(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
+GitHub refuses secret names that start with `GITHUB_`, so each secret is
+mapped onto the variable the engine reads (`GITHUB_TOKEN`, the App's
+installation token; `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`,
+`GITHUB_APP_PEM_FILE`, `GITHUB_YAML_STATE_KEY`, `TF_VAR_billing_email`).
+{{- else if and $org $git $pub}}
+
+CI workflows for an organization are only for `repos.visibility` private or
+all: organization CI keeps the state on this repository's own state
+branch, and scope public keeps it in a separate repository. This config
+repo runs locally.
+{{- else if and $org $git}}
+
+This config repo has no CI workflows yet; it runs locally. To add them
+(plan on pull requests, apply on `main`, a daily drift check), set
+`ci.runner` in `github-yaml.yaml` to a runner label or scale-set name and
+run `go tool github-yaml upgrade`. `upgrade` does not rewrite this README:
+the Apps, the secrets and the `apply` environment CI needs are in
+[docs/ci.md](https://{{.EnginePath}}/blob/{{.EngineVersion}}/docs/ci.md).
+{{- else if $org}}
+
+This config repo keeps its state in S3 and runs locally: CI workflows for
+an organization need `state.mode: git` (the state on this repository's
+`tfstate` branch).
 {{- else}}
 
 The CI workflows are scaffolded only for `state.mode: git` (kind user);

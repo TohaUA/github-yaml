@@ -3,9 +3,16 @@
 {{- $o := "env -u GH_TOKEN " -}}
 {{- $org := eq .Kind "org" -}}
 {{- if $org}}{{$o = $p}}{{end -}}
+{{- $orggit := and $org (eq .State "git") -}}
+{{- /* An org in state git: the gh token is GITHUB_TOKEN, which git clones and pushes the state branch with. */ -}}
+{{- $g := "t=$(env -u GITHUB_TOKEN gh auth token) && GITHUB_TOKEN=$t env -u GH_TOKEN " -}}
+{{- $w := "" -}}
+{{- if $orggit}}{{$o = $g}}{{$w = $g}}{{end -}}
 {{- $pubgit := and (eq .Visibility "public") (eq .State "git") -}}
 {{- $e := $p -}}
-{{- if $pubgit}}{{$e = "t=$(env -u GITHUB_TOKEN gh auth token) && if [ \"$GITHUB_YAML_SOUND\" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && GH_TOKEN=$t env -u GITHUB_TOKEN op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT "}}{{end -}}
+{{- $et := "GH_TOKEN=$t env -u GITHUB_TOKEN" -}}
+{{- if $orggit}}{{$et = "GITHUB_TOKEN=$t env -u GH_TOKEN"}}{{end -}}
+{{- if $pubgit}}{{$e = printf "t=$(env -u GITHUB_TOKEN gh auth token) && if [ \"$GITHUB_YAML_SOUND\" = 1 ] && command -v afplay >/dev/null; then afplay /System/Library/Sounds/Glass.aiff || true; fi && %s op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT " $et}}{{end -}}
 version: "3"
 
 # GITHUB_YAML_SOUND=1 makes github-yaml play a sound before each 1Password
@@ -21,9 +28,8 @@ env:
 # Here export is the exception: it opens the private state repository first,
 # so it runs inside `op run --env-file=op.env` (one 1Password prompt), which
 {{- if $org}}
-# supplies GITHUB_YAML_STATE_REPO (org state-repository auth, the
-# GITHUB_TOKEN git would clone the state with, is not built yet); its GitHub
-# API reads still use the gh token, as GH_TOKEN, which the CLI prefers.
+# supplies GITHUB_YAML_STATE_REPO; the gh token goes in as GITHUB_TOKEN, which
+# git clones the state with and the CLI's GitHub API reads use.
 {{- else}}
 # supplies GITHUB_YAML_STATE_REPO and the GITHUB_TOKEN git clones the state
 # with (from op.env only); its GitHub API reads still use the gh token, as
@@ -33,7 +39,13 @@ env:
 # export never decrypts state: GITHUB_YAML_STATE_KEY and
 # GITHUB_YAML_STATE_KEY_NEXT are removed before it starts.
 {{- end}}
-{{- if $org}}
+{{- if $orggit}}
+# plan, plan-all, refresh, forget, apply, apply-all, rekey and state-push get the gh
+# token as GITHUB_TOKEN (and no GH_TOKEN): op.env holds only the GitHub App,
+# which only OpenTofu uses, so the CLI's own GitHub reads (preflight, import
+# resolution, forget's checks) and git, which clones and pushes the state
+# branch, need the gh token.
+{{- else if $org}}
 # plan, plan-all, refresh and forget use the gh token too: op.env holds only the
 # GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
 # (preflight, import resolution, forget's checks) need the gh token.
@@ -42,10 +54,16 @@ env:
 # and import resolution use the token OpenTofu uses; GH_TOKEN is removed
 # for them, since the CLI would prefer it over GITHUB_TOKEN.
 {{- end}}
+{{- if $orggit}}
+# validate, rename and upgrade never take it. The gh token is for local runs
+# only: the CI workflows (.github/workflows/) call go tool github-yaml with
+# the organization's App tokens and never run task.
+{{- else}}
 # validate, apply, apply-all, rename, rekey, state-push and upgrade never
 # take it. The gh token is for local runs only: the CI workflows
 # (.github/workflows/, state.mode git) call go tool github-yaml with their own
 # tokens and never run task.
+{{- end}}
 #
 # A task with several commands stops at the first one that fails. `task`
 # reports a failing command as exit 201; `task -x` passes its own code
@@ -63,7 +81,7 @@ tasks:
   apply:
     desc: "Apply the saved plan of one stack: task apply -- --repo R{{if $org}} | --org{{end}}"
     cmds:
-      - go tool github-yaml apply {{$a}}
+      - {{$w}}go tool github-yaml apply {{$a}}
   plan-all:
     desc: "Plan every repository{{if $org}}, then the organization{{end}}: task plan-all [-- --require adopt-clean|no-changes]"
     cmds:
@@ -71,7 +89,7 @@ tasks:
   apply-all:
     desc: Apply every saved plan that has changes
     cmds:
-      - go tool github-yaml apply-all {{$a}}
+      - {{$w}}go tool github-yaml apply-all {{$a}}
   forget:
     desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other|moved [--new-location owner/repo]"
     cmds:
@@ -99,11 +117,11 @@ tasks:
   rekey:
     desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git; README \"Rotate the state key\")"
     cmds:
-      - go tool github-yaml rekey {{$a}}
+      - {{$w}}go tool github-yaml rekey {{$a}}
   state-push:
     desc: "Commit and push the state a failed run left in .state/ (state.mode git; README \"After exit 75\")"
     cmds:
-      - go tool github-yaml state push {{$a}}
+      - {{$w}}go tool github-yaml state push {{$a}}
   upgrade:
     desc: "Move to another engine release, then run task verify: task upgrade -- vX.Y.Z"
     preconditions:
@@ -132,7 +150,7 @@ tasks:
       - {{$o}}go tool github-yaml plan --repo {{$a}} --require adopt-clean
 {{- if $org}}
       # The org stack reads runner_group and archived from every repo file.
-      - {{$p}}go tool github-yaml plan --org --require no-changes
+      - {{$o}}go tool github-yaml plan --org --require no-changes
 {{- end}}
   new-repo:
     desc: "Start a repository that does not exist on GitHub yet: task new-repo -- R"
@@ -165,5 +183,5 @@ tasks:
     desc: Take live GitHub state into org/ (rewrites every org file)
     cmds:
       - {{$e}}go tool github-yaml export --org
-      - {{$p}}go tool github-yaml plan --org --require adopt-clean
+      - {{$o}}go tool github-yaml plan --org --require adopt-clean
 {{- end}}

@@ -3,6 +3,7 @@ package scaffold
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,8 +275,12 @@ func scopeCallers(t *testing.T, vis, runner string) (map[string]workflow, map[st
 // (an undeclared one fails the call) and every one that workflow requires
 // (design §8.5).
 func TestCallers_ContractSubset(t *testing.T) {
+	sets := map[string]map[string]workflow{}
 	for _, vis := range []string{"public", "private", "all"} {
-		ws, _ := scopeCallers(t, vis, "")
+		sets[vis], _ = scopeCallers(t, vis, "")
+	}
+	sets["org"], _ = orgCallers(t)
+	for vis, ws := range sets {
 		for p, w := range ws {
 			if len(w.Jobs) != 1 {
 				t.Errorf("%s (%s): %d jobs, want one calling job", p, vis, len(w.Jobs))
@@ -462,18 +467,22 @@ func TestDependabot_NoGithubActions(t *testing.T) {
 
 // A public-scope config repo runs its CI on GitHub-hosted runners only
 // (design §6.2 validate rules): init refuses another runner before it writes
-// or resolves anything; a runner is refused outside user git, and one that
-// is not a plain label is refused everywhere.
+// or resolves anything; a runner is refused outside user git and org git
+// (org: not in scope public), and one that is not a plain label is refused
+// everywhere.
 func TestInit_RefusesSelfHostedRunnerInPublicScope(t *testing.T) {
 	useFakeGo(t)
 	for name, tc := range map[string]struct {
 		o    InitOptions
 		want string
 	}{
-		"public scale set": {func() InitOptions { o := gitOpts("public"); o.Runner = testRunner; return o }(), "GitHub-hosted"},
-		"self-hosted":      {func() InitOptions { o := gitOpts("private"); o.Runner = "Self-Hosted"; return o }(), "self-hosted"},
-		"not a label":      {func() InitOptions { o := gitOpts("private"); o.Runner = "a: b"; return o }(), "runner"},
-		"org":              {func() InitOptions { o := opts("org"); o.Runner = "ubuntu-latest"; return o }(), "--runner"},
+		"public scale set":    {func() InitOptions { o := gitOpts("public"); o.Runner = testRunner; return o }(), "GitHub-hosted"},
+		"self-hosted":         {func() InitOptions { o := gitOpts("private"); o.Runner = "Self-Hosted"; return o }(), "self-hosted"},
+		"not a label":         {func() InitOptions { o := gitOpts("private"); o.Runner = "a: b"; return o }(), "runner"},
+		"org s3":              {func() InitOptions { o := opts("org"); o.Runner = "ubuntu-latest"; return o }(), "--runner"},
+		"user s3":             {func() InitOptions { o := opts("user"); o.Runner = "ubuntu-latest"; return o }(), "--runner"},
+		"org git public":      {func() InitOptions { o := orgGitOpts("ubuntu-latest"); o.Visibility = "public"; return o }(), "--runner"},
+		"org git self-hosted": {orgGitOpts("self-hosted"), "self-hosted"},
 	} {
 		resolved := false
 		tc.o.ResolveSHA = func(string) (string, error) { resolved = true; return placeholderSHA, nil }
@@ -648,30 +657,170 @@ func TestInit_GitignoreHasStateDirAndPublicUnsupported(t *testing.T) {
 	}
 }
 
-// Workflows are written for kind user with state git only (design
-// "Decisions during implementation" 4); org CI is not built yet, and init
-// says so.
-func TestInit_WorkflowsOnlyForUserGitState(t *testing.T) {
+// orgGitOpts is an org config repo in state git, scope all, with runner as
+// --runner ("" for none).
+func orgGitOpts(runner string) InitOptions {
+	return InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0", Runner: runner, ResolveSHA: fakeResolveSHA}
+}
+
+// Workflows are written for kind user with state git, and for kind org with
+// state git when --runner names a runner (only the plan-apply caller). An
+// org in state git without a runner is told how to add the callers; an org
+// in state s3 that it runs locally only.
+func TestInit_WorkflowsWhere(t *testing.T) {
+	orgPublic := orgGitOpts("")
+	orgPublic.Visibility = "public"
 	for name, tc := range map[string]struct {
-		o    InitOptions
-		want bool
+		o          InitOptions
+		ci, rotate bool
+		wantNote   string
 	}{
-		"user git": {gitOpts("all"), true},
-		"user s3":  {opts("user"), false},
-		"org s3":   {opts("org"), false},
-		"org git":  {InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0"}, false},
+		"user git":       {o: gitOpts("all"), ci: true, rotate: true},
+		"user s3":        {o: opts("user")},
+		"org s3":         {o: opts("org"), wantNote: "runs locally only"},
+		"org git":        {o: orgGitOpts(""), wantNote: "set ci.runner"},
+		"org git runner": {o: orgGitOpts(testRunner), ci: true},
+		"org git public": {o: orgPublic, wantNote: "private or all"},
 	} {
 		got := scaffoldedWith(t, tc.o)
-		for _, p := range []string{ciWorkflow, rotateWorkflow} {
-			if _, ok := got[p]; ok != tc.want {
-				t.Errorf("%s: %s written = %v, want %v", name, p, ok, tc.want)
+		for p, want := range map[string]bool{ciWorkflow: tc.ci, rotateWorkflow: tc.rotate} {
+			if _, ok := got[p]; ok != want {
+				t.Errorf("%s: %s written = %v, want %v", name, p, ok, want)
 			}
 		}
 		notes := strings.Join(Notes(tc.o), "\n")
-		wantNote := tc.o.Kind == "org" && tc.o.State == "git"
-		if strings.Contains(notes, "not built yet") != wantNote {
-			t.Errorf("%s: notes %q", name, notes)
+		for _, n := range []string{"runs locally only", "set ci.runner", "private or all", "not built yet"} {
+			if strings.Contains(notes, n) != (n == tc.wantNote) {
+				t.Errorf("%s: notes %q (want %q)", name, notes, tc.wantNote)
+			}
 		}
+	}
+	want := "note: no --runner, so no CI workflows were written; to add them, set ci.runner in github-yaml.yaml and run go tool github-yaml upgrade (README \"CI\")"
+	if n := Notes(orgGitOpts("")); len(n) != 1 || n[0] != want {
+		t.Errorf("org git notes = %q, want %q", n, want)
+	}
+	want = "note: CI workflows for an organization need --state git; this config repo runs locally only (README \"CI\")"
+	if n := Notes(opts("org")); len(n) != 1 || n[0] != want {
+		t.Errorf("org s3 notes = %q, want %q", n, want)
+	}
+}
+
+// --runner only where callers are rendered.
+func TestInit_RunnerRefusedWithoutCI(t *testing.T) {
+	useFakeGo(t)
+	userS3 := opts("user")
+	userS3.Runner = testRunner
+	orgS3 := opts("org")
+	orgS3.Runner = testRunner
+	orgPublic := orgGitOpts(testRunner)
+	orgPublic.Visibility = "public"
+	for name, o := range map[string]InitOptions{"user s3": userS3, "org s3": orgS3, "org git public": orgPublic} {
+		err := Init(filepath.Join(t.TempDir(), "x"), o)
+		if err == nil || !strings.Contains(err.Error(), "--kind org with --state git outside --visibility public") {
+			t.Errorf("%s: err = %v, want the --runner refusal", name, err)
+		}
+	}
+}
+
+// orgCallers renders an org config repo in state git with a runner and
+// returns its caller workflows, parsed and raw, keyed by path.
+func orgCallers(t *testing.T) (map[string]workflow, map[string][]byte) {
+	t.Helper()
+	got := scaffoldedWith(t, orgGitOpts(testRunner))
+	ws := map[string]workflow{}
+	raw := map[string][]byte{}
+	for p, b := range got {
+		if strings.HasPrefix(p, ".github/workflows/") {
+			ws[p] = parseWorkflow(t, b)
+			raw[p] = b
+		}
+	}
+	return ws, raw
+}
+
+// The org caller: kind org, the org secrets and the state key, none of the
+// user tokens.
+func TestCallers_OrgShape(t *testing.T) {
+	ws, raw := orgCallers(t)
+	if len(ws) != 1 {
+		t.Fatalf("org workflows %v, want only %s", keysOf(ws), ciWorkflow)
+	}
+	w, ok := ws[ciWorkflow]
+	if !ok || len(w.Jobs) != 1 {
+		t.Fatalf("org %s: %d jobs", ciWorkflow, len(w.Jobs))
+	}
+	for jn, job := range w.Jobs {
+		want := map[string]any{"runner": testRunner, "scope": "all", "kind": "org", "approve_digest": "${{ inputs.approve_digest || '' }}"}
+		if fmt.Sprint(job.With) != fmt.Sprint(want) {
+			t.Errorf("org job %s with = %v, want %v", jn, job.With, want)
+		}
+		sec, _ := job.Secrets.(map[string]any)
+		wantSec := []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY",
+			"GHYAML_STATE_KEY", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"}
+		if got := slices.Sorted(maps.Keys(sec)); !slices.Equal(got, wantSec) {
+			t.Errorf("org job %s secrets = %v, want %v", jn, got, wantSec)
+		}
+		perm, _ := job.Permissions.(map[string]any)
+		if fmt.Sprint(perm) != fmt.Sprint(map[string]any{"contents": "read"}) {
+			t.Errorf("org job %s permissions = %v", jn, job.Permissions)
+		}
+	}
+	for _, n := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN", "GHYAML_STATE_REPO", "GHYAML_S3_", "AWS_"} {
+		if strings.Contains(string(raw[ciWorkflow]), n) {
+			t.Errorf("org caller names %s", n)
+		}
+	}
+	if first, _, _ := strings.Cut(string(raw[ciWorkflow]), "\n"); !strings.HasPrefix(first, headerPrefix+"v0.1.0 (render sha256:") {
+		t.Errorf("org caller line 1 = %q, want the managed header", first)
+	}
+	if m, ok := checkHeader(raw[ciWorkflow]); !m || !ok {
+		t.Errorf("org caller: checkHeader = (%v, %v)", m, ok)
+	}
+}
+
+// The org README's CI section names what the owner sets up; without a
+// runner, it says how to turn CI on; in state s3, that CI needs state git.
+func TestReadme_OrgCISection(t *testing.T) {
+	ci, ok := section(string(scaffoldedWith(t, orgGitOpts(testRunner))["README.md"]), "CI")
+	if !ok {
+		t.Fatal("org CI README: no ### CI")
+	}
+	ci = strings.Join(strings.Fields(ci), " ")
+	for _, w := range []string{
+		"GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY",
+		"GHYAML_STATE_KEY", "GHYAML_BILLING_EMAIL",
+		"environment `apply`", "organization owners", "1 hour", "`tfstate`", "Contents: read and write",
+		"https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md",
+	} {
+		if !strings.Contains(ci, w) {
+			t.Errorf("org CI section lacks %q:\n%s", w, ci)
+		}
+	}
+	for _, w := range []string{"GHYAML_S3_", "AWS_", "S3", "not built yet"} {
+		if strings.Contains(ci, w) {
+			t.Errorf("org CI section names %q:\n%s", w, ci)
+		}
+	}
+	plain, ok := section(string(scaffoldedWith(t, orgGitOpts(""))["README.md"]), "CI")
+	if !ok {
+		t.Fatal("org README: no ### CI")
+	}
+	plain = strings.Join(strings.Fields(plain), " ")
+	for _, w := range []string{"ci.runner", "upgrade"} {
+		if !strings.Contains(plain, w) {
+			t.Errorf("org (no runner) CI section lacks %q:\n%s", w, plain)
+		}
+	}
+	if strings.Contains(plain, "not built yet") {
+		t.Errorf("org (no runner) CI section says not built yet:\n%s", plain)
+	}
+	s3, ok := section(string(scaffoldedWith(t, opts("org"))["README.md"]), "CI")
+	if !ok {
+		t.Fatal("org s3 README: no ### CI")
+	}
+	s3 = strings.Join(strings.Fields(s3), " ")
+	if !strings.Contains(s3, "runs locally") || !strings.Contains(s3, "`state.mode: git`") || strings.Contains(s3, "not built yet") {
+		t.Errorf("org s3 CI section:\n%s", s3)
 	}
 }
 
@@ -692,6 +841,31 @@ func TestInit_OpEnvGitMode(t *testing.T) {
 	}
 	if env := string(scaffolded(t, "user")["op.env"]); !strings.Contains(env, "AWS_ACCESS_KEY_ID") {
 		t.Errorf("s3 op.env lost the AWS lines:\n%s", env)
+	}
+}
+
+// An org's op.env in state git names the App, the billing email and the
+// state key, and no S3 key: the state branch is cloned and pushed with the
+// operator's gh token, which the Taskfile passes, so op.env holds no
+// GITHUB_TOKEN.
+func TestInit_OpEnvOrgGit(t *testing.T) {
+	for _, runner := range []string{"", testRunner} {
+		env := string(scaffoldedWith(t, orgGitOpts(runner))["op.env"])
+		for _, w := range []string{
+			"\n# GITHUB_APP_ID=op://<vault>/<item>/<field>\n", "\n# GITHUB_APP_INSTALLATION_ID=op://<vault>/<item>/<field>\n",
+			"\n# GITHUB_APP_PEM_FILE=op://<vault>/<item>/<field>\n", "\n# TF_VAR_billing_email=op://<vault>/<item>/<field>\n",
+			"\n# GITHUB_YAML_STATE_KEY=op://<vault>/<item>/<field>\n",
+			"gh token",
+		} {
+			if !strings.Contains(env, w) {
+				t.Errorf("runner %q: org git op.env lacks %q:\n%s", runner, w, env)
+			}
+		}
+		for _, w := range []string{"AWS_", "GITHUB_TOKEN=", "S3"} {
+			if strings.Contains(env, w) {
+				t.Errorf("runner %q: org git op.env has %q:\n%s", runner, w, env)
+			}
+		}
 	}
 }
 
@@ -762,9 +936,11 @@ func TestReadme_GitStateSections(t *testing.T) {
 	if strings.Contains(leak, "@{u}") || !strings.Contains(leak, "refs/remotes/origin/") {
 		t.Errorf("git README post-purge check needs an upstream:\n%s", leak)
 	}
+	// Org CI exists in state git: without a runner, the section says how to
+	// turn it on.
 	ci, ok := section(org, "CI")
-	if !ok || !strings.Contains(ci, "not built yet") {
-		t.Errorf("org git README CI section does not say org CI is not built yet:\n%s", ci)
+	if !ok || !strings.Contains(ci, "set\n`ci.runner`") || !strings.Contains(ci, "go tool github-yaml upgrade") || strings.Contains(ci, "not built yet") {
+		t.Errorf("org git README CI section does not say how to add the callers:\n%s", ci)
 	}
 }
 
@@ -869,46 +1045,85 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 	}
 }
 
-// An org config repo in git mode with scope public: export runs inside op
-// run (with the state keys removed) while plan, plan-all, refresh and forget
-// keep the gh token outside it, and the README and Taskfile comment say so
-// with the gh token named as the subject of the plan sentence.
-func TestInit_OrgGitPublicExportAndTokens(t *testing.T) {
-	files := scaffoldedWith(t, InitOptions{Owner: "acme-org", Kind: "org", State: "git", Visibility: "public", EngineVersion: "v0.1.0"})
-	tf := parseTaskfile(t, files["Taskfile.yml"])
-	seen := map[string]bool{}
-	for name, task := range tf.Tasks {
-		for _, line := range task.Cmds {
-			seen[subcommandOf(line)] = true
-			inOp := strings.Contains(line, "op run --env-file=op.env -- env -u GITHUB_YAML_STATE_KEY -u GITHUB_YAML_STATE_KEY_NEXT ")
-			switch sub := subcommandOf(line); sub {
-			case "export":
-				if !inOp || !strings.Contains(line, "GH_TOKEN=$t ") {
-					t.Errorf("task %s: export line %q is not op run with the gh token and without the state keys", name, line)
+// An org config repo in state git: op.env holds only the App, so every
+// command that opens the state branch (plan, plan-all, refresh, forget,
+// apply, apply-all, rekey, state push; export too in scope public, inside
+// op run without the state keys) gets the operator's gh token as
+// GITHUB_TOKEN, the token git clones and pushes with, and no GH_TOKEN; the
+// other GitHub readers keep it as GH_TOKEN. No line falls back to a token
+// from the shell. The lines are run, with fake gh, op and go.
+func TestInit_OrgGitTaskfileTokens(t *testing.T) {
+	bin := t.TempDir()
+	for name, body := range map[string]string{
+		"gh": "#!/bin/sh\n[ \"$*\" = 'auth token' ] && [ -z \"$GITHUB_TOKEN\" ] && echo gh-token\n",
+		"op": "#!/bin/sh\n[ \"$1\" = run ] || exit 9\nf=${2#--env-file=}\n[ \"$3\" = -- ] || exit 9\nshift 3\n" +
+			"while IFS='=' read -r k v; do case $k in ''|'#'*) ;; *) export \"$k=resolved:$v\" ;; esac; done < \"$f\"\nexec \"$@\"\n",
+		"go":     "#!/bin/sh\necho \"GH_TOKEN=[$GH_TOKEN]\"\necho \"GITHUB_TOKEN=[$GITHUB_TOKEN]\"\necho \"GITHUB_YAML_STATE_KEY=${GITHUB_YAML_STATE_KEY-unset}\"\n",
+		"afplay": "#!/bin/sh\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, vis := range []string{"all", "public"} {
+		o := orgGitOpts("")
+		o.Visibility = vis
+		files := scaffoldedWith(t, o)
+		tf := parseTaskfile(t, files["Taskfile.yml"])
+		dir := t.TempDir()
+		opEnv := "GITHUB_APP_ID=op://v/app/id\nGITHUB_YAML_STATE_KEY=op://v/key/current\nGITHUB_YAML_STATE_REPO=op://v/state/repo\n"
+		if err := os.WriteFile(filepath.Join(dir, "op.env"), []byte(opEnv), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for name, task := range tf.Tasks {
+			for _, line := range task.Cmds {
+				sub := subcommandOf(line)
+				var want string
+				switch sub {
+				case "plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state":
+					want = "GH_TOKEN=[]\nGITHUB_TOKEN=[gh-token]\n"
+				case "export":
+					want = "GH_TOKEN=[gh-token]\nGITHUB_TOKEN=[]\n"
+					if vis == "public" {
+						want = "GH_TOKEN=[]\nGITHUB_TOKEN=[gh-token]\nGITHUB_YAML_STATE_KEY=unset\n"
+					}
+				case "unmanaged", "new", "label-rename":
+					want = "GH_TOKEN=[gh-token]\nGITHUB_TOKEN=[]\n"
+				default:
+					continue
 				}
-			case "plan", "plan-all", "refresh", "forget":
-				if inOp || strings.Contains(line, "op run") || !strings.Contains(line, "GH_TOKEN=$t ") {
-					t.Errorf("task %s: %s line %q does not run with the gh token outside op run", name, sub, line)
+				seen[sub] = true
+				cmd := exec.Command("bash", "-c", strings.ReplaceAll(line, args, "--repo r"))
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "GITHUB_TOKEN=shell-token", "GH_TOKEN=shell-gh", "GITHUB_YAML_SOUND=0"}
+				out, err := cmd.CombinedOutput()
+				if err != nil || !strings.HasPrefix(string(out), want) {
+					t.Errorf("%s task %s: %q: err %v, output:\n%s\nwant prefix:\n%s", vis, name, line, err, out, want)
 				}
 			}
 		}
-	}
-	for _, sub := range []string{"export", "plan", "plan-all", "refresh", "forget"} {
-		if !seen[sub] {
-			t.Errorf("no Taskfile line runs %s", sub)
+		for _, sub := range []string{"plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "export"} {
+			if !seen[sub] {
+				t.Errorf("%s: no Taskfile line runs %s", vis, sub)
+			}
 		}
-	}
-	readme := string(files["README.md"])
-	exp := strings.Index(readme, "`export` also opens\nthe private state repository")
-	plan := strings.Index(readme, "`plan`, `plan-all`, `refresh` and `forget` also use the `gh` token\nfor the CLI's own reads")
-	if exp < 0 || plan < exp {
-		t.Errorf("README: the export op-run sentence (%d) and the plan gh-token sentence (%d) are missing or out of order", exp, plan)
-	}
-	if strings.Contains(readme, "So do `plan`") {
-		t.Error("README still says \"So do `plan`\" after the export sentence")
-	}
-	if !strings.Contains(string(files["Taskfile.yml"]), "# plan, plan-all, refresh and forget use the gh token too:") {
-		t.Error("Taskfile comment does not name the gh token for plan, plan-all, refresh and forget")
+		readme := strings.Join(strings.Fields(string(files["README.md"])), " ")
+		for _, w := range []string{
+			"`plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey` and `state push` get the `gh` token as `GITHUB_TOKEN`",
+			"git clones and pushes the state branch with it",
+		} {
+			if !strings.Contains(readme, w) {
+				t.Errorf("%s: README lacks %q", vis, w)
+			}
+		}
+		if strings.Contains(readme, "not built yet") {
+			t.Errorf("%s: README says not built yet", vis)
+		}
+		tfText := string(files["Taskfile.yml"])
+		if !strings.Contains(tfText, "# plan, plan-all, refresh, forget, apply, apply-all, rekey and state-push get the gh\n# token as GITHUB_TOKEN") || strings.Contains(tfText, "not built yet") {
+			t.Errorf("%s: Taskfile comment does not say the gh token is GITHUB_TOKEN for the state commands:\n%s", vis, tfText)
+		}
 	}
 }
 

@@ -277,8 +277,18 @@ func TestInit_RefusesHostedOnlyRunnerViolation(t *testing.T) {
 			t.Errorf("scope %s: refused init created the directory", scope)
 		}
 	}
-	if code, _, errs := do("init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--runner", "ubuntu-latest", "--engine-version", "v0.1.0"); code != 2 || !strings.Contains(errs, "--runner") {
-		t.Fatalf("org with --runner: code %d err %q", code, errs)
+	// An org has CI only in state git outside scope public.
+	for name, extra := range map[string][]string{
+		"org s3":         {"--state", "s3", "--bucket", "b", "--endpoint", "https://s3.example.test", "--region", "main", "--key-prefix", "github/acme-org"},
+		"org git public": {"--state", "git", "--visibility", "public"},
+	} {
+		argv := append([]string{"init", "--dir", dir, "--owner", "acme-org", "--kind", "org", "--runner", "ubuntu-latest", "--engine-version", "v0.1.0"}, extra...)
+		if code, _, errs := do(argv...); code != 2 || !strings.Contains(errs, "--runner is only for") {
+			t.Errorf("%s with --runner: code %d err %q", name, code, errs)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s: refused init created the directory", name)
+		}
 	}
 }
 
