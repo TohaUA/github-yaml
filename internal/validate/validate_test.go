@@ -506,6 +506,10 @@ func TestConfigCI(t *testing.T) {
 		"org git runner":    "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {runner: example-runner-set}\n",
 		"org git private":   "owner: acme-org\nkind: org\nstate: {mode: git}\nrepos: {visibility: private}\nci: {runner: example-runner-set}\n",
 		"user git empty ci": "owner: example-user\nkind: user\nstate: {mode: git}\nci: {}\n",
+		"user git auto":     "owner: example-user\nkind: user\nstate: {mode: git}\nci: {unsafe: auto}\n",
+		"user git hold":     "owner: example-user\nkind: user\nstate: {mode: git}\nrepos: {visibility: public}\nci: {unsafe: hold}\n",
+		"user git all auto": "owner: example-user\nkind: user\nstate: {mode: git}\nrepos: {visibility: all}\nci: {unsafe: auto}\n",
+		"org git auto":      "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {runner: example-runner-set, unsafe: auto}\n",
 	} {
 		if probs := tree(t, cfgTree(body)); len(probs) != 0 {
 			t.Errorf("%s: unexpected %+v", name, probs)
@@ -517,6 +521,8 @@ func TestConfigCI(t *testing.T) {
 		"org s3 runner":          "owner: acme-org\nkind: org\n" + backend + "ci: {runner: example-runner-set}\n",
 		"org explicit s3 runner": "owner: acme-org\nkind: org\nstate: {mode: s3}\n" + backend + "ci: {runner: example-runner-set}\n",
 		"user s3 ci":             "owner: example-user\nkind: user\n" + backend + "ci: {runner: example-runner-set}\n",
+		"unsafe unknown":         "owner: example-user\nkind: user\nstate: {mode: git}\nci: {unsafe: always}\n",
+		"unsafe auto public":     "owner: example-user\nkind: user\nstate: {mode: git}\nrepos: {visibility: public}\nci: {unsafe: auto}\n",
 	} {
 		probs := tree(t, cfgTree(body))
 		if len(probs) == 0 {

@@ -210,6 +210,41 @@ state:
   mode: git
 `
 
+// ci.unsafe is hold (the default) or auto; auto is refused in scope public,
+// where an unsafe plan keeps its apply-review reviewer.
+func TestLoad_CIUnsafe(t *testing.T) {
+	for body, want := range map[string]string{
+		userGitOK:                          UnsafeHold,
+		userGitOK + "ci: {}\n":             UnsafeHold,
+		userGitOK + "ci:\n":                UnsafeHold,
+		userGitOK + "ci: {unsafe: hold}\n": UnsafeHold,
+		userGitOK + "ci: {unsafe: auto}\n": UnsafeAuto,
+		userGitOK + "repos: {visibility: all}\nci: {unsafe: auto}\n":     UnsafeAuto,
+		userGitOK + "repos: {visibility: private}\nci: {unsafe: auto}\n": UnsafeAuto,
+		userGitOK + "repos: {visibility: public}\nci: {unsafe: hold}\n":  UnsafeHold,
+		gitOK + "ci: {runner: example-runner-set, unsafe: auto}\n":       UnsafeAuto,
+	} {
+		c, err := Load(write(t, body))
+		if err != nil || c.Unsafe() != want {
+			t.Errorf("%q: unsafe %q err %v, want %q", body, c.Unsafe(), err, want)
+		}
+	}
+	if UnsafeHold != "hold" || UnsafeAuto != "auto" {
+		t.Errorf("UnsafeHold %q UnsafeAuto %q, want hold and auto", UnsafeHold, UnsafeAuto)
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"unknown value":  {userGitOK + "ci: {unsafe: always}\n", `ci.unsafe must be "hold" or "auto", got "always"`},
+		"empty string":   {userGitOK + "ci: {unsafe: \"\"}\n", `ci.unsafe must be "hold" or "auto", got ""`},
+		"capitalised":    {userGitOK + "ci: {unsafe: Auto}\n", `ci.unsafe must be "hold" or "auto", got "Auto"`},
+		"auto in public": {userGitOK + "repos: {visibility: public}\nci: {unsafe: auto}\n", "ci.unsafe auto is refused in repos.visibility public"},
+		"auto with s3":   {ok + "ci: {unsafe: auto}\n", "only for kind user or org with state.mode git"},
+	} {
+		if _, err := Load(write(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: accepted or wrong error (want %q): %v", name, tc.want, err)
+		}
+	}
+}
+
 func TestLoad_CIBlock(t *testing.T) {
 	c, err := Load(write(t, userGitOK+"ci: {runner: example-runner-set, watch: [some-repo/github-as-code.yml]}\n"))
 	if err != nil {
