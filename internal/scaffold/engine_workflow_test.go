@@ -2940,6 +2940,13 @@ exit 2`
 		name, admins, collabs, vis, failOrgs, failRepos, failVis string
 		ok                                                       bool
 	}{
+		// Finding 4: an entry without permissions counts as a writer, and
+		// an empty list (owners always appear) is an error, not a pass.
+		{name: "non-owner without permissions", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + `,{"login":"team-dev"}]`, vis: "private"},
+		{name: "non-owner with null push", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + `,{"login":"team-dev","permissions":{}}]`, vis: "private"},
+		{name: "owner without permissions", admins: `[{"login":"owner-a"}]`, collabs: `[{"login":"owner-a"}]`, vis: "private", ok: true},
+		{name: "no collaborators", admins: `[{"login":"owner-a"}]`, collabs: "[]", vis: "private"},
+		{name: "no collaborators, no pages", admins: `[{"login":"owner-a"}]`, collabs: "", vis: "private"},
 		{name: "visibility empty", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: ""},
 		{name: "visibility unknown", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "secret"},
 		{name: "visibility call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failVis: "1"},
@@ -2967,6 +2974,11 @@ exit 2`
 		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[" + owner + "," + member + "]"}, map[string]string{"gh": gh, "jq": jq})
 	if !strings.Contains(out, "::error::this repository has 1 user(s) with write access who are not organization owners") {
 		t.Errorf("team member: output lacks the ::error:: line:\n%s", out)
+	}
+	out, _ = runStepScript(t, s, "", map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": "private",
+		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[]"}, map[string]string{"gh": gh, "jq": jq})
+	if !strings.Contains(out, "::error::the collaborator list of this repository is empty") {
+		t.Errorf("no collaborators: output lacks the ::error:: line:\n%s", out)
 	}
 	out, _ = runStepScript(t, s, "", map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": "public",
 		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[" + owner + "]"}, map[string]string{"gh": gh, "jq": jq})

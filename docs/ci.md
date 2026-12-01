@@ -300,8 +300,10 @@ checks, with a read App token:
   repository must be private or internal`;
 - every user with write access to it is an active organization owner: each
   entry of `repos/{repo}/collaborators?affiliation=all` (direct grants,
-  team grants, the base permission and outside collaborators) with
-  `permissions.push` must be in `orgs/{org}/members?role=admin`. Organization
+  team grants, the base permission and outside collaborators) whose
+  `permissions.push` is not `false` (a missing value counts as write) must
+  be in `orgs/{org}/members?role=admin`, and an empty list (the owners
+  always appear) fails. Organization
   owners already hold every power over the repository (its secrets, its
   workflows), so they are the only write principals CI accepts. The step
   prints counts, never a login;

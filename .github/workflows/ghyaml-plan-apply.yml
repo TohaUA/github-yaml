@@ -267,8 +267,15 @@ jobs:
               exit 1 ;;
           esac
           admins=$(gh api --paginate "orgs/$OWNER/members?role=admin" | jq -s -c '[.[][] | .login | ascii_downcase]')
-          n=$(gh api --paginate "repos/$REPO/collaborators?affiliation=all" |
-            jq -s --argjson admins "$admins" '[.[][] | select(.permissions.push == true) | (.login | ascii_downcase) as $l | select(($admins | index($l)) == null)] | length')
+          # The organization owners always appear, so an empty list is an
+          # error; an entry without permissions.push counts as a writer.
+          collabs=$(gh api --paginate "repos/$REPO/collaborators?affiliation=all" | jq -s -c '[.[][]]')
+          if [ "$(printf '%s' "$collabs" | jq length)" = 0 ]; then
+            echo "::error::the collaborator list of this repository is empty; the read App cannot see who has write access"
+            exit 1
+          fi
+          n=$(printf '%s' "$collabs" |
+            jq --argjson admins "$admins" '[.[] | select(.permissions.push != false) | (.login | ascii_downcase) as $l | select(($admins | index($l)) == null)] | length')
           if [ "$n" != 0 ]; then
             echo "::error::this repository has $n user(s) with write access who are not organization owners; CI runs only while organization owners are the only write principals"
             exit 1
