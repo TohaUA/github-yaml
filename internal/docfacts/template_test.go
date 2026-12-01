@@ -274,7 +274,10 @@ func TestTemplateFirstPushCIFails(t *testing.T) {
 		}
 	}
 	step := templateStep(t, templateWorkflow(t), "Secrets present")
-	if !strings.Contains(step, "NEED: GHYAML_READ_TOKEN\n") || !strings.Contains(step, `echo "::error::$n is empty"`) {
+	// The user caller's first checked name is the read PAT, and the kind
+	// user path never skips it (the org path does).
+	if !regexp.MustCompile(`NEED: GHYAML_READ_TOKEN[ \n]`).MatchString(step) || !strings.Contains(step, `echo "::error::$n is empty"`) ||
+		strings.Contains(step, "user:GHYAML_READ_TOKEN") {
 		t.Fatalf("the preflight's Secrets present step changed; the README fact is stale:\n%s", step)
 	}
 	for _, v := range templateGitVariants {

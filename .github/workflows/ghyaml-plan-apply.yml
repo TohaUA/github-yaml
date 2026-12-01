@@ -10,12 +10,26 @@
 # the state secrets reach only step env; never pull_request_target, never
 # secrets: inherit, never GH_TOKEN (the engine would prefer it).
 #
-# Secrets, mapped onto the variables the engine reads:
+# Secrets, mapped onto the variables the engine reads. Both kinds keep the
+# state in state mode git, on the state branch, which git clones and pushes
+# with GITHUB_TOKEN. Kind user:
 #   GHYAML_READ_TOKEN   read PAT (preflight, plan, Plan again, watch)
 #   GHYAML_WRITE_TOKEN  write PAT, an environment secret of apply/apply-review
 #   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>
 #   GHYAML_STATE_REPO   owner/name of the private state repository (scope
 #                       public only; checked non-empty there)
+# Kind org (inputs.kind org; scope private or all, so the state stays on
+# this repository's state branch); each App token is minted by
+# create-github-app-token right before the step that uses it, and is the
+# GITHUB_TOKEN of that step:
+#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY    read App (repository secrets):
+#                       preflight, plan, Plan again, watch; clones the state
+#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY  write App, secrets of the
+#                       apply environment only: Apply, Push state; pushes
+#                       the state
+#   GHYAML_STATE_KEY    the state key (repository secret)
+#   GHYAML_BILLING_EMAIL  the organization's billing email
+#                       (TF_VAR_billing_email; repository secret)
 name: ghyaml-plan-apply
 
 on:
@@ -34,14 +48,30 @@ on:
         type: string
         required: false
         default: ""
+      kind:
+        description: user or org; must equal kind in github-yaml.yaml
+        type: string
+        required: false
+        default: user
+    # Each job's Secrets present step checks the names of the caller's kind.
     secrets:
       GHYAML_READ_TOKEN:
-        required: true
+        required: false
       GHYAML_STATE_KEY:
         required: true
       GHYAML_WRITE_TOKEN:
-        required: true
+        required: false
       GHYAML_STATE_REPO:
+        required: false
+      GHYAML_READ_APP_ID:
+        required: false
+      GHYAML_READ_APP_KEY:
+        required: false
+      GHYAML_WRITE_APP_ID:
+        required: false
+      GHYAML_WRITE_APP_KEY:
+        required: false
+      GHYAML_BILLING_EMAIL:
         required: false
     outputs:
       changes:
@@ -82,9 +112,21 @@ jobs:
             echo "::error::pull requests from another repository are not run"
             exit 1
           fi
+      - name: Kind input
+        env:
+          KIND: ${{ inputs.kind }}
+        run: |
+          case $KIND in
+            user|org) ;;
+            *)
+              echo "::error::the kind input must be user or org"
+              exit 1 ;;
+          esac
       # A re-run keeps the first run's actor; triggering_actor is who re-ran.
+      # An organization's push or dispatch is checked below, with the read
+      # App.
       - name: Dispatched by the owner
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.kind != 'org'
         env:
           ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -116,25 +158,73 @@ jobs:
       - name: Secrets present
         if: github.actor != 'dependabot[bot]'
         env:
-          NEED: GHYAML_READ_TOKEN
+          NEED: GHYAML_READ_TOKEN GHYAML_READ_APP_ID GHYAML_READ_APP_KEY
           SCOPE: ${{ inputs.scope }}
+          KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
         run: |
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
               missing=1
             fi
           done
+          # Kind org: a job outside the environment apply sees a write
+          # secret only when it is a repository or organization secret.
+          if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
           exit "$missing"
       # The workflow's own token, not the read PAT: "List repository
       # collaborators" needs only Metadata read from an installation
       # access token, so the read PAT need not select this repository.
+      # Kind org: an installation token of the read App for the whole
+      # organization; it lasts one hour.
+      - name: Read App token
+        id: read_app
+        if: inputs.kind == 'org' && github.actor != 'dependabot[bot]'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      # In an organization the owner is the org: both actors of a run that
+      # can apply (every event but a pull request and the drift schedule)
+      # must be active organization owners. The read App has Contents write
+      # and can push to main; a push by an App or a bot never applies. A
+      # re-run keeps the first run's actor; triggering_actor is who re-ran.
+      - name: Started by an organization owner
+        if: inputs.kind == 'org' && github.event_name != 'pull_request' && github.event_name != 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for a in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            r=''
+            if [ -n "$a" ]; then
+              r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
+            fi
+            if [ "$r" != "active admin" ]; then
+              echo "::error::a push or dispatch run must be started, and re-run, by an organization owner"
+              exit 1
+            fi
+          done
       - name: No collaborators besides the owner
-        if: github.actor != 'dependabot[bot]'
+        if: github.actor != 'dependabot[bot]' && inputs.kind != 'org'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -145,6 +235,41 @@ jobs:
             jq -s --arg owner "$OWNER" '[.[][] | select((.login | ascii_downcase) != ($owner | ascii_downcase))] | length')
           if [ "$others" != 0 ]; then
             echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
+            exit 1
+          fi
+      # Kind org: every user with write on this repository (direct, team,
+      # base permission or outside collaborator: affiliation=all) must be an
+      # organization owner, the principals that already hold every power
+      # here. Counts only; no login is printed. The visibility comes from
+      # the API (a schedule event carries no repository object); anything
+      # but private or internal fails, and so does a failed call.
+      - name: Only organization owners can write
+        if: github.actor != 'dependabot[bot]' && inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          vis=$(gh api "repos/$REPO" --jq .visibility) || vis=''
+          case $vis in
+            private|internal) ;;
+            *)
+              echo "::error::an organization config repository must be private or internal (visibility: ${vis:-unknown})"
+              exit 1 ;;
+          esac
+          admins=$(gh api --paginate "orgs/$OWNER/members?role=admin" | jq -s -c '[.[][] | .login | ascii_downcase]')
+          # The organization owners always appear, so an empty list is an
+          # error; an entry without permissions.push counts as a writer.
+          collabs=$(gh api --paginate "repos/$REPO/collaborators?affiliation=all" | jq -s -c '[.[][]]')
+          if [ "$(printf '%s' "$collabs" | jq length)" = 0 ]; then
+            echo "::error::the collaborator list of this repository is empty; the read App cannot see who has write access"
+            exit 1
+          fi
+          n=$(printf '%s' "$collabs" |
+            jq --argjson admins "$admins" '[.[] | select(.permissions.push != false) | (.login | ascii_downcase) as $l | select(($admins | index($l)) == null)] | length')
+          if [ "$n" != 0 ]; then
+            echo "::error::this repository has $n user(s) with write access who are not organization owners; CI runs only while organization owners are the only write principals"
             exit 1
           fi
 
@@ -180,25 +305,43 @@ jobs:
       - name: Validate
         env:
           SCOPE: ${{ inputs.scope }}
-        run: go tool github-yaml validate --ci-scope "$SCOPE"
+          KIND: ${{ inputs.kind }}
+        run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND"
       - name: Secrets present
         if: needs.preflight.outputs.validate_only != 'true'
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
           SCOPE: ${{ inputs.scope }}
+          KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+          GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
+          # Presence only, a boolean: no write secret value enters this job.
+          WRITE_SECRET_OUTSIDE_APPLY: ${{ secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}
         run: |
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
               missing=1
             fi
           done
+          # Kind org: a job outside the environment apply sees a write
+          # secret only when it is a repository or organization secret.
+          if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
           exit "$missing"
       - name: OpenTofu version from the engine
         id: tofu
@@ -212,15 +355,30 @@ jobs:
         with:
           tofu_version: ${{ steps.tofu.outputs.version }}
           tofu_wrapper: false
+      - name: Read App token
+        id: read_app
+        if: needs.preflight.outputs.validate_only != 'true' && inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # An empty GITHUB_YAML_STATE_REPO (scope private or all) is unset to
-      # the engine: the state stays on this repository's state branch.
+      # the engine: the state stays on this repository's state branch (kind
+      # org passes none). The App variables are empty for kind user; the
+      # engine drops GITHUB_APP_* for user stacks. GITHUB_TOKEN is also the
+      # token git clones the state branch with.
       - name: Plan
         id: plan
         if: needs.preflight.outputs.validate_only != 'true'
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
+          TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -296,7 +454,7 @@ jobs:
       - name: Watch workflows
         if: ${{ !cancelled() && github.event_name == 'schedule' && needs.preflight.outputs.validate_only != 'true' }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
         run: go tool github-yaml watch-workflows --secrets env
       - name: Engine update notice
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
@@ -411,22 +569,39 @@ jobs:
           fi
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_WRITE_TOKEN
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_WRITE_TOKEN GHYAML_WRITE_APP_ID GHYAML_WRITE_APP_KEY
           SCOPE: ${{ inputs.scope }}
+          KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+          GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
           GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}
         run: |
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
               missing=1
             fi
           done
+          # Kind org: a job outside the environment apply sees a write
+          # secret only when it is a repository or organization secret.
+          if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
           exit "$missing"
       # A non-empty approve_digest must be the plan job's digest, in every
       # class and scope; an unsafe plan in a repository that is not public
@@ -466,13 +641,26 @@ jobs:
         with:
           tofu_version: ${{ steps.tofu.outputs.version }}
           tofu_wrapper: false
+      - name: Read App token
+        id: read_app
+        if: inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # No plan is stored between jobs: plan again here and apply only the
-      # plan the plan job showed, compared by content digest.
+      # plan the plan job showed, compared by content digest. It plans with
+      # the read credentials, as the plan job did.
       - name: Plan again
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || secrets.GHYAML_READ_TOKEN }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
+          TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
           WANT: ${{ needs.plan.outputs.plan_digest }}
         run: |
           set -euo pipefail
@@ -483,23 +671,78 @@ jobs:
             echo "::error::the plan changed since the plan job; nothing was applied"
             exit 1
           fi
+      # "Re-run this job" reruns apply alone and keeps the preflight's
+      # result: check again, before the write App token, that the actors
+      # (triggering_actor is who re-ran) are organization owners. A failed
+      # call fails the step; the read token is the one Plan again used. Its
+      # outcome also gates Push state.
+      - name: Started by an organization owner
+        id: org_owner
+        if: inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for a in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            r=''
+            if [ -n "$a" ]; then
+              r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
+            fi
+            if [ "$r" != "active admin" ]; then
+              echo "::error::a push or dispatch run must be started, and re-run, by an organization owner"
+              exit 1
+            fi
+          done
+      # Minted after Plan again, so its hour starts with Apply.
+      - name: Write App token
+        id: write_app
+        if: inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       - name: Apply
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app.outputs.token || secrets.GHYAML_WRITE_TOKEN }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
+          TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
         run: go tool github-yaml apply-all --secrets env --log summary
+      # Kind org: Apply's write App token may be past its hour by now, so
+      # Push state gets one of its own, minted (even after a failed Apply)
+      # only when this job's organization owner check passed.
+      - name: Write App token for Push state
+        id: write_app_push
+        if: always() && inputs.kind == 'org' && steps.org_owner.outcome == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # Plan again makes .state, the clone of the state branch. With it the
       # state is pushed whatever Plan again and Apply did. Without it the job
       # stopped before it planned: no state was read or written, and the
-      # steps for a failed push below have nothing to report.
+      # steps for a failed push below have nothing to report. Kind org pushes
+      # only after its organization owner check passed: a run that failed it
+      # applied nothing. The App variables are only what --secrets env checks
+      # for kind org; state push uses GITHUB_TOKEN alone.
       - name: Push state
         id: push
-        if: always()
+        if: always() && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || secrets.GHYAML_WRITE_TOKEN }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app_push.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
         run: |
           set -euo pipefail
           if [ ! -d .state ]; then
