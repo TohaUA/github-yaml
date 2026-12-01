@@ -38,13 +38,15 @@ const workflowPrefix = "workflow-"
 // one a lightweight tag, object type commit); the same pins as the engine's
 // own CI, plus upload-artifact v7.0.2 (released 2026-10-07) and, read
 // 2026-11-30, download-artifact v8.0.2 (released 2026-10-07) for the adopt
-// workflow's open-pr job.
+// workflow's open-pr job. Read 2026-12-01: create-github-app-token v3.4.0
+// (the latest release, published 2026-11-18) for the org App tokens.
 var Actions = map[string]string{
-	"checkout":          "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-	"download-artifact": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
-	"setup-go":          "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
-	"setup-opentofu":    "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
-	"upload-artifact":   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+	"checkout":                "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+	"create-github-app-token": "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0",
+	"download-artifact":       "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+	"setup-go":                "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+	"setup-opentofu":          "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"upload-artifact":         "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
 }
 
 // Uses is the pinned `uses:` value of action a (a key of Actions).

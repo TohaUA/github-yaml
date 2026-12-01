@@ -111,6 +111,11 @@ jobs:
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_S3_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
@@ -178,6 +183,11 @@ jobs:
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_S3_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
