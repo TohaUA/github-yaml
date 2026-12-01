@@ -38,13 +38,15 @@ const workflowPrefix = "workflow-"
 // one a lightweight tag, object type commit); the same pins as the engine's
 // own CI, plus upload-artifact v7.0.2 (released 2026-10-07) and, read
 // 2026-11-30, download-artifact v8.0.2 (released 2026-10-07) for the adopt
-// workflow's open-pr job.
+// workflow's open-pr job. Read 2026-12-01: create-github-app-token v3.4.0
+// (the latest release, published 2026-11-18) for the org App tokens.
 var Actions = map[string]string{
-	"checkout":          "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-	"download-artifact": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
-	"setup-go":          "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
-	"setup-opentofu":    "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
-	"upload-artifact":   "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+	"checkout":                "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+	"create-github-app-token": "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0", // secret-scan: allow
+	"download-artifact":       "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
+	"setup-go":                "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+	"setup-opentofu":          "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"upload-artifact":         "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
 }
 
 // Uses is the pinned `uses:` value of action a (a key of Actions).
@@ -59,19 +61,34 @@ func (o InitOptions) Uses(a string) (string, error) {
 // EnginePath is the engine's Go module path, as the workflows fetch it.
 func (o InitOptions) EnginePath() string { return strings.TrimSuffix(ToolPackage, "/cmd/github-yaml") }
 
-// Workflows reports whether init writes the config-repo CI workflows: only
-// for kind user with state git (design "Decisions during implementation"
-// 4). Org CI and org state-repo auth are not built yet.
+// Workflows reports whether init writes the config-repo CI workflows: for
+// kind user with state git (design "Decisions during implementation" 4),
+// and for kind org with state git outside scope public when Runner names a
+// runner (ci.runner is what turns an org's callers on; config.Load refuses
+// org ci in scope public).
 func (o InitOptions) Workflows() bool {
-	return o.Kind == "user" && (o.State == config.StateGit || o.State == "")
+	git := o.State == config.StateGit || o.State == ""
+	switch o.Kind {
+	case "user":
+		return git
+	case "org":
+		return git && o.Runner != "" && o.Visibility != config.ScopePublic
+	}
+	return false
 }
 
 // Notes are the lines init prints after a successful run.
 func Notes(o InitOptions) []string {
-	if o.Kind == "org" && (o.State == config.StateGit || o.State == "") {
-		return []string{"note: CI workflows and state-repository auth for organizations are not built yet; this config repo runs locally only (README \"CI\")"}
+	if o.Kind != "org" || o.Workflows() {
+		return nil
 	}
-	return nil
+	switch {
+	case o.State == config.StateS3:
+		return []string{"note: CI workflows for an organization need --state git; this config repo runs locally only (README \"CI\")"}
+	case o.Visibility == config.ScopePublic:
+		return []string{"note: CI workflows for an organization are only for --visibility private or all, so this config repo has none (README \"CI\")"}
+	}
+	return []string{"note: no --runner, so no CI workflows were written; to add them, set ci.runner in github-yaml.yaml and run go tool github-yaml upgrade (README \"CI\")"}
 }
 
 // CommandRunner runs name with args in dir. Errors should carry the
@@ -103,9 +120,11 @@ type InitOptions struct {
 	// Exec runs the go commands; nil runs them for real.
 	Exec CommandRunner
 	// Runner is ci.runner, rendered (RunnerYAML) into the callers as every
-	// called job's runs-on (kind user with state git only); default
-	// config.DefaultRunner. Scope public allows only the GitHub-hosted
-	// Ubuntu labels validate.CIProblems accepts.
+	// called job's runs-on: for kind user with state git (default
+	// config.DefaultRunner) and for kind org with state git outside scope
+	// public, where it is required to get callers at all. Scope public
+	// allows only the GitHub-hosted Ubuntu labels validate.CIProblems
+	// accepts.
 	Runner string
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
@@ -135,7 +154,7 @@ var files = []file{
 	{tmpl: "Taskfile.yml.tmpl", path: "Taskfile.yml"},
 	{tmpl: "README.md.tmpl", path: "README.md"},
 	{tmpl: "dependabot.yml.tmpl", path: ".github/dependabot.yml"},
-	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml", kind: "user"},
+	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml"},
 	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml", kind: "user"},
 	// CI adoption is not available in scope public yet (design §6.1.3).
 	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml", kind: "user", notPublic: true},
@@ -245,7 +264,7 @@ func (o *InitOptions) checkBackend() error {
 func (o *InitOptions) checkRunner() error {
 	if !o.Workflows() {
 		if o.Runner != "" {
-			return errors.New("init: --runner is only for --kind user with --state git (the config repos with CI workflows)")
+			return errors.New("init: --runner is only for --kind user with --state git or --kind org with --state git outside --visibility public (the config repos with CI workflows)")
 		}
 		return nil
 	}

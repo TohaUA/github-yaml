@@ -22,16 +22,17 @@ type stateRemote struct {
 	bare, branch string
 }
 
-// gitMode switches cfg (a user tree from userTree, owner jdoe) to state.mode
-// git with its state on the tfstate branch of jdoe/cfg itself, the config
-// repo (GITHUB_REPOSITORY), whose live visibility the fake GitHub reports as
-// private. Git runs without the machine's global or system config. The
-// state key is testStateKey.
+// gitMode switches cfg (a tree from tree or userTree; owner jdoe for a user,
+// acme-org for an org) to state.mode git with its state on the tfstate
+// branch of <owner>/cfg itself, the config repo (GITHUB_REPOSITORY), whose
+// live visibility the fake GitHub reports as private. Git runs without the
+// machine's global or system config. The state key is testStateKey.
 func gitMode(t *testing.T, e *env, cfg *config.Config) stateRemote {
 	t.Helper()
+	o := cfg.Owner
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GITHUB_REPOSITORY", "jdoe/cfg")
+	t.Setenv("GITHUB_REPOSITORY", o+"/cfg")
 	t.Setenv("GITHUB_SHA", "0123abc")
 	t.Setenv(EnvStateKey, testStateKey)
 	for _, k := range []string{statestore.EnvStateRepo, statestore.EnvStateBranch, statestore.EnvStatePath} {
@@ -42,12 +43,12 @@ func gitMode(t *testing.T, e *env, cfg *config.Config) stateRemote {
 	old := statestore.GitHubURL
 	statestore.GitHubURL = "file://" + base
 	t.Cleanup(func() { statestore.GitHubURL = old })
-	bare := filepath.Join(base, "jdoe", "cfg.git")
+	bare := filepath.Join(base, o, "cfg.git")
 	if err := os.MkdirAll(bare, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gitQ(t, bare, "init", "--quiet", "--bare", "--initial-branch=main")
-	e.gh.routes["/repos/jdoe/cfg"] = `{"full_name":"jdoe/cfg","visibility":"private","private":true}`
+	e.gh.routes["/repos/"+o+"/cfg"] = `{"full_name":"` + o + `/cfg","visibility":"private","private":true}`
 	cfg.State.Mode = config.StateGit
 	cfg.Backend = config.Backend{}
 	return stateRemote{bare: bare, branch: "tfstate"}
@@ -395,5 +396,60 @@ func TestGitChildrenGetNoStateKey(t *testing.T) {
 		if l != "call" {
 			t.Errorf("git child got %s", l)
 		}
+	}
+}
+
+// An organization in state mode git runs like a user does: the org and repo
+// stacks plan and apply against the state files on the config repository's
+// tfstate branch, encrypted with the state key, and apply pushes them. The
+// OpenTofu children still authenticate only as the org's App: GITHUB_TOKEN,
+// which git uses for the state branch, never reaches them.
+func TestOrgGitMode_PlansAndAppliesOnTheStateBranch(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
+	r := gitMode(t, e, &cfg)
+	for _, s := range []Stack{RepoStack("demo"), OrgStack()} {
+		if _, err := Plan(cfg, s, DefaultOptions()); err != nil {
+			t.Fatalf("plan %s: %v", StackName(s), err)
+		}
+		if err := Apply(cfg, s, DefaultOptions()); err != nil {
+			t.Fatalf("apply %s: %v", StackName(s), err)
+		}
+	}
+	for _, p := range []string{"repos/demo.tfstate", "org.tfstate"} {
+		if got := r.show(t, p); !strings.Contains(got, "fake-apply") {
+			t.Errorf("remote %s = %q", p, got)
+		}
+	}
+	if got := gitQ(t, r.bare, "log", "-1", "--format=%s", r.branch); got != "state: org (acme-org/cfg@0123abc)" {
+		t.Errorf("commit message %q", got)
+	}
+	dir := mustAbs(t, cfg.Dir)
+	sawOrgInit := false
+	for _, c := range readCalls(t, e.tfLog) {
+		if c.sub() == "version" {
+			continue
+		}
+		if c.sub() == "init" && slices.Contains(c.args, "-backend-config=path="+filepath.Join(dir, ".state", "org.tfstate")) {
+			sawOrgInit = true
+		}
+		if c.sub() == "init" && slices.ContainsFunc(c.args, func(a string) bool { return strings.HasPrefix(a, "-backend-config=bucket=") }) {
+			t.Errorf("init argv %q has an S3 backend flag", c.args)
+		}
+		if c.env["TF_ENCRYPTION"] == "" {
+			t.Errorf("%s: no TF_ENCRYPTION", c.sub())
+		}
+		for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", EnvStateKey} {
+			if v, ok := c.env[k]; ok {
+				t.Errorf("%s: %s=%q reaches an org stack", c.sub(), k, v)
+			}
+		}
+		if c.env["GITHUB_APP_ID"] != "1" {
+			t.Errorf("%s: GITHUB_APP_ID %q, want the App", c.sub(), c.env["GITHUB_APP_ID"])
+		}
+	}
+	if !sawOrgInit {
+		t.Error("no init of the org stack on .state/org.tfstate")
 	}
 }

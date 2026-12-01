@@ -524,5 +524,6 @@ source's scope, instead of checking that the repository is gone. In a
 
 ### CI
 
-The CI workflows are scaffolded only for `state.mode: git` (kind user);
-this config repo keeps its state in S3 and runs locally.
+This config repo keeps its state in S3 and runs locally: CI workflows for
+an organization need `state.mode: git` (the state on this repository's
+`tfstate` branch).

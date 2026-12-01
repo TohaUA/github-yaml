@@ -348,16 +348,51 @@ func TestValidate_SelectedActionsNeedsEnginePattern(t *testing.T) {
 	}
 }
 
-// Load refuses ci outside kind user with git state; validate reports it
-// through the schema, so validate never passes a config every other command
-// refuses.
-func TestValidate_CIOnlyForUserGit(t *testing.T) {
+// Kind org takes ci only with state git and ci.runner; with state s3 (an
+// org that runs locally) and with an empty ci it is refused by the schema,
+// so validate never passes a config every other command refuses.
+func TestValidate_CIForOrgGit(t *testing.T) {
 	dir := writeTree(t, map[string]string{})
-	cfg := fmt.Sprintf(hdr, "config") + cfgBody + "ci: {runner: example-runner-set}\n"
+	write := func(body string) {
+		cfg := fmt.Sprintf(hdr, "config") + body
+		if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(orgGitBody + "ci: {runner: example-runner-set}\n")
+	if code, out, errs := do("validate", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("org git with ci.runner: code %d out %q err %q", code, out, errs)
+	}
+	write(orgGitBody + "ci: {}\n")
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.HasPrefix(out, "github-yaml.yaml:") {
+		t.Fatalf("org git with empty ci: code %d out %q err %q", code, out, errs)
+	}
+	write(cfgBody + "ci: {runner: example-runner-set}\n")
+	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.HasPrefix(out, "github-yaml.yaml:") {
+		t.Fatalf("ci on kind org with s3 state: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// orgGitBody is an org config in state mode git.
+const orgGitBody = "owner: acme-org\nkind: org\nstate: {mode: git}\n"
+
+// The caller passes its kind; validate fails when github-yaml.yaml says
+// another one, so a caller that lies about kind never runs a plan.
+func TestValidate_CIKindMismatch(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	dir := writeTree(t, map[string]string{})
+	cfg := fmt.Sprintf(hdr, "config") + orgGitBody + "ci: {runner: example-runner-set}\n"
 	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errs := do("validate", "--dir", dir); code != 1 || !strings.HasPrefix(out, "github-yaml.yaml:") {
-		t.Fatalf("ci on kind org with s3 state: code %d out %q err %q", code, out, errs)
+	want := "github-yaml.yaml:/kind: workflow kind user differs from kind org"
+	if code, out, errs := do("validate", "--dir", dir, "--ci-kind", "user"); code != 1 || !strings.Contains(out, want) {
+		t.Fatalf("code %d out %q err %q, want %q", code, out, errs, want)
+	}
+	if code, out, errs := do("validate", "--dir", dir, "--ci-kind", "org"); code != 0 || out != "" {
+		t.Fatalf("matching kind: code %d out %q err %q", code, out, errs)
+	}
+	if code, _, errs := do("validate", "--dir", dir, "--ci-kind", "bogus"); code != 2 || !strings.Contains(errs, "--ci-kind") {
+		t.Fatalf("bogus kind: code %d err %q", code, errs)
 	}
 }

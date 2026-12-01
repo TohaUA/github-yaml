@@ -93,8 +93,12 @@ func ValidRunner(r string) error {
 	return nil
 }
 
-// CI configures the rendered CI callers (init and upgrade). Only kind user
-// with state.mode git has CI workflows, so ci is refused anywhere else.
+// CI configures the rendered CI callers (init and upgrade). Only state.mode
+// git has CI workflows (kind user or org), so ci is refused anywhere else.
+// For kind org, ci.runner is required: it is what turns the callers on,
+// since an org config repo without it has none; and the scope must be
+// private or all, since org CI keeps the state on the config repo's own
+// state branch (no separate state repository).
 type CI struct {
 	// Runner is rendered into each caller's with.runner, which
 	// every called job uses as runs-on: a GitHub-hosted label or a runner
@@ -147,11 +151,17 @@ func (c Config) Runner() string {
 // checkCI refuses a ci block CI cannot use: a runner that is not one plain
 // label (or is the generic self-hosted, in any case, as runs-on labels
 // match case-insensitively), a watch entry that is not
-// <repo>/<file>.yml or .yaml of a valid repository name, and ci outside kind
-// user with state.mode git.
+// <repo>/<file>.yml or .yaml of a valid repository name, ci outside state.mode
+// git, and an org ci without ci.runner or in scope public.
 func (c Config) checkCI() error {
-	if c.Kind != "user" || c.StateMode() != StateGit {
-		return fmt.Errorf("config: %s: ci is only for kind user with state.mode git (kind %s, state.mode %s)", FileName, c.Kind, c.StateMode())
+	if c.StateMode() != StateGit {
+		return fmt.Errorf("config: %s: ci is only for kind user or org with state.mode git (kind %s, state.mode %s); a config repo in state.mode s3 runs locally only", FileName, c.Kind, c.StateMode())
+	}
+	if c.Kind == "org" && c.CI.Runner == "" {
+		return fmt.Errorf("config: %s: ci.runner is required for kind org: it turns on the CI callers", FileName)
+	}
+	if c.Kind == "org" && c.Scope() == ScopePublic {
+		return fmt.Errorf("config: %s: ci for kind org is only for repos.visibility private or all: its CI keeps the state on this repository's own state branch", FileName)
 	}
 	if r := c.CI.Runner; r != "" {
 		if err := ValidRunner(r); err != nil {

@@ -494,3 +494,38 @@ func TestConfigStateAndScope(t *testing.T) {
 		}
 	}
 }
+
+// github-yaml.yaml ci: the schema takes it for kind user with state git and
+// for kind org with state git when ci.runner is set, and nowhere else.
+func TestConfigCI(t *testing.T) {
+	const backend = "backend: {bucket: b, endpoint: \"https://s3.example.test\", region: main, key_prefix: github/acme-org}\n"
+	cfgTree := func(body string) map[string]string {
+		return map[string]string{"github-yaml.yaml": header("config") + body}
+	}
+	for name, body := range map[string]string{
+		"org git runner":    "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {runner: example-runner-set}\n",
+		"org git private":   "owner: acme-org\nkind: org\nstate: {mode: git}\nrepos: {visibility: private}\nci: {runner: example-runner-set}\n",
+		"user git empty ci": "owner: example-user\nkind: user\nstate: {mode: git}\nci: {}\n",
+	} {
+		if probs := tree(t, cfgTree(body)); len(probs) != 0 {
+			t.Errorf("%s: unexpected %+v", name, probs)
+		}
+	}
+	for name, body := range map[string]string{
+		"org git empty ci":       "owner: acme-org\nkind: org\nstate: {mode: git}\nci: {}\n",
+		"org git public ci":      "owner: acme-org\nkind: org\nstate: {mode: git}\nrepos: {visibility: public}\nci: {runner: example-runner-set}\n",
+		"org s3 runner":          "owner: acme-org\nkind: org\n" + backend + "ci: {runner: example-runner-set}\n",
+		"org explicit s3 runner": "owner: acme-org\nkind: org\nstate: {mode: s3}\n" + backend + "ci: {runner: example-runner-set}\n",
+		"user s3 ci":             "owner: example-user\nkind: user\n" + backend + "ci: {runner: example-runner-set}\n",
+	} {
+		probs := tree(t, cfgTree(body))
+		if len(probs) == 0 {
+			t.Errorf("%s: no problem reported", name)
+		}
+		for _, p := range probs {
+			if p.File != "github-yaml.yaml" {
+				t.Errorf("%s: problem in %s: %+v", name, p.File, p)
+			}
+		}
+	}
+}

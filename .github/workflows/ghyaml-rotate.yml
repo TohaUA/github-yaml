@@ -111,12 +111,23 @@ jobs:
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
               missing=1
             fi
           done
+          # Kind org: a job outside the environment apply sees a write
+          # secret only when it is a repository or organization secret.
+          if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
           exit "$missing"
       # The workflow's own token, not the read PAT: "List repository
       # collaborators" needs only Metadata read from an installation
@@ -178,12 +189,23 @@ jobs:
           set -euo pipefail
           missing=0
           for n in $NEED; do
+            # Each kind checks its own names; a missing KIND is kind user.
+            case "${KIND:-user}:$n" in
+              org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
+              user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               echo "::error::$n is empty"
               missing=1
             fi
           done
+          # Kind org: a job outside the environment apply sees a write
+          # secret only when it is a repository or organization secret.
+          if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
           exit "$missing"
       - name: OpenTofu version from the engine
         id: tofu

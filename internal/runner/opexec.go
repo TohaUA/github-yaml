@@ -132,13 +132,18 @@ func envFilePath(cfg config.Config) (string, error) {
 }
 
 // requiredEnv is the environment a run in env mode needs: the GitHub
-// credential the OpenTofu children and git use (GITHUB_TOKEN for a user
-// owner, the three GitHub App variables for an org, see childEnv), and in
-// state mode git the state key.
+// credential the OpenTofu children use (GITHUB_TOKEN for a user owner, the
+// three GitHub App variables for an org, see childEnv), and in state mode
+// git the token git clones and pushes the state branch with (GITHUB_TOKEN,
+// statestore; for an org in CI an installation token of its App) and the
+// state key.
 func requiredEnv(cfg config.Config) []string {
 	var names []string
 	if cfg.Kind == "org" {
 		names = []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"}
+		if cfg.StateMode() == config.StateGit {
+			names = append(names, "GITHUB_TOKEN")
+		}
 	} else {
 		names = []string{"GITHUB_TOKEN"}
 	}

@@ -80,7 +80,7 @@ func isHelpArg(a string) bool {
 
 // usage is the top-level usage: printed to stdout for -h or --help (exit
 // 0), and to stderr for no or an unknown command (exit 2).
-const usage = "usage: github-yaml version | validate [--ci-scope private|public|all] | changed --base REF | unmanaged |\n" +
+const usage = "usage: github-yaml version | validate [--ci-scope private|public|all] [--ci-kind user|org] | changed --base REF | unmanaged |\n" +
 	"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] [--classify] |\n" +
 	"  apply --repo R|--org | refresh --repo R|--org |\n" +
 	"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] [--only repos/A,repos/B|org] |\n" +

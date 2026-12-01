@@ -53,7 +53,8 @@ writes) needs:
 
 An organization authenticates as its GitHub App instead of a PAT
 (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PEM_FILE`); its
-CI is not built yet.
+CI, in state mode git, plans with a read App and applies with a write App
+([docs/ci.md](docs/ci.md#organizations)).
 
 ## Quick start
 
@@ -70,7 +71,7 @@ Then fill in `op.env` (`op://` references only), and follow the runbook in
 the `README.md` that `init` wrote: `task adopt` exports every repository
 into `repos/<repo>.yaml` and plans each one with `--require adopt-clean`, so
 every plan only imports; `task apply-all` then takes them under management.
-For an organization use `--kind org` (its CI is not built yet, see [CI](#ci));
+For an organization use `--kind org` (add `--runner <label>` for CI, see [CI](#ci));
 to keep the state in S3, see [Export, init and upgrade](#export-init-and-upgrade).
 
 ## Use
@@ -250,13 +251,15 @@ never `ubuntu-slim`, and with `--visibility public` it must be
 git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 `.state/`, and for `--visibility public` also `op.env` and
 `unsupported.txt`), `Taskfile.yml`, `README.md`, `.github/dependabot.yml`
-and, for `--kind user` with `--state git` only, the CI callers
+and, for `--kind user` with `--state git`, the CI callers
 `.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and, unless
-`--visibility public`, `adopt.yml` (see [CI](#ci)). The callers pin the
+`--visibility public`, `adopt.yml`; for `--kind org` with `--state git` and
+`--runner`, outside `--visibility public`, `github-as-code.yml` alone (see
+[CI](#ci)). The callers pin the
 commit of the engine release, which `init` resolves through the Go proxy
 and `git ls-remote` before it writes anything, so it needs the network (as
-`go get` below does). For an organization in git mode it prints that organization CI
-and state-repository auth are not built yet. `go.mod` and `go.sum` come from
+`go get` below does). For an organization without callers it prints why:
+no `--runner` (and how to add them later), scope `public`, or state mode s3. `go.mod` and `go.sum` come from
 `go mod init <module>` (`--module`, default `github.com/<owner>/github-config`)
 and `go get -tool github.com/TohaUA/github-yaml/cmd/github-yaml@<version>`.
 `init` pins the version the binary reports, which is the version Go records
@@ -412,14 +415,22 @@ groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
 a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
-`plan-all`, `refresh` and `forget`. A user's `plan`, `plan-all`, `refresh`
+`plan-all`, `refresh` and `forget`; for an organization in state mode git it
+passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those four and to
+`apply`, `apply-all`, `rekey`, `state push` and `rename`, because git clones and
+pushes the state branch with `GITHUB_TOKEN` and the organization's `op.env`
+holds only the App. A user's `plan`, `plan-all`, `refresh`
 and `forget` keep the token from `op.env`, so the expiry warning checks the
 token OpenTofu uses. For an organization the merge-settings check therefore
 reads with the operator's token (a classic token with `repo` sees merge
 settings; a fine-grained one needs Contents read and write), not the App:
 the organization's GitHub App, and any read-only App a future organization
 CI plans with, needs the repository permission Contents: read and write
-too, or its plans read every merge setting as unset. For a user outside `repos.visibility: public`,
+too, or its plans read every merge setting as unset. In CI, an
+organization config repository in state mode git with `ci.runner` set plans
+and applies with two GitHub Apps whose installation tokens the workflow
+mints; each token is also the `GITHUB_TOKEN` git uses on the state branch
+(see [docs/ci.md](docs/ci.md#organizations)). For a user outside `repos.visibility: public`,
 `unmanaged` and a full or `--missing` export list the token holder's own
 repositories (`/user/repos`), so they refuse (exit 2) a token whose `GET
 /user` login is not `owner`. The CLI strips `GH_TOKEN` and `GITHUB_TOKEN` from every `tofu`
@@ -669,8 +680,12 @@ config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
 `ubuntu-latest` or a self-hosted label set, in scope `public` a
 GitHub-hosted Ubuntu label only; `ci.watch`: workflows of the owner's other
 repositories, as `<repo>/<file>.yml`, that the drift run checks for being
-disabled). The reference, with inputs, secrets, the
-gating table and the adopt flow, is [docs/ci.md](docs/ci.md). Every action
+disabled). For an organization config repo in git mode with `ci.runner`
+set (scope `private` or `all`), `init` and `upgrade` write the
+`github-as-code.yml` caller alone, which passes `kind: org` and the read and
+write GitHub App secrets ([docs/ci.md](docs/ci.md#organizations)). The
+reference, with inputs, secrets, the gating table and the adopt flow, is
+[docs/ci.md](docs/ci.md). Every action
 is pinned by commit SHA; no workflow uses `pull_request_target`,
 `secrets: inherit` or `GH_TOKEN`. Each workflow's runs wait
 for earlier runs on the same ref (group `<workflow>-<ref>`), and the two
@@ -790,8 +805,6 @@ repository whose access grants `admin` or `maintain` is held for review
 (`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
-
-Organization CI and organization state-repository auth are not built yet.
 
 ## Limits
 

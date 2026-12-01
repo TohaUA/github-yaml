@@ -101,6 +101,55 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.3.2 to v0.4.0
+
+v0.4.0 adds CI for organization config repositories in state mode git
+([docs/releases/v0.4.0.md](releases/v0.4.0.md)). Every v0.3.2 file stays
+valid, and a user config repository's callers are unchanged apart from the
+pins. To turn CI on for an organization config repository in state mode
+git (scope `private` or `all`), set `ci.runner` in `github-yaml.yaml` and
+run `go tool github-yaml upgrade`: it writes
+`.github/workflows/github-as-code.yml` and takes over the
+`.github/dependabot.yml` that `init` wrote. Create the Apps, the secrets and
+the `apply` environment first ([docs/ci.md](ci.md#organizations)). An
+organization in state mode s3 has no CI.
+
+`upgrade` does not rewrite `Taskfile.yml`. In an organization config
+repository in state mode git written by an earlier `init`, every line that
+runs `plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey`,
+`state push` or `rename` gives git no token, so it cannot clone or push a
+private state branch. Give each of those lines the prefix a fresh `init
+--kind org --state git` writes, in place of the one it has (`t=$(env -u
+GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN` on the
+`plan`, `plan-all`, `refresh` and `forget` lines, none on the others):
+`t=$(env -u GITHUB_TOKEN gh auth token) && GITHUB_TOKEN=$t env -u GH_TOKEN`.
+These are the lines, by task (`…` is `{{.CLI_ARGS}}`):
+
+- `plan`: `plan`
+- `plan-all`: `plan-all`
+- `refresh`: `refresh`
+- `forget`: `forget`
+- `apply`: `apply`
+- `apply-all`: `apply-all`
+- `rekey`: `rekey`
+- `state-push`: `state push`
+- `rename`: `rename`
+- `adopt`: `plan-all --require adopt-clean`
+- `adopt-repo`: `plan --repo … --require adopt-clean` and `plan --org --require no-changes`
+- `new-repo`: `plan --repo … --require creates-repo`
+- `verify`: `plan-all --require no-changes`
+- `accept`: `plan --repo … --require adopt-clean`
+- `accept-org`: `plan --org --require adopt-clean`
+
+The other lines keep their prefix. In scope `public` the `export` lines
+also change (in `export`, `adopt`, `adopt-repo`, `verify`,
+`adopt-roundtrip`, `accept` and `accept-org`): before `op run` they now
+pass `GITHUB_TOKEN=$t env -u GH_TOKEN` instead of `GH_TOKEN=$t env -u
+GITHUB_TOKEN`, so git clones the state repository with the `gh` token.
+To see every line, compare `Taskfile.yml` with the one `go tool github-yaml
+init --dir <scratch> --owner <org> --kind org --state git` (with your
+`--visibility`) writes into an empty directory.
+
 ## v0.3.1 to v0.3.2
 
 v0.3.2 is a patch release: every v0.3.1 file stays valid. It fixes the

@@ -154,6 +154,17 @@ func callCtx(t *testing.T, w workflow, event, ref, actor, visibility string, inp
 	ctx["secrets"] = map[string]any{
 		"GHYAML_READ_TOKEN": "read", "GHYAML_WRITE_TOKEN": "write", "GHYAML_STATE_KEY": "k:p",
 		"GHYAML_STATE_KEY_NEXT": "k2:p", "GHYAML_STATE_REPO": "",
+		"GHYAML_READ_APP_ID": "read-app-id", "GHYAML_READ_APP_KEY": "read-app-key",
+		"GHYAML_WRITE_APP_ID": "write-app-id", "GHYAML_WRITE_APP_KEY": "write-app-key",
+		"GHYAML_BILLING_EMAIL": "billing",
+	}
+	// The App token steps' outputs (create-github-app-token), and the apply
+	// job's org owner check, which passed.
+	ctx["steps"] = map[string]any{
+		"read_app":       map[string]any{"outputs": map[string]any{"token": "rtok", "installation-id": "41"}},
+		"write_app":      map[string]any{"outputs": map[string]any{"token": "wtok", "installation-id": "42"}},
+		"write_app_push": map[string]any{"outputs": map[string]any{"token": "wptok", "installation-id": "42"}},
+		"org_owner":      map[string]any{"outcome": "success"},
 	}
 	needs := ctx["needs"].(map[string]any)
 	if pre, ok := w.Jobs["preflight"]; ok && pre.Outputs["validate_only"] != "" {
@@ -167,7 +178,12 @@ func callCtx(t *testing.T, w workflow, event, ref, actor, visibility string, inp
 }
 
 func callInputs(scope, digest string) map[string]any {
-	return map[string]any{"runner": testRunner, "scope": scope, "approve_digest": digest}
+	return callInputsKind("user", scope, digest)
+}
+
+// callInputsKind is callInputs with the kind input (user or org).
+func callInputsKind(kind, scope, digest string) map[string]any {
+	return map[string]any{"runner": testRunner, "scope": scope, "approve_digest": digest, "kind": kind}
 }
 
 // runsIn reports whether an if: (a job's or a step's) is true in ctx; an
@@ -207,10 +223,28 @@ func envIn(t *testing.T, s wfStep, ctx map[string]any) map[string]string {
 
 var secretRef = regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`)
 
-// stepSecrets are the secret names step s's env references.
+// presenceOnly is a whole value that only tests secrets for non-empty: one
+// ${{ }} of terms that compare secrets.X with the empty string (!=), joined
+// by ||. It evaluates to true or false; no secret value reaches the step.
+var presenceOnly = regexp.MustCompile(`^\$\{\{ secrets\.[A-Za-z0-9_]+ != '' (\|\| secrets\.[A-Za-z0-9_]+ != '' )*\}\}$`)
+
+// stepSecrets are the secret names whose values step s's env and with: (a
+// token step's inputs) reference; a presenceOnly value references none.
 func stepSecrets(s wfStep) []string {
 	var out []string
+	vals := make([]string, 0, len(s.Env)+len(s.With))
 	for _, v := range s.Env {
+		vals = append(vals, v)
+	}
+	for _, v := range s.With {
+		if str, ok := v.(string); ok {
+			vals = append(vals, str)
+		}
+	}
+	for _, v := range vals {
+		if presenceOnly.MatchString(v) {
+			continue
+		}
 		for _, m := range secretRef.FindAllStringSubmatch(v, -1) {
 			out = append(out, m[1])
 		}
@@ -457,10 +491,11 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 	}
 	want := map[string]contract{
 		planApplyFile: {
-			inputs:     []string{"approve_digest", "runner", "scope"},
-			required:   []string{"runner", "scope"},
-			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_TOKEN"},
-			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_WRITE_TOKEN"},
+			inputs:   []string{"approve_digest", "kind", "runner", "scope"},
+			required: []string{"runner", "scope"},
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
+				"GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
+			reqSecrets: []string{"GHYAML_STATE_KEY"},
 			outputs:    []string{"changes", "class", "plan_digest"},
 		},
 		rotateFile: {
@@ -524,6 +559,11 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			ad, _ := in["approve_digest"].(map[string]any)
 			if ad["type"] != "string" || ad["default"] != "" {
 				t.Errorf("approve_digest input = %v, want string default \"\"", ad)
+			}
+			// A caller without kind (every v0.3.x caller) is kind user.
+			k, _ := in["kind"].(map[string]any)
+			if k["type"] != "string" || k["default"] != "user" {
+				t.Errorf("kind input = %v, want string default \"user\"", k)
 			}
 			for _, o := range c.outputs {
 				v, _ := out[o].(map[string]any)
@@ -659,44 +699,64 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 			if s.Env["SCOPE"] != "${{ inputs.scope }}" {
 				t.Errorf("%s job %s Secrets present SCOPE = %q", f.name, jn, s.Env["SCOPE"])
 			}
-			// The script: every name non-empty; STATE_REPO only in public.
-			full := map[string]string{"NEED": s.Env["NEED"], "SCOPE": "private"}
-			for _, n := range need {
-				full[n] = "x"
+			// The plan-apply jobs pass the kind; the other files have none,
+			// and the script reads a missing KIND as user.
+			kinds := []string{""}
+			if f.name == planApplyFile {
+				if s.Env["KIND"] != "${{ inputs.kind }}" {
+					t.Errorf("%s job %s Secrets present KIND = %q, want ${{ inputs.kind }}", f.name, jn, s.Env["KIND"])
+				}
+				kinds = []string{"user", "org"}
 			}
-			if out, code := runStepScript(t, s, "", full, nil); code != 0 {
-				t.Errorf("%s job %s: all secrets set, exit %d\n%s", f.name, jn, code, out)
-			}
-			for _, n := range need {
-				for _, scope := range []string{"private", "public"} {
-					env := map[string]string{}
-					for k, v := range full {
-						env[k] = v
-					}
-					env[n], env["SCOPE"] = "", scope
-					out, code := runStepScript(t, s, "", env, nil)
-					want := 1
-					if n == "GHYAML_STATE_REPO" && scope != "public" {
-						want = 0
-					}
-					if code != want {
-						t.Errorf("%s job %s: %s empty in scope %s: exit %d, want %d\n%s", f.name, jn, n, scope, code, want, out)
-					}
-					if want == 1 && !strings.Contains(out, "::error::"+n+" is empty") {
-						t.Errorf("%s job %s: %s empty: output lacks the ::error:: line:\n%s", f.name, jn, n, out)
+			// The script: every name of the kind non-empty; STATE_REPO only
+			// in public.
+			for _, kind := range kinds {
+				full := map[string]string{"NEED": s.Env["NEED"], "SCOPE": "private"}
+				if kind != "" {
+					full["KIND"] = kind
+				}
+				for _, n := range need {
+					full[n] = "x"
+				}
+				if out, code := runStepScript(t, s, "", full, nil); code != 0 {
+					t.Errorf("%s job %s kind %q: all secrets set, exit %d\n%s", f.name, jn, kind, code, out)
+				}
+				for _, n := range need {
+					for _, scope := range []string{"private", "public"} {
+						env := map[string]string{}
+						for k, v := range full {
+							env[k] = v
+						}
+						env[n], env["SCOPE"] = "", scope
+						out, code := runStepScript(t, s, "", env, nil)
+						want := 1
+						switch {
+						case kind == "org" && userOnlySecret[n], kind != "org" && orgOnlySecret[n]:
+							want = 0
+						case n == "GHYAML_STATE_REPO" && scope != "public":
+							want = 0
+						}
+						if code != want {
+							t.Errorf("%s job %s kind %q: %s empty in scope %s: exit %d, want %d\n%s", f.name, jn, kind, n, scope, code, want, out)
+						}
+						if want == 1 && !strings.Contains(out, "::error::"+n+" is empty") {
+							t.Errorf("%s job %s kind %q: %s empty: output lacks the ::error:: line:\n%s", f.name, jn, kind, n, out)
+						}
 					}
 				}
 			}
 		}
 		// Gating contexts (design §6.3).
 		plan := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
-		for name, ctx := range map[string]map[string]any{
-			"dependabot PR": callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputs("private", ""), plan),
-			"owner PR":      callCtx(t, f.w, "pull_request", "refs/pull/1/merge", testOwner, "private", callInputs("private", ""), plan),
-			"push":          callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", callInputs("private", ""), plan),
-			"schedule":      callCtx(t, f.w, "schedule", "refs/heads/main", testOwner, "private", callInputs("private", ""), plan),
-			"dispatch":      callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", callInputs("private", digestA), plan),
-		} {
+		gating := map[string]map[string]any{}
+		for _, kind := range []string{"user", "org"} {
+			gating[kind+" dependabot PR"] = callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputsKind(kind, "private", ""), plan)
+			gating[kind+" owner PR"] = callCtx(t, f.w, "pull_request", "refs/pull/1/merge", testOwner, "private", callInputsKind(kind, "private", ""), plan)
+			gating[kind+" push"] = callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
+			gating[kind+" schedule"] = callCtx(t, f.w, "schedule", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
+			gating[kind+" dispatch"] = callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", digestA), plan)
+		}
+		for name, ctx := range gating {
 			for jn, j := range f.w.Jobs {
 				sp := stepIndex(j, "Secrets present")
 				for _, s := range j.Steps {
@@ -716,7 +776,13 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 // Its rebase of a gomod PR the owner already fixed with upgrade goes green.
 func TestEngine_DependabotValidateOnly(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
-	ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputs("private", ""), nil)
+	for _, kind := range []string{"user", "org"} {
+		t.Run(kind, func(t *testing.T) { testDependabotValidateOnly(t, f, kind) })
+	}
+}
+
+func testDependabotValidateOnly(t *testing.T, f engineFile, kind string) {
+	ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputsKind(kind, "private", ""), nil)
 	for _, jn := range []string{"preflight", "plan"} {
 		j := f.w.Jobs[jn]
 		if !runsIn(t, j.If, ctx) {
@@ -732,7 +798,7 @@ func TestEngine_DependabotValidateOnly(t *testing.T) {
 			}
 		}
 		for _, s := range j.Steps {
-			if (s.Name == "Secrets present" || len(stepSecrets(s)) > 0) && runsIn(t, s.If, ctx) {
+			if (s.Name == "Secrets present" || len(stepSecrets(s)) > 0 || strings.HasPrefix(s.Uses, "actions/create-github-app-token@")) && runsIn(t, s.If, ctx) {
 				t.Errorf("job %s: step %q runs for Dependabot", jn, s.Name)
 			}
 		}
@@ -869,27 +935,30 @@ func TestEngine_Gating(t *testing.T) {
 		{"dispatch off main with the right digest", "workflow_dispatch", "refs/heads/feature", "private", "private", digestA, unsafe, false, "", false, 0},
 		{"public dispatch off main", "workflow_dispatch", "refs/heads/feature", "public", "public", digestA, unsafe, false, "", false, 0},
 	} {
-		ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputs(tc.scope, tc.digest), tc.plan)
-		runs := runsIn(t, apply.If, ctx)
-		if runs != tc.runs {
-			t.Errorf("%s: apply runs = %v, want %v", tc.name, runs, tc.runs)
-		}
-		if got := runsIn(t, skipped.If, ctx); got != tc.skipped {
-			t.Errorf("%s: apply-skipped runs = %v, want %v", tc.name, got, tc.skipped)
-		}
-		if !tc.runs {
-			continue
-		}
-		env, err := evalExpr(apply.Environment, ctx)
-		if err != nil {
-			t.Fatalf("apply environment: %v", err)
-		}
-		if env != tc.env {
-			t.Errorf("%s: environment %v, want %s", tc.name, env, tc.env)
-		}
-		out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil)
-		if code != tc.approveExit {
-			t.Errorf("%s: Approve exit %d, want %d\n%s", tc.name, code, tc.approveExit, out)
+		for _, kind := range []string{"user", "org"} {
+			name := kind + ": " + tc.name
+			ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, tc.vis, callInputsKind(kind, tc.scope, tc.digest), tc.plan)
+			runs := runsIn(t, apply.If, ctx)
+			if runs != tc.runs {
+				t.Errorf("%s: apply runs = %v, want %v", name, runs, tc.runs)
+			}
+			if got := runsIn(t, skipped.If, ctx); got != tc.skipped {
+				t.Errorf("%s: apply-skipped runs = %v, want %v", name, got, tc.skipped)
+			}
+			if !tc.runs {
+				continue
+			}
+			env, err := evalExpr(apply.Environment, ctx)
+			if err != nil {
+				t.Fatalf("apply environment: %v", err)
+			}
+			if env != tc.env {
+				t.Errorf("%s: environment %v, want %s", name, env, tc.env)
+			}
+			out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil)
+			if code != tc.approveExit {
+				t.Errorf("%s: Approve exit %d, want %d\n%s", name, code, tc.approveExit, out)
+			}
 		}
 	}
 	// A pull request from another repository is refused in preflight.
@@ -908,7 +977,7 @@ func TestEngine_Gating(t *testing.T) {
 			t.Errorf("Watch workflows on %s runs = %v, want %v", ev, got, want)
 		}
 	}
-	if !strings.Contains(watch.Run, "go tool github-yaml watch-workflows --secrets env") || watch.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
+	if !strings.Contains(watch.Run, "go tool github-yaml watch-workflows --secrets env") || watch.Env["GITHUB_TOKEN"] != readTokenExpr {
 		t.Errorf("Watch workflows does not run watch-workflows with the read token:\n%s %v", watch.Run, watch.Env)
 	}
 	// The write token is used only inside the apply job (an environment).
@@ -973,6 +1042,9 @@ func TestEngine_WriteTokenJobsNeedPreflight(t *testing.T) {
 			continue
 		}
 		stepByName(t, f.w, "preflight", "No collaborators besides the owner")
+		if f.name == planApplyFile {
+			stepByName(t, f.w, "preflight", "Only organization owners can write")
+		}
 		wc, _ := f.w.On["workflow_call"].(map[string]any)
 		sec, _ := wc["secrets"].(map[string]any)
 		_, declares := sec["GHYAML_WRITE_TOKEN"]
@@ -980,7 +1052,8 @@ func TestEngine_WriteTokenJobsNeedPreflight(t *testing.T) {
 		for jn, j := range f.w.Jobs {
 			holds := false
 			for _, s := range j.Steps {
-				holds = holds || slices.Contains(stepSecrets(s), "GHYAML_WRITE_TOKEN")
+				sec := stepSecrets(s)
+				holds = holds || slices.Contains(sec, "GHYAML_WRITE_TOKEN") || slices.Contains(sec, "GHYAML_WRITE_APP_KEY")
 			}
 			if !holds {
 				continue
@@ -2516,8 +2589,8 @@ func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	j := f.w.Jobs["apply"]
 	push := stepByName(t, f.w, "apply", "Push state")
-	if push.ID != "push" || strings.TrimSpace(push.If) != "always()" {
-		t.Errorf("Push state id %q if %q, want id push and if always()", push.ID, push.If)
+	if push.ID != "push" || strings.TrimSpace(push.If) != pushStateIf {
+		t.Errorf("Push state id %q if %q, want id push and if %s", push.ID, push.If, pushStateIf)
 	}
 	if a, p := stepIndex(j, "Apply"), stepIndex(j, "Push state"); a < 0 || p < a {
 		t.Errorf("Apply at %d, Push state at %d; want Push state after Apply", a, p)
@@ -2555,5 +2628,788 @@ func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
 		if tc.calls == "" && (!strings.Contains(out, "no state") || strings.Contains(out, "::error::") || strings.Contains(out, "::warning::")) {
 			t.Errorf("%s: want a plain line saying there is no state to push:\n%s", tc.name, out)
 		}
+	}
+}
+
+// Secret names of one kind only: an org caller passes none of the user ones
+// and a user caller none of the org ones.
+var (
+	userOnlySecret = map[string]bool{"GHYAML_READ_TOKEN": true, "GHYAML_WRITE_TOKEN": true, "GHYAML_STATE_REPO": true}
+	orgOnlySecret  = map[string]bool{
+		"GHYAML_READ_APP_ID": true, "GHYAML_READ_APP_KEY": true,
+		"GHYAML_WRITE_APP_ID": true, "GHYAML_WRITE_APP_KEY": true,
+		"GHYAML_BILLING_EMAIL": true,
+	}
+)
+
+// The CLI's token (its GitHub reads, and git on the state branch): the
+// minted App token for kind org, or an empty string when there is none
+// (never the PAT); the PAT for kind user.
+const (
+	readTokenExpr  = "${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	writeTokenExpr = "${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
+	pushTokenExpr  = "${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
+)
+
+// pushStateIf runs Push state always for kind user, and for kind org only
+// once the apply job's org owner check passed: a run that failed it applied
+// nothing and pushes nothing.
+const pushStateIf = "always() && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')"
+
+// orgCtx is a push to main by the owner of a private org config repo with a
+// safe plan.
+func orgCtx(t *testing.T, w workflow, kind string) map[string]any {
+	t.Helper()
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	return callCtx(t, w, "push", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
+}
+
+// jqFake is a fake jq that runs the real one, for runStepScript's PATH.
+func jqFake(t *testing.T) string {
+	t.Helper()
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
+	}
+	return `exec "` + jq + `" "$@"`
+}
+
+// The kind input is user or org, nothing else, before anything else runs.
+func TestEngine_KindInputChecked(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "preflight", "Kind input")
+	if s.If != "" || s.Env["KIND"] != "${{ inputs.kind }}" {
+		t.Errorf("Kind input if %q KIND %q, want no if and ${{ inputs.kind }}", s.If, s.Env["KIND"])
+	}
+	if stepIndex(f.w.Jobs["preflight"], "Kind input") > stepIndex(f.w.Jobs["preflight"], "Secrets present") {
+		t.Error("Kind input runs after Secrets present")
+	}
+	for kind, want := range map[string]int{"user": 0, "org": 0, "": 1, "Org": 1, "enterprise": 1} {
+		out, code := runStepScript(t, s, "", map[string]string{"KIND": kind}, nil)
+		if code != want {
+			t.Errorf("kind %q: exit %d, want %d\n%s", kind, code, want, out)
+		}
+		if want == 1 && !strings.Contains(out, "::error::") {
+			t.Errorf("kind %q: no ::error:: line:\n%s", kind, out)
+		}
+	}
+}
+
+// Each org secret reaches only the steps that need it (spec credentials
+// table): the read App never reaches Apply or Push state, the write App only
+// its two token steps and Apply.
+func TestEngine_OrgCredentialsOnlyWhereNeeded(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	allowed := map[string]map[string][]string{
+		"GHYAML_READ_APP_": {
+			"preflight": {"Secrets present", "Read App token"},
+			"plan":      {"Secrets present", "Read App token", "Plan"},
+			"apply":     {"Secrets present", "Read App token", "Plan again"},
+		},
+		"GHYAML_WRITE_APP_": {"apply": {"Secrets present", "Write App token", "Apply", "Write App token for Push state", "Push state"}},
+		"GHYAML_BILLING_EMAIL": {
+			"plan":  {"Secrets present", "Plan"},
+			"apply": {"Secrets present", "Plan again", "Apply"},
+		},
+	}
+	group := func(n string) string {
+		for g := range allowed {
+			if strings.HasPrefix(n, g) {
+				return g
+			}
+		}
+		return ""
+	}
+	seen := map[string]bool{}
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			for _, n := range stepSecrets(s) {
+				g := group(n)
+				if g == "" {
+					continue
+				}
+				if !slices.Contains(allowed[g][jn], s.Name) {
+					t.Errorf("job %s step %q gets %s", jn, s.Name, n)
+				}
+				seen[g+"|"+jn+"|"+s.Name] = true
+			}
+		}
+	}
+	for g, jobs := range allowed {
+		for jn, steps := range jobs {
+			for _, sn := range steps {
+				if !seen[g+"|"+jn+"|"+sn] {
+					t.Errorf("job %s step %q does not get %s*", jn, sn, g)
+				}
+			}
+		}
+	}
+}
+
+// No credential that can write reaches a run a pull request (or the drift
+// schedule) can start: the jobs that hold one are environment jobs that do
+// not run on those events, for either kind.
+func TestEngine_WriteCredentialsNeverInPullRequestRuns(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	write := func(n string) bool {
+		return n == "GHYAML_WRITE_TOKEN" || strings.HasPrefix(n, "GHYAML_WRITE_APP_")
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	holders := 0
+	for jn, j := range f.w.Jobs {
+		holds := false
+		for _, s := range j.Steps {
+			holds = holds || slices.ContainsFunc(stepSecrets(s), write)
+		}
+		if !holds {
+			continue
+		}
+		holders++
+		if strings.TrimSpace(j.Environment) == "" {
+			t.Errorf("job %s holds a write credential outside an environment", jn)
+		}
+		for _, ev := range []string{"pull_request", "schedule"} {
+			for _, kind := range []string{"user", "org"} {
+				ctx := callCtx(t, f.w, ev, "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
+				if runsIn(t, j.If, ctx) {
+					t.Errorf("job %s (write credential) runs on %s for kind %s", jn, ev, kind)
+				}
+			}
+		}
+	}
+	if holders == 0 {
+		t.Error("no job holds a write credential")
+	}
+}
+
+// The engine variables of the tofu-running steps, per kind.
+func TestEngine_OrgStepEnv(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	org := orgCtx(t, f.w, "org")
+	// GITHUB_TOKEN is also the token git clones the state branch with; the
+	// state stays on this repository (no GHYAML_STATE_REPO for kind org).
+	read := map[string]string{
+		"GITHUB_TOKEN": "rtok", "GITHUB_APP_ID": "read-app-id", "GITHUB_APP_INSTALLATION_ID": "41",
+		"GITHUB_APP_PEM_FILE": "read-app-key", "TF_VAR_billing_email": "billing", "GITHUB_YAML_STATE_KEY": "k:p",
+		"GITHUB_YAML_STATE_REPO": "",
+	}
+	for job, step := range map[string]string{"plan": "Plan", "apply": "Plan again"} {
+		env := envIn(t, stepByName(t, f.w, job, step), org)
+		for k, want := range read {
+			if env[k] != want {
+				t.Errorf("org %s %s=%q, want %q", step, k, env[k], want)
+			}
+		}
+	}
+	env := envIn(t, stepByName(t, f.w, "apply", "Apply"), org)
+	for k, want := range map[string]string{
+		"GITHUB_TOKEN": "wtok", "GITHUB_APP_ID": "write-app-id", "GITHUB_APP_INSTALLATION_ID": "42",
+		"GITHUB_APP_PEM_FILE": "write-app-key", "TF_VAR_billing_email": "billing", "GITHUB_YAML_STATE_KEY": "k:p",
+		"GITHUB_YAML_STATE_REPO": "",
+	} {
+		if env[k] != want {
+			t.Errorf("org Apply %s=%q, want %q", k, env[k], want)
+		}
+	}
+	// Push state pushes the state branch with a write App token of its own,
+	// minted after Apply (Apply's may be past its hour); the App variables
+	// are what --secrets env demands of kind org.
+	for k, want := range map[string]string{
+		"GITHUB_TOKEN": "wptok", "GITHUB_YAML_STATE_KEY": "k:p", "GITHUB_YAML_STATE_REPO": "",
+		"GITHUB_APP_ID": "write-app-id", "GITHUB_APP_INSTALLATION_ID": "42", "GITHUB_APP_PEM_FILE": "write-app-key",
+	} {
+		if got := envIn(t, stepByName(t, f.w, "apply", "Push state"), org)[k]; got != want {
+			t.Errorf("org Push state %s=%q, want %q", k, got, want)
+		}
+	}
+	// State mode git only: no state store credential reaches any step.
+	for jn, j := range f.w.Jobs {
+		for _, st := range j.Steps {
+			for k, v := range st.Env {
+				if strings.HasPrefix(k, "AWS_") || strings.Contains(v, "GHYAML_S3_") {
+					t.Errorf("job %s step %q env %s=%q: a state store credential", jn, st.Name, k, v)
+				}
+			}
+		}
+	}
+	user := orgCtx(t, f.w, "user")
+	for _, tc := range []struct{ job, step, want string }{
+		{"plan", "Plan", "read"}, {"apply", "Plan again", "read"}, {"plan", "Watch workflows", "read"}, {"apply", "Apply", "write"},
+		{"apply", "Push state", "write"},
+	} {
+		if got := envIn(t, stepByName(t, f.w, tc.job, tc.step), user)["GITHUB_TOKEN"]; got != tc.want {
+			t.Errorf("user %s GITHUB_TOKEN=%q, want %q", tc.step, got, tc.want)
+		}
+	}
+	if got := envIn(t, stepByName(t, f.w, "plan", "Watch workflows"), org)["GITHUB_TOKEN"]; got != "rtok" {
+		t.Errorf("org Watch workflows GITHUB_TOKEN=%q, want rtok", got)
+	}
+	for _, tc := range []struct{ job, step, want string }{
+		{"plan", "Plan", readTokenExpr}, {"apply", "Plan again", readTokenExpr}, {"apply", "Apply", writeTokenExpr},
+		{"apply", "Push state", pushTokenExpr},
+	} {
+		if got := stepByName(t, f.w, tc.job, tc.step).Env["GITHUB_TOKEN"]; got != tc.want {
+			t.Errorf("%s GITHUB_TOKEN = %q, want %q", tc.step, got, tc.want)
+		}
+	}
+}
+
+// An installation token lasts one hour, so each is minted right before the
+// step that uses it, with the pinned action, for the whole organization.
+func TestEngine_TokensMintedNextToUse(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	plan, apply := f.w.Jobs["plan"], f.w.Jobs["apply"]
+	if r, p := stepIndex(plan, "Read App token"), stepIndex(plan, "Plan"); r < 0 || r+1 != p {
+		t.Errorf("plan: Read App token at %d, Plan at %d; want it right before Plan", r, p)
+	}
+	if r, p := stepIndex(apply, "Read App token"), stepIndex(apply, "Plan again"); r < 0 || r+1 != p {
+		t.Errorf("apply: Read App token at %d, Plan again at %d; want it right before Plan again", r, p)
+	}
+	pa, w, a := stepIndex(apply, "Plan again"), stepIndex(apply, "Write App token"), stepIndex(apply, "Apply")
+	if w < 0 || w < pa || w+1 != a {
+		t.Errorf("apply: Plan again %d, Write App token %d, Apply %d; want Write App token after Plan again and right before Apply", pa, w, a)
+	}
+	if w, p := stepIndex(apply, "Write App token for Push state"), stepIndex(apply, "Push state"); w < a || w+1 != p {
+		t.Errorf("apply: Apply %d, Write App token for Push state %d, Push state %d; want it after Apply and right before Push state", a, w, p)
+	}
+	if stepIndex(f.w.Jobs["preflight"], "Read App token") < 0 {
+		t.Error("preflight has no Read App token")
+	}
+	ids := map[string]string{"Read App token": "read_app", "Write App token": "write_app", "Write App token for Push state": "write_app_push"}
+	app := map[string]string{"read_app": "READ", "write_app": "WRITE", "write_app_push": "WRITE"}
+	n := 0
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			if !strings.HasPrefix(s.Uses, "actions/create-github-app-token@") {
+				continue
+			}
+			n++
+			// YAML drops the # vX.Y.Z comment; StepPinsAreScaffoldActions
+			// checks the raw line.
+			if pin, _, _ := strings.Cut(Actions["create-github-app-token"], " #"); pin == "" || s.Uses != pin {
+				t.Errorf("job %s step %q uses %q, want the scaffold pin", jn, s.Name, s.Uses)
+			}
+			if ids[s.Name] == "" || s.ID != ids[s.Name] {
+				t.Errorf("job %s step %q id %q", jn, s.Name, s.ID)
+			}
+			if app[s.ID] == "WRITE" && jn != "apply" {
+				t.Errorf("job %s mints the write App token", jn)
+			}
+			if s.With["owner"] != "${{ github.repository_owner }}" {
+				t.Errorf("job %s step %q owner = %v", jn, s.Name, s.With["owner"])
+			}
+			if _, ok := s.With["repositories"]; ok {
+				t.Errorf("job %s step %q limits repositories", jn, s.Name)
+			}
+			p := app[s.ID]
+			if s.With["app-id"] != "${{ secrets.GHYAML_"+p+"_APP_ID }}" || s.With["private-key"] != "${{ secrets.GHYAML_"+p+"_APP_KEY }}" {
+				t.Errorf("job %s step %q with = %v", jn, s.Name, s.With)
+			}
+			if !strings.Contains(s.If, "inputs.kind == 'org'") {
+				t.Errorf("job %s step %q if %q, want it only for kind org", jn, s.Name, s.If)
+			}
+			// No user run ever mints a token.
+			if runsIn(t, s.If, orgCtx(t, f.w, "user")) {
+				t.Errorf("job %s step %q runs for kind user", jn, s.Name)
+			}
+		}
+	}
+	if n != 5 {
+		t.Errorf("%d create-github-app-token steps, want 5 (preflight, plan, apply read; apply write, push write)", n)
+	}
+	// The push token is minted, even after a failed Apply, only once the
+	// apply job's org owner check passed.
+	push := stepByName(t, f.w, "apply", "Write App token for Push state")
+	if strings.TrimSpace(push.If) != "always() && inputs.kind == 'org' && steps.org_owner.outcome == 'success'" {
+		t.Errorf("Write App token for Push state if %q", push.If)
+	}
+}
+
+// R5: every user with write on an org config repo is an organization owner,
+// and the repository is private (or internal). The visibility is read from
+// the API with the read App token, not from github.event, which a schedule
+// run lacks (finding 3); anything but private or internal fails, an API
+// error too. The log never names a login.
+func TestEngine_OrgOwnersOnlyPreflight(t *testing.T) {
+	jq := jqFake(t)
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "preflight", "Only organization owners can write")
+	for k, want := range map[string]string{
+		"GITHUB_TOKEN": "${{ steps.read_app.outputs.token }}",
+		"REPO":         "${{ github.repository }}",
+		"OWNER":        "${{ github.repository_owner }}",
+	} {
+		if s.Env[k] != want {
+			t.Errorf("env %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	for k, v := range s.Env {
+		if strings.Contains(v, "github.event") {
+			t.Errorf("env %s = %q reads github.event; the visibility comes from the API", k, v)
+		}
+	}
+	pre := f.w.Jobs["preflight"]
+	if stepIndex(pre, "Read App token") > stepIndex(pre, s.Name) {
+		t.Error("the org owner check runs before the read App token exists")
+	}
+	for kind, want := range map[string]bool{"org": true, "user": false} {
+		if got := runsIn(t, s.If, orgCtx(t, f.w, kind)); got != want {
+			t.Errorf("kind %s: org owner check runs = %v, want %v", kind, got, want)
+		}
+		if got := runsIn(t, stepByName(t, f.w, "preflight", "No collaborators besides the owner").If, orgCtx(t, f.w, kind)); got == want {
+			t.Errorf("kind %s: user collaborator check runs = %v", kind, got)
+		}
+	}
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/*) [ -z "$FAIL_ORGS" ] || exit 1; printf '%s\n' "$ADMINS"; exit 0 ;;
+    repos/*/collaborators*) [ -z "$FAIL_REPOS" ] || exit 1; printf '%s\n' "$COLLABS"; exit 0 ;;
+    "repos/$REPO") [ -z "$FAIL_VIS" ] || exit 1; printf '%s\n' "$VIS"; exit 0 ;;
+  esac
+done
+exit 2`
+	const owner = `{"login":"owner-a","permissions":{"push":true}}`
+	const reader = `{"login":"reader","permissions":{"push":false}}`
+	const member = `{"login":"team-dev","permissions":{"push":true}}`
+	for _, tc := range []struct {
+		name, admins, collabs, vis, failOrgs, failRepos, failVis string
+		ok                                                       bool
+	}{
+		// Finding 4: an entry without permissions counts as a writer, and
+		// an empty list (owners always appear) is an error, not a pass.
+		{name: "non-owner without permissions", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + `,{"login":"team-dev"}]`, vis: "private"},
+		{name: "non-owner with null push", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + `,{"login":"team-dev","permissions":{}}]`, vis: "private"},
+		{name: "owner without permissions", admins: `[{"login":"owner-a"}]`, collabs: `[{"login":"owner-a"}]`, vis: "private", ok: true},
+		{name: "no collaborators", admins: `[{"login":"owner-a"}]`, collabs: "[]", vis: "private"},
+		{name: "no collaborators, no pages", admins: `[{"login":"owner-a"}]`, collabs: "", vis: "private"},
+		{name: "visibility empty", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: ""},
+		{name: "visibility unknown", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "secret"},
+		{name: "visibility call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failVis: "1"},
+		{name: "owners only", admins: `[{"login":"Owner-A"}]`, collabs: "[" + owner + "," + reader + "]", vis: "private", ok: true},
+		{name: "owner on the admins' second page", admins: `[{"login":"someone"}]` + "\n" + `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "internal", ok: true},
+		{name: "team member with write", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "," + member + "]", vis: "private"},
+		{name: "non-owner on the second page", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]\n[" + member + "]", vis: "private"},
+		{name: "public repository", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "public"},
+		{name: "collaborators call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failRepos: "1"},
+		{name: "members call fails", admins: `[{"login":"owner-a"}]`, collabs: "[" + owner + "]", vis: "private", failOrgs: "1"},
+	} {
+		env := map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": tc.vis,
+			"ADMINS": tc.admins, "COLLABS": tc.collabs, "FAIL_ORGS": tc.failOrgs, "FAIL_REPOS": tc.failRepos, "FAIL_VIS": tc.failVis}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh, "jq": jq})
+		if (code == 0) != tc.ok {
+			t.Errorf("%s: exit %d, want ok=%v\n%s", tc.name, code, tc.ok, out)
+		}
+		for _, login := range []string{"team-dev", "owner-a", "reader"} {
+			if strings.Contains(out, login) {
+				t.Errorf("%s: output names %s:\n%s", tc.name, login, out)
+			}
+		}
+	}
+	out, _ := runStepScript(t, s, "", map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": "private",
+		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[" + owner + "," + member + "]"}, map[string]string{"gh": gh, "jq": jq})
+	if !strings.Contains(out, "::error::this repository has 1 user(s) with write access who are not organization owners") {
+		t.Errorf("team member: output lacks the ::error:: line:\n%s", out)
+	}
+	out, _ = runStepScript(t, s, "", map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": "private",
+		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[]"}, map[string]string{"gh": gh, "jq": jq})
+	if !strings.Contains(out, "::error::the collaborator list of this repository is empty") {
+		t.Errorf("no collaborators: output lacks the ::error:: line:\n%s", out)
+	}
+	out, _ = runStepScript(t, s, "", map[string]string{"GITHUB_TOKEN": "x", "REPO": "acme-org/github-config", "OWNER": "acme-org", "VIS": "public",
+		"ADMINS": `[{"login":"owner-a"}]`, "COLLABS": "[" + owner + "]"}, map[string]string{"gh": gh, "jq": jq})
+	if !strings.Contains(out, "::error::an organization config repository must be private") {
+		t.Errorf("public: output lacks the ::error:: line:\n%s", out)
+	}
+}
+
+// orgOwnerStep is the org owner check of a run that can apply, or that
+// plans a pull request with the read App.
+const orgOwnerStep = "Started by an organization owner"
+
+// orgOwnerError is its ::error:: line.
+const orgOwnerError = "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
+
+// R6, and the final review's finding 1: every org run that can apply (a
+// push or a dispatch) needs both actors to be active organization owners.
+// The read App has Contents write and can push to main; a push by an App or
+// a bot must never apply. A pull request is checked too: its plan runs code
+// the branch chose (go.mod can replace the engine) while it holds the read
+// App key, and a writer that is not a user (an installed App with Contents
+// write, a deploy key) is not in the collaborator list "Only organization
+// owners can write" checks. Dependabot's pull requests are exempt: they are
+// validate only and get no secret (TestEngine_DependabotValidateOnly). The
+// drift schedule runs main's code and is not checked.
+func TestEngine_OrgApplyingRunsStartedByOrgOwner(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "preflight", orgOwnerStep)
+	user := stepByName(t, f.w, "preflight", "Dispatched by the owner")
+	for k, want := range map[string]string{
+		"GITHUB_TOKEN":     "${{ steps.read_app.outputs.token }}",
+		"ACTOR":            "${{ github.actor }}",
+		"TRIGGERING_ACTOR": "${{ github.triggering_actor }}",
+		"OWNER":            "${{ github.repository_owner }}",
+	} {
+		if s.Env[k] != want {
+			t.Errorf("env %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	for _, tc := range []struct {
+		event, kind string
+		org, usr    bool
+	}{
+		{"workflow_dispatch", "org", true, false},
+		{"workflow_dispatch", "user", false, true},
+		{"push", "org", true, false},
+		{"push", "user", false, false},
+		{"pull_request", "org", true, false},
+		{"pull_request", "user", false, false},
+		{"schedule", "org", false, false},
+	} {
+		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", testOwner, "private", callInputsKind(tc.kind, "private", ""), nil)
+		if got := runsIn(t, s.If, ctx); got != tc.org {
+			t.Errorf("%s %s: org dispatch check runs = %v, want %v", tc.event, tc.kind, got, tc.org)
+		}
+		if got := runsIn(t, user.If, ctx); got != tc.usr {
+			t.Errorf("%s %s: owner dispatch check runs = %v, want %v", tc.event, tc.kind, got, tc.usr)
+		}
+	}
+	// A Dependabot pull request is validate only: the check, which needs the
+	// read App token Dependabot never gets, does not run for it.
+	dep := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputsKind("org", "private", ""), nil)
+	if runsIn(t, s.If, dep) {
+		t.Error("org dependabot pull request: org owner check runs")
+	}
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/acme-org/memberships/pending) echo "pending admin"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+	for _, tc := range []struct {
+		actor, triggering string
+		code              int
+	}{
+		{"boss", "boss", 0},
+		// A push by the read App's installation token.
+		{"ghyaml-read[bot]", "ghyaml-read[bot]", 1},
+		{"boss", "ghyaml-read[bot]", 1},
+		{"member", "member", 1},
+		{"pending", "pending", 1},
+		{"boss", "member", 1},
+		{"member", "boss", 1},
+		{"stranger", "stranger", 1},
+		{"", "", 1},
+		// A pull request opened, or pushed to, by an installed App.
+		{"other-app[bot]", "other-app[bot]", 1},
+		{"boss", "other-app[bot]", 1},
+	} {
+		// Each pair as a pull request run, with the env the workflow binds.
+		ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", tc.actor, "private", callInputsKind("org", "private", ""), nil)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		if !runsIn(t, s.If, ctx) {
+			t.Errorf("pull request by %q, %q: org owner check does not run", tc.actor, tc.triggering)
+			continue
+		}
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" || env["ACTOR"] != tc.actor || env["TRIGGERING_ACTOR"] != tc.triggering || env["OWNER"] != "acme-org" {
+			t.Errorf("pull request by %q, %q: env %v", tc.actor, tc.triggering, env)
+		}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+		if code != tc.code {
+			t.Errorf("actor %q, triggering %q: exit %d, want %d\n%s", tc.actor, tc.triggering, code, tc.code, out)
+		}
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+			t.Errorf("actor %q, triggering %q: output lacks the ::error:: line:\n%s", tc.actor, tc.triggering, out)
+		}
+	}
+}
+
+// The plan job binds the kind input to github-yaml.yaml before any plan.
+func TestEngine_PlanValidatesKind(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Validate")
+	if s.Env["KIND"] != "${{ inputs.kind }}" || !strings.Contains(s.Run, `--ci-kind "$KIND"`) {
+		t.Errorf("Validate env %v run %q, want KIND and --ci-kind \"$KIND\"", s.Env, s.Run)
+	}
+	if v, p := stepIndex(f.w.Jobs["plan"], "Validate"), stepIndex(f.w.Jobs["plan"], "Plan"); v > p {
+		t.Error("Validate runs after Plan")
+	}
+}
+
+// Kind org keeps its state on the state branch too: the git-state steps
+// run for it as for kind user, with the same artifact rules. Push state runs
+// for kind org only once the apply job's org owner check passed; a run that
+// failed (or never reached) the check applied nothing and pushes nothing.
+func TestEngine_OrgStateGitSteps(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	for _, vis := range []string{"private", "public"} {
+		for _, kind := range []string{"user", "org"} {
+			for _, owner := range []string{"success", "failure", "skipped"} {
+				ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, vis, callInputsKind(kind, vis, ""), map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA})
+				st := ctx["steps"].(map[string]any)
+				st["org_owner"] = map[string]any{"outcome": owner}
+				if kind == "user" {
+					st["org_owner"] = map[string]any{"outcome": "skipped"}
+				}
+				want := kind == "user" || owner == "success"
+				if got := runsIn(t, stepByName(t, f.w, "apply", "Push state").If, ctx); got != want {
+					t.Errorf("%s %s owner check %s: Push state runs = %v, want %v", kind, vis, owner, got, want)
+				}
+				st["push"] = map[string]any{"outcome": "failure"}
+				for n, want := range map[string]bool{"Keep the unpushed state": vis == "private", "State not uploaded": vis == "public"} {
+					if got := runsIn(t, stepByName(t, f.w, "apply", n).If, ctx); got != want {
+						t.Errorf("%s %s owner check %s, push failed: %s runs = %v, want %v", kind, vis, owner, n, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// writeOutsideApply is the plan job's presence-only test of the org write
+// secrets: a boolean, never a value.
+const writeOutsideApply = "${{ secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}"
+
+// The final review's finding 2: an org write secret stored as a repository
+// or organization secret (not in the environment apply) reaches every job,
+// pull request runs included. The plan job, which has no environment, sees
+// only those, so any of them non-empty there fails the run.
+func TestEngine_OrgWriteSecretsOutsideApplyRefused(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "plan", "Secrets present")
+	if got := s.Env["WRITE_SECRET_OUTSIDE_APPLY"]; got != writeOutsideApply {
+		t.Fatalf("plan Secrets present WRITE_SECRET_OUTSIDE_APPLY = %q, want %q", got, writeOutsideApply)
+	}
+	// The apply job runs in the environment, where the write secrets are
+	// expected: it must not carry the test.
+	for jn, j := range f.w.Jobs {
+		for _, st := range j.Steps {
+			if _, ok := st.Env["WRITE_SECRET_OUTSIDE_APPLY"]; ok && (jn != "plan" || st.Name != "Secrets present") {
+				t.Errorf("job %s step %q carries WRITE_SECRET_OUTSIDE_APPLY", jn, st.Name)
+			}
+		}
+	}
+	const msg = "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+	write := []string{"GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"}
+	for _, kind := range []string{"org", "user"} {
+		for _, leaked := range append([]string{""}, write...) {
+			for _, ev := range []string{"pull_request", "push", "schedule", "workflow_dispatch"} {
+				ctx := callCtx(t, f.w, ev, "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), nil)
+				sec := ctx["secrets"].(map[string]any)
+				for _, n := range write {
+					sec[n] = ""
+				}
+				if leaked != "" {
+					sec[leaked] = "leaked-value"
+				}
+				env := envIn(t, s, ctx)
+				out, code := runStepScript(t, s, "", env, nil)
+				want := 0
+				if kind == "org" && leaked != "" {
+					want = 1
+				}
+				if code != want {
+					t.Errorf("kind %s %s, %q set outside apply: exit %d, want %d\n%s", kind, ev, leaked, code, want, out)
+				}
+				if want == 1 && !strings.Contains(out, msg) {
+					t.Errorf("kind %s %s, %s set: output lacks %q:\n%s", kind, ev, leaked, msg, out)
+				}
+				if strings.Contains(out, "leaked-value") {
+					t.Errorf("kind %s %s: output prints the secret value:\n%s", kind, ev, out)
+				}
+			}
+		}
+	}
+}
+
+// stepSecrets counts a secret whose value reaches a step; the one
+// presence-only form, a whole ${{ }} of `secrets.X != ”` joined by ||, is
+// a boolean and not a value. Anything else that names a secret counts.
+func TestEngine_StepSecretsPresenceOnlyForm(t *testing.T) {
+	for v, want := range map[string][]string{
+		"${{ secrets.GHYAML_WRITE_APP_KEY }}":       {"GHYAML_WRITE_APP_KEY"},
+		writeOutsideApply:                           nil,
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' }}": nil,
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' && secrets.GHYAML_WRITE_APP_KEY || '' }}": {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_KEY"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' || secrets.GHYAML_WRITE_APP_ID }}":        {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_ID"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != 'x' }}":                                      {"GHYAML_WRITE_APP_KEY"},
+		"${{ format('{0}', secrets.GHYAML_WRITE_APP_KEY != '') }}":                        {"GHYAML_WRITE_APP_KEY"},
+		"x ${{ secrets.GHYAML_WRITE_APP_KEY != '' }}":                                     {"GHYAML_WRITE_APP_KEY"},
+		"${{ secrets.GHYAML_WRITE_APP_KEY != '' }}${{ secrets.GHYAML_WRITE_APP_ID }}":     {"GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_APP_ID"},
+	} {
+		for _, where := range []string{"env", "with"} {
+			s := wfStep{Name: "x"}
+			if where == "env" {
+				s.Env = map[string]string{"V": v}
+			} else {
+				s.With = map[string]any{"v": v}
+			}
+			if got := stepSecrets(s); !slices.Equal(got, want) {
+				t.Errorf("%s %q: stepSecrets = %v, want %v", where, v, got, want)
+			}
+		}
+	}
+}
+
+// The final review's finding 5: "Re-run this job" on apply reruns apply
+// alone and reuses the preflight's result, so the apply job checks again,
+// with the preflight's script, that both actors (triggering_actor is who
+// re-ran) are active organization owners, before the write App token is
+// minted. The only earlier step that names a write secret is Secrets
+// present, which tests it non-empty.
+func TestEngine_OrgApplyRerunByOrgOwner(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	apply := f.w.Jobs["apply"]
+	pre := stepByName(t, f.w, "preflight", orgOwnerStep)
+	s := stepByName(t, f.w, "apply", orgOwnerStep)
+	if s.Run != pre.Run {
+		t.Errorf("apply %q script differs from the preflight's", orgOwnerStep)
+	}
+	for k, want := range pre.Env {
+		if s.Env[k] != want {
+			t.Errorf("apply %q env %s = %q, want %q", orgOwnerStep, k, s.Env[k], want)
+		}
+	}
+	// The push token and Push state read its outcome.
+	if s.ID != "org_owner" {
+		t.Errorf("apply %q id %q, want org_owner", orgOwnerStep, s.ID)
+	}
+	c, r, w, a := stepIndex(apply, orgOwnerStep), stepIndex(apply, "Read App token"), stepIndex(apply, "Write App token"), stepIndex(apply, "Apply")
+	if c < r || c > w || c > a || c > stepIndex(apply, "Write App token for Push state") {
+		t.Errorf("apply: Read App token %d, %s %d, Write App token %d, Apply %d; want the check after the read token, before the write tokens", r, orgOwnerStep, c, w, a)
+	}
+	write := func(n string) bool {
+		return n == "GHYAML_WRITE_TOKEN" || strings.HasPrefix(n, "GHYAML_WRITE_APP_")
+	}
+	for i, prior := range apply.Steps[:c] {
+		if prior.Name != "Secrets present" && slices.ContainsFunc(stepSecrets(prior), write) {
+			t.Errorf("apply step %d %q holds a write secret before %s", i, prior.Name, orgOwnerStep)
+		}
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	for _, tc := range []struct {
+		event, kind string
+		want        bool
+	}{
+		{"push", "org", true}, {"workflow_dispatch", "org", true}, {"push", "user", false}, {"workflow_dispatch", "user", false},
+	} {
+		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", testOwner, "private", callInputsKind(tc.kind, "private", digestA), plan)
+		if !runsIn(t, apply.If, ctx) {
+			t.Fatalf("%s %s: apply does not run", tc.event, tc.kind)
+		}
+		if got := runsIn(t, s.If, ctx); got != tc.want {
+			t.Errorf("%s %s: apply %s runs = %v, want %v", tc.event, tc.kind, orgOwnerStep, got, tc.want)
+		}
+	}
+	// A re-run of apply by someone who is not an owner fails; the token is
+	// the read App's, as in the preflight.
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+	for _, tc := range []struct {
+		triggering string
+		code       int
+	}{{"boss", 0}, {"member", 1}, {"ghyaml-read[bot]", 1}, {"", 1}} {
+		ctx := callCtx(t, f.w, "push", "refs/heads/main", "boss", "private", callInputsKind("org", "private", ""), plan)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" {
+			t.Errorf("apply %s GITHUB_TOKEN = %q, want the read App token", orgOwnerStep, env["GITHUB_TOKEN"])
+		}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+		if code != tc.code {
+			t.Errorf("re-run by %q: exit %d, want %d\n%s", tc.triggering, code, tc.code, out)
+		}
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+			t.Errorf("re-run by %q: output lacks %q:\n%s", tc.triggering, orgOwnerError, out)
+		}
+	}
+}
+
+// For kind org no step's GITHUB_TOKEN can resolve to a user PAT secret
+// (GHYAML_READ_TOKEN, GHYAML_WRITE_TOKEN), even when the App token step
+// left its output empty: the expression yields an empty string (fails
+// closed) instead of falling back. Kind user still gets its PAT.
+func TestEngine_OrgTokenNeverFallsBackToPAT(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	n := 0
+	for _, event := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
+		for _, kind := range []string{"org", "user"} {
+			ref := "refs/heads/main"
+			if event == "pull_request" {
+				ref = "refs/pull/1/merge"
+			}
+			ctx := callCtx(t, f.w, event, ref, testOwner, "private", callInputsKind(kind, "private", digestA), nil)
+			for _, app := range []string{"read_app", "write_app", "write_app_push"} {
+				ctx["steps"].(map[string]any)[app] = map[string]any{"outputs": map[string]any{"token": "", "installation-id": ""}}
+			}
+			for jn, j := range f.w.Jobs {
+				for _, s := range j.Steps {
+					v, ok := s.Env["GITHUB_TOKEN"]
+					if !ok || !strings.Contains(v, "secrets.GHYAML_") {
+						continue
+					}
+					n++
+					got := envIn(t, s, ctx)["GITHUB_TOKEN"]
+					switch {
+					case kind == "org" && got != "":
+						t.Errorf("%s org: job %s step %q GITHUB_TOKEN = %q with no App token, want ''", event, jn, s.Name, got)
+					case kind == "user" && got != "read" && got != "write":
+						t.Errorf("%s user: job %s step %q GITHUB_TOKEN = %q, want a PAT", event, jn, s.Name, got)
+					}
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no step maps a GHYAML_ secret onto GITHUB_TOKEN")
+	}
+}
+
+// Kind org keeps its state on this repository's state branch (org CI is
+// scope private or all only), so no step passes GHYAML_STATE_REPO on as
+// GITHUB_YAML_STATE_REPO, even when that secret is set. Kind user still
+// passes it (scope public names the state repository with it).
+func TestEngine_OrgNeverTakesStateRepoSecret(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	n := 0
+	for _, event := range []string{"pull_request", "push", "workflow_dispatch", "schedule"} {
+		for _, kind := range []string{"org", "user"} {
+			ref := "refs/heads/main"
+			if event == "pull_request" {
+				ref = "refs/pull/1/merge"
+			}
+			ctx := callCtx(t, f.w, event, ref, testOwner, "private", callInputsKind(kind, "private", digestA), nil)
+			ctx["secrets"].(map[string]any)["GHYAML_STATE_REPO"] = "other/state"
+			for jn, j := range f.w.Jobs {
+				for _, s := range j.Steps {
+					if _, ok := s.Env["GITHUB_YAML_STATE_REPO"]; !ok {
+						continue
+					}
+					n++
+					got := envIn(t, s, ctx)["GITHUB_YAML_STATE_REPO"]
+					want := ""
+					if kind == "user" {
+						want = "other/state"
+					}
+					if got != want {
+						t.Errorf("%s %s: job %s step %q GITHUB_YAML_STATE_REPO = %q, want %q", event, kind, jn, s.Name, got, want)
+					}
+				}
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("no step sets GITHUB_YAML_STATE_REPO")
 	}
 }

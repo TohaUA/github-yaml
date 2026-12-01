@@ -1,0 +1,61 @@
+# Managed by github-yaml v0.1.0 (render sha256:577ef0f93b54f09e0d2639e980b7181afd69a96a15cbab40b81a012cdae9bbff). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Plan on pull requests, apply on main, check drift daily (github-yaml;
+# README "CI"). The jobs run in the engine's reusable workflow, pinned below
+# to a tagged commit; go.mod must pin the same engine release.
+#
+# Secrets (repository secrets unless noted; README "CI" lists the Apps):
+#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY      read App (plan, drift,
+#                                                preflight; clones the
+#                                                state branch)
+#   GHYAML_STATE_KEY                             the state key
+#   GHYAML_BILLING_EMAIL                         the organization's billing
+#                                                email
+#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY    write App, secrets of the
+#                                                apply environment only
+#                                                (pushes the state branch)
+# An unsafe plan in a private repository is applied only by a dispatch from
+# main with the digest the held run printed.
+name: github-as-code
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # on.schedule cannot live in a called workflow.
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      approve_digest:
+        type: string
+        default: ""
+        description: "Digest printed by the held run; empty applies safe changes only"
+
+permissions: {}
+
+# A run waits for an earlier run of this workflow on the same ref. GitHub
+# keeps one pending run per group and cancels the older pending one, so a
+# pending run on main can be replaced by a newer one (README "CI").
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    permissions:
+      contents: read
+    uses: TohaUA/github-yaml/.github/workflows/ghyaml-plan-apply.yml@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+    with:
+      runner: example-runner-set
+      scope: all
+      approve_digest: ${{ inputs.approve_digest || '' }}
+      kind: org
+    secrets:
+      GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+      GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
+      GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+      GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}

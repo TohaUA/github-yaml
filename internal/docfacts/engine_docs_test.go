@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"gopkg.in/yaml.v3"
 )
 
 // engineRead returns the repository file at rel (slash-separated, relative
@@ -434,5 +436,121 @@ func TestEngineReleaseNotesV031(t *testing.T) {
 	}
 	if !strings.Contains(engineDoc(t, "docs/upgrading.md"), "## v0.3.0 to v0.3.1") {
 		t.Error("docs/upgrading.md: no v0.3.0 to v0.3.1 section")
+	}
+}
+
+// TestEngineOrgCIDocs: docs/ci.md names every secret ghyaml-plan-apply.yml
+// declares and the org CI facts the workflow relies on; the release notes
+// say how an org config repo turns CI on.
+func TestEngineOrgCIDocs(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	secrets := engineBetween(t, "workflow_call secrets", wf, "\n    secrets:\n", "\n    outputs:\n")
+	names := regexp.MustCompile(`(?m)^      (GHYAML_[A-Z0-9_]+):$`).FindAllStringSubmatch(secrets, -1)
+	if len(names) < 9 {
+		t.Fatalf("found %d secrets in ghyaml-plan-apply.yml, want 9", len(names))
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	for _, m := range names {
+		if !strings.Contains(ci, "`"+m[1]+"`") {
+			t.Errorf("docs/ci.md: secret %s not named", m[1])
+		}
+	}
+	for _, want := range []string{"inputs.kind", "create-github-app-token", "organization owner", "`tfstate`", "Contents: read and write", "1 hour"} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+	// Organization CI keeps its state in state mode git: no state store key.
+	if strings.Contains(ci, "GHYAML_S3_") || strings.Contains(ci, "tflock") {
+		t.Error("docs/ci.md names a state store key or lock for organization CI")
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"--ci-kind", "ci.runner", "kind: org", "mode: git"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+}
+
+// TestEngineOrgPullRequestOwnerDocs: for an organization, the preflight's
+// actor check covers pull requests too (ghyaml-plan-apply.yml "Started by an
+// organization owner" skips only the schedule and Dependabot), because the
+// collaborator check sees users only: docs/ci.md and the org README say
+// both.
+func TestEngineOrgPullRequestOwnerDocs(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	if !strings.Contains(wf, "if: inputs.kind == 'org' && github.event_name != 'schedule' && github.actor != 'dependabot[bot]'") {
+		t.Fatal("ghyaml-plan-apply.yml: the preflight org owner check does not cover pull requests")
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	readme := engineFlat(templateREADME(t, "init_org_git_ci"))
+	for _, d := range []struct{ name, text string }{{"docs/ci.md", ci}, {"init_org_git_ci README", readme}} {
+		for _, want := range []string{
+			"Installed GitHub Apps and deploy keys are not users, so this check does not see them",
+			"every run but the drift schedule and a Dependabot pull request (a push, a dispatch or a pull request) was started, and re-run, by an organization owner",
+		} {
+			if !strings.Contains(d.text, want) {
+				t.Errorf("%s: missing %q", d.name, want)
+			}
+		}
+	}
+}
+
+// TestEngineUpgradingOrgGitTaskfile: docs/upgrading.md "v0.3.2 to v0.4.0"
+// lists, per task, every line of the rendered org state-git Taskfile (the
+// init_org_git_ci golden, which the scaffold golden test keeps equal to the
+// template) that opens the state branch, so an existing Taskfile can be
+// fixed by hand: a bullet "- `<task>`: `<line>` ..." per task, the line
+// with {{.CLI_ARGS}} written as … (a trailing one dropped).
+func TestEngineUpgradingOrgGitTaskfile(t *testing.T) {
+	var tf struct {
+		Tasks map[string]struct {
+			Cmds []string `yaml:"cmds"`
+		} `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal([]byte(engineRead(t, "internal/scaffold/testdata/init_org_git_ci/Taskfile.yml")), &tf); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "t=$(env -u GITHUB_TOKEN gh auth token) && GITHUB_TOKEN=$t env -u GH_TOKEN "
+	const cli = "go tool github-yaml "
+	state := map[string]bool{"plan": true, "plan-all": true, "refresh": true, "forget": true, "apply": true, "apply-all": true, "rekey": true, "state": true, "rename": true}
+	sec := engineSection(t, "docs/upgrading.md", "## v0.3.2 to v0.4.0")
+	if !strings.Contains(sec, "`"+strings.TrimSpace(prefix)+"`") {
+		t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: does not give the prefix %q", prefix)
+	}
+	n := 0
+	for name, task := range tf.Tasks {
+		var lines []string
+		for _, l := range task.Cmds {
+			_, rest, ok := strings.Cut(l, cli)
+			if !ok || !state[strings.Fields(rest)[0]] {
+				continue
+			}
+			if !strings.HasPrefix(l, prefix+cli) {
+				t.Errorf("Taskfile task %s: %q lacks the prefix", name, l)
+			}
+			rest = strings.TrimSuffix(strings.TrimSpace(rest), " {{.CLI_ARGS}}")
+			lines = append(lines, strings.ReplaceAll(rest, "{{.CLI_ARGS}}", "…"))
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		n++
+		_, after, ok := strings.Cut(sec, "- `"+name+"`: ")
+		if !ok {
+			t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: no bullet for task %s (lines %q)", name, lines)
+			continue
+		}
+		if i := strings.Index(after, " - `"); i >= 0 {
+			after = after[:i]
+		}
+		for _, l := range lines {
+			if !strings.Contains(after, "`"+l+"`") {
+				t.Errorf("docs/upgrading.md v0.3.2 to v0.4.0: task %s bullet lacks `%s`: %q", name, l, after)
+			}
+		}
+	}
+	if n < 15 {
+		t.Errorf("found %d tasks with a state line in the org git Taskfile, want at least 15", n)
 	}
 }
