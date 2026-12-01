@@ -734,3 +734,109 @@ func TestSetCIRunner_NullCI(t *testing.T) {
 		}
 	}
 }
+
+// initOrgS3 is an org config repo in state s3 as init writes it without a
+// runner: no callers, a dependabot.yml without the managed header.
+func initOrgS3(t *testing.T) string {
+	t.Helper()
+	useFakeGo(t)
+	dir := filepath.Join(t.TempDir(), "github-config")
+	if err := Init(dir, opts("org")); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	return dir
+}
+
+// An org config repo that sets ci.runner gets the caller and a managed
+// dependabot.yml from upgrade: the headerless dependabot.yml init wrote is
+// taken over, with no .new file and no README patch.
+func TestUpgrade_OrgAddsCallers(t *testing.T) {
+	dir := initOrgS3(t)
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err != nil {
+		t.Fatalf("Upgrade: %v", err)
+	}
+	for _, p := range []string{ciWorkflow, ".github/dependabot.yml"} {
+		if !slices.Contains(rep.Written, p) {
+			t.Errorf("Written = %v, want %s", rep.Written, p)
+		}
+	}
+	if len(rep.Conflicts) != 0 || len(rep.Stale) != 0 || rep.ReadmePatch != nil {
+		t.Errorf("report = %+v, want no conflicts, stale files or README patch", rep)
+	}
+	if n := newFiles(t, dir); len(n) != 0 {
+		t.Errorf(".new files %v", n)
+	}
+	o := opts("org")
+	o.Runner = testRunner
+	o.EngineVersion = upgradeVersion
+	fresh := scaffoldedWith(t, o)
+	assertManagedMatch(t, dir, fresh)
+	if !strings.Contains(strings.Join(rep.Notes, "\n"), "README.md is not managed") {
+		t.Errorf("notes %q lack the README note", rep.Notes)
+	}
+}
+
+// A second upgrade of the org repo writes nothing.
+func TestUpgrade_OrgIdempotent(t *testing.T) {
+	dir := initOrgS3(t)
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts()); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, dir)
+	rep, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Written) != 0 || len(rep.Conflicts) != 0 || len(rep.Notes) != 0 {
+		t.Errorf("second upgrade: %+v", rep)
+	}
+	sameTree(t, dir, before)
+}
+
+// An org repo without ci.runner has no callers: upgrade leaves it alone.
+func TestUpgrade_OrgWithoutRunnerNoop(t *testing.T) {
+	dir := initOrgS3(t)
+	before := tree(t, dir)
+	rep, err := Upgrade(dir, loadCfg(t, dir), UpgradeOptions{Version: upgradeVersion, ResolveSHA: func(string) (string, error) {
+		t.Error("resolver called for a config without callers")
+		return placeholderSHA, nil
+	}})
+	if err != nil || len(rep.Written) != 0 || len(rep.Conflicts) != 0 || len(rep.Notes) != 0 || rep.ReadmePatch != nil {
+		t.Errorf("Upgrade = %+v, %v", rep, err)
+	}
+	if err := CheckUpgrade(dir, loadCfg(t, dir), upgradeOpts()); err != nil {
+		t.Errorf("CheckUpgrade: %v", err)
+	}
+	sameTree(t, dir, before)
+}
+
+// A headerless dependabot.yml that is not the pre-CI render was edited by
+// hand: it stays, with dependabot.yml.new beside it.
+func TestUpgrade_OrgHandEditedDependabotConflicts(t *testing.T) {
+	dir := initOrgS3(t)
+	editFile(t, dir, ".github/dependabot.yml", "interval: weekly", "interval: daily", 1)
+	edited := readFile(t, dir, ".github/dependabot.yml")
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Conflicts, []string{".github/dependabot.yml"}) {
+		t.Errorf("Conflicts = %v, want dependabot.yml", rep.Conflicts)
+	}
+	if string(readFile(t, dir, ".github/dependabot.yml")) != string(edited) {
+		t.Error("the hand-edited dependabot.yml was overwritten")
+	}
+	if n := newFiles(t, dir); !slices.Equal(n, []string{".github/dependabot.yml.new"}) {
+		t.Errorf(".new files %v", n)
+	}
+}

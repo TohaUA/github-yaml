@@ -187,7 +187,26 @@ const (
 	stateIntact                    // managed header with a matching hash: rewritten if it differs
 	stateLegacy                    // a recognised v0.2.6 render: rewritten
 	stateConflict                  // edited by hand: <file>.new
+	// statePreCI is a file without the managed header that equals what init
+	// wrote for this config repo before it had callers (an org config repo
+	// before ci.runner): rewritten, and no README patch.
+	statePreCI
 )
+
+// callerOptions is what upgrade renders the callers for: the config's
+// owner, kind, state mode and scope at version. The callers' runner is
+// cfg.Runner() for kind user (ubuntu-latest when ci.runner is absent) and
+// ci.runner as written for kind org, where an absent one means no callers.
+func callerOptions(cfg config.Config, version string) InitOptions {
+	o := InitOptions{
+		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
+		EngineVersion: version, Runner: cfg.Runner(),
+	}
+	if cfg.Kind == "org" {
+		o.Runner = cfg.CI.Runner
+	}
+	return o
+}
 
 // upgradePlan is what Upgrade decided from the config repo as it is, before
 // it writes anything.
@@ -208,11 +227,19 @@ type upgradePlan struct {
 // is made here.
 func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, error) {
 	pl := upgradePlan{states: map[string]fileState{}}
-	pl.opts = InitOptions{
-		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
-		EngineVersion: o.Version, Runner: cfg.Runner(),
-	}
+	pl.opts = callerOptions(cfg, o.Version)
 	opts := pl.opts
+	// What init wrote before this config repo had callers (an org config
+	// repo before ci.runner); nil when it had callers either way.
+	var preCI map[string][]byte
+	pre := opts
+	pre.Runner = ""
+	if !pre.Workflows() {
+		var err error
+		if preCI, err = render(pre); err != nil {
+			return pl, fmt.Errorf("upgrade: %w", err)
+		}
+	}
 	for _, f := range files {
 		if !opts.managed(f.path) {
 			continue
@@ -249,11 +276,14 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 			return pl, fmt.Errorf("upgrade: %w", err)
 		}
 		managed, intact := checkHeader(b)
+		want, pre := preCI[p]
 		switch {
 		case intact:
 			pl.states[p] = stateIntact
 		case managed:
 			pl.states[p] = stateConflict
+		case pre && bytes.Equal(b, want):
+			pl.states[p] = statePreCI
 		default:
 			pl.sawLegacy = true
 			pl.states[p] = stateConflict
@@ -365,7 +395,7 @@ func runnerNotes(runner string, lines []runsOnLine) []string {
 // rewrites the config files, so a refused upgrade leaves the repo as it
 // was. cfg is the config before migrate.
 func CheckUpgrade(dir string, cfg config.Config, o UpgradeOptions) error {
-	if !(InitOptions{Kind: cfg.Kind, State: cfg.StateMode()}).Workflows() {
+	if !callerOptions(cfg, o.Version).Workflows() {
 		return nil
 	}
 	_, err := planUpgrade(dir, cfg, o)
@@ -379,11 +409,13 @@ func CheckUpgrade(dir string, cfg config.Config, o UpgradeOptions) error {
 // that ran on one runs-on value move it into ci.runner, unless the owner
 // set ci.runner before this upgrade: that value wins, with a note. A
 // managed file the scope no longer renders is removed, or left and reported
-// when it was edited by hand. A config repo without callers (org, S3) is
-// left alone.
+// when it was edited by hand. A config repo without callers (org without
+// ci.runner, user S3) is left alone. An org config repo that sets ci.runner
+// gets its caller, and the dependabot.yml init wrote before CI is taken
+// over.
 func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, error) {
 	var rep UpgradeReport
-	if !(InitOptions{Kind: cfg.Kind, State: cfg.StateMode()}).Workflows() {
+	if !callerOptions(cfg, o.Version).Workflows() {
 		return rep, nil
 	}
 	pl, err := planUpgrade(dir, cfg, o)
@@ -426,7 +458,7 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 				continue
 			}
 			fallthrough
-		case stateMissing, stateLegacy:
+		case stateMissing, stateLegacy, statePreCI:
 			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 				return rep, err
 			}
@@ -449,6 +481,9 @@ func Upgrade(dir string, cfg config.Config, o UpgradeOptions) (UpgradeReport, er
 		rep.Removed = append(rep.Removed, p)
 	}
 	rep.Stale = pl.stale
+	if opts.Kind == "org" && states[".github/workflows/github-as-code.yml"] == stateMissing {
+		rep.Notes = append(rep.Notes, "README.md is not managed and still describes this config repo without CI; see the engine's docs/ci.md for the org CI section")
+	}
 
 	if pl.sawLegacy {
 		if rep.ReadmePatch, err = readmePatch(dir, opts, rendered["README.md"]); err != nil {
