@@ -514,6 +514,23 @@ state with no resources (as `forget` leaves it) and one with only data
 sources count as empty. Every stack error, `vanished` included, carries the
 full OpenTofu output of that stack.
 
+A plan that deletes or replaces a `github_repository` fails its stack, in
+every stack and whatever `--classify` or `ci.unsafe` say, and its plan file
+is removed, so neither `apply` nor CI can apply it. With
+`archive_on_destroy = true` a replace would archive the existing repository
+and then fail to create one under the same name; a plain delete would
+archive it. The error names the repository and why the plan replaces it:
+the attributes in the plan's `replace_paths` (provider 6.13.0 forces a new
+repository when `fork`, `source_owner` or `source_repo` change; the module
+lists them in `ignore_changes`, so a YAML edit alone does not plan that),
+a tainted instance,
+or the plan's `action_reason`. Change the YAML back; to retire a
+repository set `archived: true`. Re-creating or deleting a repository is a
+manual owner action outside github-yaml. A replace is checked before the
+`vanished` check, so it is never reported as a vanished repository. The
+repo root always declares `github_repository.this`, so a plain delete
+means a stale engine tree or a bug.
+
 ### Gates (`--require`)
 
 The summary line gains ` CREATES REPOSITORY` when the plan creates the
