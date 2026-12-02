@@ -128,13 +128,16 @@ preflight with one of:
   [docs/ci.md](ci.md#gating));
 - `cannot read the environment apply-review with GHYAML_READ_TOKEN`: the
   call failed for another reason, which the error carries; the read PAT
-  needs Actions: read on this repository.
+  needs Actions: read on this repository. GitHub gives every fine-grained
+  token read access to public repositories, so a read PAT that does not
+  select this repository should still read it; if this error names a
+  refusal for such a PAT, add this repository to its selection.
 
 Check before upgrading (read only):
 
 ```sh
 gh api repos/<owner>/<repo>/environments/apply-review \
-  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length'
+  --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length'
 ```
 
 A private or internal config repository, and an organization config
