@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.1/schema/runner-groups.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.2/schema/runner-groups.schema.json
 # Repos join a group through runner_group in their own file or defaults.yaml.
 ci:
   visibility: selected

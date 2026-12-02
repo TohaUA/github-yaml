@@ -57,7 +57,7 @@ on:
 # The go.mod version of the engine, minus any prerelease suffix, must equal
 # this (Engine version step). A release never carries a suffix here.
 env:
-  ENGINE_VERSION: v0.4.1
+  ENGINE_VERSION: v0.4.2
 
 defaults:
   run:
