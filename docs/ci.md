@@ -87,8 +87,9 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | `GHYAML_WRITE_TOKEN` | kind `user` | required | — | environment secret of `apply` (and `apply-review`) |
 | `GHYAML_STATE_KEY_NEXT` | — | required | — | repository secret, during a rotation only |
 | `GHYAML_STATE_REPO` | kind `user`, scope `public` | scope `public` | — | repository secret |
-| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY`, `GHYAML_BILLING_EMAIL` | kind `org` | — | — | repository secrets ([Organizations](#organizations)) |
-| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | — | — | environment secrets of `apply` |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY`, `GHYAML_BILLING_EMAIL` | kind `org` | — | — | repository secrets ([Organizations](#organizations)) |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | — | — | environment secrets of `apply` |
+| `GHYAML_READ_APP_ID`, `GHYAML_WRITE_APP_ID` | declared, never read (v0.4.0 names) | — | — | delete them after the upgrade to v0.4.1 |
 
 At the `workflow_call` boundary plan-apply requires only `GHYAML_STATE_KEY`;
 each of its jobs checks the names of the caller's kind in its "Secrets
@@ -308,7 +309,7 @@ adopt-repo` and a pull request.
 
 Two GitHub Apps split read from write. The CLI does not mint App tokens;
 each job mints an installation token with `actions/create-github-app-token`
-(pinned by commit, `app-id`, `private-key` and `owner: ${{
+(pinned by commit, `client-id`, `private-key` and `owner: ${{
 github.repository_owner }}`, so the token covers every repository the App
 is installed on) right before the step that uses it. The token is that
 step's `GITHUB_TOKEN`: the CLI's GitHub reads use it, and git clones and
@@ -320,17 +321,36 @@ the App from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
 
 | Secret | Holds | Where it lives | Used by |
 |---|---|---|---|
-| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | preflight, Plan, Plan again, Watch workflows; clones the state branch |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | preflight, Plan, Plan again, Watch workflows; clones the state branch |
 | `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | Plan, Plan again, Apply, Push state |
 | `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | Plan, Plan again, Apply (`TF_VAR_billing_email`) |
-| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | Apply, Push state; pushes the state branch |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | Apply, Push state; pushes the state branch |
+
+**The App's client ID.** A `*_APP_CLIENT_ID` secret holds the App's client
+ID (`Iv23…`), shown as Client ID on the App's settings page (organization
+settings, Developer settings, GitHub Apps, the App's Edit), not its numeric
+App ID; a `*_APP_KEY` secret holds a private key generated on that page.
+The token steps pass it as `client-id`: `create-github-app-token` v3
+deprecates `app-id` ("Use 'client-id' instead."). OpenTofu gets the same
+value as `GITHUB_APP_ID`: the provider uses that string as the `iss` of the
+JWT it signs, and GitHub accepts the client ID or the App ID there and
+recommends the client ID
+([Generating a JSON Web Token (JWT) for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)).
+A local `op.env` may keep the numeric App ID in `GITHUB_APP_ID`; both
+work. The v0.4.0 secrets `GHYAML_READ_APP_ID` and `GHYAML_WRITE_APP_ID`
+stay declared, so a caller that still passes them is a valid call, but no
+step reads them: a caller that passes only them fails Secrets present with
+`GHYAML_READ_APP_CLIENT_ID is empty: set GHYAML_READ_APP_CLIENT_ID (the
+App's client ID, Iv23…, …)`. A later release removes them from the
+declaration; delete the two secrets once the caller is upgraded.
 
 The environment `apply` must be deployable from `main` only, and the two
 write secrets must live only there: a repository or organization secret
 reaches every job, pull request runs included, so the plan job's Secrets
 present step fails (`a write secret of kind org (GHYAML_WRITE_APP_*) is a
 repository or organization secret; move it to the environment apply`) when
-either is set outside the environment. It sees only whether one is set,
+any of them (`GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY`, or the
+v0.4.0 `GHYAML_WRITE_APP_ID`) is set outside the environment. It sees only whether one is set,
 never its value. The apply job plans again with the read App (so its
 digest matches the plan job's), then mints the write App token and
 applies; `apply-all` pushes the state as it goes. Push state, the final

@@ -118,7 +118,13 @@ jobs:
             esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
-              echo "::error::$n is empty"
+              case $n in
+                *_APP_CLIENT_ID)
+                  # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
+                  # which is not read any more.
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page); ${n%_CLIENT_ID}_ID, the numeric App ID, is not read since v0.4.1" ;;
+                *) echo "::error::$n is empty" ;;
+              esac
               missing=1
             fi
           done
@@ -196,7 +202,13 @@ jobs:
             esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
-              echo "::error::$n is empty"
+              case $n in
+                *_APP_CLIENT_ID)
+                  # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
+                  # which is not read any more.
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page); ${n%_CLIENT_ID}_ID, the numeric App ID, is not read since v0.4.1" ;;
+                *) echo "::error::$n is empty" ;;
+              esac
               missing=1
             fi
           done

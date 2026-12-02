@@ -1,4 +1,4 @@
-# Managed by github-yaml v0.1.0 (render sha256:577ef0f93b54f09e0d2639e980b7181afd69a96a15cbab40b81a012cdae9bbff). Do not edit:
+# Managed by github-yaml v0.1.0 (render sha256:0a2ce08d6bc6eb7746f28f498a38ad76a8d78e965f757c791a8043eb06787625). Do not edit:
 # change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
 #
 # Plan on pull requests, apply on main, check drift daily (github-yaml;
@@ -6,15 +6,19 @@
 # to a tagged commit; go.mod must pin the same engine release.
 #
 # Secrets (repository secrets unless noted; README "CI" lists the Apps):
-#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY      read App (plan, drift,
-#                                                preflight; clones the
-#                                                state branch)
-#   GHYAML_STATE_KEY                             the state key
-#   GHYAML_BILLING_EMAIL                         the organization's billing
-#                                                email
-#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY    write App, secrets of the
-#                                                apply environment only
-#                                                (pushes the state branch)
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY    read App (plan,
+#                                                     drift, preflight;
+#                                                     clones the state
+#                                                     branch)
+#   GHYAML_STATE_KEY                                  the state key
+#   GHYAML_BILLING_EMAIL                              the organization's
+#                                                     billing email
+#   GHYAML_WRITE_APP_CLIENT_ID, GHYAML_WRITE_APP_KEY  write App, secrets of
+#                                                     the apply environment
+#                                                     only (pushes the
+#                                                     state branch)
+# A *_APP_CLIENT_ID is the App's client ID (Iv23…), "Client ID" on the App's
+# settings page.
 # An unsafe plan in a private repository is applied only by a dispatch from
 # main with the digest the held run printed.
 name: github-as-code
@@ -53,9 +57,9 @@ jobs:
       approve_digest: ${{ inputs.approve_digest || '' }}
       kind: org
     secrets:
-      GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+      GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
       GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
       GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
       GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
-      GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+      GHYAML_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
       GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}

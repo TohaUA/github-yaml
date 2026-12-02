@@ -755,8 +755,8 @@ func TestCallers_OrgShape(t *testing.T) {
 			t.Errorf("org job %s with = %v, want %v", jn, job.With, want)
 		}
 		sec, _ := job.Secrets.(map[string]any)
-		wantSec := []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY",
-			"GHYAML_STATE_KEY", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"}
+		wantSec := []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY",
+			"GHYAML_STATE_KEY", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"}
 		if got := slices.Sorted(maps.Keys(sec)); !slices.Equal(got, wantSec) {
 			t.Errorf("org job %s secrets = %v, want %v", jn, got, wantSec)
 		}
@@ -765,7 +765,9 @@ func TestCallers_OrgShape(t *testing.T) {
 			t.Errorf("org job %s permissions = %v", jn, job.Permissions)
 		}
 	}
-	for _, n := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN", "GHYAML_STATE_REPO", "GHYAML_S3_", "AWS_"} {
+	// The v0.4.0 App ID names are not passed (nor named in the comments):
+	// the engine reads the App's client ID.
+	for _, n := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN", "GHYAML_STATE_REPO", "GHYAML_S3_", "AWS_", "_APP_ID"} {
 		if strings.Contains(string(raw[ciWorkflow]), n) {
 			t.Errorf("org caller names %s", n)
 		}
@@ -787,8 +789,8 @@ func TestReadme_OrgCISection(t *testing.T) {
 	}
 	ci = strings.Join(strings.Fields(ci), " ")
 	for _, w := range []string{
-		"GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY",
-		"GHYAML_STATE_KEY", "GHYAML_BILLING_EMAIL",
+		"GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY",
+		"GHYAML_STATE_KEY", "GHYAML_BILLING_EMAIL", "Client ID",
 		"environment `apply`", "organization owners", "1 hour", "`tfstate`", "Contents: read and write",
 		"https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md",
 	} {
@@ -796,7 +798,7 @@ func TestReadme_OrgCISection(t *testing.T) {
 			t.Errorf("org CI section lacks %q:\n%s", w, ci)
 		}
 	}
-	for _, w := range []string{"GHYAML_S3_", "AWS_", "S3", "not built yet"} {
+	for _, w := range []string{"GHYAML_S3_", "AWS_", "S3", "not built yet", "GHYAML_READ_APP_ID", "GHYAML_WRITE_APP_ID"} {
 		if strings.Contains(ci, w) {
 			t.Errorf("org CI section names %q:\n%s", w, ci)
 		}

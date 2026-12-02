@@ -1079,10 +1079,14 @@ request, with no bypass.
 
 | Secret | Holds | Where |
 |---|---|---|
-| `GHYAML_READ_APP_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift | repository secret |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift | repository secret |
 | `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret |
 | `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret |
-| `GHYAML_WRITE_APP_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply, and the state push | secret of environment `apply` |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply, and the state push | secret of environment `apply` |
+
+A `*_APP_CLIENT_ID` secret holds the App's client ID (`Iv23…`), shown as
+Client ID on the App's settings page, not its numeric App ID; a `*_APP_KEY`
+secret holds a private key generated on that page.
 
 - **Preflight**, every run: a pull request must come from this repository,
   the engine version in `go.mod` must match the workflow's, and the read App
@@ -1154,7 +1158,7 @@ GitHub Free cannot configure environments on a private repository
 (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`, the App's
-installation token; `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`,
+installation token; `GITHUB_APP_ID`, which takes the client ID, `GITHUB_APP_INSTALLATION_ID`,
 `GITHUB_APP_PEM_FILE`, `GITHUB_YAML_STATE_KEY`, `TF_VAR_billing_email`).
 {{- else if and $org $git $pub}}
 
