@@ -96,6 +96,10 @@ func onlyStacks(cfg config.Config, all []Stack, only []string) ([]Stack, error) 
 // failures are gates, the error is *GateError; otherwise the stack errors,
 // joined with the *GateError when a gate failed too.
 // A token expiring within 30 days adds `# warning: …` above `# retries:`.
+//
+// In state mode git, an orphaned repo state (checkOrphans: resources in
+// repos/<name>.tfstate, no repos/<name>.yaml) fails the run after prepare,
+// before any stack is planned and whatever opt.Only names.
 func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error) {
 	if err := checkRequireValue(opt.Require, false); err != nil {
 		return nil, err
@@ -126,6 +130,10 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	}
 	e, err := prepare(cfg, opt, gh, budget)
 	if err != nil {
+		return nil, err
+	}
+	// Whatever --only names: an orphaned state is the whole tree's problem.
+	if err := e.checkOrphans(""); err != nil {
 		return nil, err
 	}
 	for _, w := range warns {

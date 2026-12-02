@@ -476,7 +476,9 @@ func (e *ValidateError) Summary() string {
 
 // Plan validates the tree, runs the preflight checks, then init + plan for
 // one stack into .plans/…tfplan, and classifies the plan. Nothing reaches
-// Terraform when validation or preflight fails.
+// Terraform when validation or preflight fails. A repo stack without its
+// repo file fails first; in state mode git that error names an orphaned
+// state of the repo instead (checkPlanStack).
 //
 // The stack's line in .plans/summary.txt (when plan-all wrote one) is
 // rewritten with the outcome, an error included. Any failure leaves no plan
@@ -492,7 +494,7 @@ func (e *ValidateError) Summary() string {
 // within 14 days also fails it (Failed holds "token"); that alone keeps the
 // plan and the summary line.
 func Plan(cfg config.Config, s Stack, opt Options) (Result, error) {
-	if err := checkStack(cfg, s); err != nil {
+	if err := checkPlanStack(cfg, s, opt); err != nil {
 		return Result{}, err
 	}
 	if err := checkRequireValue(opt.Require, true); err != nil {
