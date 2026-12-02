@@ -851,10 +851,14 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 		}
 	}
 	for k, want := range map[string]string{
-		"APPROVE": "${{ inputs.approve_digest }}",
-		"WANT":    "${{ needs.plan.outputs.plan_digest }}",
-		"CLASS":   "${{ needs.plan.outputs.class }}",
-		"UNSAFE":  "${{ inputs.unsafe }}",
+		"APPROVE":          "${{ inputs.approve_digest }}",
+		"WANT":             "${{ needs.plan.outputs.plan_digest }}",
+		"CLASS":            "${{ needs.plan.outputs.class }}",
+		"UNSAFE":           "${{ inputs.unsafe }}",
+		"KIND":             "${{ inputs.kind }}",
+		"ACTOR":            "${{ github.actor }}",
+		"OWNER":            "${{ github.repository_owner }}",
+		"TRIGGERING_ACTOR": "${{ github.triggering_actor }}",
 	} {
 		if s.Env[k] != want {
 			t.Errorf("Approve %s = %q, want %q", k, s.Env[k], want)
@@ -921,7 +925,8 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 		{"", "unsafe", "private", "auto ", 1, differs},
 		{"", "unsafe", "private", "always", 1, differs},
 	} {
-		out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis, "UNSAFE": tc.unsafe}, nil)
+		out, code := runStepScript(t, s, "", map[string]string{"APPROVE": tc.approve, "WANT": d, "CLASS": tc.class, "VIS": tc.vis, "UNSAFE": tc.unsafe,
+			"KIND": "user", "ACTOR": testOwner, "TRIGGERING_ACTOR": testOwner, "OWNER": testOwner}, nil)
 		if code != tc.code {
 			t.Errorf("(%q, %s, %s, unsafe %q): exit %d, want %d\n%s", tc.approve, tc.class, tc.vis, tc.unsafe, code, tc.code, out)
 		}
@@ -1105,6 +1110,38 @@ func TestEngine_GatingUnsafeAuto(t *testing.T) {
 			if code != tc.approveExit {
 				t.Errorf("%s: Approve exit %d, want %d\n%s", name, code, tc.approveExit, out)
 			}
+		}
+	}
+	// Kind user: auto applies only a run the owner started and re-ran. A
+	// push by anyone else (an App's bot merging a pull request, a deploy
+	// key, another user) falls back to hold: apply-skipped prints the
+	// digest and the Approve check refuses too. Kind org is gated by the
+	// preflight's organization owner check instead. GitHub compares
+	// strings ignoring case, so the owner in another case is the owner.
+	for _, tc := range []struct {
+		name, kind, event, actor, triggering, vis string
+		plan                                      map[string]any
+		runs                                      bool
+	}{
+		{"owner push unsafe", "user", "push", testOwner, testOwner, "private", unsafe, true},
+		{"owner other case", "user", "push", strings.ToUpper(testOwner), testOwner, "private", unsafe, true},
+		{"bot push unsafe", "user", "push", "renovate[bot]", "renovate[bot]", "private", unsafe, false},
+		{"other user push unsafe", "user", "push", "someone", "someone", "private", unsafe, false},
+		{"re-run by another user", "user", "push", testOwner, "someone", "private", unsafe, false},
+		{"bot push safe", "user", "push", "renovate[bot]", "renovate[bot]", "private", safe, true},
+		{"bot push unsafe, live public", "user", "push", "renovate[bot]", "renovate[bot]", "public", unsafe, true},
+		{"org bot push unsafe", "org", "push", "renovate[bot]", "renovate[bot]", "private", unsafe, true},
+	} {
+		ctx := callCtx(t, f.w, tc.event, main, tc.actor, tc.vis, callInputsUnsafe(tc.kind, "private", "", "auto"), tc.plan)
+		ctx["github"].(map[string]any)["triggering_actor"] = tc.triggering
+		a, s := runsIn(t, apply.If, ctx), runsIn(t, skipped.If, ctx)
+		wantSkipped := !tc.runs && tc.plan["class"] != "safe" && tc.vis != "public"
+		if a != tc.runs || s != wantSkipped {
+			t.Errorf("%s: apply runs %v, apply-skipped runs %v; want %v, %v", tc.name, a, s, tc.runs, wantSkipped)
+		}
+		out, code := runStepScript(t, approve, "", envIn(t, approve, ctx), nil)
+		if want := map[bool]int{true: 0, false: 1}[tc.runs]; code != want {
+			t.Errorf("%s: Approve exit %d, want %d\n%s", tc.name, code, want, out)
 		}
 	}
 	// Any other unsafe input never applies an unsafe plan (preflight
