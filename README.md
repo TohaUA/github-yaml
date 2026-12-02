@@ -609,6 +609,19 @@ Original state objects are emptied, never deleted. Deleting an emptied
 object from the bucket (or file from the state branch) is a manual step for
 the operator.
 
+Deleting `repos/<name>.yaml` by hand does not retire a repository: nothing
+would manage it any more, and its state would stay behind unseen. With
+`state.mode: git`, `plan-all` (whatever `--only` names) and `plan --repo
+<name>` therefore fail before planning anything when `.state/` holds a
+`repos/<name>.tfstate` with a managed resource and no repo file names it
+(compared case-insensitively): `repos/<name>: state exists but
+repos/<name>.yaml is gone; restore the file, then: …` with the way on
+(`archived: true`, `rename` or `forget`; both start from the repo file).
+The states `rename` and `forget` empty, and states with only data sources,
+pass. A state that cannot be read fails the run as well. With
+`state.mode: s3` there is no such check: the engine reaches the bucket only
+through OpenTofu's backend, which cannot list keys.
+
 ## Visibility scope
 
 `repos.visibility: public` or `private` splits one owner over two config
