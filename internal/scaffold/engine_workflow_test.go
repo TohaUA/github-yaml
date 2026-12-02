@@ -1944,6 +1944,150 @@ esac`}
 // purgeStep is the name of the rotate rekey job's force-push step.
 const purgeStep = "FORCE PUSH tfstate (purge the state branch history)"
 
+// reviewerStep is the preflight step of plan-apply and rotate that checks
+// the environment apply-review of a public config repository.
+const reviewerStep = "apply-review has a required reviewer"
+
+// reviewerJobs is, per engine workflow that runs a job in apply-review, that
+// job.
+var reviewerJobs = map[string]string{planApplyFile: "apply", rotateFile: "rekey"}
+
+// A public config repository runs an unsafe plan (plan-apply's apply) and
+// the rekey (rotate) in environment apply-review, whose required reviewer is
+// the only review they get. The preflight reads that environment with the
+// read PAT (GitHub lists "Get an environment" under the Actions repository
+// permission, read, which the read PAT has) and fails when it does not
+// exist, has no required reviewer, or cannot be read. It runs whenever the
+// job's environment would be apply-review (kind user; kind org refuses a
+// public repository earlier) and never in a repository that is not public,
+// so a private config repository makes no new call.
+func TestEngine_ApplyReviewReviewerChecked(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
+	}
+	for _, f := range engineWorkflows(t) {
+		jn, ok := reviewerJobs[f.name]
+		if !ok {
+			if strings.Contains(string(f.raw), "apply-review") {
+				t.Errorf("%s names apply-review but is not in reviewerJobs", f.name)
+			}
+			continue
+		}
+		t.Run(f.name, func(t *testing.T) {
+			pre := f.w.Jobs["preflight"]
+			s := stepByName(t, f.w, "preflight", reviewerStep)
+			if i, sp := stepIndex(pre, reviewerStep), stepIndex(pre, "Secrets present"); sp < 0 || i < sp {
+				t.Errorf("%s is step %d, Secrets present %d: the read PAT is checked first", reviewerStep, i, sp)
+			}
+			if !dependsOn(f.w, jn, "preflight") {
+				t.Errorf("job %s does not need preflight", jn)
+			}
+			if strings.Contains(s.Run, "${{") {
+				t.Errorf("the script interpolates an expression; it must read env only:\n%s", s.Run)
+			}
+			// plan-apply's token is empty for kind org
+			// (TestEngine_OrgTokenNeverFallsBackToPAT); rotate has no kind.
+			wantToken := "${{ secrets.GHYAML_READ_TOKEN }}"
+			if f.name == planApplyFile {
+				wantToken = "${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+			}
+			if s.Env["GITHUB_TOKEN"] != wantToken || s.Env["REPO"] != "${{ github.repository }}" {
+				t.Errorf("env %v, want GITHUB_TOKEN %s and REPO github.repository", s.Env, wantToken)
+			}
+
+			// When it runs: exactly where the job would use apply-review.
+			j := f.w.Jobs[jn]
+			plan := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
+			for _, ev := range []string{"push", "workflow_dispatch", "pull_request", "schedule"} {
+				for _, vis := range []string{"public", "private", "internal"} {
+					for _, kind := range []string{"user", "org"} {
+						if f.name == rotateFile && (kind == "org" || ev != "workflow_dispatch") {
+							continue
+						}
+						in := callInputsKind(kind, "public", "")
+						if f.name == rotateFile {
+							in = map[string]any{"runner": testRunner, "scope": "public", "purge_history": false}
+						}
+						ctx := callCtx(t, f.w, ev, "refs/heads/main", testOwner, vis, in, plan)
+						runs := runsIn(t, s.If, ctx)
+						env, err := evalExpr(j.Environment, ctx)
+						if err != nil {
+							t.Fatalf("environment %q: %v", j.Environment, err)
+						}
+						if env == "apply-review" && kind == "user" && !runs {
+							t.Errorf("%s %s kind %s: %s uses apply-review, the check does not run", ev, vis, kind, jn)
+						}
+						if vis != "public" && runs {
+							t.Errorf("%s %s kind %s: the check runs in a repository that is not public", ev, vis, kind)
+						}
+						if kind == "org" && runs {
+							t.Errorf("%s %s kind org: the check runs; kind org has no read PAT", ev, vis)
+						}
+					}
+				}
+			}
+			if f.name == planApplyFile {
+				ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "public", callInputs("public", ""), plan)
+				if runsIn(t, s.If, ctx) {
+					t.Error("the check runs for Dependabot, which gets no secrets")
+				}
+			}
+
+			// The script, against a fake gh.
+			reviewer := `{"name":"apply-review","protection_rules":[{"id":1,"node_id":"n","type":"required_reviewers","prevent_self_review":false,"reviewers":[{"type":"User","reviewer":{"login":"example-user","id":1}}]}]}`
+			for _, tc := range []struct {
+				name, gh string
+				code     int
+				msg      string
+			}{
+				{"a required reviewer", "echo '" + reviewer + "'", 0, ""},
+				{"a team reviewer and a wait timer", `echo '{"protection_rules":[{"type":"wait_timer","wait_timer":5},{"type":"required_reviewers","reviewers":[{"type":"Team","reviewer":{"slug":"t"}}]}]}'`, 0, ""},
+				{"no protection rules", `echo '{"name":"apply-review","protection_rules":[]}'`, 1, "has no required reviewer"},
+				{"no protection_rules key", `echo '{"name":"apply-review"}'`, 1, "has no required reviewer"},
+				{"a wait timer only", `echo '{"protection_rules":[{"type":"wait_timer","wait_timer":5}]}'`, 1, "has no required reviewer"},
+				{"a reviewers rule with no reviewer", `echo '{"protection_rules":[{"type":"required_reviewers","reviewers":[]}]}'`, 1, "has no required reviewer"},
+				{"not JSON", `echo 'oops'`, 1, "has no required reviewer"},
+				// gh api's own error lines (gh 2.x, a 404 from this endpoint).
+				{"no environment", `echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/deployments/environments#get-an-environment","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1`, 1, "has no environment apply-review"},
+				{"forbidden", `echo 'gh: Resource not accessible by personal access token (HTTP 403)' >&2; exit 1`, 1, "cannot read the environment apply-review"},
+				{"gh fails", `exit 1`, 1, "cannot read the environment apply-review"},
+			} {
+				dir := t.TempDir()
+				out, code := runStepScript(t, s, dir, map[string]string{"GITHUB_TOKEN": "read", "REPO": "example-user/github-config"}, map[string]string{
+					"gh": `printf '%s\n' "$*" > "$HOME/gh-args"` + "\n" + tc.gh,
+					"jq": `exec "` + jq + `" "$@"`,
+				})
+				if code != tc.code {
+					t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
+				}
+				if tc.msg != "" && !strings.Contains(out, "::error::") {
+					t.Errorf("%s: no ::error:: line:\n%s", tc.name, out)
+				}
+				if !strings.Contains(out, tc.msg) {
+					t.Errorf("%s: output lacks %q:\n%s", tc.name, tc.msg, out)
+				}
+				if strings.Contains(out, "example-user") {
+					t.Errorf("%s: the step printed a login or the repository:\n%s", tc.name, out)
+				}
+				args, err := os.ReadFile(filepath.Join(dir, "gh-args"))
+				if err != nil {
+					t.Fatalf("%s: gh not called: %v", tc.name, err)
+				}
+				if got := strings.TrimSpace(string(args)); got != "api repos/example-user/github-config/environments/apply-review" {
+					t.Errorf("%s: gh %s", tc.name, got)
+				}
+			}
+		})
+	}
+	// One script, so the two files cannot drift apart.
+	a := stepByName(t, engineWorkflow(t, planApplyFile).w, "preflight", reviewerStep)
+	b := stepByName(t, engineWorkflow(t, rotateFile).w, "preflight", reviewerStep)
+	if a.Run != b.Run {
+		t.Error("the rotate reviewer check script differs from the plan-apply one")
+	}
+}
+
 // rekey writes state: it runs in environment apply, or apply-review where
 // the live visibility is public (as v0.2.6), and only after the
 // collaborator preflight. Its state group is pinned by

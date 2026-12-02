@@ -789,3 +789,45 @@ func TestEngineAppClientIDDocs(t *testing.T) {
 		t.Error("docs/upgrading.md v0.4.0 to v0.4.1: does not say to run upgrade")
 	}
 }
+
+// TestEngineApplyReviewReviewerDocs: in a public config repository the
+// preflight of ghyaml-plan-apply.yml and ghyaml-rotate.yml fails when the
+// environment apply-review is missing, has no required reviewer, or cannot
+// be read (step "apply-review has a required reviewer"). docs/ci.md, the
+// v0.4.2 upgrade note and the public config repo README quote its errors;
+// each quote must be what both workflows print.
+func TestEngineApplyReviewReviewerDocs(t *testing.T) {
+	quotes := []string{
+		"this repository is public and has no environment apply-review",
+		"the environment apply-review has no required reviewer",
+		"cannot read the environment apply-review with GHYAML_READ_TOKEN",
+	}
+	for _, wf := range []string{".github/workflows/ghyaml-plan-apply.yml", ".github/workflows/ghyaml-rotate.yml"} {
+		src := engineRead(t, wf)
+		if !strings.Contains(src, "- name: apply-review has a required reviewer") {
+			t.Errorf("%s: no step apply-review has a required reviewer", wf)
+		}
+		for _, q := range quotes {
+			if !strings.Contains(src, "::error::"+q) {
+				t.Errorf("%s: no ::error:: line starting %q", wf, q)
+			}
+		}
+	}
+	docs := []struct{ name, text string }{
+		{"docs/ci.md", engineDoc(t, "docs/ci.md")},
+		{"docs/upgrading.md v0.4.1 to v0.4.2", engineSection(t, "docs/upgrading.md", "## v0.4.1 to v0.4.2")},
+		{"init_user_git_public README", engineFlat(templateREADME(t, "init_user_git_public"))},
+	}
+	for _, d := range docs {
+		for _, q := range quotes {
+			if !strings.Contains(d.text, q) {
+				t.Errorf("%s: missing %q", d.name, q)
+			}
+		}
+	}
+	// A private config repository is not checked, and its README does not
+	// say it is.
+	if strings.Contains(templateREADME(t, "init_user_git_private"), "has no required reviewer") {
+		t.Error("init_user_git_private README: describes the apply-review reviewer check")
+	}
+}

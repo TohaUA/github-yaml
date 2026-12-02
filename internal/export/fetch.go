@@ -55,13 +55,32 @@ func (f fetcher) count(path string) (int, error) {
 // status reports whether err is a GitHub API error with that status.
 func status(err error, code int) bool { return imports.IsStatus(err, code) }
 
-// unreadable formats an optional endpoint the token could not read.
+// unreadable formats an optional endpoint the token could not read. A 403
+// whose body says code scanning is not enabled is a plan limit instead (the
+// repository has no Advanced Security, sold now as Code Security), and says
+// so; the line then no longer starts with "not readable", so
+// export --check-unsupported compares it as a known line.
 func unreadable(what string, err error) string {
 	var ae *ghapi.APIError
 	if errors.As(err, &ae) {
+		if ae.Status == http.StatusForbidden && codeScanningNotEnabled(ae.Message) {
+			return fmt.Sprintf("%s: not available without Advanced Security (HTTP %d %s)", what, ae.Status, http.StatusText(ae.Status))
+		}
 		return fmt.Sprintf("%s: not readable with this token (HTTP %d %s)", what, ae.Status, http.StatusText(ae.Status))
 	}
 	return fmt.Sprintf("%s: not readable (%v)", what, err)
+}
+
+// codeScanningNotEnabled reports whether a 403 message is GitHub refusing
+// code scanning because the repository does not have it, as observed on
+// 2026-12-03: "Code scanning is not enabled for this repository. ..." (a
+// user-owned private repository) and "Code Security must be enabled for this
+// repository to use code scanning." (an organization without Code Security).
+// A token missing the permission answers "Resource not accessible by ...".
+func codeScanningNotEnabled(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "code scanning") &&
+		(strings.Contains(m, "is not enabled for this repository") || strings.Contains(m, "must be enabled for this repository"))
 }
 
 // optional maps a 403/404 on an endpoint that may be unavailable to the

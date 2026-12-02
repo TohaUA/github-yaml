@@ -153,6 +153,19 @@ summary` instead. Elsewhere neither job shows them.
 who triggers and approves; with it on, a public repository's unsafe apply
 can never be approved.
 
+**A reviewer on `apply-review`.** In a public repository the preflight of
+plan-apply and rotate (step "apply-review has a required reviewer"; kind
+`user`, not a Dependabot run) reads the environment with the read PAT
+(`GET /repos/{repo}/environments/apply-review`, which GitHub lists under the
+Actions repository permission, read) and fails unless one of its
+`protection_rules` of type `required_reviewers` names a reviewer: an unsafe
+plan and the rekey run there, and that reviewer is their only review. A
+404 fails with `this repository is public and has no environment
+apply-review`, no reviewer with `the environment apply-review has no
+required reviewer`, and any other failed call with `cannot read the
+environment apply-review with GHYAML_READ_TOKEN` and gh's error. A
+repository that is not public makes no such call.
+
 ### Unsafe plans applied on merge (`ci.unsafe: auto`)
 
 By default (`ci.unsafe: hold`) an unsafe plan on `main` in a repository that

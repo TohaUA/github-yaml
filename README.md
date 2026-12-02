@@ -815,8 +815,12 @@ token is the exception: GitHub answers 200 without the merge settings.
   ([Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps?apiVersion=2022-11-28#repository-permissions-for-metadata)),
   and `GITHUB_TOKEN` is one. The read PAT still needs the config repository
   in its selection where the plan reads it: the state branch in scope
-  `private` or `all`, and its stack when `repos/` manages it. Dependabot
-  runs only validate.
+  `private` or `all`, and its stack when `repos/` manages it. In a public
+  repository the preflight of plan-apply and rotate also reads the
+  environment `apply-review` with the read PAT and fails unless it exists
+  and has a required reviewer, since an unsafe plan or a state key rotation
+  would otherwise run unreviewed ([docs/ci.md](docs/ci.md#gating)).
+  Dependabot runs only validate.
 - The plan job runs `plan-all --secrets env --log summary --classify` with
   the read token and outputs whether any stack changes, whether any is
   `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line

@@ -38,6 +38,8 @@ func TestUnsupportedKey(t *testing.T) {
 		{"org: org webhooks: 1 (not managed)", "org: org webhooks", false},
 		{"org: org webhooks: not readable with this token (HTTP 403 Forbidden)", "org: org webhooks", true},
 		{"repos/x: community.private_vulnerability_reporting: not readable (boom)", "repos/x: community.private_vulnerability_reporting", true},
+		{"repos/x: community.code_scanning_default_setup: not available without Advanced Security (HTTP 403 Forbidden)", "repos/x: community.code_scanning_default_setup", false},
+		{"repos/x: community.code_scanning_default_setup: not readable with this token (HTTP 403 Forbidden)", "repos/x: community.code_scanning_default_setup", true},
 		{"repos/x: pages: not managed (adopt via github_repository_pages later)", "repos/x: pages", false},
 		{"repos/x: merge.squash_merge_commit_title: not returned for this token (x)", "repos/x: merge.squash_merge_commit_title", false},
 	} {
