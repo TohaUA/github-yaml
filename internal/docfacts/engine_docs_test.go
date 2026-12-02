@@ -669,3 +669,55 @@ func TestEngineUnsafeAutoScope(t *testing.T) {
 	}
 }
 
+// TestEngineRepositoryDeletionDocs: the repository module always sets
+// archive_on_destroy (the provider's default deletes), a plan that deletes
+// or replaces a repository fails, a deleted repo file fails the git-mode
+// plan, and archived: true is the way to retire one. The README, the
+// release notes and the config repo runbook say so, and name the
+// organization setting github-yaml cannot manage.
+func TestEngineRepositoryDeletionDocs(t *testing.T) {
+	mainTF := engineRead(t, "terraform/modules/repository/main.tf")
+	if !regexp.MustCompile(`(?m)^  archive_on_destroy = true$`).MatchString(mainTF) {
+		t.Fatal("terraform/modules/repository/main.tf: archive_on_destroy is no longer the literal true; update the docs and this test")
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/gates.go"), "to retire a repository set archived: true") {
+		t.Fatal("internal/runner/gates.go: the replace refusal no longer points to archived: true")
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/orphan.go"), "state exists but repos/%s.yaml is gone; restore the file") {
+		t.Fatal("internal/runner/orphan.go: the orphaned-state error changed; update the docs and this test")
+	}
+	const orgSetting = "Allow members to delete or transfer repositories for this organization"
+	sec := engineSection(t, "README.md", "### Repositories are archived, never deleted")
+	for _, want := range []string{
+		"`archive_on_destroy = true`", "default is `false`", "`archived: true`",
+		"deletes or replaces a repository", "is gone; restore the file",
+		orgSetting, "`members_can_delete_repositories`",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("README.md Repositories are archived, never deleted: missing %q", want)
+		}
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"`archive_on_destroy = true`", "default is `false`", orgSetting} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+	for _, golden := range []string{"init_user", "init_org", "init_user_git_private", "init_user_git_public", "init_org_git_ci"} {
+		readme := templateREADME(t, golden)
+		// templateSection stops at the first "# " comment in a code block.
+		archive := engineFlat(engineBetween(t, golden, readme, "### Archive a repository\n", "\n### "))
+		wants := []string{"`archive_on_destroy = true`", "deletes or replaces a repository", "does not retire it"}
+		if strings.Contains(golden, "git") {
+			wants = append(wants, "the next plan fails")
+		}
+		if strings.Contains(golden, "org") {
+			wants = append(wants, orgSetting)
+		}
+		for _, want := range wants {
+			if !strings.Contains(archive, want) {
+				t.Errorf("%s README Archive a repository: missing %q", golden, want)
+			}
+		}
+	}
+}

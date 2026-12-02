@@ -140,6 +140,13 @@ git commit -am "repos/web: archive"
 task verify
 ```
 
+This is how a repository is retired here: github-yaml never deletes one.
+The engine's repository module sets `archive_on_destroy = true`, and a plan
+that deletes or replaces a repository fails its stack and is never applied.
+Deleting `repos/web.yaml` does not retire it: nothing manages the
+repository then.
+Deleting or transferring a repository is a manual owner action on GitHub.
+
 ### Rename a repository
 
 ```sh
