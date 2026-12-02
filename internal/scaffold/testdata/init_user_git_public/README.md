@@ -739,7 +739,14 @@ The owner sets up, once (owner go): the repository secrets
 `GHYAML_STATE_REPO`; the environments `apply` and
 `apply-review` (required reviewer: the owner; for Prevent self-review,
 leave it off), deployable from `main` only, each with the
-secret `GHYAML_WRITE_TOKEN`. GitHub Free configures environments only for
+secret `GHYAML_WRITE_TOKEN`. The preflight of `github-as-code.yml` and
+`rotate-state-key.yml` reads `apply-review` with the read PAT (Actions:
+read) and fails the run when the environment is missing (`this
+repository is public and has no environment apply-review`), has no required
+reviewer (`the environment apply-review has no required reviewer`) or
+cannot be read (`cannot read the environment apply-review with
+GHYAML_READ_TOKEN`): an unsafe plan and a state key rotation run there, and
+the reviewer is their only review. GitHub Free configures environments only for
 public repositories, so CI from a private config repo needs GitHub Pro
 (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is

@@ -106,6 +106,49 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.4.1 to v0.4.2
+
+v0.4.2 is a patch release: every v0.4.1 file stays valid, and `go tool
+github-yaml upgrade` moves the pins and the `$schema` headers as usual. It
+adds one CI failure. In a public config repository the preflight of
+`github-as-code.yml` and `rotate-state-key.yml` now reads the environment
+`apply-review` with `GHYAML_READ_TOKEN` and fails unless it has a required
+reviewer: an unsafe plan and a state key rotation run there, and the
+reviewer is the only review they get. A repository whose `apply-review`
+already has a required reviewer sees no change. Otherwise every push,
+pull request and dispatch (not a Dependabot run, and not the scheduled
+drift run, whose event carries no repository visibility) fails in the
+preflight with one of:
+
+- `this repository is public and has no environment apply-review`: create
+  it, deployable from `main` only, with the owner as required reviewer and
+  the secret `GHYAML_WRITE_TOKEN`;
+- `the environment apply-review has no required reviewer`: add the owner as
+  its required reviewer (leave Prevent self-review off,
+  [docs/ci.md](ci.md#gating));
+- `cannot read the environment apply-review with GHYAML_READ_TOKEN`: the
+  call failed for another reason, which the error carries; the read PAT
+  needs Actions: read on this repository.
+
+Check before upgrading (read only):
+
+```sh
+gh api repos/<owner>/<repo>/environments/apply-review \
+  --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length'
+```
+
+A private or internal config repository, and an organization config
+repository (always private or internal), make no new call.
+
+Export words one line differently. On a repository without Advanced
+Security, `unsupported.txt` now says
+`community.code_scanning_default_setup: not available without Advanced Security (HTTP 403 Forbidden)`
+instead of `not readable with this token (HTTP 403 Forbidden)`. Plan is
+unaffected and still shows `No changes.`; a committed `unsupported.txt` with
+the old line makes `export --check` report `differs: unsupported.txt` until
+it is refreshed with `task export -- --check-unsupported --update` or a
+re-export.
+
 ## v0.4.0 to v0.4.1
 
 v0.4.1 is a patch release ([docs/releases/v0.4.1.md](releases/v0.4.1.md)):

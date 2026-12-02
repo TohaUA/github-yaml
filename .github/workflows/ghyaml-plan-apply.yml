@@ -322,6 +322,33 @@ jobs:
             echo "::error::this repository has $n user(s) with write access who are not organization owners; CI runs only while organization owners are the only write principals"
             exit 1
           fi
+      # A public repository applies an unsafe plan in apply-review (the apply
+      # job), whose required reviewer is the only review it gets: without
+      # one it would apply unreviewed. Read with the read PAT ("Get an
+      # environment" is under the Actions repository permission, read); a
+      # missing environment, a missing reviewer and a failed call all fail.
+      # Kind org refuses a public repository above.
+      - name: apply-review has a required reviewer
+        if: github.event.repository.visibility == 'public' && github.actor != 'dependabot[bot]' && inputs.kind != 'org'
+        env:
+          GITHUB_TOKEN: ${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          err=$(mktemp)
+          if ! env_json=$(gh api "repos/$REPO/environments/apply-review" 2>"$err"); then
+            if grep -q '(HTTP 404)' "$err"; then
+              echo "::error::this repository is public and has no environment apply-review; create it with a required reviewer (the owner), deployable from main only, with the secret GHYAML_WRITE_TOKEN"
+            else
+              echo "::error::cannot read the environment apply-review with GHYAML_READ_TOKEN ($(head -n 1 "$err")); the read PAT needs Actions: read on this repository"
+            fi
+            exit 1
+          fi
+          n=$(printf '%s' "$env_json" | jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length') || n=''
+          if [ -z "$n" ] || [ "$n" = 0 ]; then
+            echo "::error::the environment apply-review has no required reviewer, so an unsafe plan or a state key rotation would run unreviewed; add the owner as its required reviewer"
+            exit 1
+          fi
 
   plan:
     needs: preflight
