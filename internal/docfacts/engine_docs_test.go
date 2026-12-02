@@ -734,3 +734,25 @@ func TestEngineRepositoryDeletionDocs(t *testing.T) {
 		}
 	}
 }
+
+// TestEngineUpgradingCallerKeys: docs/upgrading.md "What `upgrade` writes"
+// names every github-yaml.yaml key the caller render takes. upgrade passes
+// ci.unsafe to the caller (unsafe: auto in its with:), so switching
+// ci.unsafe rewrites github-as-code.yml and a hand-added unsafe: line is a
+// hand edit; the v0.3.2 to v0.4.0 section says so too.
+func TestEngineUpgradingCallerKeys(t *testing.T) {
+	src := engineRead(t, "internal/scaffold/upgrade.go")
+	tmpl := engineRead(t, "internal/scaffold/templates/workflow-github-as-code.yml.tmpl")
+	if !strings.Contains(src, "Unsafe: cfg.CI.Unsafe") || !strings.Contains(tmpl, "unsafe: auto") {
+		t.Fatal("upgrade no longer renders ci.unsafe into the caller; update docs/upgrading.md and this test")
+	}
+	writes := engineFlat(engineSection(t, "docs/upgrading.md", "## What `upgrade` writes"))
+	for _, want := range []string{"`ci.runner`", "`repos.visibility`", "`ci.unsafe`", "`unsafe: auto`"} {
+		if !strings.Contains(writes, want) {
+			t.Errorf("docs/upgrading.md What `upgrade` writes: missing %s", want)
+		}
+	}
+	if sec := engineFlat(engineSection(t, "docs/upgrading.md", "## v0.3.2 to v0.4.0")); !strings.Contains(sec, "`ci.unsafe`") {
+		t.Error("docs/upgrading.md v0.3.2 to v0.4.0: does not mention ci.unsafe")
+	}
+}

@@ -58,7 +58,12 @@ Each managed file carries the hash of its render in its first line:
 
 After a conflict, replace the file with the render (`mv <file>.new <file>`)
 and run `upgrade` again. A managed file cannot keep a hand edit; what a
-caller takes from `github-yaml.yaml` is `ci.runner` and `repos.visibility`.
+caller takes from `github-yaml.yaml` is `ci.runner`, `repos.visibility` and
+`ci.unsafe` (`auto` renders `unsafe: auto` into the caller's `with:`,
+`hold` no `unsafe:` line; the header comment and the `approve_digest`
+description differ too). Changing `ci.unsafe` therefore rewrites
+`github-as-code.yml` on the next `upgrade`, and an `unsafe:` line added by
+hand is a hand edit (`<file>.new`, exit 1).
 With `repos.visibility: public`, `upgrade` refuses a `ci.runner` that is not a
 GitHub-hosted label (exit 2, nothing written).
 
@@ -113,6 +118,12 @@ run `go tool github-yaml upgrade`: it writes
 `.github/dependabot.yml` that `init` wrote. Create the Apps, the secrets and
 the `apply` environment first ([docs/ci.md](ci.md#organizations)). An
 organization in state mode s3 has no CI.
+
+`ci.unsafe` is new and optional (default `hold`, the v0.3.2 behaviour). To
+apply unsafe plans on merge, set `ci.unsafe: auto`, run `go tool
+github-yaml upgrade` (it adds `unsafe: auto` to the caller) and merge both
+files in one pull request; read
+[docs/ci.md](ci.md#unsafe-plans-applied-on-merge-ciunsafe-auto) first.
 
 `upgrade` does not rewrite `Taskfile.yml`. In an organization config
 repository in state mode git written by an earlier `init`, every line that
