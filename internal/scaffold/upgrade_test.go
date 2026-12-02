@@ -779,6 +779,53 @@ func TestUpgrade_OrgAddsCallers(t *testing.T) {
 	}
 }
 
+// An org caller rendered by v0.4.0 (testdata/v0.4.0/org, made by the v0.4.0
+// template at upgradeVersion: same version, same pin) passes the App ID
+// secrets GHYAML_*_APP_ID. upgrade rewrites it, as an intact managed file,
+// into the caller that passes GHYAML_*_APP_CLIENT_ID, with no conflict.
+func TestUpgrade_OrgV040CallerGetsClientIDs(t *testing.T) {
+	dir := initOrgGit(t)
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(filepath.Join("testdata", "v0.4.0", "org", "github-as-code.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(old), "GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}") {
+		t.Fatalf("fixture is not the v0.4.0 org caller:\n%s", old)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ciWorkflow, old)
+	rep := runUpgrade(t, dir)
+	if !slices.Contains(rep.Written, ciWorkflow) || len(rep.Conflicts) != 0 {
+		t.Fatalf("Written %v Conflicts %v, want the caller written with no conflict", rep.Written, rep.Conflicts)
+	}
+	o := orgGitOpts(testRunner)
+	o.EngineVersion = upgradeVersion
+	fresh := scaffoldedWith(t, o)
+	got := readFile(t, dir, ciWorkflow)
+	if string(got) != string(fresh[ciWorkflow]) {
+		t.Errorf("caller differs from a fresh render:\n%s", got)
+	}
+	w := parseWorkflow(t, got)
+	for jn, job := range w.Jobs {
+		sec, _ := job.Secrets.(map[string]any)
+		for _, n := range []string{"GHYAML_READ_APP_CLIENT_ID", "GHYAML_WRITE_APP_CLIENT_ID"} {
+			if sec[n] != "${{ secrets."+n+" }}" {
+				t.Errorf("job %s secret %s = %v", jn, n, sec[n])
+			}
+		}
+		for _, n := range []string{"GHYAML_READ_APP_ID", "GHYAML_WRITE_APP_ID"} {
+			if _, ok := sec[n]; ok {
+				t.Errorf("job %s still passes %s", jn, n)
+			}
+		}
+	}
+}
+
 // A second upgrade of the org repo writes nothing.
 func TestUpgrade_OrgIdempotent(t *testing.T) {
 	dir := initOrgGit(t)

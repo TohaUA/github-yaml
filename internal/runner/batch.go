@@ -260,7 +260,8 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 }
 
 // removeStalePlans deletes .plans/summary.txt, .plans/changes.txt,
-// .plans/state-blobs.json, every *.tfplan under .plans/, every UnmanageLabelsFile record and every
+// .plans/state-blobs.json, every *.tfplan under .plans/ and its
+// NoChangesFile record, every UnmanageLabelsFile record and every
 // saved API diff (.plans/api/), and nothing else: .plans/imports/ must
 // survive, because a saved plan re-reads its imports file at apply. A missing
 // .plans/ is not an error.
@@ -274,7 +275,7 @@ func removeStalePlans(dir string) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && p != changes && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
+		if d.IsDir() || (p != summary && p != changes && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".tfplan.nochanges") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
 			return nil
 		}
 		return os.Remove(p)
@@ -445,8 +446,11 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 
 // planHasChanges reports whether the stack has anything to apply: a repo
 // stack whose saved API diff holds a change (api true) has, without asking
-// OpenTofu; otherwise it inits the stack and reads its saved plan with
-// `tofu show`: false only for "No changes.".
+// OpenTofu; a stack whose NoChangesFile records its plan file's hash has
+// not, also without asking OpenTofu (an init and a show per stack made a
+// one-stack apply of a large config take minutes); otherwise it inits the
+// stack and reads its saved plan with `tofu show`: false only for "No
+// changes.", so an outputs-only plan is applied.
 func (e *engine) planHasChanges(s Stack) (changed, api bool, err error) {
 	if s.Kind == "repo" {
 		d, err := e.loadAPIDiff(s)
@@ -458,6 +462,9 @@ func (e *engine) planHasChanges(s Stack) (changed, api bool, err error) {
 		}
 	}
 	dd, pf := e.dataDir(s), e.planFile(s)
+	if recordedNoChanges(e.noChangesFile(s), pf) {
+		return false, false, nil
+	}
 	var log bytes.Buffer
 	chdir, err := e.planRoot(s)
 	if err != nil {

@@ -6,15 +6,19 @@
 #
 {%- if eq .Kind "org"%}
 # Secrets (repository secrets unless noted; README "CI" lists the Apps):
-#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY      read App (plan, drift,
-#                                                preflight; clones the
-#                                                state branch)
-#   GHYAML_STATE_KEY                             the state key
-#   GHYAML_BILLING_EMAIL                         the organization's billing
-#                                                email
-#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY    write App, secrets of the
-#                                                apply environment only
-#                                                (pushes the state branch)
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY    read App (plan,
+#                                                     drift, preflight;
+#                                                     clones the state
+#                                                     branch)
+#   GHYAML_STATE_KEY                                  the state key
+#   GHYAML_BILLING_EMAIL                              the organization's
+#                                                     billing email
+#   GHYAML_WRITE_APP_CLIENT_ID, GHYAML_WRITE_APP_KEY  write App, secrets of
+#                                                     the apply environment
+#                                                     only (pushes the
+#                                                     state branch)
+# A *_APP_CLIENT_ID is the App's client ID (Iv23…), "Client ID" on the App's
+# settings page.
 {%- else%}
 # Secrets (repository secrets unless noted; README "CI" lists their tokens):
 #   GHYAML_READ_TOKEN   read PAT (plan, drift, preflight)
@@ -77,11 +81,11 @@ jobs:
 {%- if eq .Kind "org"%}
       kind: org
     secrets:
-      GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+      GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
       GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
       GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
       GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
-      GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+      GHYAML_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
       GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}
 {%- else%}
     secrets:

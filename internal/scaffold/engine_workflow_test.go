@@ -154,9 +154,12 @@ func callCtx(t *testing.T, w workflow, event, ref, actor, visibility string, inp
 	ctx["secrets"] = map[string]any{
 		"GHYAML_READ_TOKEN": "read", "GHYAML_WRITE_TOKEN": "write", "GHYAML_STATE_KEY": "k:p",
 		"GHYAML_STATE_KEY_NEXT": "k2:p", "GHYAML_STATE_REPO": "",
-		"GHYAML_READ_APP_ID": "read-app-id", "GHYAML_READ_APP_KEY": "read-app-key",
-		"GHYAML_WRITE_APP_ID": "write-app-id", "GHYAML_WRITE_APP_KEY": "write-app-key",
+		"GHYAML_READ_APP_CLIENT_ID": "read-client-id", "GHYAML_READ_APP_KEY": "read-app-key",
+		"GHYAML_WRITE_APP_CLIENT_ID": "write-client-id", "GHYAML_WRITE_APP_KEY": "write-app-key",
 		"GHYAML_BILLING_EMAIL": "billing",
+		// The v0.4.0 names, which a caller not yet upgraded still passes:
+		// declared, never read (TestEngine_AppClientIDNotAppID).
+		"GHYAML_READ_APP_ID": "read-app-id", "GHYAML_WRITE_APP_ID": "write-app-id",
 	}
 	// The App token steps' outputs (create-github-app-token), and the apply
 	// job's org owner check, which passed.
@@ -503,8 +506,8 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 		planApplyFile: {
 			inputs:   []string{"approve_digest", "kind", "runner", "scope", "unsafe"},
 			required: []string{"runner", "scope"},
-			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
-				"GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
+				"GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
 			reqSecrets: []string{"GHYAML_STATE_KEY"},
 			outputs:    []string{"changes", "class", "plan_digest"},
 		},
@@ -2851,8 +2854,9 @@ func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
 var (
 	userOnlySecret = map[string]bool{"GHYAML_READ_TOKEN": true, "GHYAML_WRITE_TOKEN": true, "GHYAML_STATE_REPO": true}
 	orgOnlySecret  = map[string]bool{
-		"GHYAML_READ_APP_ID": true, "GHYAML_READ_APP_KEY": true,
-		"GHYAML_WRITE_APP_ID": true, "GHYAML_WRITE_APP_KEY": true,
+		"GHYAML_READ_APP_CLIENT_ID": true, "GHYAML_READ_APP_KEY": true,
+		"GHYAML_WRITE_APP_CLIENT_ID": true, "GHYAML_WRITE_APP_KEY": true,
+		"GHYAML_READ_APP_ID": true, "GHYAML_WRITE_APP_ID": true,
 		"GHYAML_BILLING_EMAIL": true,
 	}
 )
@@ -2971,10 +2975,14 @@ func TestEngine_WriteCredentialsNeverInPullRequestRuns(t *testing.T) {
 	}
 	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
 	holders := 0
+	held := map[string]bool{}
 	for jn, j := range f.w.Jobs {
 		holds := false
 		for _, s := range j.Steps {
 			holds = holds || slices.ContainsFunc(stepSecrets(s), write)
+			for _, n := range stepSecrets(s) {
+				held[n] = held[n] || write(n)
+			}
 		}
 		if !holds {
 			continue
@@ -2995,6 +3003,13 @@ func TestEngine_WriteCredentialsNeverInPullRequestRuns(t *testing.T) {
 	if holders == 0 {
 		t.Error("no job holds a write credential")
 	}
+	// Each write credential of either kind is held, so the checks above
+	// cover it: the write App's client ID and key, and the write PAT.
+	for _, n := range []string{"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"} {
+		if !held[n] {
+			t.Errorf("no job holds %s", n)
+		}
+	}
 }
 
 // The engine variables of the tofu-running steps, per kind.
@@ -3004,7 +3019,7 @@ func TestEngine_OrgStepEnv(t *testing.T) {
 	// GITHUB_TOKEN is also the token git clones the state branch with; the
 	// state stays on this repository (no GHYAML_STATE_REPO for kind org).
 	read := map[string]string{
-		"GITHUB_TOKEN": "rtok", "GITHUB_APP_ID": "read-app-id", "GITHUB_APP_INSTALLATION_ID": "41",
+		"GITHUB_TOKEN": "rtok", "GITHUB_APP_ID": "read-client-id", "GITHUB_APP_INSTALLATION_ID": "41",
 		"GITHUB_APP_PEM_FILE": "read-app-key", "TF_VAR_billing_email": "billing", "GITHUB_YAML_STATE_KEY": "k:p",
 		"GITHUB_YAML_STATE_REPO": "",
 	}
@@ -3018,7 +3033,7 @@ func TestEngine_OrgStepEnv(t *testing.T) {
 	}
 	env := envIn(t, stepByName(t, f.w, "apply", "Apply"), org)
 	for k, want := range map[string]string{
-		"GITHUB_TOKEN": "wtok", "GITHUB_APP_ID": "write-app-id", "GITHUB_APP_INSTALLATION_ID": "42",
+		"GITHUB_TOKEN": "wtok", "GITHUB_APP_ID": "write-client-id", "GITHUB_APP_INSTALLATION_ID": "42",
 		"GITHUB_APP_PEM_FILE": "write-app-key", "TF_VAR_billing_email": "billing", "GITHUB_YAML_STATE_KEY": "k:p",
 		"GITHUB_YAML_STATE_REPO": "",
 	} {
@@ -3031,7 +3046,7 @@ func TestEngine_OrgStepEnv(t *testing.T) {
 	// are what --secrets env demands of kind org.
 	for k, want := range map[string]string{
 		"GITHUB_TOKEN": "wptok", "GITHUB_YAML_STATE_KEY": "k:p", "GITHUB_YAML_STATE_REPO": "",
-		"GITHUB_APP_ID": "write-app-id", "GITHUB_APP_INSTALLATION_ID": "42", "GITHUB_APP_PEM_FILE": "write-app-key",
+		"GITHUB_APP_ID": "write-client-id", "GITHUB_APP_INSTALLATION_ID": "42", "GITHUB_APP_PEM_FILE": "write-app-key",
 	} {
 		if got := envIn(t, stepByName(t, f.w, "apply", "Push state"), org)[k]; got != want {
 			t.Errorf("org Push state %s=%q, want %q", k, got, want)
@@ -3117,8 +3132,13 @@ func TestEngine_TokensMintedNextToUse(t *testing.T) {
 				t.Errorf("job %s step %q limits repositories", jn, s.Name)
 			}
 			p := app[s.ID]
-			if s.With["app-id"] != "${{ secrets.GHYAML_"+p+"_APP_ID }}" || s.With["private-key"] != "${{ secrets.GHYAML_"+p+"_APP_KEY }}" {
+			// client-id, not the deprecated app-id (the action's v3 warns on
+			// app-id: "Use 'client-id' instead.").
+			if s.With["client-id"] != "${{ secrets.GHYAML_"+p+"_APP_CLIENT_ID }}" || s.With["private-key"] != "${{ secrets.GHYAML_"+p+"_APP_KEY }}" {
 				t.Errorf("job %s step %q with = %v", jn, s.Name, s.With)
+			}
+			if _, ok := s.With["app-id"]; ok {
+				t.Errorf("job %s step %q passes the deprecated app-id input", jn, s.Name)
 			}
 			if !strings.Contains(s.If, "inputs.kind == 'org'") {
 				t.Errorf("job %s step %q if %q, want it only for kind org", jn, s.Name, s.If)
@@ -3387,7 +3407,7 @@ func TestEngine_OrgStateGitSteps(t *testing.T) {
 
 // writeOutsideApply is the plan job's presence-only test of the org write
 // secrets: a boolean, never a value.
-const writeOutsideApply = "${{ secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}"
+const writeOutsideApply = "${{ secrets.GHYAML_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}"
 
 // The final review's finding 2: an org write secret stored as a repository
 // or organization secret (not in the environment apply) reaches every job,
@@ -3409,7 +3429,7 @@ func TestEngine_OrgWriteSecretsOutsideApplyRefused(t *testing.T) {
 		}
 	}
 	const msg = "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
-	write := []string{"GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"}
+	write := []string{"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"}
 	for _, kind := range []string{"org", "user"} {
 		for _, leaked := range append([]string{""}, write...) {
 			for _, ev := range []string{"pull_request", "push", "schedule", "workflow_dispatch"} {
@@ -3626,5 +3646,100 @@ func TestEngine_OrgNeverTakesStateRepoSecret(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no step sets GITHUB_YAML_STATE_REPO")
+	}
+}
+
+// The App token steps and OpenTofu take the App's client ID, never its
+// numeric App ID: create-github-app-token v3 deprecates app-id ("Use
+// 'client-id' instead."), and a JWT's iss may be either (GitHub's JWT docs
+// recommend the client ID), so the provider's GITHUB_APP_ID gets the client
+// ID too. The v0.4.0 names GHYAML_READ_APP_ID and GHYAML_WRITE_APP_ID stay
+// declared and optional, so a caller not yet upgraded still validates, but
+// no step reads them, and a caller that passes only them fails Secrets
+// present with an error that names the secret to set.
+func TestEngine_AppClientIDNotAppID(t *testing.T) {
+	appIDInput := regexp.MustCompile(`(?m)^\s*app-id\s*:`)
+	old := map[string]string{"GHYAML_READ_APP_ID": "READ", "GHYAML_WRITE_APP_ID": "WRITE"}
+	appIDEnv := 0
+	for _, f := range engineWorkflows(t) {
+		if appIDInput.Match(f.raw) {
+			t.Errorf("%s passes the deprecated app-id input", f.name)
+		}
+		for jn, j := range f.w.Jobs {
+			for _, s := range j.Steps {
+				for _, n := range stepSecrets(s) {
+					if old[n] != "" {
+						t.Errorf("%s job %s step %q reads %s; only GHYAML_%s_APP_CLIENT_ID is read", f.name, jn, s.Name, n, old[n])
+					}
+				}
+				if v, ok := s.Env["GITHUB_APP_ID"]; ok {
+					appIDEnv++
+					if v != "${{ secrets.GHYAML_READ_APP_CLIENT_ID }}" && v != "${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}" {
+						t.Errorf("%s job %s step %q GITHUB_APP_ID = %q, want a GHYAML_*_APP_CLIENT_ID secret", f.name, jn, s.Name, v)
+					}
+				}
+			}
+		}
+	}
+	if appIDEnv == 0 {
+		t.Error("no step sets GITHUB_APP_ID")
+	}
+	f := engineWorkflow(t, planApplyFile)
+	wc, _ := f.w.On["workflow_call"].(map[string]any)
+	sec, _ := wc["secrets"].(map[string]any)
+	for n := range old {
+		spec, ok := sec[n].(map[string]any)
+		if !ok || spec["required"] != false {
+			t.Errorf("v0.4.0 secret %s = %v, want declared with required: false", n, sec[n])
+		}
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	n := 0
+	for jn, j := range f.w.Jobs {
+		if stepIndex(j, "Secrets present") < 0 {
+			continue
+		}
+		s := stepByName(t, f.w, jn, "Secrets present")
+		for _, upgraded := range []bool{false, true} {
+			ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", callInputsKind("org", "private", ""), plan)
+			secrets := ctx["secrets"].(map[string]any)
+			// A job outside the environment apply sees no write secret.
+			if jn != "apply" {
+				for k := range secrets {
+					if strings.HasPrefix(k, "GHYAML_WRITE_") {
+						secrets[k] = ""
+					}
+				}
+			}
+			if !upgraded {
+				secrets["GHYAML_READ_APP_CLIENT_ID"], secrets["GHYAML_WRITE_APP_CLIENT_ID"] = "", ""
+			}
+			out, code := runStepScript(t, s, "", envIn(t, s, ctx), nil)
+			if upgraded {
+				if code != 0 {
+					t.Errorf("job %s: client IDs set, old names too: exit %d\n%s", jn, code, out)
+				}
+				continue
+			}
+			n++
+			if code != 1 {
+				t.Errorf("job %s: only the v0.4.0 App ID secrets: exit %d, want 1\n%s", jn, code, out)
+			}
+			for p, inNeed := range map[string]bool{"READ": true, "WRITE": jn == "apply"} {
+				name := "GHYAML_" + p + "_APP_CLIENT_ID"
+				msg := "::error::" + name + " is empty: set " + name + " (the App's client ID, Iv23"
+				if strings.Contains(out, msg) != inNeed {
+					t.Errorf("job %s: output has %q = %v, want %v:\n%s", jn, msg, !inNeed, inNeed, out)
+				}
+			}
+			for _, v := range []string{"read-app-id", "write-app-id"} {
+				if strings.Contains(out, v) {
+					t.Errorf("job %s: output prints a secret value:\n%s", jn, out)
+				}
+			}
+		}
+	}
+	if n != 3 {
+		t.Errorf("%d jobs checked, want 3 (preflight, plan, apply)", n)
 	}
 }

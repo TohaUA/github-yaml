@@ -756,3 +756,36 @@ func TestEngineUpgradingCallerKeys(t *testing.T) {
 		t.Error("docs/upgrading.md v0.3.2 to v0.4.0: does not mention ci.unsafe")
 	}
 }
+
+// TestEngineAppClientIDDocs: the org Apps are named by their client ID
+// (create-github-app-token's client-id input; app-id is deprecated), so
+// docs/ci.md, the org README and the release notes say where it is found,
+// that the v0.4.0 GHYAML_*_APP_ID secrets are no longer read, and how a
+// v0.4.0 org config repository moves over.
+func TestEngineAppClientIDDocs(t *testing.T) {
+	wf := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	if !strings.Contains(wf, "client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}") || strings.Contains(wf, "app-id:") {
+		t.Fatal("ghyaml-plan-apply.yml no longer mints with client-id; update the docs and this test")
+	}
+	org := engineFlat(engineSection(t, "docs/ci.md", "## Organizations"))
+	readme := engineFlat(templateREADME(t, "init_org_git_ci"))
+	notes := engineDoc(t, "docs/releases/v0.4.1.md")
+	up := engineFlat(engineSection(t, "docs/upgrading.md", "## v0.4.0 to v0.4.1"))
+	for name, doc := range map[string]string{"docs/ci.md Organizations": org, "init_org_git_ci README": readme, "docs/releases/v0.4.1.md": notes, "docs/upgrading.md v0.4.0 to v0.4.1": up} {
+		for _, want := range []string{"`GHYAML_READ_APP_CLIENT_ID`", "`GHYAML_WRITE_APP_CLIENT_ID`", "Client ID"} {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+	for name, doc := range map[string]string{"docs/ci.md Organizations": org, "docs/releases/v0.4.1.md": notes, "docs/upgrading.md v0.4.0 to v0.4.1": up} {
+		for _, want := range []string{"`client-id`", "`GHYAML_READ_APP_ID`", "`GITHUB_APP_ID`"} {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+	if !strings.Contains(up, "go tool github-yaml upgrade") {
+		t.Error("docs/upgrading.md v0.4.0 to v0.4.1: does not say to run upgrade")
+	}
+}

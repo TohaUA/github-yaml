@@ -365,7 +365,12 @@ step, leaves no plan file.
 error or one of those stacks has no saved plan, and then decides from each
 plan file itself: it runs `tofu show` on every `.tfplan` with that
 stack's environment and applies, one at a time, those that are not
-`No changes.`, repo stacks first and the org stack last.
+`No changes.` (an outputs-only plan is applied), repo stacks first and the
+org stack last. A plan whose `tofu show` said `No changes.` at plan time
+leaves `<plan>.tfplan.nochanges`, the plan file's SHA-256; `apply-all`
+skips that stack without `tofu init` or `tofu show` while the plan file
+still has that hash, so applying one stack of many does not open the
+others.
 
 **State locking** is off unless `backend.lock: true` is set in
 `github-yaml.yaml`; then `init` passes `-backend-config=use_lockfile=true`.

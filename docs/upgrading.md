@@ -106,6 +106,35 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.4.0 to v0.4.1
+
+v0.4.1 is a patch release ([docs/releases/v0.4.1.md](releases/v0.4.1.md)):
+every v0.4.0 file stays valid, and a user config repository's callers are
+unchanged apart from the pins. An organization config repository with CI
+moves from the numeric App IDs to the Apps' client IDs, because
+`actions/create-github-app-token` v3 deprecates `app-id` in favour of
+`client-id`:
+
+1. For each App, copy its client ID (`Iv23…`) from Client ID on the App's
+   settings page (organization settings, Developer settings, GitHub Apps,
+   the App's Edit).
+2. Create `GHYAML_READ_APP_CLIENT_ID` (the read App's client ID) as a
+   repository secret, and `GHYAML_WRITE_APP_CLIENT_ID` (the write App's) as
+   a secret of the environment `apply` only, next to the existing
+   `GHYAML_*_APP_KEY` secrets.
+3. Run `go tool github-yaml upgrade`: it moves the pins and rewrites
+   `.github/workflows/github-as-code.yml` to pass the two client ID secrets
+   instead of `GHYAML_READ_APP_ID` and `GHYAML_WRITE_APP_ID`. Merge it.
+4. Delete the secrets `GHYAML_READ_APP_ID` and `GHYAML_WRITE_APP_ID`; no
+   step reads them any more.
+
+Until both client ID secrets exist, every run fails in Secrets present with
+`GHYAML_READ_APP_CLIENT_ID is empty: set GHYAML_READ_APP_CLIENT_ID (the
+App's client ID, Iv23…, …)` (and the same for the write App in the apply
+job), before any token is minted. OpenTofu now gets the client ID as
+`GITHUB_APP_ID` in CI; a local `op.env` may keep the numeric App ID in
+`GITHUB_APP_ID`, since GitHub accepts either as the JWT issuer.
+
 ## v0.3.2 to v0.4.0
 
 v0.4.0 adds CI for organization config repositories in state mode git

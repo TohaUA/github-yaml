@@ -1262,8 +1262,16 @@ func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
 		t.Fatalf("summary after plan --repo a:\n%s\nwant\n%s", got, want)
 	}
 	// Even a summary that still says "No changes." for a cannot hide a's
-	// saved plan: apply-all reads the plan files.
+	// saved plan: apply-all reads the plan files. Without the no-changes
+	// records of b and org (TestApplyAllSkipsRecordedNoChangeStacks covers
+	// them), it shows every plan file.
 	os.WriteFile(sumPath, []byte("repos/a: No changes.\nrepos/b: No changes.\norg: No changes.\n"), 0o644)
+	for _, s := range []Stack{RepoStack("b"), OrgStack()} {
+		if err := os.Remove(filepath.Join(cfg.Dir, NoChangesFile(s))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := len(readCalls(t, e.tfLog))
 	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
@@ -1272,7 +1280,7 @@ func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
 	}
 	// apply-all showed every attempted stack's plan file, with its own env.
 	shown := map[string]string{}
-	for _, c := range readCalls(t, e.tfLog) {
+	for _, c := range readCalls(t, e.tfLog)[n:] {
 		if c.sub() == "show" && !slices.Contains(c.args, "-json") {
 			shown[filepath.Base(c.args[len(c.args)-1])] = c.env["TF_DATA_DIR"]
 		}
@@ -1284,6 +1292,82 @@ func TestApplyAllDecidesFromPlanFiles(t *testing.T) {
 		}
 		if got := shown[filepath.Base(PlanFile(s))]; got != dd {
 			t.Errorf("show of %s: TF_DATA_DIR %q, want %q", PlanFile(s), got, dd)
+		}
+	}
+}
+
+// apply-all opens (tofu init, then show) only the stacks whose saved plan
+// may have changes. plan-all records, next to a plan file whose show said
+// "No changes.", that file's SHA-256 (NoChangesFile); apply-all skips such a
+// stack without any OpenTofu call while the plan file still has that hash.
+// An outputs-only plan has changes and is applied; a plan file rewritten
+// after plan-all is shown again, whatever its record says.
+func TestApplyAllSkipsRecordedNoChangeStacks(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	dir := filepath.Join(e.tmp, "shows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("Changes to Outputs:\n  ~ import_keys = {}\n"), 0o644)
+	t.Setenv("FAKE_TF_DIR", dir)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b", "c"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []Stack{RepoStack("a"), RepoStack("b"), RepoStack("c"), OrgStack()} {
+		_, err := os.Stat(filepath.Join(cfg.Dir, NoChangesFile(s)))
+		if want := s != RepoStack("b"); (err == nil) != want {
+			t.Errorf("%s: no-changes record exists = %v, want %v", NoChangesFile(s), err == nil, want)
+		}
+	}
+	// opened lists the stacks (by TF_DATA_DIR base) of every init and
+	// show call after the first n calls.
+	opened := func(n int) []string {
+		var out []string
+		for _, c := range readCalls(t, e.tfLog)[n:] {
+			if c.sub() == "init" || c.sub() == "show" {
+				out = append(out, c.sub()+" "+filepath.Base(c.env["TF_DATA_DIR"]))
+			}
+		}
+		return out
+	}
+	n := len(readCalls(t, e.tfLog))
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := opened(n), []string{"init b", "show b", "init b"}; !slices.Equal(got, want) {
+		t.Errorf("apply-all opened %q, want only b (init, show, then apply's init)", got)
+	}
+	if got := applied(t, e); !slices.Equal(got, []string{"b.tfplan"}) {
+		t.Fatalf("applied %q, want the outputs-only b.tfplan", got)
+	}
+
+	// Plan again; then the org plan file is replaced after plan-all (its
+	// record still names the old hash; a repo stack's saved API diff would
+	// refuse a replaced plan anyway): apply-all shows it and applies it.
+	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	pf := filepath.Join(cfg.Dir, PlanFile(OrgStack()))
+	if err := os.WriteFile(pf, []byte("fakeplan org\nPlan: 0 to add, 1 to change, 0 to destroy.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n = len(readCalls(t, e.tfLog))
+	before := len(applied(t, e))
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got := applied(t, e)[before:]; !slices.Equal(got, []string{"b.tfplan", "org.tfplan"}) {
+		t.Fatalf("applied %q, want b.tfplan and the rewritten org.tfplan", got)
+	}
+	for _, o := range opened(n) {
+		if strings.HasSuffix(o, " a") || strings.HasSuffix(o, " c") {
+			t.Errorf("apply-all opened %q, a stack with a valid no-changes record", o)
 		}
 	}
 }

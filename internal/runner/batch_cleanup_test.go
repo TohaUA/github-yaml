@@ -23,7 +23,7 @@ func TestPlanAll_FailureLeavesNoStalePlans(t *testing.T) {
 	if _, err := PlanAll(cfg, 2, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"repos/a.tfplan", "repos/b.tfplan", "summary.txt"} {
+	for _, p := range []string{"repos/a.tfplan", "repos/b.tfplan", "repos/a.tfplan.nochanges", "summary.txt"} {
 		if _, err := os.Stat(filepath.Join(plans, p)); err != nil {
 			t.Fatalf("after the first plan-all: %v", err)
 		}
@@ -56,7 +56,7 @@ func TestPlanAll_FailureLeavesNoStalePlans(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasSuffix(p, ".tfplan") {
+		if !d.IsDir() && (strings.HasSuffix(p, ".tfplan") || strings.HasSuffix(p, ".tfplan.nochanges")) {
 			stale = append(stale, p)
 		}
 		return nil

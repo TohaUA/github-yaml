@@ -24,11 +24,19 @@
 # GITHUB_TOKEN of that step. A kind org step never falls back to a user PAT
 # secret: without its App token its GITHUB_TOKEN is empty, which
 # --secrets env refuses:
-#   GHYAML_READ_APP_ID, GHYAML_READ_APP_KEY    read App (repository secrets):
-#                       preflight, plan, Plan again, watch; clones the state
-#   GHYAML_WRITE_APP_ID, GHYAML_WRITE_APP_KEY  write App, secrets of the
-#                       apply environment only: Apply, Push state; pushes
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY    read App (repository
+#                       secrets): preflight, plan, Plan again, watch; clones
 #                       the state
+#   GHYAML_WRITE_APP_CLIENT_ID, GHYAML_WRITE_APP_KEY  write App, secrets of
+#                       the apply environment only: Apply, Push state;
+#                       pushes the state
+# A *_APP_CLIENT_ID is the App's client ID (Iv23…, "Client ID" on the App's
+# settings page): the token steps' client-id input, and the GITHUB_APP_ID
+# OpenTofu signs its JWT with (iss may be the client ID or the App ID; GitHub
+# recommends the client ID). The v0.4.0 names GHYAML_READ_APP_ID and
+# GHYAML_WRITE_APP_ID stay declared so a caller not yet upgraded still
+# validates; nothing reads them, and Secrets present fails such a caller
+# with the name to set.
 #   GHYAML_STATE_KEY    the state key (repository secret)
 #   GHYAML_BILLING_EMAIL  the organization's billing email
 #                       (TF_VAR_billing_email; repository secret)
@@ -70,13 +78,20 @@ on:
         required: false
       GHYAML_STATE_REPO:
         required: false
-      GHYAML_READ_APP_ID:
+      GHYAML_READ_APP_CLIENT_ID:
         required: false
       GHYAML_READ_APP_KEY:
         required: false
-      GHYAML_WRITE_APP_ID:
+      GHYAML_WRITE_APP_CLIENT_ID:
         required: false
       GHYAML_WRITE_APP_KEY:
+        required: false
+      # v0.4.0 names, declared for callers not yet upgraded; never read.
+      GHYAML_READ_APP_ID:
+        description: Not read since v0.4.1; set GHYAML_READ_APP_CLIENT_ID
+        required: false
+      GHYAML_WRITE_APP_ID:
+        description: Not read since v0.4.1; set GHYAML_WRITE_APP_CLIENT_ID
         required: false
       GHYAML_BILLING_EMAIL:
         required: false
@@ -183,11 +198,11 @@ jobs:
       - name: Secrets present
         if: github.actor != 'dependabot[bot]'
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_READ_APP_ID GHYAML_READ_APP_KEY
+          NEED: GHYAML_READ_TOKEN GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
-          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
         run: |
           set -euo pipefail
@@ -200,7 +215,13 @@ jobs:
             esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
-              echo "::error::$n is empty"
+              case $n in
+                *_APP_CLIENT_ID)
+                  # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
+                  # which is not read any more.
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page); ${n%_CLIENT_ID}_ID, the numeric App ID, is not read since v0.4.1" ;;
+                *) echo "::error::$n is empty" ;;
+              esac
               missing=1
             fi
           done
@@ -221,7 +242,7 @@ jobs:
         if: inputs.kind == 'org' && github.actor != 'dependabot[bot]'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
           owner: ${{ github.repository_owner }}
       # In an organization the owner is the org: both actors of every run
@@ -340,17 +361,17 @@ jobs:
       - name: Secrets present
         if: needs.preflight.outputs.validate_only != 'true'
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
-          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
           GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
           # Presence only, a boolean: no write secret value enters this job.
-          WRITE_SECRET_OUTSIDE_APPLY: ${{ secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}
+          WRITE_SECRET_OUTSIDE_APPLY: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}
         run: |
           set -euo pipefail
           missing=0
@@ -362,7 +383,13 @@ jobs:
             esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
-              echo "::error::$n is empty"
+              case $n in
+                *_APP_CLIENT_ID)
+                  # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
+                  # which is not read any more.
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page); ${n%_CLIENT_ID}_ID, the numeric App ID, is not read since v0.4.1" ;;
+                *) echo "::error::$n is empty" ;;
+              esac
               missing=1
             fi
           done
@@ -390,7 +417,7 @@ jobs:
         if: needs.preflight.outputs.validate_only != 'true' && inputs.kind == 'org'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
           owner: ${{ github.repository_owner }}
       # An empty GITHUB_YAML_STATE_REPO (scope private or all) is unset to
@@ -405,7 +432,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
-          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
@@ -606,17 +633,17 @@ jobs:
           fi
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_WRITE_TOKEN GHYAML_WRITE_APP_ID GHYAML_WRITE_APP_KEY
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_WRITE_TOKEN GHYAML_WRITE_APP_CLIENT_ID GHYAML_WRITE_APP_KEY
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
-          GHYAML_READ_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
           GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
           GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
-          GHYAML_WRITE_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GHYAML_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}
         run: |
           set -euo pipefail
@@ -629,7 +656,13 @@ jobs:
             esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
-              echo "::error::$n is empty"
+              case $n in
+                *_APP_CLIENT_ID)
+                  # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
+                  # which is not read any more.
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page); ${n%_CLIENT_ID}_ID, the numeric App ID, is not read since v0.4.1" ;;
+                *) echo "::error::$n is empty" ;;
+              esac
               missing=1
             fi
           done
@@ -699,7 +732,7 @@ jobs:
         if: inputs.kind == 'org'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.GHYAML_READ_APP_ID }}
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
           owner: ${{ github.repository_owner }}
       # No plan is stored between jobs: plan again here and apply only the
@@ -710,7 +743,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
-          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_ID }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
@@ -755,7 +788,7 @@ jobs:
         if: inputs.kind == 'org'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          client-id: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
           owner: ${{ github.repository_owner }}
       - name: Apply
@@ -763,7 +796,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
-          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
@@ -776,7 +809,7 @@ jobs:
         if: always() && inputs.kind == 'org' && steps.org_owner.outcome == 'success'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          client-id: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
           owner: ${{ github.repository_owner }}
       # Plan again makes .state, the clone of the state branch. With it the
@@ -793,7 +826,7 @@ jobs:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.write_app_push.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
-          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_ID }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app_push.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
         run: |
