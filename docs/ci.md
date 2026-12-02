@@ -155,13 +155,32 @@ can never be approved.
 
 By default (`ci.unsafe: hold`) an unsafe plan on `main` in a repository that
 is not public waits for the dispatch above. With `ci.unsafe: auto` in
-`github-yaml.yaml`, every plan applies on merge to `main`, unsafe ones
-included: the pull request review is the only gate. Then:
+`github-yaml.yaml`, every plan on `main` applies, unsafe ones included.
+
+What applies is the plan current at the push or dispatch, not the one the
+pull request showed: the push plans against GitHub as it is then, so it
+applies anything merged to `main` since, including drift the pull request
+did not show. The collaborators and labels resources are authoritative: a
+collaborator added on GitHub is removed and a label created there is
+deleted (provider 6.13.0: `updateUserCollaboratorsAndInvites` and
+`resourceGithubIssueLabelsCreateOrUpdate` remove what the config does not
+list), for every repository whose file manages `access` or `labels`. Under `hold` such a change is unsafe and
+waits; under `auto` it applies on the next push. The daily drift run
+reports it, if it runs first.
+
+**Prerequisite:** a ruleset on `main` that requires a pull request, with no
+bypass. Without one, a push straight to `main` applies its unsafe changes
+with no pull request at all.
+
+Then:
 
 - `apply-skipped` never runs for an unsafe plan, and no digest or dispatch
   command is printed: a merged destructive change applies immediately (a
-  delete, a replace, an archived repository, a loosened ruleset), in
-  environment `apply`, with the write credentials of that environment.
+  removed collaborator, a deleted label or ruleset, an archived repository,
+  a loosened ruleset), in environment `apply`, with the write credentials
+  of that environment. A plan that deletes or replaces a repository still
+  fails its stack and never applies
+  ([Repositories are archived, never deleted](../README.md#repositories-are-archived-never-deleted)).
 - Everything else stays: the apply job plans again and applies only when
   that plan's digest equals the plan job's (and `approve_digest`, when a
   dispatch gives one); pull requests and the drift run never apply; a
@@ -179,10 +198,9 @@ caller's `with:` (only for `auto`, so the caller of a config without the
 key is unchanged), and the plan job runs `validate --ci-unsafe <input>`,
 which fails when the input differs from `ci.unsafe`; no apply job runs
 without that job. Turning it on therefore takes a change to
-`github-yaml.yaml` and to a workflow file, both on `main`, and a push of a
-workflow file needs the `workflows` permission a plain Contents write
-token or App lacks. Set `ci.unsafe`, run `go tool github-yaml upgrade`,
-and merge both files in one pull request.
+`github-yaml.yaml` and to a workflow file, both on `main`; with the ruleset
+above, both go through a pull request. Set `ci.unsafe`, run `go tool
+github-yaml upgrade`, and merge both files in one pull request.
 
 ## The digest
 

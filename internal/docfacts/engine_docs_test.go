@@ -6,6 +6,7 @@ package docfacts
 // break a check.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -599,3 +600,72 @@ func TestEngineUnsafeAutoDocs(t *testing.T) {
 		t.Error("init_user_git_public README: does not say ci.unsafe auto is refused in scope public")
 	}
 }
+
+// TestEngineUnsafeAutoScope: ci.unsafe auto applies the plan current at the
+// push or dispatch, so it reverts drift the pull request never showed (the
+// collaborators and labels resources are authoritative), and a push straight
+// to main skips the pull request. Every doc that describes auto says both,
+// and names the ruleset as a prerequisite; none calls the pull request
+// review the only gate, and the held-plan sentence is scoped to hold.
+func TestEngineUnsafeAutoScope(t *testing.T) {
+	access := engineRead(t, "terraform/modules/repository/access.tf")
+	labels := engineRead(t, "terraform/modules/repository/labels.tf")
+	if !strings.Contains(access, `resource "github_repository_collaborators" "this"`) || !strings.Contains(labels, `resource "github_issue_labels" "this"`) {
+		t.Fatal("the repository module no longer manages collaborators and labels with the authoritative resources; update the drift example in the docs and this test")
+	}
+	const (
+		drift   = "including drift the pull request did not show"
+		ruleset = "a ruleset on main that requires a pull request, with no bypass"
+	)
+	plain := func(s string) string { return strings.ReplaceAll(engineFlat(s), "`", "") }
+	var schema struct {
+		Properties struct {
+			CI struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"ci"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(engineRead(t, "schema/config.schema.json")), &schema); err != nil {
+		t.Fatal(err)
+	}
+	row := engineBetween(t, "README.md", engineRead(t, "README.md"), "| `ci.unsafe` | no |", "\n")
+	docs := map[string]string{
+		"docs/ci.md Gating":            plain(engineSection(t, "docs/ci.md", "## Gating")),
+		"README.md ci.unsafe row":      plain(row),
+		"docs/releases/v0.4.0.md":      plain(engineRead(t, "docs/releases/v0.4.0.md")),
+		"schema ci.unsafe description": plain(schema.Properties.CI.Properties["unsafe"].Description),
+		"init_user_git_private README": plain(templateREADME(t, "init_user_git_private")),
+		"init_org_git_ci README":       plain(templateREADME(t, "init_org_git_ci")),
+	}
+	for name, doc := range docs {
+		for _, want := range []string{drift, ruleset} {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+	for _, rel := range []string{
+		"README.md", "docs/ci.md", "docs/releases/v0.4.0.md", "schema/config.schema.json",
+		"internal/scaffold/templates/README.md.tmpl",
+		"internal/scaffold/templates/github-yaml.yaml.tmpl",
+		"internal/scaffold/templates/workflow-github-as-code.yml.tmpl",
+	} {
+		if s := engineDoc(t, rel); strings.Contains(strings.ReplaceAll(s, "# ", ""), "pull request review is the only gate") {
+			t.Errorf("%s: calls the pull request review the only gate; auto also applies drift and anything merged since", rel)
+		}
+	}
+	for _, golden := range []string{"init_user_git_private", "init_org_git_ci"} {
+		readme := engineFlat(templateREADME(t, golden))
+		all := strings.Count(strings.ToLower(readme), "an unsafe plan is never applied on push")
+		scoped := strings.Count(readme, "With the default `ci.unsafe: hold`, an unsafe plan is never applied on push")
+		if all == 0 || all != scoped {
+			t.Errorf("%s README: %d of %d \"never applied on push\" sentences are scoped to the default ci.unsafe: hold", golden, scoped, all)
+		}
+	}
+	if strings.Contains(engineDoc(t, "docs/ci.md"), "`workflows` permission") {
+		t.Error("docs/ci.md: claims pushing a workflow file needs the workflows permission; docs.github.com does not say so for deploy keys or every token kind")
+	}
+}
+

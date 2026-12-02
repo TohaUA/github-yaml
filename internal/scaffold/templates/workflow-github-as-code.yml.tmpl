@@ -27,7 +27,8 @@
 {%- end%}
 {%- if eq .Unsafe "auto"%}
 # ci.unsafe auto: an unsafe plan applies on merge to main like a safe one,
-# after the same digest check; the pull request review is the only gate.
+# after the same digest check, drift included; protect main with a ruleset
+# that requires a pull request, with no bypass.
 {%- else%}
 # An unsafe plan in a private repository is applied only by a dispatch from
 # main with the digest the held run printed.

@@ -700,8 +700,9 @@ request, with no bypass.
   state branch, with the same log, class and digest as described in
   docs/ci.md.
 - **Apply** (`main` only, when the plan has changes, in environment
-  `apply`): a safe plan applies on merge. An unsafe plan is never applied
-  on push: the run shows a notice with its digest; an organization owner
+  `apply`): a safe plan applies on merge. With the default `ci.unsafe:
+  hold`, an unsafe plan is never applied on push: the run shows a notice
+  with its digest; an organization owner
   reads the plan, then applies exactly that plan:
 
   ```sh
@@ -709,10 +710,12 @@ request, with no bypass.
   ```
 
   With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
-  upgrade`, and merge both files), an unsafe plan applies on merge like a
-  safe one: the pull request review is the only gate, `apply-skipped` never
-  runs for an unsafe plan, and a merged destructive change applies
-  immediately.
+  upgrade`, and merge both files), an unsafe plan applies like a safe one:
+  `apply-skipped` never runs for an unsafe plan, and a merged destructive
+  change applies immediately. It applies the plan current at the push or
+  dispatch, including drift the pull request did not show (a collaborator
+  or label added on GitHub is removed). Prerequisite: a ruleset on `main`
+  that requires a pull request, with no bypass.
 
   The apply job plans again with the read App and applies only when that
   plan's digest equals the plan job's (and the approved one), checks again

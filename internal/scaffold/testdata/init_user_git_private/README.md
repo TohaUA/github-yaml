@@ -690,7 +690,8 @@ table, the adopt flow, the digest) is
   state repository, and every name in `repos.self`.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in
   environment `apply`. (Prevent self-review only matters on a public repository's
-  `apply-review`: leave it off there.) An unsafe plan is never applied on push: the run shows a notice
+  `apply-review`: leave it off there.) With the default `ci.unsafe: hold`,
+  an unsafe plan is never applied on push: the run shows a notice
   with its digest; the owner reads the plan (`task plan-all -- --classify`
   prints it locally as `digest: sha256:<hex>`; `approve_digest` takes the
   64 hex digits after `sha256:`), then applies exactly that plan:
@@ -704,10 +705,13 @@ table, the adopt flow, the digest) is
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
   With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
-  upgrade`, and merge both files), an unsafe plan applies on merge in
-  environment `apply` like a safe one, after the same digest check: the pull
-  request review is the only gate, `apply-skipped` never runs for an unsafe
-  plan, and a merged destructive change applies immediately.
+  upgrade`, and merge both files), an unsafe plan applies in environment
+  `apply` like a safe one, after the same digest check: `apply-skipped`
+  never runs for an unsafe plan, and a merged destructive change applies
+  immediately. It applies the plan current at the push or dispatch,
+  including drift the pull request did not show (a collaborator or label
+  added on GitHub is removed). Prerequisite: a ruleset on `main` that
+  requires a pull request, with no bypass.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state"). With `ci.watch`, it also reports a watched workflow that GitHub
