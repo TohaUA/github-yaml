@@ -1034,6 +1034,8 @@ locking and the empty-state push behind `rename` and `forget` are proven on the
 local backend only, not on the S3 store. Keep `backend.lock` off and run one
 operator at a time.
 
+What comes next is in [ROADMAP.md](ROADMAP.md).
+
 ## Releases
 
 See [docs/upgrading.md](docs/upgrading.md) for what each release type may
