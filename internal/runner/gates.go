@@ -360,3 +360,72 @@ func logExpiryGate(date string) {
 func logStackGate(s Stack, ge *stackGateError) {
 	fmt.Fprintf(stdWriter{err: true}, "%s: %s\n", StackName(s), ge.Error())
 }
+
+// repositoryDestroyed fails a plan that deletes a github_repository, alone
+// or as half of a replace (either order), in any stack. The repository
+// module sets archive_on_destroy (terraform/modules/repository/main.tf), and
+// provider v6.13.0's delete then archives the repository instead
+// (resource_github_repository.go resourceGithubRepositoryDelete): a replace
+// archives the existing repository, then fails to create one under the taken
+// name, and a plain delete archives it behind the YAML's back. A plain
+// delete cannot come from the YAML (the repo root always declares the
+// resource), so it is a stale tree or a bug; it is refused all the same.
+// The refusal names the repository and why the plan replaces it: the
+// top-level attributes of change.replace_paths (fork, source_owner and
+// source_repo force a new resource in v6.13.0's CustomizeDiff; the module
+// lists them in ignore_changes, so a YAML edit alone does not plan that), a
+// tainted instance, or the plan's action_reason. It is one line without quote
+// characters, so --log summary prints all of it.
+func repositoryDestroyed(p planJSON, owner string, s Stack) error {
+	yaml := "the YAML"
+	if s.Kind == "repo" {
+		yaml = StackName(s) + ".yaml"
+	}
+	const retire = "; to retire a repository set archived: true; re-creating or deleting a repository is a manual owner action outside github-yaml"
+	var parts []string
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode == "data" || rc.Type != "github_repository" || !slices.Contains(rc.Change.Actions, "delete") {
+			continue
+		}
+		name, _ := rc.Change.Before["name"].(string)
+		if name == "" {
+			name = rc.Address
+		}
+		repo := owner + "/" + name
+		reason := ""
+		if rc.ActionReason != "" {
+			reason = " (action_reason " + rc.ActionReason + ")"
+		}
+		if !slices.Contains(rc.Change.Actions, "create") {
+			parts = append(parts, fmt.Sprintf("the plan would delete repository %s%s; github-yaml never deletes a repository; with archive_on_destroy the delete archives it. Change %s back%s",
+				repo, reason, yaml, retire))
+			continue
+		}
+		var attrs []string
+		for _, path := range rc.Change.ReplacePaths {
+			if len(path) == 0 {
+				continue
+			}
+			if a, ok := path[0].(string); ok && !slices.Contains(attrs, a) {
+				attrs = append(attrs, a)
+			}
+		}
+		const replace = "the plan would replace repository %s (delete, then create)"
+		archives := fmt.Sprintf("with archive_on_destroy the delete archives %s and the create then fails on the taken name", repo)
+		switch {
+		case len(attrs) > 0:
+			parts = append(parts, fmt.Sprintf(replace+" because %s cannot change in place; %s. Change %s back%s",
+				repo, strings.Join(attrs, ", "), archives, yaml, retire))
+		case rc.ActionReason == "replace_because_tainted":
+			parts = append(parts, fmt.Sprintf(replace+" because the state marks it tainted (a create that failed part-way, or a manual taint); %s; clearing the taint is a manual owner action outside github-yaml",
+				repo, archives))
+		default:
+			parts = append(parts, fmt.Sprintf(replace+"; the plan names no forcing attribute%s; %s. Change %s back%s",
+				repo, reason, archives, yaml, retire))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(parts, "; "))
+}

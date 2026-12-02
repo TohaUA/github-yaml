@@ -649,6 +649,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err != nil {
 		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
+	// Before the create check: a replace also creates the repository, and
+	// is no vanished repository.
+	if err := repositoryDestroyed(pc, e.cfg.Owner, s); err != nil {
+		return res, err
+	}
 	res.AdoptClean, res.Offending = Classify(js, StateOnly)
 	res.Changes = planChanges(js)
 	if s.Kind == "repo" {
