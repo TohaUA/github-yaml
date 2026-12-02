@@ -108,7 +108,8 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## v0.4.1 to v0.4.2
 
-v0.4.2 is a patch release: every v0.4.1 file stays valid, and `go tool
+v0.4.2 is a patch release ([docs/releases/v0.4.2.md](releases/v0.4.2.md)):
+every v0.4.1 file stays valid, and `go tool
 github-yaml upgrade` moves the pins and the `$schema` headers as usual. It
 adds one CI failure. In a public config repository the preflight of
 `github-as-code.yml` and `rotate-state-key.yml` now reads the environment
