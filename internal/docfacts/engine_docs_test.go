@@ -570,7 +570,8 @@ func TestEngineUnsafeAutoDocs(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto` |",
+		"| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, started and re-run by the owner (kind user)",
+		"| push without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, kind user, `github.actor` or `github.triggering_actor` not the owner | as under `hold`",
 		"`apply-skipped` never runs for an unsafe plan",
 		"a merged destructive change applies immediately",
 		"`ci.unsafe: auto` is refused in scope `public`",
@@ -587,6 +588,18 @@ func TestEngineUnsafeAutoDocs(t *testing.T) {
 	}
 	if readme := engineDoc(t, "README.md"); !strings.Contains(readme, "| `ci.unsafe` | no |") {
 		t.Error("README.md: the configuration table has no ci.unsafe row")
+	}
+	// Kind user: only the owner's push applies under auto (the collaborator
+	// check cannot see an App or a deploy key); the docs say so.
+	for name, doc := range map[string]string{
+		"docs/ci.md Gating":            gating,
+		"docs/releases/v0.4.0.md":      engineFlat(notes),
+		"README.md":                    engineFlat(engineDoc(t, "README.md")),
+		"init_user_git_private README": engineFlat(templateREADME(t, "init_user_git_private")),
+	} {
+		if !strings.Contains(doc, "held as under `hold`") && !strings.Contains(doc, "falls back to `hold`") {
+			t.Errorf("%s: does not say a push by anyone but the owner is held under ci.unsafe auto", name)
+		}
 	}
 	for _, golden := range []string{"init_user_git_private", "init_org_git_ci"} {
 		readme := engineFlat(templateREADME(t, golden))

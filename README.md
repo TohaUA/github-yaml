@@ -115,7 +115,7 @@ Complete, validated config repos for a user and an organization are in
 | `backend.lock` | no | S3 state locking (`use_lockfile`); default `false`, see [State locking](#plan-all-and-apply-all) |
 | `env_file` | no | env file for `op run --env-file`, relative to the config repo; default `op.env` |
 | `ci.runner`, `ci.watch` | no | the CI callers' runner and the workflows the drift run watches; see [CI](#ci) |
-| `ci.unsafe` | no | `hold` (default) or `auto`: what CI does with an unsafe plan on `main`. `hold` waits for a dispatch with `approve_digest`; `auto` applies the plan current at the push or dispatch like a safe plan, unsafe changes included, including drift the pull request did not show (a collaborator or label added on GitHub is removed). Prerequisite: a ruleset on `main` that requires a pull request, with no bypass. Refused with `repos.visibility: public`. Run `upgrade` after changing it ([docs/ci.md](docs/ci.md#unsafe-plans-applied-on-merge-ciunsafe-auto)) |
+| `ci.unsafe` | no | `hold` (default) or `auto`: what CI does with an unsafe plan on `main`. `hold` waits for a dispatch with `approve_digest`; `auto` applies the plan current at the push or dispatch like a safe plan, unsafe changes included, including drift the pull request did not show (a collaborator or label added on GitHub is removed). Prerequisite: a ruleset on `main` that requires a pull request, with no bypass. Kind user: only a push or merge by the owner (actor and re-run actor) applies unsafe changes; anyone else's push, an App's bot included, is held as under `hold`. Refused with `repos.visibility: public`. Run `upgrade` after changing it ([docs/ci.md](docs/ci.md#unsafe-plans-applied-on-merge-ciunsafe-auto)) |
 
 `backend` is required for `state.mode: s3` and refused for `git`. State keys
 are `repos/<repo>.tfstate` and `org.tfstate`, under `<key_prefix>/` in S3 and
@@ -826,7 +826,8 @@ token is the exception: GitHub answers 200 without the merge settings.
   `task plan-all -- --classify` prints the same value on stdout, as
   `digest: sha256:<hex>`, when the tree and the state match what CI
   planned), unless `ci.unsafe: auto` applies it on merge in environment
-  `apply`, like a safe plan. It plans
+  `apply`, like a safe plan (kind user: only when the owner pushed or
+  merged, and re-ran it if re-run; otherwise it is held). It plans
   again, refuses when the digest differs from the plan job's or the
   approved one, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted

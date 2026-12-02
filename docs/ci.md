@@ -127,7 +127,8 @@ outputs `changes`, `class` (`safe` or `unsafe`) and `plan_digest`.
 | pull request from a fork | — | — | refused in preflight |
 | push, dispatch without `approve_digest` | `main` | safe | `apply` runs in environment `apply` |
 | push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: hold` (the default) | `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
-| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto` | `apply` runs in environment `apply`, as for a safe plan; `apply-skipped` does not run |
+| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, started and re-run by the owner (kind user) or any run that passed the organization owner check (kind org) | `apply` runs in environment `apply`, as for a safe plan; `apply-skipped` does not run |
+| push without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, kind user, `github.actor` or `github.triggering_actor` not the owner | as under `hold`: `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
 | push, dispatch | `main` | unsafe, public repository | `apply` runs in environment `apply-review` (required reviewer: the owner), whatever `ci.unsafe` says |
 | dispatch with `approve_digest` | `main` | any | `apply` runs only if `approve_digest` equals the plan job's digest; otherwise it fails before applying |
 | any | not `main` | — | no apply job |
@@ -172,6 +173,18 @@ reports it, if it runs first.
 bypass. Without one, a push straight to `main` applies its unsafe changes
 with no pull request at all.
 
+**Who can trigger it.** Kind user: an unsafe plan applies without a digest
+only when both `github.actor` (who pushed or merged) and
+`github.triggering_actor` (who re-ran it, on a re-run) are the repository
+owner (`github.repository_owner`, compared ignoring case). A push by anyone
+else, such as an installed App's bot merging its own pull request
+(automerge), a deploy key or another user, falls back to `hold`:
+`apply-skipped` prints the digest and the owner dispatches it. The
+collaborator check cannot see Apps or deploy keys, so this actor check is
+what stops them. Kind org: the preflight already requires both actors of a
+push or dispatch to be active organization owners, so a push by an App or a
+bot fails there.
+
 Then:
 
 - `apply-skipped` never runs for an unsafe plan, and no digest or dispatch
@@ -184,8 +197,10 @@ Then:
 - Everything else stays: the apply job plans again and applies only when
   that plan's digest equals the plan job's (and `approve_digest`, when a
   dispatch gives one); pull requests and the drift run never apply; a
-  dispatch must come from `main`; the owner and organization owner checks,
-  and the write secrets only in environment `apply`, are unchanged.
+  dispatch must come from `main`; the owner dispatch and organization owner
+  checks, and the write secrets only in environment `apply`, are unchanged.
+  The owner dispatch check covers dispatches only; a push is gated by the
+  actor check above.
 - In a repository that is public (live visibility), an unsafe plan still
   applies in `apply-review`, after its reviewer.
 - `ci.unsafe: auto` is refused in scope `public`: by `validate` (and every

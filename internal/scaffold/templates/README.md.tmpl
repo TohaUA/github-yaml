@@ -1012,7 +1012,9 @@ table, the adopt flow, the digest) is
   immediately. It applies the plan current at the push or dispatch,
   including drift the pull request did not show (a collaborator or label
   added on GitHub is removed). Prerequisite: a ruleset on `main` that
-  requires a pull request, with no bypass.
+  requires a pull request, with no bypass. Only a push or merge by the
+  owner (and a re-run by the owner) applies it; a push by anyone else, an
+  App's bot merging a pull request included, is held as under `hold`.
 {{- end}}
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
