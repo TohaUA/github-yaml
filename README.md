@@ -1026,13 +1026,18 @@ uses it.
 ## Status
 
 The latest release is on the [releases
-page](https://github.com/TohaUA/github-yaml/releases). v0.2 runs OpenTofu and
-adds encrypted git state, the CI scaffold and visibility scope; v0.1 ran
-Terraform with S3 state only. Before 1.0 a minor release may rename or remove
+page](https://github.com/TohaUA/github-yaml/releases). v0.4 adds CI for
+organization config repos (state mode git); v0.3 moved config-repo CI into
+reusable workflows that `upgrade` owns, with digest-bound approval of unsafe
+plans and CI adoption for user config repos; v0.2 runs OpenTofu and adds
+encrypted git state, the CI scaffold and visibility scope; v0.1 ran Terraform
+with S3 state only. Before 1.0 a minor release may rename or remove
 keys and ships the migrations for it (see [Releases](#releases)). S3 state
 locking and the empty-state push behind `rename` and `forget` are proven on the
 local backend only, not on the S3 store. Keep `backend.lock` off and run one
 operator at a time.
+
+What comes next is in [ROADMAP.md](ROADMAP.md).
 
 ## Releases
 
