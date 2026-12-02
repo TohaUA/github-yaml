@@ -616,3 +616,166 @@ func TestPlanOrg_ActionsSelectedSwitchFails(t *testing.T) {
 		t.Errorf("summary %q", s)
 	}
 }
+
+// repoChange is a module.repository.github_repository.this resource change
+// as `tofu show -json` prints it. replacePaths and actionReason are raw JSON
+// (empty leaves them out), as OpenTofu writes them for a replace: change
+// .replace_paths and the resource's action_reason.
+func repoChange(actions, before, after, replacePaths, actionReason string) string {
+	rc := `{"address":"module.repository.github_repository.this","mode":"managed","type":"github_repository","name":"this",` +
+		`"change":{"actions":` + actions + `,"before":` + before + `,"after":` + after + `,"after_unknown":{}`
+	if replacePaths != "" {
+		rc += `,"replace_paths":` + replacePaths
+	}
+	rc += `}`
+	if actionReason != "" {
+		rc += `,"action_reason":"` + actionReason + `"`
+	}
+	return rc + `}`
+}
+
+func repoPlan(changes ...string) string {
+	return `{"format_version":"1.2","resource_changes":[` + strings.Join(changes, ",") +
+		`],"planned_values":{"outputs":{"unmanaged":{"value":[]}}}}`
+}
+
+const (
+	repoBefore     = `{"name":"demo","archived":false,"fork":"false","source_owner":"","source_repo":"","archive_on_destroy":true}`
+	repoAfterFork  = `{"name":"demo","archived":false,"fork":"true","source_owner":"upstream","source_repo":"demo","archive_on_destroy":true}`
+	repoAfterTopic = `{"name":"demo","archived":false,"fork":"false","source_owner":"","source_repo":"","archive_on_destroy":true,"topics":["x"]}`
+)
+
+// archive_on_destroy turns the delete half of a replace into an archive, and
+// the create half then fails on the taken name; a plain delete would
+// archive the repository too. No plan that deletes a github_repository, alone
+// or in a replace, is ever kept for apply.
+func TestRepositoryDestroyed(t *testing.T) {
+	const tail = "Change repos/demo.yaml back; to retire a repository set archived: true; re-creating or deleting a repository is a manual owner action outside github-yaml"
+	for _, c := range []struct {
+		name, change string
+		want         []string // substrings of the error; nil: no error
+	}{
+		{"replace forced by fork attributes",
+			repoChange(`["delete","create"]`, repoBefore, repoAfterFork, `[["fork"],["source_owner"],["source_repo"]]`, "replace_because_cannot_update"),
+			[]string{"the plan would replace repository jdoe/demo (delete, then create) because fork, source_owner, source_repo cannot change in place;",
+				"with archive_on_destroy the delete archives jdoe/demo and the create then fails on the taken name", tail}},
+		{"create before destroy",
+			repoChange(`["create","delete"]`, repoBefore, repoAfterFork, `[["fork"]]`, "replace_because_cannot_update"),
+			[]string{"the plan would replace repository jdoe/demo (delete, then create) because fork cannot change in place;", tail}},
+		{"nested replace path names its top attribute",
+			repoChange(`["delete","create"]`, repoBefore, repoAfterFork, `[["template",0,"owner"]]`, "replace_because_cannot_update"),
+			[]string{"because template cannot change in place;"}},
+		{"tainted",
+			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_because_tainted"),
+			[]string{"the plan would replace repository jdoe/demo (delete, then create) because the state marks it tainted (a create that failed part-way, or a manual taint);",
+				"clearing the taint is a manual owner action outside github-yaml"}},
+		{"replace with no forcing attribute",
+			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_by_request"),
+			[]string{"the plan would replace repository jdoe/demo (delete, then create); the plan names no forcing attribute (action_reason replace_by_request);", tail}},
+		{"plain delete",
+			repoChange(`["delete"]`, repoBefore, `null`, ``, "delete_because_no_resource_config"),
+			[]string{"the plan would delete repository jdoe/demo (action_reason delete_because_no_resource_config); github-yaml never deletes a repository;", tail}},
+		{"delete of an archived repository",
+			repoChange(`["delete"]`, `{"name":"demo","archived":true}`, `null`, ``, ""),
+			[]string{"the plan would delete repository jdoe/demo; github-yaml never deletes a repository;"}},
+		{"in-place update", repoChange(`["update"]`, repoBefore, repoAfterTopic, ``, ""), nil},
+		{"archive in place", repoChange(`["update"]`, repoBefore, strings.Replace(repoBefore, `"archived":false`, `"archived":true`, 1), ``, ""), nil},
+		{"create", repoChange(`["create"]`, `null`, repoBefore, ``, ""), nil},
+		{"forget", repoChange(`["forget"]`, repoBefore, `null`, ``, ""), nil},
+		{"no-op", repoChange(`["no-op"]`, repoBefore, repoBefore, ``, ""), nil},
+		{"replace of another resource", `{"address":"module.repository.github_repository_deploy_key.this[\"ci\"]","mode":"managed",` +
+			`"type":"github_repository_deploy_key","name":"this","change":{"actions":["delete","create"],"before":{},"after":{}}}`, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := parsePlan([]byte(repoPlan(c.change)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = repositoryDestroyed(p, "jdoe", RepoStack("demo"))
+			if c.want == nil {
+				if err != nil {
+					t.Fatalf("err %v, want none", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err %q\nlacks %q", err, w)
+				}
+			}
+			// --log summary keeps a stack error's first line up to its first
+			// quote character: the refusal is one line without quotes.
+			if s := err.Error(); strings.ContainsAny(s, "\"`\n") {
+				t.Errorf("err %q has a quote or a newline", s)
+			}
+		})
+	}
+}
+
+// The gate fails the stack's plan in Plan and plan-all, with or without
+// --classify and --log summary (the CI flags): no plan file is kept, the
+// summary line carries the whole refusal, apply finds no saved plan, and a
+// replace is never reported as a vanished repository.
+func TestPlan_RepositoryReplaceOrDeleteFails(t *testing.T) {
+	for _, c := range []struct{ name, change, want string }{
+		{"replace", repoChange(`["delete","create"]`, repoBefore, repoAfterFork, `[["fork"]]`, "replace_because_cannot_update"),
+			"the plan would replace repository jdoe/demo (delete, then create) because fork cannot change in place;"},
+		{"delete", repoChange(`["delete"]`, repoBefore, `null`, ``, "delete_because_no_resource_config"),
+			"the plan would delete repository jdoe/demo (action_reason delete_because_no_resource_config);"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t)
+			shows(t, e, map[string]string{"demo.json": repoPlan(c.change)})
+			cfg := tree(t, "user", "", map[string]string{
+				"repos/demo.yaml": "@repo description: d\n",
+				"repos/good.yaml": "@repo description: g\n",
+			})
+			e.seed(t, "github/jdoe/repos/demo.tfstate", stateWithRepo)
+			plans := filepath.Join(cfg.Dir, ".plans")
+			const end = "re-creating or deleting a repository is a manual owner action outside github-yaml"
+
+			_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
+			var ve *VanishedError
+			if err == nil || errors.As(err, &ve) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("plan: err %v", err)
+			}
+			if exists(filepath.Join(plans, "repos", "demo.tfplan")) {
+				t.Fatal("plan: plan file kept")
+			}
+
+			opt := DefaultOptions()
+			opt.Classify, opt.Log = true, LogSummary
+			if _, err := PlanAll(cfg, 2, opt); err == nil || !strings.Contains(err.Error(), end) {
+				t.Fatalf("plan-all: err %v", err)
+			}
+			if exists(filepath.Join(plans, "repos", "demo.tfplan")) {
+				t.Error("plan-all: plan file kept")
+			}
+			if !exists(filepath.Join(plans, "repos", "good.tfplan")) {
+				t.Error("plan-all: the healthy stack's plan was removed")
+			}
+			sum := string(mustRead(t, filepath.Join(cfg.Dir, SummaryFile)))
+			var line string
+			for l := range strings.SplitSeq(sum, "\n") {
+				if strings.HasPrefix(l, "repos/demo: ") {
+					line = l
+				}
+			}
+			if !strings.HasPrefix(line, "repos/demo: error: ") || !strings.Contains(line, c.want) || !strings.HasSuffix(line, end) {
+				t.Errorf("summary line %q", line)
+			}
+			if err := Apply(cfg, RepoStack("demo"), DefaultOptions()); err == nil || !strings.Contains(err.Error(), "no saved plan") {
+				t.Errorf("apply: err %v", err)
+			}
+			if err := ApplyAll(cfg, DefaultOptions()); err == nil {
+				t.Error("apply-all after a failed plan-all: want an error")
+			}
+			if n := countSub(t, e, "apply"); n != 0 {
+				t.Errorf("terraform apply ran %d times", n)
+			}
+		})
+	}
+}

@@ -160,6 +160,13 @@ git commit -am "repos/web: archive"
 task verify
 ```
 
+This is how a repository is retired here: github-yaml never deletes one.
+The engine's repository module sets `archive_on_destroy = true`, and a plan
+that deletes or replaces a repository fails its stack and is never applied.
+Deleting `repos/web.yaml` does not retire it: nothing manages the
+repository then, and the next plan fails until the file is back.
+Deleting or transferring a repository is a manual owner action on GitHub.
+
 ### Rename a repository
 
 ```sh
@@ -690,7 +697,8 @@ table, the adopt flow, the digest) is
   state repository, and every name in `repos.self`.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in
   environment `apply`. (Prevent self-review only matters on a public repository's
-  `apply-review`: leave it off there.) An unsafe plan is never applied on push: the run shows a notice
+  `apply-review`: leave it off there.) With the default `ci.unsafe: hold`,
+  an unsafe plan is never applied on push: the run shows a notice
   with its digest; the owner reads the plan (`task plan-all -- --classify`
   prints it locally as `digest: sha256:<hex>`; `approve_digest` takes the
   64 hex digits after `sha256:`), then applies exactly that plan:
@@ -703,6 +711,16 @@ table, the adopt flow, the digest) is
   the one approved (and, for any run, the plan job's), then runs
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies in environment
+  `apply` like a safe one, after the same digest check: `apply-skipped`
+  never runs for an unsafe plan, and a merged destructive change applies
+  immediately. It applies the plan current at the push or dispatch,
+  including drift the pull request did not show (a collaborator or label
+  added on GitHub is removed). Prerequisite: a ruleset on `main` that
+  requires a pull request, with no bypass. Only a push or merge by the
+  owner (and a re-run by the owner) applies it; a push by anyone else, an
+  App's bot merging a pull request included, is held as under `hold`.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it ("Drift: revert" or "Drift: accept live
   state"). With `ci.watch`, it also reports a watched workflow that GitHub

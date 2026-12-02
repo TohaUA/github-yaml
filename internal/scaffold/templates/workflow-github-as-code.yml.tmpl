@@ -25,8 +25,14 @@
 #   GHYAML_STATE_REPO   owner/name of the private state repository
 {%- end%}
 {%- end%}
+{%- if eq .Unsafe "auto"%}
+# ci.unsafe auto: an unsafe plan applies on merge to main like a safe one,
+# after the same digest check, drift included; protect main with a ruleset
+# that requires a pull request, with no bypass.
+{%- else%}
 # An unsafe plan in a private repository is applied only by a dispatch from
 # main with the digest the held run printed.
+{%- end%}
 name: github-as-code
 
 on:
@@ -41,7 +47,11 @@ on:
       approve_digest:
         type: string
         default: ""
+{%- if eq .Unsafe "auto"%}
+        description: "Plan digest to apply; empty applies the current plan (ci.unsafe auto)"
+{%- else%}
         description: "Digest printed by the held run; empty applies safe changes only"
+{%- end%}
 
 permissions: {}
 
@@ -61,6 +71,9 @@ jobs:
       runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       approve_digest: ${{ inputs.approve_digest || '' }}
+{%- if eq .Unsafe "auto"%}
+      unsafe: auto
+{%- end%}
 {%- if eq .Kind "org"%}
       kind: org
     secrets:

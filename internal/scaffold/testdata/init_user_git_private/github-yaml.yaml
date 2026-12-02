@@ -9,3 +9,9 @@ env_file: op.env
 ci:
   runner: example-runner-set
   watch: []
+  # unsafe: hold (the default) holds an unsafe plan on main until the owner
+  # dispatches it with its approve_digest; auto (refused in
+  # repos.visibility public) applies the plan current at the push like a
+  # safe plan, drift included, so a merged destructive change applies at
+  # once; it needs a ruleset on main that requires a pull request, with no
+  # bypass. Run `go tool github-yaml upgrade` after changing it.

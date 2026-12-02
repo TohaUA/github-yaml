@@ -76,6 +76,7 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | all | `scope` | string, required | `repos.visibility`; see below |
 | plan-apply | `approve_digest` | string, default empty | the digest of a held unsafe plan (64 lowercase hex, no `sha256:` prefix) |
 | plan-apply | `kind` | string, default `user` | `user` or `org`; must equal `kind` in `github-yaml.yaml` (`inputs.kind`, checked by `validate --ci-kind`) |
+| plan-apply | `unsafe` | string, default `hold` | `hold` or `auto`; must equal `ci.unsafe` in `github-yaml.yaml` (default `hold`; checked by `validate --ci-unsafe`). The caller passes it only for `ci.unsafe: auto`. See [Gating](#gating) |
 | rotate | `purge_history` | boolean, default false | squash the state branch's history after the rekey |
 | adopt | `repos` | string, required | repository names separated by spaces, or `missing`; at most 20 |
 
@@ -125,8 +126,10 @@ outputs `changes`, `class` (`safe` or `unsafe`) and `plan_digest`.
 | pull request (same repository) | PR | changes | plan only |
 | pull request from a fork | — | — | refused in preflight |
 | push, dispatch without `approve_digest` | `main` | safe | `apply` runs in environment `apply` |
-| push, dispatch without `approve_digest` | `main` | unsafe, private repository | `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
-| push, dispatch | `main` | unsafe, public repository | `apply` runs in environment `apply-review` (required reviewer: the owner) |
+| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: hold` (the default) | `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
+| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, started and re-run by the owner (kind user) or any run that passed the organization owner check (kind org) | `apply` runs in environment `apply`, as for a safe plan; `apply-skipped` does not run |
+| push without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, kind user, `github.actor` or `github.triggering_actor` not the owner | as under `hold`: `apply-skipped` prints the held changes, the digest and the dispatch command; nothing applies |
+| push, dispatch | `main` | unsafe, public repository | `apply` runs in environment `apply-review` (required reviewer: the owner), whatever `ci.unsafe` says |
 | dispatch with `approve_digest` | `main` | any | `apply` runs only if `approve_digest` equals the plan job's digest; otherwise it fails before applying |
 | any | not `main` | — | no apply job |
 | schedule | `main` | — | drift: `--require no-changes`, never applies |
@@ -148,6 +151,71 @@ summary` instead. Elsewhere neither job shows them.
 **Prevent self-review** on `apply-review`: leave it off. The owner is the one
 who triggers and approves; with it on, a public repository's unsafe apply
 can never be approved.
+
+### Unsafe plans applied on merge (`ci.unsafe: auto`)
+
+By default (`ci.unsafe: hold`) an unsafe plan on `main` in a repository that
+is not public waits for the dispatch above. With `ci.unsafe: auto` in
+`github-yaml.yaml`, every plan on `main` applies, unsafe ones included.
+
+What applies is the plan current at the push or dispatch, not the one the
+pull request showed: the push plans against GitHub as it is then, so it
+applies anything merged to `main` since, including drift the pull request
+did not show. The collaborators and labels resources are authoritative: a
+collaborator added on GitHub is removed and a label created there is
+deleted (provider 6.13.0: `updateUserCollaboratorsAndInvites` and
+`resourceGithubIssueLabelsCreateOrUpdate` remove what the config does not
+list), for every repository whose file manages `access` or `labels`. Under `hold` such a change is unsafe and
+waits; under `auto` it applies on the next push. The daily drift run
+reports it, if it runs first.
+
+**Prerequisite:** a ruleset on `main` that requires a pull request, with no
+bypass. Without one, a push straight to `main` applies its unsafe changes
+with no pull request at all.
+
+**Who can trigger it.** Kind user: an unsafe plan applies without a digest
+only when both `github.actor` (who pushed or merged) and
+`github.triggering_actor` (who re-ran it, on a re-run) are the repository
+owner (`github.repository_owner`, compared ignoring case). A push by anyone
+else, such as an installed App's bot merging its own pull request
+(automerge), a deploy key or another user, falls back to `hold`:
+`apply-skipped` prints the digest and the owner dispatches it. The
+collaborator check cannot see Apps or deploy keys, so this actor check is
+what stops them. Kind org: the preflight already requires both actors of a
+push or dispatch to be active organization owners, so a push by an App or a
+bot fails there.
+
+Then:
+
+- `apply-skipped` never runs for an unsafe plan, and no digest or dispatch
+  command is printed: a merged destructive change applies immediately (a
+  removed collaborator, a deleted label or ruleset, an archived repository,
+  a loosened ruleset), in environment `apply`, with the write credentials
+  of that environment. A plan that deletes or replaces a repository still
+  fails its stack and never applies
+  ([Repositories are archived, never deleted](../README.md#repositories-are-archived-never-deleted)).
+- Everything else stays: the apply job plans again and applies only when
+  that plan's digest equals the plan job's (and `approve_digest`, when a
+  dispatch gives one); pull requests and the drift run never apply; a
+  dispatch must come from `main`; the owner dispatch and organization owner
+  checks, and the write secrets only in environment `apply`, are unchanged.
+  The owner dispatch check covers dispatches only; a push is gated by the
+  actor check above.
+- In a repository that is public (live visibility), an unsafe plan still
+  applies in `apply-review`, after its reviewer.
+- `ci.unsafe: auto` is refused in scope `public`: by `validate` (and every
+  command that loads `github-yaml.yaml`), and by the preflight, which fails
+  a run whose `unsafe` input is `auto` with scope `public`. A public config
+  repository keeps its required reviewer.
+
+How the workflow learns it: `upgrade` renders `unsafe: auto` into the
+caller's `with:` (only for `auto`, so the caller of a config without the
+key is unchanged), and the plan job runs `validate --ci-unsafe <input>`,
+which fails when the input differs from `ci.unsafe`; no apply job runs
+without that job. Turning it on therefore takes a change to
+`github-yaml.yaml` and to a workflow file, both on `main`; with the ruleset
+above, both go through a pull request. Set `ci.unsafe`, run `go tool
+github-yaml upgrade`, and merge both files in one pull request.
 
 ## The digest
 

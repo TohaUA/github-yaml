@@ -44,7 +44,12 @@ type resourceChange struct {
 		// (or is false); afterHash redacts those paths.
 		AfterSensitive any             `json:"after_sensitive"`
 		Importing      json.RawMessage `json:"importing"`
+		// ReplacePaths are the attribute paths that force a replace.
+		ReplacePaths [][]any `json:"replace_paths"`
 	} `json:"change"`
+	// ActionReason is why the plan chose the action, such as
+	// replace_because_tainted or delete_because_no_resource_config.
+	ActionReason string `json:"action_reason"`
 }
 
 func parsePlan(b []byte) (planJSON, error) {

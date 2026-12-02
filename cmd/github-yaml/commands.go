@@ -125,6 +125,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("validate", stderr)
 	ciScope := fl.String("ci-scope", "", "the calling workflow's scope (private, public or all); fails when github-yaml.yaml repos.visibility differs")
 	ciKind := fl.String("ci-kind", "", "the calling workflow's kind (user or org); fails when github-yaml.yaml kind differs")
+	ciUnsafe := fl.String("ci-unsafe", "", "the calling workflow's unsafe mode (hold or auto); fails when github-yaml.yaml ci.unsafe (default hold) differs")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -132,6 +133,12 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 	case "", "user", "org":
 	default:
 		fmt.Fprintf(stderr, "validate: --ci-kind must be user or org, got %q\n", *ciKind)
+		return exitError
+	}
+	switch *ciUnsafe {
+	case "", config.UnsafeHold, config.UnsafeAuto:
+	default:
+		fmt.Fprintf(stderr, "validate: --ci-unsafe must be %s or %s, got %q\n", config.UnsafeHold, config.UnsafeAuto, *ciUnsafe)
 		return exitError
 	}
 	switch *ciScope {
@@ -168,6 +175,10 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 		if *ciKind != "" && *ciKind != cfg.Kind {
 			probs = append(probs, validate.Problem{File: config.FileName, Path: "/kind",
 				Message: fmt.Sprintf("workflow kind %s differs from kind %s", *ciKind, cfg.Kind)})
+		}
+		if *ciUnsafe != "" && *ciUnsafe != cfg.Unsafe() {
+			probs = append(probs, validate.Problem{File: config.FileName, Path: "/ci/unsafe",
+				Message: fmt.Sprintf("workflow unsafe %s differs from ci.unsafe %s; run `go tool github-yaml upgrade` to render the caller from github-yaml.yaml", *ciUnsafe, cfg.Unsafe())})
 		}
 		probs = append(probs, validate.CIProblems(cfg)...)
 		probs = append(probs, validate.SelectedActionsProblems(*dir, configRepos(cfg), engineWorkflowsPattern())...)

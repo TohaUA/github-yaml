@@ -6,6 +6,7 @@ package docfacts
 // break a check.
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -552,5 +553,206 @@ func TestEngineUpgradingOrgGitTaskfile(t *testing.T) {
 	}
 	if n < 15 {
 		t.Errorf("found %d tasks with a state line in the org git Taskfile, want at least 15", n)
+	}
+}
+
+// TestEngineUnsafeAutoDocs: ci.unsafe auto is opt-in and changes the gate,
+// so docs/ci.md (inputs and gating table), the release notes, the engine
+// README's config table and the rendered READMEs of every scope that may
+// set it say what it does: apply-skipped never runs for an unsafe plan, a
+// merged destructive change applies at once, and scope public refuses it.
+func TestEngineUnsafeAutoDocs(t *testing.T) {
+	ci := engineDoc(t, "docs/ci.md")
+	gating := engineFlat(engineSection(t, "docs/ci.md", "## Gating"))
+	for _, want := range []string{"`unsafe`", "--ci-unsafe", "`ci.unsafe: auto`"} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"| push, dispatch without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, started and re-run by the owner (kind user)",
+		"| push without `approve_digest` | `main` | unsafe, private repository, `ci.unsafe: auto`, kind user, `github.actor` or `github.triggering_actor` not the owner | as under `hold`",
+		"`apply-skipped` never runs for an unsafe plan",
+		"a merged destructive change applies immediately",
+		"`ci.unsafe: auto` is refused in scope `public`",
+	} {
+		if !strings.Contains(gating, want) {
+			t.Errorf("docs/ci.md Gating: missing %q", want)
+		}
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"`ci.unsafe`", "--ci-unsafe", "`unsafe`", "applies immediately", "scope `public`"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+	if readme := engineDoc(t, "README.md"); !strings.Contains(readme, "| `ci.unsafe` | no |") {
+		t.Error("README.md: the configuration table has no ci.unsafe row")
+	}
+	// Kind user: only the owner's push applies under auto (the collaborator
+	// check cannot see an App or a deploy key); the docs say so.
+	for name, doc := range map[string]string{
+		"docs/ci.md Gating":            gating,
+		"docs/releases/v0.4.0.md":      engineFlat(notes),
+		"README.md":                    engineFlat(engineDoc(t, "README.md")),
+		"init_user_git_private README": engineFlat(templateREADME(t, "init_user_git_private")),
+	} {
+		if !strings.Contains(doc, "held as under `hold`") && !strings.Contains(doc, "falls back to `hold`") {
+			t.Errorf("%s: does not say a push by anyone but the owner is held under ci.unsafe auto", name)
+		}
+	}
+	for _, golden := range []string{"init_user_git_private", "init_org_git_ci"} {
+		readme := engineFlat(templateREADME(t, golden))
+		for _, want := range []string{"`ci.unsafe: auto`", "`apply-skipped` never runs", "applies immediately"} {
+			if !strings.Contains(readme, want) {
+				t.Errorf("%s README: missing %q", golden, want)
+			}
+		}
+	}
+	if readme := engineFlat(templateREADME(t, "init_user_git_public")); !strings.Contains(readme, "`ci.unsafe: auto` is refused in scope `public`") {
+		t.Error("init_user_git_public README: does not say ci.unsafe auto is refused in scope public")
+	}
+}
+
+// TestEngineUnsafeAutoScope: ci.unsafe auto applies the plan current at the
+// push or dispatch, so it reverts drift the pull request never showed (the
+// collaborators and labels resources are authoritative), and a push straight
+// to main skips the pull request. Every doc that describes auto says both,
+// and names the ruleset as a prerequisite; none calls the pull request
+// review the only gate, and the held-plan sentence is scoped to hold.
+func TestEngineUnsafeAutoScope(t *testing.T) {
+	access := engineRead(t, "terraform/modules/repository/access.tf")
+	labels := engineRead(t, "terraform/modules/repository/labels.tf")
+	if !strings.Contains(access, `resource "github_repository_collaborators" "this"`) || !strings.Contains(labels, `resource "github_issue_labels" "this"`) {
+		t.Fatal("the repository module no longer manages collaborators and labels with the authoritative resources; update the drift example in the docs and this test")
+	}
+	const (
+		drift   = "including drift the pull request did not show"
+		ruleset = "a ruleset on main that requires a pull request, with no bypass"
+	)
+	plain := func(s string) string { return strings.ReplaceAll(engineFlat(s), "`", "") }
+	var schema struct {
+		Properties struct {
+			CI struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"ci"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(engineRead(t, "schema/config.schema.json")), &schema); err != nil {
+		t.Fatal(err)
+	}
+	row := engineBetween(t, "README.md", engineRead(t, "README.md"), "| `ci.unsafe` | no |", "\n")
+	docs := map[string]string{
+		"docs/ci.md Gating":            plain(engineSection(t, "docs/ci.md", "## Gating")),
+		"README.md ci.unsafe row":      plain(row),
+		"docs/releases/v0.4.0.md":      plain(engineRead(t, "docs/releases/v0.4.0.md")),
+		"schema ci.unsafe description": plain(schema.Properties.CI.Properties["unsafe"].Description),
+		"init_user_git_private README": plain(templateREADME(t, "init_user_git_private")),
+		"init_org_git_ci README":       plain(templateREADME(t, "init_org_git_ci")),
+	}
+	for name, doc := range docs {
+		for _, want := range []string{drift, ruleset} {
+			if !strings.Contains(doc, want) {
+				t.Errorf("%s: missing %q", name, want)
+			}
+		}
+	}
+	for _, rel := range []string{
+		"README.md", "docs/ci.md", "docs/releases/v0.4.0.md", "schema/config.schema.json",
+		"internal/scaffold/templates/README.md.tmpl",
+		"internal/scaffold/templates/github-yaml.yaml.tmpl",
+		"internal/scaffold/templates/workflow-github-as-code.yml.tmpl",
+	} {
+		if s := engineDoc(t, rel); strings.Contains(strings.ReplaceAll(s, "# ", ""), "pull request review is the only gate") {
+			t.Errorf("%s: calls the pull request review the only gate; auto also applies drift and anything merged since", rel)
+		}
+	}
+	for _, golden := range []string{"init_user_git_private", "init_org_git_ci"} {
+		readme := engineFlat(templateREADME(t, golden))
+		all := strings.Count(strings.ToLower(readme), "an unsafe plan is never applied on push")
+		scoped := strings.Count(readme, "With the default `ci.unsafe: hold`, an unsafe plan is never applied on push")
+		if all == 0 || all != scoped {
+			t.Errorf("%s README: %d of %d \"never applied on push\" sentences are scoped to the default ci.unsafe: hold", golden, scoped, all)
+		}
+	}
+	if strings.Contains(engineDoc(t, "docs/ci.md"), "`workflows` permission") {
+		t.Error("docs/ci.md: claims pushing a workflow file needs the workflows permission; docs.github.com does not say so for deploy keys or every token kind")
+	}
+}
+
+// TestEngineRepositoryDeletionDocs: the repository module always sets
+// archive_on_destroy (the provider's default deletes), a plan that deletes
+// or replaces a repository fails, a deleted repo file fails the git-mode
+// plan, and archived: true is the way to retire one. The README, the
+// release notes and the config repo runbook say so, and name the
+// organization setting github-yaml cannot manage.
+func TestEngineRepositoryDeletionDocs(t *testing.T) {
+	mainTF := engineRead(t, "terraform/modules/repository/main.tf")
+	if !regexp.MustCompile(`(?m)^  archive_on_destroy = true$`).MatchString(mainTF) {
+		t.Fatal("terraform/modules/repository/main.tf: archive_on_destroy is no longer the literal true; update the docs and this test")
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/gates.go"), "to retire a repository set archived: true") {
+		t.Fatal("internal/runner/gates.go: the replace refusal no longer points to archived: true")
+	}
+	if !strings.Contains(engineRead(t, "internal/runner/orphan.go"), "state exists but repos/%s.yaml is gone; restore the file") {
+		t.Fatal("internal/runner/orphan.go: the orphaned-state error changed; update the docs and this test")
+	}
+	const orgSetting = "Allow members to delete or transfer repositories for this organization"
+	sec := engineSection(t, "README.md", "### Repositories are archived, never deleted")
+	for _, want := range []string{
+		"`archive_on_destroy = true`", "default is `false`", "`archived: true`",
+		"deletes or replaces a repository", "is gone; restore the file",
+		orgSetting, "`members_can_delete_repositories`",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("README.md Repositories are archived, never deleted: missing %q", want)
+		}
+	}
+	notes := engineDoc(t, "docs/releases/v0.4.0.md")
+	for _, want := range []string{"`archive_on_destroy = true`", "default is `false`", orgSetting} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.4.0.md: missing %q", want)
+		}
+	}
+	for _, golden := range []string{"init_user", "init_org", "init_user_git_private", "init_user_git_public", "init_org_git_ci"} {
+		readme := templateREADME(t, golden)
+		// templateSection stops at the first "# " comment in a code block.
+		archive := engineFlat(engineBetween(t, golden, readme, "### Archive a repository\n", "\n### "))
+		wants := []string{"`archive_on_destroy = true`", "deletes or replaces a repository", "does not retire it"}
+		if strings.Contains(golden, "git") {
+			wants = append(wants, "the next plan fails")
+		}
+		if strings.Contains(golden, "org") {
+			wants = append(wants, orgSetting)
+		}
+		for _, want := range wants {
+			if !strings.Contains(archive, want) {
+				t.Errorf("%s README Archive a repository: missing %q", golden, want)
+			}
+		}
+	}
+}
+
+// TestEngineUpgradingCallerKeys: docs/upgrading.md "What `upgrade` writes"
+// names every github-yaml.yaml key the caller render takes. upgrade passes
+// ci.unsafe to the caller (unsafe: auto in its with:), so switching
+// ci.unsafe rewrites github-as-code.yml and a hand-added unsafe: line is a
+// hand edit; the v0.3.2 to v0.4.0 section says so too.
+func TestEngineUpgradingCallerKeys(t *testing.T) {
+	src := engineRead(t, "internal/scaffold/upgrade.go")
+	tmpl := engineRead(t, "internal/scaffold/templates/workflow-github-as-code.yml.tmpl")
+	if !strings.Contains(src, "Unsafe: cfg.CI.Unsafe") || !strings.Contains(tmpl, "unsafe: auto") {
+		t.Fatal("upgrade no longer renders ci.unsafe into the caller; update docs/upgrading.md and this test")
+	}
+	writes := engineFlat(engineSection(t, "docs/upgrading.md", "## What `upgrade` writes"))
+	for _, want := range []string{"`ci.runner`", "`repos.visibility`", "`ci.unsafe`", "`unsafe: auto`"} {
+		if !strings.Contains(writes, want) {
+			t.Errorf("docs/upgrading.md What `upgrade` writes: missing %s", want)
+		}
+	}
+	if sec := engineFlat(engineSection(t, "docs/upgrading.md", "## v0.3.2 to v0.4.0")); !strings.Contains(sec, "`ci.unsafe`") {
+		t.Error("docs/upgrading.md v0.3.2 to v0.4.0: does not mention ci.unsafe")
 	}
 }

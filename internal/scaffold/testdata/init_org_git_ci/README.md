@@ -189,6 +189,16 @@ git commit -am "repos/web: archive"
 task verify
 ```
 
+This is how a repository is retired here: github-yaml never deletes one.
+The engine's repository module sets `archive_on_destroy = true`, and a plan
+that deletes or replaces a repository fails its stack and is never applied.
+Deleting `repos/web.yaml` does not retire it: nothing manages the
+repository then, and the next plan fails until the file is back.
+Deleting or transferring a repository is a manual owner action on GitHub.
+Organization owners keep it to themselves by turning off "Allow members to
+delete or transfer repositories for this organization" (Settings, Member
+privileges); github-yaml does not manage that setting.
+
 ### Rename a repository
 
 ```sh
@@ -700,13 +710,22 @@ request, with no bypass.
   state branch, with the same log, class and digest as described in
   docs/ci.md.
 - **Apply** (`main` only, when the plan has changes, in environment
-  `apply`): a safe plan applies on merge. An unsafe plan is never applied
-  on push: the run shows a notice with its digest; an organization owner
+  `apply`): a safe plan applies on merge. With the default `ci.unsafe:
+  hold`, an unsafe plan is never applied on push: the run shows a notice
+  with its digest; an organization owner
   reads the plan, then applies exactly that plan:
 
   ```sh
   gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
   ```
+
+  With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml
+  upgrade`, and merge both files), an unsafe plan applies like a safe one:
+  `apply-skipped` never runs for an unsafe plan, and a merged destructive
+  change applies immediately. It applies the plan current at the push or
+  dispatch, including drift the pull request did not show (a collaborator
+  or label added on GitHub is removed). Prerequisite: a ruleset on `main`
+  that requires a pull request, with no bypass.
 
   The apply job plans again with the read App and applies only when that
   plan's digest equals the plan job's (and the approved one), checks again

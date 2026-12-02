@@ -839,3 +839,106 @@ func TestUpgrade_OrgHandEditedDependabotConflicts(t *testing.T) {
 		t.Errorf(".new files %v", n)
 	}
 }
+
+// setUnsafe sets ci.unsafe in dir's github-yaml.yaml by text, the way an
+// owner edits it: added as the last key of the ci block, or replaced.
+func setUnsafe(t *testing.T, dir, v string) {
+	t.Helper()
+	b := string(readFile(t, dir, config.FileName))
+	if i := strings.Index(b, "  unsafe: "); i >= 0 {
+		j := i + strings.Index(b[i:], "\n")
+		b = b[:i] + "  unsafe: " + v + b[j:]
+	} else {
+		if !strings.Contains(b, "\nci:\n") {
+			t.Fatalf("%s has no ci block:\n%s", config.FileName, b)
+		}
+		b = strings.TrimRight(b, "\n") + "\n  unsafe: " + v + "\n"
+	}
+	writeFile(t, dir, config.FileName, []byte(b))
+}
+
+// upgrade renders the caller from ci.unsafe: auto adds with.unsafe: auto,
+// and going back to hold renders the caller of a config without the key
+// again, byte for byte. github-yaml.yaml keeps the owner's value.
+func TestUpgrade_CIUnsafe(t *testing.T) {
+	for name, init := range map[string]func(t *testing.T) string{
+		"user private": func(t *testing.T) string {
+			useFakeGo(t)
+			dir := filepath.Join(t.TempDir(), "github-config")
+			o := gitOpts("private")
+			o.EngineVersion = upgradeVersion
+			if err := Init(dir, o); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+		"org": func(t *testing.T) string {
+			dir := initOrgGit(t)
+			if err := setCIRunner(dir, testRunner); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts()); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := init(t)
+			holdCaller := readFile(t, dir, ciWorkflow)
+			setUnsafe(t, dir, "auto")
+			autoCfg := readFile(t, dir, config.FileName)
+			r := runUpgrade(t, dir)
+			if !slices.Contains(r.Written, ciWorkflow) || slices.Contains(r.Written, config.FileName) || len(r.Conflicts) != 0 {
+				t.Errorf("auto: Written %v Conflicts %v, want the caller only", r.Written, r.Conflicts)
+			}
+			if got := readFile(t, dir, config.FileName); string(got) != string(autoCfg) {
+				t.Errorf("auto: github-yaml.yaml changed:\n%s", got)
+			}
+			w := parseWorkflow(t, readFile(t, dir, ciWorkflow))
+			for jn, job := range w.Jobs {
+				if job.With["unsafe"] != "auto" {
+					t.Errorf("auto: caller job %s with = %v, want unsafe auto", jn, job.With)
+				}
+			}
+			if r := runUpgrade(t, dir); len(r.Written) != 0 || len(r.Conflicts) != 0 {
+				t.Errorf("auto, second run: Written %v Conflicts %v", r.Written, r.Conflicts)
+			}
+			setUnsafe(t, dir, "hold")
+			runUpgrade(t, dir)
+			if got := readFile(t, dir, ciWorkflow); string(got) != string(holdCaller) {
+				t.Errorf("hold: caller differs from the caller without ci.unsafe:\n%s", got)
+			}
+			if c := loadCfg(t, dir); c.CI.Unsafe != config.UnsafeHold {
+				t.Errorf("hold: ci.unsafe = %q", c.CI.Unsafe)
+			}
+		})
+	}
+}
+
+// When upgrade writes ci.runner (the runner taken from v0.2.6 workflows),
+// it keeps an existing ci.unsafe and its comments.
+func TestUpgrade_CIUnsafeKeptWhenRunnerWritten(t *testing.T) {
+	dir := seedV026(t, "private")
+	for _, f := range []string{ciWorkflow, rotateWorkflow} {
+		editFile(t, dir, f, "runs-on: ubuntu-latest", "runs-on: example-runner-set", -1)
+	}
+	writeFile(t, dir, config.FileName, append(readFile(t, dir, config.FileName), "ci:\n  # apply unsafe plans on merge\n  unsafe: auto\n"...))
+	r := migrateAndUpgrade(t, dir)
+	if !slices.Contains(r.Written, config.FileName) || r.Runner != "example-runner-set" {
+		t.Fatalf("Written %v Runner %q, want github-yaml.yaml written with the runner", r.Written, r.Runner)
+	}
+	cfg := string(readFile(t, dir, config.FileName))
+	if c := loadCfg(t, dir); c.Unsafe() != config.UnsafeAuto || c.CI.Runner != "example-runner-set" {
+		t.Errorf("ci = %+v, want runner example-runner-set and unsafe auto:\n%s", c.CI, cfg)
+	}
+	if !strings.Contains(cfg, "# apply unsafe plans on merge") {
+		t.Errorf("the ci.unsafe comment is gone:\n%s", cfg)
+	}
+	w := parseWorkflow(t, readFile(t, dir, ciWorkflow))
+	for jn, job := range w.Jobs {
+		if job.With["unsafe"] != "auto" {
+			t.Errorf("caller job %s with = %v, want unsafe auto", jn, job.With)
+		}
+	}
+}

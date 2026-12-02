@@ -285,6 +285,42 @@ func TestValidate_FailsWhenLoadRefuses(t *testing.T) {
 	}
 }
 
+// The caller passes its unsafe mode; validate fails when github-yaml.yaml
+// ci.unsafe (default hold) says another one, so a caller and a config that
+// disagree never plan, and an auto caller never runs a hold config.
+func TestValidate_CIUnsafeMismatch(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "")
+	repos := map[string]string{"repos/demo.yaml": fmt.Sprintf(hdr, "repo") + "visibility: private\n"}
+	for _, tc := range []struct {
+		ci, flag string
+		code     int
+		want     string
+	}{
+		{"ci: {runner: example-runner-set}\n", "hold", 0, ""},
+		{"ci: {runner: example-runner-set}\n", "auto", 1, "github-yaml.yaml:/ci/unsafe: workflow unsafe auto differs from ci.unsafe hold"},
+		{"ci: {runner: example-runner-set, unsafe: hold}\n", "auto", 1, "github-yaml.yaml:/ci/unsafe: workflow unsafe auto differs from ci.unsafe hold"},
+		{"ci: {runner: example-runner-set, unsafe: auto}\n", "auto", 0, ""},
+		{"ci: {runner: example-runner-set, unsafe: auto}\n", "hold", 1, "github-yaml.yaml:/ci/unsafe: workflow unsafe hold differs from ci.unsafe auto"},
+		{"ci: {runner: example-runner-set, unsafe: auto}\n", "", 0, ""},
+	} {
+		dir := privateUserTree(t, repos, tc.ci)
+		args := []string{"validate", "--dir", dir}
+		if tc.flag != "" {
+			args = append(args, "--ci-unsafe", tc.flag)
+		}
+		code, out, errs := do(args...)
+		if code != tc.code || (tc.want == "" && out != "") || !strings.Contains(out, tc.want) {
+			t.Errorf("%q --ci-unsafe %q: code %d out %q err %q, want %d %q", tc.ci, tc.flag, code, out, errs, tc.code, tc.want)
+		}
+	}
+	dir := privateUserTree(t, repos, "")
+	for _, bad := range []string{"bogus", "Auto", "always"} {
+		if code, _, errs := do("validate", "--dir", dir, "--ci-unsafe", bad); code != 2 || !strings.Contains(errs, "--ci-unsafe must be hold or auto") {
+			t.Errorf("--ci-unsafe %q: code %d err %q, want 2", bad, code, errs)
+		}
+	}
+}
+
 // The ci.runner self-hosted refusal ignores case, as runs-on labels do.
 func TestValidate_SelfHostedAnyCase(t *testing.T) {
 	dir := privateUserTree(t, map[string]string{}, "ci: {runner: Self-Hosted}\n")

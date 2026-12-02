@@ -114,6 +114,8 @@ Complete, validated config repos for a user and an organization are in
 | `backend.key_prefix` | s3 only | state key prefix, no leading or trailing `/` |
 | `backend.lock` | no | S3 state locking (`use_lockfile`); default `false`, see [State locking](#plan-all-and-apply-all) |
 | `env_file` | no | env file for `op run --env-file`, relative to the config repo; default `op.env` |
+| `ci.runner`, `ci.watch` | no | the CI callers' runner and the workflows the drift run watches; see [CI](#ci) |
+| `ci.unsafe` | no | `hold` (default) or `auto`: what CI does with an unsafe plan on `main`. `hold` waits for a dispatch with `approve_digest`; `auto` applies the plan current at the push or dispatch like a safe plan, unsafe changes included, including drift the pull request did not show (a collaborator or label added on GitHub is removed). Prerequisite: a ruleset on `main` that requires a pull request, with no bypass. Kind user: only a push or merge by the owner (actor and re-run actor) applies unsafe changes; anyone else's push, an App's bot included, is held as under `hold`. Refused with `repos.visibility: public`. Run `upgrade` after changing it ([docs/ci.md](docs/ci.md#unsafe-plans-applied-on-merge-ciunsafe-auto)) |
 
 `backend` is required for `state.mode: s3` and refused for `git`. State keys
 are `repos/<repo>.tfstate` and `org.tfstate`, under `<key_prefix>/` in S3 and
@@ -512,6 +514,23 @@ state with no resources (as `forget` leaves it) and one with only data
 sources count as empty. Every stack error, `vanished` included, carries the
 full OpenTofu output of that stack.
 
+A plan that deletes or replaces a `github_repository` fails its stack, in
+every stack and whatever `--classify` or `ci.unsafe` say, and its plan file
+is removed, so neither `apply` nor CI can apply it. With
+`archive_on_destroy = true` a replace would archive the existing repository
+and then fail to create one under the same name; a plain delete would
+archive it. The error names the repository and why the plan replaces it:
+the attributes in the plan's `replace_paths` (provider 6.13.0 forces a new
+repository when `fork`, `source_owner` or `source_repo` change; the module
+lists them in `ignore_changes`, so a YAML edit alone does not plan that),
+a tainted instance,
+or the plan's `action_reason`. Change the YAML back; to retire a
+repository set `archived: true`. Re-creating or deleting a repository is a
+manual owner action outside github-yaml. A replace is checked before the
+`vanished` check, so it is never reported as a vanished repository. The
+repo root always declares `github_repository.this`, so a plain delete
+means a stale engine tree or a bug.
+
 ### Gates (`--require`)
 
 The summary line gains ` CREATES REPOSITORY` when the plan creates the
@@ -589,6 +608,48 @@ is pushed over it.
 Original state objects are emptied, never deleted. Deleting an emptied
 object from the bucket (or file from the state branch) is a manual step for
 the operator.
+
+Deleting `repos/<name>.yaml` by hand does not retire a repository: nothing
+would manage it any more, and its state would stay behind unseen. With
+`state.mode: git`, `plan-all` (whatever `--only` names) and `plan --repo
+<name>` therefore fail before planning anything when `.state/` holds a
+`repos/<name>.tfstate` with a managed resource and no repo file names it
+(compared case-insensitively): `repos/<name>: state exists but
+repos/<name>.yaml is gone; restore the file, then: …` with the way on
+(`archived: true`, `rename` or `forget`; both start from the repo file).
+The states `rename` and `forget` empty, and states with only data sources,
+pass. A state that cannot be read fails the run as well. With
+`state.mode: s3` there is no such check: the engine reaches the bucket only
+through OpenTofu's backend, which cannot list keys.
+
+### Repositories are archived, never deleted
+
+github-yaml never deletes a repository, and never applies a plan that
+would:
+
+- The repository module sets `archive_on_destroy = true` on every
+  repository, archived or not, fork or not. Provider 6.13.0 makes the
+  argument optional; unset, its default is `false`, and a destroy deletes
+  the repository. Set, a destroy archives it instead.
+- A plan that deletes or replaces a repository fails its stack, so neither
+  `apply` nor CI applies it, under `ci.unsafe` `hold` and `auto`
+  ([Plan classification](#plan-classification-adopt-clean)).
+- With `state.mode: git`, deleting `repos/<name>.yaml` fails the next plan:
+  `repos/<name>: state exists but repos/<name>.yaml is gone; restore the
+  file, then: …` ([State moves](#state-moves)).
+- To retire a repository, set `archived: true` and keep its file. A
+  repository that left the owner is dropped with `forget`.
+
+Deleting or transferring a repository is a manual owner action on GitHub,
+and github-yaml cannot prevent it there. In an organization, a member with
+admin access to a repository can delete or transfer it while "Allow members
+to delete or transfer repositories for this organization" is on (Settings,
+Member privileges); turned off, only organization owners can
+([Setting permissions for deleting or transferring repositories](https://docs.github.com/en/organizations/managing-organization-settings/setting-permissions-for-deleting-or-transferring-repositories)).
+github-yaml does not manage that setting: `github_organization_settings`
+in provider 6.13.0 has no argument for it, and the REST API shows it as
+`members_can_delete_repositories` in the organization object while
+`PATCH /orgs/{org}` takes no parameter for it.
 
 ## Visibility scope
 
@@ -680,7 +741,8 @@ config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
 `ubuntu-latest` or a self-hosted label set, in scope `public` a
 GitHub-hosted Ubuntu label only; `ci.watch`: workflows of the owner's other
 repositories, as `<repo>/<file>.yml`, that the drift run checks for being
-disabled). For an organization config repo in git mode with `ci.runner`
+disabled; `ci.unsafe`: `hold` or `auto`, rendered as the caller's
+`unsafe: auto` for `auto`). For an organization config repo in git mode with `ci.runner`
 set (scope `private` or `all`), `init` and `upgrade` write the
 `github-as-code.yml` caller alone, which passes `kind: org` and the read and
 write GitHub App secrets ([docs/ci.md](docs/ci.md#organizations)). The
@@ -763,7 +825,9 @@ token is the exception: GitHub answers 200 without the merge settings.
   set to the digest the held run printed (the owner reads the plan first;
   `task plan-all -- --classify` prints the same value on stdout, as
   `digest: sha256:<hex>`, when the tree and the state match what CI
-  planned). It plans
+  planned), unless `ci.unsafe: auto` applies it on merge in environment
+  `apply`, like a safe plan (kind user: only when the owner pushed or
+  merged, and re-ran it if re-run; otherwise it is held). It plans
   again, refuses when the digest differs from the plan job's or the
   approved one, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted

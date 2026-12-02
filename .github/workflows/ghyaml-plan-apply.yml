@@ -55,6 +55,11 @@ on:
         type: string
         required: false
         default: user
+      unsafe:
+        description: hold or auto; must equal ci.unsafe in github-yaml.yaml (auto applies unsafe plans on main without approve_digest)
+        type: string
+        required: false
+        default: hold
     # Each job's Secrets present step checks the names of the caller's kind.
     secrets:
       GHYAML_READ_TOKEN:
@@ -124,6 +129,24 @@ jobs:
               echo "::error::the kind input must be user or org"
               exit 1 ;;
           esac
+      # auto applies an unsafe plan on main without a dispatch; a public
+      # scope keeps the apply-review reviewer instead (validate refuses
+      # ci.unsafe auto there too).
+      - name: Unsafe input
+        env:
+          UNSAFE: ${{ inputs.unsafe }}
+          SCOPE: ${{ inputs.scope }}
+        run: |
+          case $UNSAFE in
+            hold|auto) ;;
+            *)
+              echo "::error::the unsafe input must be hold or auto"
+              exit 1 ;;
+          esac
+          if [ "$UNSAFE" = auto ] && [ "$SCOPE" = public ]; then
+            echo "::error::the unsafe input auto is refused in scope public: an unsafe plan there waits for the apply-review reviewer"
+            exit 1
+          fi
       # A re-run keeps the first run's actor; triggering_actor is who re-ran.
       # An organization's push, dispatch or pull request is checked below,
       # with the read App.
@@ -312,7 +335,8 @@ jobs:
         env:
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
-        run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND"
+          UNSAFE: ${{ inputs.unsafe }}
+        run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND" --ci-unsafe "$UNSAFE"
       - name: Secrets present
         if: needs.preflight.outputs.validate_only != 'true'
         env:
@@ -484,7 +508,12 @@ jobs:
 
   # An unsafe plan in a private repository is applied only by a dispatch
   # with the digest this job prints (required reviewers work only in public
-  # repositories on GitHub Free, Pro and Team).
+  # repositories on GitHub Free, Pro and Team), unless the unsafe input is
+  # auto (ci.unsafe auto): then apply takes it like a safe plan and this
+  # job never runs. Kind user: auto holds the plan here as before when the
+  # run's actor or triggering_actor is not the repository owner (a push by
+  # an App's bot, a deploy key or another user; GitHub compares strings
+  # ignoring case); kind org gates both actors in preflight.
   apply-skipped:
     needs: plan
     if: >-
@@ -493,7 +522,8 @@ jobs:
       needs.plan.outputs.changes == 'true' &&
       needs.plan.outputs.class != 'safe' &&
       github.event.repository.visibility != 'public' &&
-      inputs.approve_digest == ''
+      inputs.approve_digest == '' &&
+      (inputs.unsafe != 'auto' || inputs.kind != 'org' && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner))
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:
@@ -543,7 +573,8 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' &&
       needs.plan.outputs.changes == 'true' &&
-      (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.approve_digest != '')
+      (needs.plan.outputs.class == 'safe' || github.event.repository.visibility == 'public' || inputs.approve_digest != '' ||
+        inputs.unsafe == 'auto' && (inputs.kind == 'org' || github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
     environment: ${{ needs.plan.outputs.class != 'safe' && github.event.repository.visibility == 'public' && 'apply-review' || 'apply' }}
     runs-on: ${{ inputs.runner }}
     # plan-all and apply-all each get the 2h retry budget. Push state and
@@ -611,16 +642,32 @@ jobs:
           exit "$missing"
       # A non-empty approve_digest must be the plan job's digest, in every
       # class and scope; an unsafe plan in a repository that is not public
-      # needs it (design §6.3). VIS is the live visibility, the one signal
-      # the job's if and environment use too.
+      # needs it (design §6.3), unless UNSAFE is auto (ci.unsafe auto, which
+      # Validate bound to github-yaml.yaml) and, for kind user, the owner
+      # started and re-ran the run, as the job's if requires. VIS is the
+      # live visibility, the one signal the job's if and environment use too.
       - name: Approve
         env:
           APPROVE: ${{ inputs.approve_digest }}
           WANT: ${{ needs.plan.outputs.plan_digest }}
           CLASS: ${{ needs.plan.outputs.class }}
           VIS: ${{ github.event.repository.visibility }}
+          UNSAFE: ${{ inputs.unsafe }}
+          KIND: ${{ inputs.kind }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          owner=$(lower "${OWNER:-}")
+          auto=false
+          if [ "${UNSAFE:-}" = auto ]; then
+            if [ "${KIND:-user}" = org ] ||
+              { [ -n "$owner" ] && [ "$(lower "${ACTOR:-}")" = "$owner" ] && [ "$(lower "${TRIGGERING_ACTOR:-}")" = "$owner" ]; }; then
+              auto=true
+            fi
+          fi
           case $APPROVE in
             '') ;;
             *[!0123456789abcdef]*)
@@ -633,7 +680,7 @@ jobs:
               fi ;;
           esac
           if { [ -n "$APPROVE" ] && [ "$APPROVE" != "$WANT" ]; } ||
-            { [ -z "$APPROVE" ] && [ "$CLASS" != safe ] && [ "$VIS" != public ]; }; then
+            { [ -z "$APPROVE" ] && [ "$CLASS" != safe ] && [ "$VIS" != public ] && [ "$auto" != true ]; }; then
             echo "::error::plan differs from the approved digest; nothing applied"
             exit 1
           fi

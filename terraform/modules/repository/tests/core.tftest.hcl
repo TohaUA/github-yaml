@@ -156,6 +156,10 @@ run "archived_module_passes_null_for_unread_attrs" {
     condition     = github_repository.this.archived == true
     error_message = "archived must plan true"
   }
+  assert {
+    condition     = github_repository.this.archive_on_destroy == true
+    error_message = "archive_on_destroy must stay true for an archived repo"
+  }
 
   # What the module passes, not what the provider plans: the real provider
   # still plans its SDK Default for nine of these (see README.md, Archived
@@ -334,6 +338,10 @@ run "fork_sets_source_on_create" {
   assert {
     condition     = github_repository.this.source_repo == "widget"
     error_message = "source_repo must be fork.repo"
+  }
+  assert {
+    condition     = github_repository.this.archive_on_destroy == true
+    error_message = "archive_on_destroy must stay true for a fork (a source change replaces it)"
   }
   assert {
     condition     = github_repository.this.auto_init == null

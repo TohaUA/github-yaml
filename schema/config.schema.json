@@ -119,6 +119,14 @@
             "type": "string",
             "pattern": "^[-A-Za-z0-9_.]{1,100}/[-A-Za-z0-9_.]+\\.ya?ml$"
           }
+        },
+        "unsafe": {
+          "description": "What CI does with an unsafe plan (a delete, replace, loosening or any change to a config or state repository) on main. hold: the apply-skipped job holds it until the owner dispatches the workflow with its approve_digest. auto: the plan current at the push or dispatch applies like a safe plan, in environment apply, after the same plan-again digest check, including drift the pull request did not show (a collaborator or label added on GitHub is removed); a merged destructive change applies at once. Prerequisite: a ruleset on main that requires a pull request, with no bypass. Refused in repos.visibility public, where an unsafe plan keeps the required reviewer of environment apply-review. Run upgrade after changing it: the plan-apply caller passes it and validate --ci-unsafe compares the two.",
+          "enum": [
+            "hold",
+            "auto"
+          ],
+          "default": "hold"
         }
       }
     },
@@ -131,9 +139,44 @@
   },
   "dependentSchemas": {
     "ci": {
-      "description": "CI workflows exist only for state.mode git (kind user or org); kind org needs ci.runner and repos.visibility private or all.",
+      "description": "CI workflows exist only for state.mode git (kind user or org); kind org needs ci.runner and repos.visibility private or all; ci.unsafe auto needs repos.visibility private or all.",
       "required": [
         "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "ci"
+            ],
+            "properties": {
+              "ci": {
+                "required": [
+                  "unsafe"
+                ],
+                "properties": {
+                  "unsafe": {
+                    "const": "auto"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "repos": {
+                "properties": {
+                  "visibility": {
+                    "enum": [
+                      "private",
+                      "all"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
       ],
       "properties": {
         "state": {

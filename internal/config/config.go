@@ -107,7 +107,18 @@ type CI struct {
 	// Watch lists <repo>/<workflow file> of the owner's repositories whose
 	// workflow state watch-workflows reports.
 	Watch []string `yaml:"watch"`
+	// Unsafe is what CI does with an unsafe plan on main: hold (the
+	// default; held until a dispatch with its digest) or auto (applied on
+	// merge like a safe plan). Rendered into the plan-apply caller's
+	// with.unsafe only when auto; refused in scope public.
+	Unsafe string `yaml:"unsafe"`
 }
+
+// ci.unsafe values.
+const (
+	UnsafeHold = "hold" // the default
+	UnsafeAuto = "auto"
+)
 
 // Config is a loaded github-yaml.yaml.
 type Config struct {
@@ -148,12 +159,24 @@ func (c Config) Runner() string {
 	return c.CI.Runner
 }
 
+// Unsafe is ci.unsafe, or hold when it is absent.
+func (c Config) Unsafe() string {
+	if c.CI.Unsafe == "" {
+		return UnsafeHold
+	}
+	return c.CI.Unsafe
+}
+
 // checkCI refuses a ci block CI cannot use: a runner that is not one plain
 // label (or is the generic self-hosted, in any case, as runs-on labels
 // match case-insensitively), a watch entry that is not
 // <repo>/<file>.yml or .yaml of a valid repository name, ci outside state.mode
-// git, and an org ci without ci.runner or in scope public.
-func (c Config) checkCI() error {
+// git, an org ci without ci.runner or in scope public, a ci.unsafe other
+// than hold or auto, and ci.unsafe auto in scope public (a public config
+// repo keeps the apply-review reviewer for its unsafe plans).
+// present says whether ci.unsafe is in the file, so an explicit empty
+// value is refused rather than read as the default.
+func (c Config) checkCI(unsafePresent bool) error {
 	if c.StateMode() != StateGit {
 		return fmt.Errorf("config: %s: ci is only for kind user or org with state.mode git (kind %s, state.mode %s); a config repo in state.mode s3 runs locally only", FileName, c.Kind, c.StateMode())
 	}
@@ -179,7 +202,26 @@ func (c Config) checkCI() error {
 		}
 		seen[w] = true
 	}
+	if unsafePresent && c.CI.Unsafe != UnsafeHold && c.CI.Unsafe != UnsafeAuto {
+		return fmt.Errorf("config: %s: ci.unsafe must be %q or %q, got %q", FileName, UnsafeHold, UnsafeAuto, c.CI.Unsafe)
+	}
+	if c.Unsafe() == UnsafeAuto && c.Scope() == ScopePublic {
+		return fmt.Errorf("config: %s: ci.unsafe auto is refused in repos.visibility public: a public config repo keeps the required reviewer of environment apply-review for its unsafe plans", FileName)
+	}
 	return nil
+}
+
+// hasKey reports whether the mapping node m holds key.
+func hasKey(m *yaml.Node, key string) bool {
+	if m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Load reads dir/github-yaml.yaml and applies the env_file default. The
@@ -256,7 +298,7 @@ func Load(dir string) (Config, error) {
 		return Config{}, errors.New("config: " + FileName + `: kind must be "user" or "org"`)
 	}
 	if raw.CI.Kind != 0 {
-		if err := c.checkCI(); err != nil {
+		if err := c.checkCI(hasKey(&raw.CI, "unsafe")); err != nil {
 			return Config{}, err
 		}
 	}

@@ -1273,3 +1273,114 @@ func TestInit_PlainRunnerStaysUnquoted(t *testing.T) {
 		}
 	}
 }
+
+// unsafeCaller renders o with Unsafe set and returns the plan-apply
+// caller, parsed and raw, and the rendered github-yaml.yaml.
+func unsafeCaller(t *testing.T, o InitOptions, unsafe string) (workflow, []byte, []byte) {
+	t.Helper()
+	o.Unsafe = unsafe
+	got := scaffoldedWith(t, o)
+	b, ok := got[ciWorkflow]
+	if !ok {
+		t.Fatalf("no %s", ciWorkflow)
+	}
+	return parseWorkflow(t, b), b, got[config.FileName]
+}
+
+// ci.unsafe auto is rendered into the plan-apply caller as with.unsafe:
+// auto (an input ghyaml-plan-apply.yml declares) and into github-yaml.yaml,
+// so validate --ci-unsafe passes. Hold, or no value, renders exactly the
+// caller of a config without ci.unsafe: no unsafe input, the same bytes.
+func TestCallers_UnsafeAuto(t *testing.T) {
+	declared, _ := engineWorkflow(t, planApplyFile).w.On["workflow_call"].(map[string]any)["inputs"].(map[string]any)
+	if _, ok := declared["unsafe"]; !ok {
+		t.Fatal("ghyaml-plan-apply.yml declares no unsafe input")
+	}
+	userPrivate := gitOpts("private")
+	userPrivate.Runner = testRunner
+	for name, o := range map[string]InitOptions{
+		"user private": userPrivate,
+		"user all":     gitOpts("all"),
+		"user public":  gitOpts("public"),
+		"org":          orgGitOpts(testRunner),
+	} {
+		_, base, baseCfg := unsafeCaller(t, o, "")
+		w, hold, holdCfg := unsafeCaller(t, o, config.UnsafeHold)
+		if string(hold) != string(base) || string(holdCfg) != string(baseCfg) {
+			t.Errorf("%s: Unsafe hold renders another caller or config than no Unsafe:\n%s", name, hold)
+		}
+		for jn, job := range w.Jobs {
+			if _, ok := job.With["unsafe"]; ok {
+				t.Errorf("%s: hold caller job %s passes unsafe: %v", name, jn, job.With)
+			}
+		}
+		if strings.Contains(string(hold), "unsafe:") {
+			t.Errorf("%s: hold caller names unsafe:\n%s", name, hold)
+		}
+		if o.Visibility == config.ScopePublic {
+			continue // auto is refused there: TestInit_UnsafeAutoRefusedInPublic
+		}
+		w, auto, autoCfg := unsafeCaller(t, o, config.UnsafeAuto)
+		for jn, job := range w.Jobs {
+			if job.With["unsafe"] != "auto" {
+				t.Errorf("%s: auto caller job %s with = %v, want unsafe auto", name, jn, job.With)
+			}
+		}
+		for _, s := range []string{"held run", "empty applies safe changes only"} {
+			if strings.Contains(string(auto), s) {
+				t.Errorf("%s: auto caller still says %q:\n%s", name, s, auto)
+			}
+		}
+		if !strings.Contains(string(auto), "applies on merge") {
+			t.Errorf("%s: auto caller does not say an unsafe plan applies on merge:\n%s", name, auto)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, config.FileName), autoCfg, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := config.Load(dir); err != nil || c.Unsafe() != config.UnsafeAuto {
+			t.Errorf("%s: rendered github-yaml.yaml: unsafe %q err %v\n%s", name, c.Unsafe(), err, autoCfg)
+		}
+	}
+}
+
+// Init checks Unsafe as config.Load checks ci.unsafe: hold or auto, and
+// auto never in scope public.
+func TestInit_UnsafeAutoRefusedInPublic(t *testing.T) {
+	useFakeGo(t)
+	for name, tc := range map[string]struct {
+		vis, unsafe, want string
+	}{
+		"auto public": {"public", "auto", "unsafe auto is refused in --visibility public"},
+		"bogus":       {"private", "always", "unsafe must be hold or auto"},
+	} {
+		o := gitOpts(tc.vis)
+		o.Unsafe = tc.unsafe
+		if err := Init(filepath.Join(t.TempDir(), "x"), o); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+// github-yaml.yaml says where ci.unsafe goes and what auto does, in every
+// scope that may set it; a public-scope config, which may not, says
+// nothing about it.
+func TestInit_ConfigCommentsCIUnsafe(t *testing.T) {
+	for name, o := range map[string]InitOptions{
+		"user private": gitOpts("private"), "user all": gitOpts("all"), "user public": gitOpts("public"),
+		"org runner": orgGitOpts(testRunner), "org no runner": orgGitOpts(""), "user s3": opts("user"),
+	} {
+		cfg := string(scaffoldedWith(t, o)[config.FileName])
+		want := o.Workflows() && o.Visibility != config.ScopePublic
+		if got := strings.Contains(cfg, "unsafe"); got != want {
+			t.Errorf("%s: github-yaml.yaml mentions unsafe = %v, want %v:\n%s", name, got, want, cfg)
+		}
+		if want {
+			for _, s := range []string{"# unsafe: hold", "auto", "upgrade"} {
+				if !strings.Contains(cfg, s) {
+					t.Errorf("%s: github-yaml.yaml lacks %q:\n%s", name, s, cfg)
+				}
+			}
+		}
+	}
+}
