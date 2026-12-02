@@ -30,6 +30,7 @@ func (e *engine) apiFile(s Stack) string { return filepath.Join(e.dir, APIFile(s
 // diff. Missing files are fine.
 func removePlanFiles(dir string, s Stack) {
 	_ = os.Remove(filepath.Join(dir, PlanFile(s)))
+	_ = os.Remove(filepath.Join(dir, NoChangesFile(s)))
 	if s.Kind == "repo" {
 		_ = os.Remove(filepath.Join(dir, UnmanageLabelsFile(s)))
 		_ = os.Remove(filepath.Join(dir, APIFile(s)))

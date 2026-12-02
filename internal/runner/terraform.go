@@ -352,6 +352,14 @@ func PlanFile(s Stack) string {
 
 func (e *engine) planFile(s Stack) string { return filepath.Join(e.dir, PlanFile(s)) }
 
+// NoChangesFile is the record, next to a stack's saved plan, that the plan
+// file's `tofu show` said "No changes.": it holds that file's SHA-256, hex.
+// apply-all skips a stack (no init, no show) while its plan file still has
+// that hash; any other plan file is read with `tofu show` as before.
+func NoChangesFile(s Stack) string { return PlanFile(s) + ".nochanges" }
+
+func (e *engine) noChangesFile(s Stack) string { return filepath.Join(e.dir, NoChangesFile(s)) }
+
 // ImportsFile is where plan writes a stack's import map, resolved from live
 // GitHub, relative to the config dir. It lives under the git-ignored .plans/
 // and survives plan-all's cleanup: a saved plan re-reads it at apply.
@@ -643,6 +651,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	res.Text = string(text)
 	res.Summary = summaryLine(res.Text)
+	noChanges := res.Summary == "No changes."
 	js, err := e.tfOut(chdir, dd, log, "show", "-json", pf)
 	if err != nil {
 		return res, err
@@ -710,7 +719,36 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			res.Summary += " class=unsafe(" + strings.Join(res.Unsafe, ",") + ")"
 		}
 	}
+	// Last, once every check passed: the record that lets apply-all skip
+	// this stack without opening it (planHasChanges).
+	if noChanges {
+		if err := writeNoChanges(e.noChangesFile(s), pf); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
+}
+
+// writeNoChanges records the SHA-256 of plan file pf, whose `tofu show`
+// said "No changes.", in path (NoChangesFile).
+func writeNoChanges(path, pf string) error {
+	sum, err := apistep.FileSHA256(pf)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(sum+"\n"), 0o644)
+}
+
+// recordedNoChanges reports whether path (NoChangesFile) holds the SHA-256
+// of plan file pf: a record written for another plan file, or none, is
+// false, and the caller reads pf with `tofu show`.
+func recordedNoChanges(path, pf string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	sum, err := apistep.FileSHA256(pf)
+	return err == nil && strings.TrimSpace(string(b)) == sum
 }
 
 // selfRepos is ClassifyStack's self: the names of the config repository
