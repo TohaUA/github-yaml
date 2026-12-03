@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,8 +22,11 @@ import (
 	"github.com/TohaUA/github-yaml/internal/runner"
 )
 
-// adoptServer answers /user, the owner listing and GET /repos/example-user/<n>
-// for each entry of repos (name -> JSON object); any other path is a 404.
+// adoptServer answers /user, the owner listing (/user/repos, and
+// /users/example-user/repos for scope public) and GET /repos/example-user/<n>
+// for each entry of repos (name -> JSON object); an entry
+// {"$status": s, "$message": m} answers status s with GitHub's error body
+// for m. Any other path is a 404. A listed name starting with pub is public.
 // It returns the requested paths.
 func adoptServer(t *testing.T, listing []string, repos map[string]string) func() []string {
 	t.Helper()
@@ -33,11 +37,11 @@ func adoptServer(t *testing.T, listing []string, repos map[string]string) func()
 		case r.URL.Path == "/user":
 			fmt.Fprint(w, `{"login":"example-user"}`)
 			return
-		case r.URL.Path == "/user/repos":
+		case r.URL.Path == "/user/repos" || r.URL.Path == "/users/example-user/repos":
 			var items []string
 			for _, n := range listing {
 				vis := "private"
-				if n == "pub" {
+				if strings.HasPrefix(n, "pub") {
 					vis = "public"
 				}
 				size := ""
@@ -51,6 +55,15 @@ func adoptServer(t *testing.T, listing []string, repos map[string]string) func()
 		}
 		if n, ok := strings.CutPrefix(r.URL.Path, "/repos/example-user/"); ok {
 			if body, ok := repos[n]; ok {
+				var e struct {
+					S int    `json:"$status"`
+					M string `json:"$message"`
+				}
+				if json.Unmarshal([]byte(body), &e) == nil && e.S != 0 {
+					w.WriteHeader(e.S)
+					fmt.Fprintf(w, `{"message":%q}`, e.M)
+					return
+				}
 				fmt.Fprint(w, body)
 				return
 			}
@@ -171,20 +184,172 @@ func TestAdoptNames_InvalidNameNotRequested(t *testing.T) {
 	}
 }
 
-func TestAdoptCheck_PublicScopeRefused(t *testing.T) {
-	seen := adoptServer(t, nil, adoptLive)
-	dir := writeTree(t, map[string]string{})
+// publicUserTree is privateUserTree for a scope-public user config.
+func publicUserTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := writeTree(t, files)
 	cfg := fmt.Sprintf(hdr, "config") + "owner: example-user\nkind: user\nstate: {mode: git}\nrepos:\n  visibility: public\n"
 	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+// Scope public is checked like any other scope (it was refused before
+// v0.5.0): one GET per name.
+func TestAdoptCheck_PublicScopeAllowed(t *testing.T) {
+	seen := adoptServer(t, nil, adoptLive)
+	dir := publicUserTree(t, map[string]string{})
 	code, out, errs := do("adopt-check", "--dir", dir, "--repos", "pub")
-	want := "CI adoption is not available for public scope yet; use task adopt-repo"
-	if code != 2 || out != "" || !strings.Contains(errs, want) {
-		t.Fatalf("code %d stdout %q stderr %q; want exit 2 with %q", code, out, errs, want)
+	if code != 0 || out != "pub\n" || errs != "" {
+		t.Fatalf("code %d stdout %q stderr %q; want 0 and pub", code, out, errs)
 	}
-	if s := seen(); len(s) != 0 {
-		t.Errorf("GitHub requests %q", s)
+	if s := seen(); !slices.Equal(s, []string{"/repos/example-user/pub"}) {
+		t.Errorf("GitHub requests %q; want only /repos/example-user/pub", s)
+	}
+}
+
+// adoptSentinels is what GitHub answers for names whose refusal in scope
+// public must not say what GitHub reported.
+var adoptSentinels = map[string]string{
+	"priv":    liveRepo("priv", "example-user", "private"),
+	"moved":   liveRepo("moved", "sentinel-owner", "public"),
+	"renamed": liveRepo("sentinel-renamed", "example-user", "public"),
+	"pub":     liveRepo("pub", "example-user", "public"),
+	// "nope" is not listed: a 404.
+}
+
+// In scope public a private, missing, transferred or renamed repository is
+// refused with one text: the log of a public config repo must not tell a
+// private repository from a missing one, nor name another owner or name.
+func TestAdoptCheck_PublicScopeRefusalsLookAlike(t *testing.T) {
+	adoptServer(t, nil, adoptSentinels)
+	dir := publicUserTree(t, map[string]string{})
+	code, out, errs := do("adopt-check", "--dir", dir, "--repos", "priv nope moved renamed")
+	want := "adopt-check: moved: not a public repository of this owner\n" +
+		"adopt-check: nope: not a public repository of this owner\n" +
+		"adopt-check: priv: not a public repository of this owner\n" +
+		"adopt-check: renamed: not a public repository of this owner\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("code %d stdout %q stderr %q; want 1 and stderr %q", code, out, errs, want)
+	}
+	for _, leak := range []string{"private", "sentinel", "visibility"} {
+		if strings.Contains(out+errs, leak) {
+			t.Errorf("output contains %q: %q", leak, out+errs)
+		}
+	}
+}
+
+// The same four cases in scope private keep their texts.
+func TestAdoptCheck_PrivateScopeMessagesUnchanged(t *testing.T) {
+	dir := privateUserTree(t, map[string]string{}, "")
+	live := maps.Clone(adoptSentinels)
+	live["moved"] = liveRepo("moved", "sentinel-owner", "private")
+	live["renamed"] = liveRepo("sentinel-renamed", "example-user", "private")
+	adoptServer(t, nil, live)
+	code, out, errs := do("adopt-check", "--dir", dir, "--repos", "pub nope moved renamed")
+	want := "adopt-check: moved: GitHub reports owner sentinel-owner, not example-user (transferred or redirected)\n" +
+		"adopt-check: nope: not found on GitHub\n" +
+		"adopt-check: pub: its visibility is public; this config repo manages private repositories (repos.visibility)\n" +
+		"adopt-check: renamed: GitHub names it sentinel-renamed (renamed or redirected); pass that name\n"
+	if code != 1 || out != "" || errs != want {
+		t.Fatalf("code %d stdout %q stderr %q; want 1 and stderr %q", code, out, errs, want)
+	}
+}
+
+// In scope public a failure to ask GitHub prints the HTTP status only, never
+// GitHub's message. The command row answers 422: a 5xx is retried for
+// minutes (ghapi's transient backoff), so 500 is checked on adoptNames with a
+// clock that does not sleep.
+func TestAdoptCheck_PublicScopeRuntimeErrorScrubbed(t *testing.T) {
+	t.Run("command", func(t *testing.T) {
+		adoptServer(t, nil, map[string]string{"x": `{"$status":422,"$message":"SENTINEL_MESSAGE"}`})
+		dir := publicUserTree(t, map[string]string{})
+		code, out, errs := do("adopt-check", "--dir", dir, "--repos", "x")
+		want := "adopt-check: x: cannot check it on GitHub (HTTP 422)\n"
+		if code != 2 || out != "" || errs != want {
+			t.Fatalf("code %d stdout %q stderr %q; want 2 and stderr %q", code, out, errs, want)
+		}
+	})
+
+	// fastClient retries without sleeping and logs nothing.
+	fastClient := func(base string) *ghapi.Client {
+		noSleep := func(context.Context, time.Duration) error { return nil }
+		return ghapi.New(base, "tok", ghapi.WithClock(time.Now, noSleep), ghapi.WithLogger(func(string, ...any) {}))
+	}
+	// failing answers every request 500 with a sentinel message; with
+	// listEmpty, the public listing instead names one empty repository.
+	failing := func(t *testing.T, listEmpty bool) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/users/example-user/repos" && listEmpty {
+				fmt.Fprint(w, `[{"name":"empty-x","owner":{"login":"example-user"},"visibility":"public","size":0}]`)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"SENTINEL_MESSAGE"}`)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	for _, tc := range []struct {
+		name, arg string
+		base      func(t *testing.T) string
+		want      string
+	}{
+		{name: "name", arg: "x", base: func(t *testing.T) string { return failing(t, false) },
+			want: "x: cannot check it on GitHub (HTTP 500)"},
+		{name: "listing", arg: "missing", base: func(t *testing.T) string { return failing(t, false) },
+			want: "repository listing: cannot check it on GitHub (HTTP 500)"},
+		{name: "empty probe", arg: "missing", base: func(t *testing.T) string { return failing(t, true) },
+			want: "empty-x: cannot check it on GitHub (HTTP 500)"},
+		{name: "network", arg: "x", base: func(t *testing.T) string {
+			srv := httptest.NewServer(http.NotFoundHandler())
+			srv.Close() // nothing listens: a network error, no status
+			return srv.URL
+		}, want: "x: cannot check it on GitHub"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := publicUserTree(t, map[string]string{})
+			cfg, err := config.Load(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := fastClient(tc.base(t))
+			_, err = adoptNames(context.Background(), c, cfg, dir, tc.arg, io.Discard)
+			var re adoptRuntimeError
+			if err == nil || err.Error() != tc.want || !errors.As(err, &re) {
+				t.Fatalf("err %v; want adoptRuntimeError %q", err, tc.want)
+			}
+		})
+	}
+
+	// Scope private keeps GitHub's message (unchanged).
+	t.Run("private keeps the message", func(t *testing.T) {
+		dir := privateUserTree(t, map[string]string{}, "")
+		cfg, err := config.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := fastClient(failing(t, false))
+		_, err = adoptNames(context.Background(), c, cfg, dir, "x", io.Discard)
+		var re adoptRuntimeError
+		if err == nil || !strings.Contains(err.Error(), "SENTINEL_MESSAGE") || !errors.As(err, &re) {
+			t.Fatalf("err %v; want an adoptRuntimeError with GitHub's message", err)
+		}
+	})
+}
+
+// missing in scope public lists the owner's public repositories
+// (/users/<owner>/repos, never /user/repos) and takes the unmanaged ones.
+func TestAdoptCheck_PublicScopeMissing(t *testing.T) {
+	seen := adoptServer(t, []string{"pub", "pub-two", "web"}, adoptLive)
+	dir := publicUserTree(t, map[string]string{"repos/pub-two.yaml": fmt.Sprintf(hdr, "repo") + "visibility: public\n"})
+	code, out, errs := do("adopt-check", "--dir", dir, "--repos", "missing")
+	if code != 0 || out != "pub\n" || errs != "" {
+		t.Fatalf("code %d stdout %q stderr %q; want 0 and only pub", code, out, errs)
+	}
+	if s := seen(); !slices.Equal(s, []string{"/users/example-user/repos"}) {
+		t.Errorf("GitHub requests %q; want only /users/example-user/repos", s)
 	}
 }
 
