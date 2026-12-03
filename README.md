@@ -149,6 +149,7 @@ engine, so it needs no network.
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `untaint --repo R` | clear the taint a create that failed part-way left on the repository in state, once GitHub shows it under this owner (see [Plan classification](#plan-classification-adopt-clean), "A create that failed part-way"); refuses, changing nothing, otherwise |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
@@ -306,7 +307,7 @@ supported`; to go back, see "Rollback" in docs/upgrading.md).
 ## Running OpenTofu
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
+`untaint`, `state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
 run inside exactly one `op run --env-file=<env_file> --`
 (unless credentials come from the environment, see [1Password](#1password)): unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
@@ -1006,7 +1007,7 @@ pushed`.
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
+`untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
 [1Password](#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
