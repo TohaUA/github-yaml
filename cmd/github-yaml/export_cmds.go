@@ -70,6 +70,15 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // --check-unsupported compares only the unsupported list with unsupported.txt
 // (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
 // unsupported.txt instead and touches no other file.
+//
+// Output (--log, runner.LogMode: summary is forced in a public-scope config
+// repo when CI=true): full prints every unsupported item and error as it is.
+// Summary prints no attribute value: per stack a count of unsupported items,
+// for --check-unsupported counts of added and removed lines and of keys not
+// compared, each error as one line (exporter.errText: a GitHub API error
+// is only its HTTP status), and ghapi's wait and retry lines name a request
+// only by method and owner/repository (exporter.clientOpts). `wrote <path>` and
+// the empty-repository text (export.EmptyRepository) are the same in both.
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("export", stderr)
 	repo := fl.String("repo", "", "export one repository: repos/R.yaml")
@@ -80,6 +89,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
 	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
 	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
+	logMode := logFlag(fl)
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -101,6 +111,10 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	case *overwrite && (*repo != "" || *org || *missing):
 		return usage("--overwrite only applies to a full export (--repo and --org always overwrite)")
 	}
+	logArg, err := logMode()
+	if err != nil {
+		return usage(err.Error())
+	}
 	if *repo != "" {
 		if err := config.ValidRepoName(*repo); err != nil {
 			return usage(err.Error())
@@ -119,31 +133,33 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usage(err.Error())
 	}
+	x := exporter{dir: *dir, cfg: cfg, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil),
+		summary: runner.LogMode(cfg, logArg) == runner.LogSummary}
 	if *org && cfg.Kind != "org" {
 		return usage(fmt.Sprintf("--org needs an org config repo; %s is kind %s", cfg.Owner, cfg.Kind))
 	}
 	if *org && len(protected) == 0 {
 		committed, ok, err := committedAdmins(*dir)
 		if err != nil {
-			return usage(err.Error())
+			return usage(x.errText(err))
 		}
 		if !ok {
 			return usage("--org needs --protected-admins a,b (the admins org.yaml protects); there is no org/org.yaml to read them from")
 		}
 		protected = committed
 	}
-	client, err := ghapi.NewFromEnv()
+	client, err := ghapi.NewFromEnv(x.clientOpts()...)
 	if err != nil {
 		return usage(err.Error())
 	}
 	export.EngineVersion = engineVersion()
-	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil)}
+	x.c = client
 	if cfg.Scope() == config.ScopePublic {
 		// The baseline lives in the state repository checkout, never in a
 		// public config repo: open the state clone before anything is read.
 		st, err := runner.OpenStore(cfg, client)
 		if err != nil {
-			return usage(err.Error())
+			return usage(x.errText(err))
 		}
 		x.uns = runner.UnsupportedPath(cfg, st)
 		x.st = st
@@ -165,10 +181,10 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			err = x.mergeUnsupported(map[string][]string{"org": uns}, nil)
 		}
 		if err != nil {
-			fmt.Fprintln(stderr, "export:", err)
+			fmt.Fprintln(stderr, "export:", x.errText(err))
 			return x.pushBaseline(exitError)
 		}
-		printUnsupported(stdout, "org", uns)
+		x.printUnsupported("org", uns)
 		return x.pushBaseline(0)
 	case *repo != "":
 		if code := x.inScope(*repo); code != 0 {
@@ -179,7 +195,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 
 	repos, err := listRepos(context.Background(), client, cfg)
 	if err != nil {
-		fmt.Fprintln(stderr, "export:", err)
+		fmt.Fprintln(stderr, "export:", x.errText(err))
 		return exitError
 	}
 	slices.Sort(repos)
@@ -193,7 +209,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			if err == nil {
 				err = fmt.Errorf("repos/%s.yaml exists for %s; its name equals %s ignoring case: GitHub spells it %s, so the file must be repos/%s.yaml", other, r, r, r, r)
 			}
-			fmt.Fprintln(stderr, "export:", err)
+			fmt.Fprintln(stderr, "export:", x.errText(err))
 			refused = true
 			continue
 		}
@@ -235,7 +251,7 @@ func (x exporter) pushBaseline(code int) int {
 		return code
 	}
 	if err := runner.PushBaseline(x.cfg, x.st); err != nil {
-		fmt.Fprintln(x.stderr, "export:", err)
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return exitError
 	}
 	return code
@@ -268,6 +284,42 @@ type exporter struct {
 	stdout, stderr io.Writer
 	uns            string            // the unsupported baseline (runner.UnsupportedPath)
 	st             *statestore.Store // the state clone holding uns (scope public), else nil
+	summary        bool              // --log summary (runner.LogMode): counts, no attribute values
+}
+
+// errText is how an export error is printed: as it is in full. In summary
+// a GitHub API error is only its status (`GitHub API error (HTTP <n>)`, or
+// GraphQL), since its request path and its message, quoted or not, can
+// carry an attribute value (an environment name); any other error is
+// scrubbed (scrubIdentity) and cut to one line before any quoted text
+// (runner.SummaryLine).
+func (x exporter) errText(err error) string {
+	if !x.summary {
+		return err.Error()
+	}
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) {
+		return fmt.Sprintf("GitHub API error (HTTP %d)", ae.Status)
+	}
+	var ge *ghapi.GraphQLError
+	if errors.As(err, &ge) {
+		return fmt.Sprintf("GitHub GraphQL error (HTTP %d)", ge.Status)
+	}
+	return runner.SummaryLine(scrubIdentity(x.cfg, err).Error())
+}
+
+// clientOpts sends ghapi's wait and retry lines to the command's stderr,
+// prefixed as ghapi's default; in summary they name a request only by
+// method and owner/repository (ghapi.WithShortPaths), since the rest of a
+// path can name an environment.
+func (x exporter) clientOpts() []ghapi.Option {
+	opts := []ghapi.Option{ghapi.WithLogger(func(format string, args ...any) {
+		fmt.Fprint(x.stderr, "github-yaml: "+fmt.Sprintf(format, args...)+"\n")
+	})}
+	if x.summary {
+		opts = append(opts, ghapi.WithShortPaths())
+	}
+	return opts
 }
 
 // inScope refuses, outside scope all, a --repo whose live visibility
@@ -290,7 +342,7 @@ func (x exporter) inScope(repo string) int {
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintf(x.stderr, "export: repo %s: %v\n", repo, err)
+		fmt.Fprintf(x.stderr, "export: repo %s: %s\n", repo, x.errText(err))
 		return exitError
 	}
 	if validate.InScope(scope, validate.LiveVisibility(r.Visibility, r.Private)) {
@@ -314,7 +366,7 @@ func (x exporter) repos(names []string, full, named bool) int {
 	for _, r := range names {
 		// A listed name is checked like a flag before it names a file.
 		if err := config.ValidRepoName(r); err != nil {
-			fmt.Fprintf(x.stderr, "export: %v\n", err)
+			fmt.Fprintf(x.stderr, "export: %s\n", x.errText(err))
 			code = exitError
 			continue
 		}
@@ -334,12 +386,12 @@ func (x exporter) repos(names []string, full, named bool) int {
 			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
 		}
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
+			fmt.Fprintf(x.stderr, "export: %s: %s\n", r, x.errText(scrubIdentity(x.cfg, err)))
 			code = exitError
 			continue
 		}
 		got["repos/"+r] = uns
-		printUnsupported(x.stdout, r, uns)
+		x.printUnsupported(r, uns)
 	}
 	var drop func(stack string) bool
 	if full {
@@ -350,7 +402,7 @@ func (x exporter) repos(names []string, full, named bool) int {
 		drop = func(stack string) bool { return strings.HasPrefix(stack, "repos/") && !listed[stack] }
 	}
 	if err := x.mergeUnsupported(got, drop); err != nil {
-		fmt.Fprintln(x.stderr, "export:", err)
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		code = exitError
 	}
 	return code
@@ -391,7 +443,7 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	files = map[string][]byte{}
 	repos, err := repoNames(x.dir)
 	if err != nil {
-		fmt.Fprintln(x.stderr, "export:", err)
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return nil, nil, exitError
 	}
 	var base []string
@@ -399,14 +451,14 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	for _, r := range repos {
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
 		if err != nil {
-			fmt.Fprintf(x.stderr, "export: %s: %v\n", r, scrubIdentity(x.cfg, err))
+			fmt.Fprintf(x.stderr, "export: %s: %s\n", r, x.errText(scrubIdentity(x.cfg, err)))
 			return nil, nil, exitError
 		}
 		files["repos/"+r+".yaml"] = y
 		if slices.Contains(uns, export.EmptyRepository) {
 			if !baseRead {
 				if base, _, err = runner.ReadUnsupported(x.uns); err != nil {
-					fmt.Fprintln(x.stderr, "export:", err)
+					fmt.Fprintln(x.stderr, "export:", x.errText(err))
 					return nil, nil, exitError
 				}
 				baseRead = true
@@ -429,7 +481,7 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	if yamlToo {
 		a, ok, err := committedAdmins(x.dir)
 		if err != nil {
-			fmt.Fprintln(x.stderr, "export:", err)
+			fmt.Fprintln(x.stderr, "export:", x.errText(err))
 			return nil, nil, exitError
 		}
 		if !ok {
@@ -440,7 +492,7 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	}
 	of, uns, err := export.Org(x.c, x.cfg.Owner, admins)
 	if err != nil {
-		fmt.Fprintln(x.stderr, "export: org:", err)
+		fmt.Fprintln(x.stderr, "export: org:", x.errText(err))
 		return nil, nil, exitError
 	}
 	for p, b := range of {
@@ -480,7 +532,7 @@ func (x exporter) check() int {
 			fmt.Fprintln(x.stdout, "missing:", p)
 			code = exitFindings
 		case err != nil:
-			fmt.Fprintln(x.stderr, "export:", err)
+			fmt.Fprintln(x.stderr, "export:", x.errText(err))
 			return exitError
 		case !bytes.Equal(b, files[p]):
 			fmt.Fprintln(x.stdout, "differs:", p)
@@ -495,6 +547,9 @@ func (x exporter) check() int {
 // runner.MergeUnsupported), so the CI READ PAT can run it (Q1). The check
 // names each such key on stderr (`export: <key>: not readable, not
 // compared`); stdout and the exit code are those of the known lines alone.
+// In summary the keys and lines are counted, not named (keys hold
+// environment names): `export: <n> key(s) not readable, not compared`,
+// `added: <n>` and `removed: <n>`, each only when not zero.
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
@@ -502,27 +557,39 @@ func (x exporter) checkUnsupported(update bool) int {
 	}
 	base, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
-		fmt.Fprintln(x.stderr, "export:", err)
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return exitError
 	}
 	if update {
 		if err := runner.WriteUnsupported(x.uns, runner.MergeUnsupported(base, lines)); err != nil {
-			fmt.Fprintln(x.stderr, "export:", err)
+			fmt.Fprintln(x.stderr, "export:", x.errText(err))
 			return exitError
 		}
 		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
 		return 0
 	}
 	added, removed, skipped := runner.DiffUnsupported(base, lines)
-	// Unknown is not a difference, but it is a blind spot: name it.
-	for _, k := range skipped {
-		fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
-	}
-	for _, l := range added {
-		fmt.Fprintln(x.stdout, "+", l)
-	}
-	for _, l := range removed {
-		fmt.Fprintln(x.stdout, "-", l)
+	if x.summary {
+		if len(skipped) > 0 {
+			fmt.Fprintf(x.stderr, "export: %d key(s) not readable, not compared\n", len(skipped))
+		}
+		if len(added) > 0 {
+			fmt.Fprintf(x.stdout, "added: %d\n", len(added))
+		}
+		if len(removed) > 0 {
+			fmt.Fprintf(x.stdout, "removed: %d\n", len(removed))
+		}
+	} else {
+		// Unknown is not a difference, but it is a blind spot: name it.
+		for _, k := range skipped {
+			fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
+		}
+		for _, l := range added {
+			fmt.Fprintln(x.stdout, "+", l)
+		}
+		for _, l := range removed {
+			fmt.Fprintln(x.stdout, "-", l)
+		}
 	}
 	if len(added)+len(removed) > 0 {
 		return exitFindings
@@ -530,9 +597,18 @@ func (x exporter) checkUnsupported(update bool) int {
 	return 0
 }
 
-func printUnsupported(w io.Writer, stack string, uns []string) {
+// printUnsupported prints a stack's unsupported items: one line each in
+// full, their count in summary (`unsupported: <stack>: <n> item(s)`), and
+// nothing when there are none.
+func (x exporter) printUnsupported(stack string, uns []string) {
+	if x.summary {
+		if len(uns) > 0 {
+			fmt.Fprintf(x.stdout, "unsupported: %s: %d item(s)\n", stack, len(uns))
+		}
+		return
+	}
 	for _, u := range uns {
-		fmt.Fprintf(w, "unsupported: %s: %s\n", stack, u)
+		fmt.Fprintf(x.stdout, "unsupported: %s: %s\n", stack, u)
 	}
 }
 

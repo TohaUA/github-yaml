@@ -508,3 +508,61 @@ func TestGiveUpErrorText(t *testing.T) {
 		t.Fatal("Is/Unwrap")
 	}
 }
+
+// WithShortPaths names a request in wait and retry lines, and in a network
+// error, by its method and the path cut after the owner and repository (or
+// the org or user): the rest of a path can name an environment, a branch or
+// a hook, and a public run log must not carry it.
+func TestRetry_ShortPathsHideAttributeSegments(t *testing.T) {
+	const p = "/repos/o/r/environments/sentinel-env/variables?per_page=100"
+	ck, lb2 := newClock(), &logBuf{}
+	f := rt(fixed(reply{status: 502}), fixed(reply{err: io.ErrUnexpectedEOF}), primaryIn(ck.Now, time.Minute), okJSON(`{}`))
+	if err := newTestClient(f, ck, lb2, WithShortPaths()).Get(context.Background(), p, nil); err != nil {
+		t.Fatal(err)
+	}
+	log := lb2.String()
+	for _, want := range []string{"transient error (5xx 502) on GET /repos/o/r/[...]:", "transient error (network) on GET /repos/o/r/[...]:",
+		"rate limited (primary) on GET /repos/o/r/[...]:", "resumed GET /repos/o/r/[...] after"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %q in log:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "sentinel") {
+		t.Errorf("log names the environment:\n%s", log)
+	}
+
+	// The error after the last network retry is built from the same text.
+	ck, lb2 = newClock(), &logBuf{}
+	err := newTestClient(rt(fixed(reply{err: io.ErrUnexpectedEOF})), ck, lb2, WithShortPaths()).Get(context.Background(), p, nil)
+	if err == nil || !strings.Contains(err.Error(), "GET /repos/o/r/[...]") || strings.Contains(err.Error()+lb2.String(), "sentinel") {
+		t.Fatalf("err %v, log:\n%s", err, lb2)
+	}
+
+	// Without the option the full path is logged, as before.
+	ck, lb2 = newClock(), &logBuf{}
+	if err := newTestClient(rt(fixed(reply{status: 502}), okJSON(`{}`)), ck, lb2).Get(context.Background(), p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(lb2.String(), "on GET /repos/o/r/environments/sentinel-env/variables:") {
+		t.Fatalf("the test cannot fail: default log:\n%s", lb2)
+	}
+}
+
+func TestShortPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/repos/o/r":                  "/repos/o/r",
+		"/repos/o/r/":                 "/repos/o/r/[...]",
+		"/repos/o/r/environments/e/x": "/repos/o/r/[...]",
+		"/orgs/o":                     "/orgs/o",
+		"/orgs/o/teams/t/members":     "/orgs/o/[...]",
+		"/users/u/repos":              "/users/u/[...]",
+		"/user/repos":                 "/user/[...]",
+		"/graphql":                    "/graphql",
+		"/":                           "/",
+		"":                            "",
+	} {
+		if got := shortPath(in); got != want {
+			t.Errorf("shortPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

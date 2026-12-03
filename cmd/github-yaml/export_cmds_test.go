@@ -113,10 +113,25 @@ func serveRoutesSet(t *testing.T, routes map[string]json.RawMessage) (*httptest.
 		}
 		if strings.Contains(string(body), `"$status"`) {
 			var st struct {
-				S int `json:"$status"`
+				S    int             `json:"$status"`
+				M    string          `json:"$message"`
+				RA   string          `json:"$retryAfter"`
+				Then json.RawMessage `json:"$then"`
 			}
 			_ = json.Unmarshal(body, &st)
+			if st.RA != "" {
+				// {"$retryAfter": s}: a Retry-After header.
+				w.Header().Set("Retry-After", st.RA)
+			}
+			if st.Then != nil {
+				// {"$then": body}: this answer once, then body.
+				routes[key] = st.Then
+			}
 			w.WriteHeader(st.S)
+			if st.M != "" {
+				// {"$status": n, "$message": m}: GitHub's error body.
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": st.M})
+			}
 			return
 		}
 		// {"$redirect": path}: a 301 to path on this server, as GitHub
@@ -844,6 +859,9 @@ func TestExportFlagConflicts(t *testing.T) {
 		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || errs == "" {
 			t.Errorf("%q: code %d err %q", args, code, errs)
 		}
+	}
+	if code, _, errs := do("export", "--log", "bogus", "--dir", dir); code != 2 || !strings.Contains(errs, "--log must be full or summary") {
+		t.Errorf("--log bogus: code %d err %q", code, errs)
 	}
 }
 

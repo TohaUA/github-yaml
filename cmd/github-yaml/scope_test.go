@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/statestore"
@@ -508,5 +509,200 @@ func TestPublicScope_RenamedPrivateNameNotPrinted(t *testing.T) {
 		if !strings.Contains(all.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, all.String())
 		}
+	}
+}
+
+// sentinelDemo is publicDemo whose live state holds attribute values that
+// must never reach a public log: the secret name SENTINEL_SECRET_NAME (an
+// environment secret, and a tag deployment policy of that name), the webhook
+// URL https://sentinel.example.test/hook and the environment sentinel-env.
+// Its unsupported items for repos/demo are three: the webhook count, the
+// environment's secret count and the tag policy. policy names the tag
+// policy; extra goes on top.
+func sentinelDemo(t *testing.T, policy string, extra map[string]string) {
+	t.Helper()
+	routes := map[string]string{
+		"/repos/jdoe/demo/hooks":        `[{"id":1,"config":{"url":"https://sentinel.example.test/hook"}}]`,
+		"/repos/jdoe/demo/environments": `{"total_count":1,"environments":[{"id":1,"name":"sentinel-env","can_admins_bypass":true,"protection_rules":[],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}]}`,
+		"/repos/jdoe/demo/environments/sentinel-env/deployment-branch-policies": `{"total_count":2,"branch_policies":[{"id":1,"name":"main","type":"branch"},{"id":2,"name":"` + policy + `","type":"tag"}]}`,
+		"/repos/jdoe/demo/environments/sentinel-env/secrets":                    `{"total_count":1,"secrets":[{"name":"SENTINEL_SECRET_NAME"}]}`,
+		"/repos/jdoe/demo/environments/sentinel-env/variables":                  `{"total_count":0,"variables":[]}`,
+	}
+	for k, v := range extra {
+		routes[k] = v
+	}
+	publicDemo(t, routes)
+}
+
+// noSentinel fails when either stream names a sentinel (any case).
+func noSentinel(t *testing.T, what, out, errs string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(out+errs), "sentinel") {
+		t.Errorf("%s: a sentinel in the output:\nstdout %q\nstderr %q", what, out, errs)
+	}
+}
+
+// export --log summary prints per stack a count of unsupported items, never
+// their text: in a public config repo the run log is public.
+func TestExportLogSummary_NoItemText(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	sentinelDemo(t, "SENTINEL_SECRET_NAME", nil)
+	code, out, errs := do("export", "--repo", "demo", "--log", "summary", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "unsupported: demo: 3 item(s)\n") || !strings.Contains(out, "wrote repos/demo.yaml\n") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	noSentinel(t, "--log summary", out, errs)
+	// The items themselves are in the baseline, so summary hid them.
+	if got := readFile(t, filepath.Join(dir, statestore.Dir, "unsupported.txt")); strings.Count(got, "\n") != 3 || !strings.Contains(got, "SENTINEL_SECRET_NAME") {
+		t.Fatalf("the test cannot fail: baseline %q", got)
+	}
+}
+
+// In scope public, CI=true forces summary whatever --log says; locally (CI
+// unset) full is the default.
+func TestExportLogSummary_ForcedInPublicCI(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	sentinelDemo(t, "SENTINEL_SECRET_NAME", nil)
+	t.Setenv("CI", "true")
+	for _, args := range [][]string{{}, {"--log", "full"}} {
+		code, out, errs := do(append([]string{"export", "--repo", "demo", "--dir", dir}, args...)...)
+		if code != 0 || !strings.Contains(out, "unsupported: demo: 3 item(s)\n") {
+			t.Fatalf("CI=true %q: code %d stdout %q stderr %q", args, code, out, errs)
+		}
+		noSentinel(t, fmt.Sprintf("CI=true %q", args), out, errs)
+	}
+	t.Setenv("CI", "")
+	code, out, errs := do("export", "--repo", "demo", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "SENTINEL_SECRET_NAME") || strings.Contains(out, "item(s)") {
+		t.Fatalf("CI unset: code %d stdout %q stderr %q; want the item text", code, out, errs)
+	}
+}
+
+// Outside scope public nothing is forced: CI=true without --log prints the
+// item text as before.
+func TestExportLogSummary_PrivateScopeDefaultFull(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "repo_base", map[string]string{"/repos/acme-org/demo/hooks": `[{"id":1}]`})
+	dir := writeTree(t, map[string]string{})
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(fmt.Sprintf(hdr, "config")+cfgBody+"repos: {visibility: private}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CI", "true")
+	code, out, errs := do("export", "--repo", "demo", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "unsupported: demo: webhooks: 1 (not managed)\n") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+// --check-unsupported in summary prints counts: added and removed lines on
+// stdout, not-readable keys on stderr; the exit code is unchanged.
+func TestExportCheckUnsupportedSummary_CountsOnly(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	sentinelDemo(t, "sentinel-old-tag", nil)
+	mustExport(t, "--repo", "demo", "--dir", dir)
+	// Live: the tag policy renamed (one line added, one removed) and the
+	// environment's secrets not readable (a key not compared).
+	sentinelDemo(t, "SENTINEL_SECRET_NAME", map[string]string{
+		"/repos/jdoe/demo/environments/sentinel-env/secrets": `{"$status":403}`,
+	})
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || !strings.Contains(out, "+ repos/demo: environment sentinel-env: tag deployment policy \"SENTINEL_SECRET_NAME\"") ||
+		!strings.Contains(out, "- repos/demo: environment sentinel-env: tag deployment policy \"sentinel-old-tag\"") ||
+		!strings.Contains(errs, "export: repos/demo: environment sentinel-env secrets: not readable, not compared") {
+		t.Fatalf("the test cannot fail: full: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "added: 1\nremoved: 1\n" || errs != "export: 1 key(s) not readable, not compared\n" {
+		t.Fatalf("summary: code %d stdout %q stderr %q", code, out, errs)
+	}
+	noSentinel(t, "--check-unsupported --log summary", out, errs)
+}
+
+// An API error in summary is one line, `export: <repo>: GitHub API error
+// (HTTP <status>)`: neither the request path (an environment name) nor the
+// API's message, quoted or not, is printed; the exit code is unchanged. 422
+// rather than a 5xx: ghapi retries a 5xx with a backoff of seconds, and the
+// line does not depend on the status.
+func TestExportLogSummary_ErrorIsOneLine(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	for _, row := range []struct{ name, path, msg string }{
+		{"quoted message", "/repos/jdoe/demo/hooks", `boom "SENTINEL_SECRET_NAME"`},
+		{"environment path, unquoted message", "/repos/jdoe/demo/environments/sentinel-env/variables", "boom SENTINEL_SECRET_NAME"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir, _ := publicGitTree(t, map[string]string{})
+			body, _ := json.Marshal(map[string]any{"$status": 422, "$message": row.msg})
+			sentinelDemo(t, "SENTINEL_SECRET_NAME", map[string]string{row.path: string(body)})
+			code, out, errs := do("export", "--repo", "demo", "--dir", dir)
+			if code != exitError || !strings.Contains(errs, row.msg) {
+				t.Fatalf("the test cannot fail: full: code %d stdout %q stderr %q", code, out, errs)
+			}
+			code, out, errs = do("export", "--repo", "demo", "--log", "summary", "--dir", dir)
+			if code != exitError || errs != "export: demo: GitHub API error (HTTP 422)\n" {
+				t.Fatalf("summary: code %d stdout %q stderr %q; want exit 2 and one export: line", code, out, errs)
+			}
+			noSentinel(t, "error in summary", out, errs)
+		})
+	}
+}
+
+// ghapi's wait and retry lines go to the command's stderr; in summary they
+// name a request only by method and /repos/<owner>/<repo>/[...], never the
+// rest of its path (here an environment name). A 429 with Retry-After: 1
+// is answered once, then the data (the wait is one real second).
+func TestExportLogSummary_RetryLineHidesPath(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	const vars = "/repos/jdoe/demo/environments/sentinel-env/variables"
+	once := `{"$status":429,"$retryAfter":"1","$then":{"total_count":0,"variables":[]}}`
+	dir, _ := publicGitTree(t, map[string]string{})
+	sentinelDemo(t, "SENTINEL_SECRET_NAME", map[string]string{vars: once})
+	code, out, errs := do("export", "--repo", "demo", "--dir", dir)
+	if code != 0 || !strings.Contains(errs, "rate limited (retry-after) on GET "+vars+":") {
+		t.Fatalf("the test cannot fail: full: code %d stdout %q stderr %q", code, out, errs)
+	}
+	sentinelDemo(t, "SENTINEL_SECRET_NAME", map[string]string{vars: once})
+	code, out, errs = do("export", "--repo", "demo", "--log", "summary", "--dir", dir)
+	if code != 0 || !strings.Contains(errs, "rate limited (retry-after) on GET /repos/jdoe/demo/[...]:") ||
+		!strings.Contains(errs, "resumed GET /repos/jdoe/demo/[...] after") {
+		t.Fatalf("summary: code %d stdout %q stderr %q", code, out, errs)
+	}
+	noSentinel(t, "retry lines in summary", out, errs)
+}
+
+// A GraphQL error's messages can quote names too: summary prints its status.
+func TestExportErrText_GraphQLSummary(t *testing.T) {
+	err := fmt.Errorf("export: branch_protections: %w", &ghapi.GraphQLError{Status: 200, Messages: []string{"Could not resolve sentinel-branch"}})
+	x := exporter{cfg: config.Config{Owner: "jdoe", Kind: "user"}, summary: true}
+	if got := x.errText(err); got != "GitHub GraphQL error (HTTP 200)" {
+		t.Errorf("summary: %q", got)
+	}
+	x.summary = false
+	if got := x.errText(err); got != err.Error() {
+		t.Errorf("full: %q", got)
+	}
+}
+
+// The empty-repository text stays in summary: public names only, and the
+// adopt workflow greps it.
+func TestExportLogSummary_EmptyRepositoryTextKept(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	set := orgAndRepos(t, nil, "a", "e")
+	emptyRepo(t, set, "a", "e")
+	dir := writeTree(t, map[string]string{})
+	out := mustExport(t, "--missing", "--log", "summary", "--dir", dir)
+	if !strings.Contains(out, "skipped e: "+export.EmptyRepository+"\n") {
+		t.Errorf("--missing: stdout %q", out)
+	}
+	code, out, errs := do("export", "--repo", "e", "--log", "summary", "--dir", dir)
+	if code != exitFindings || errs != "export: e: "+export.EmptyRepository+"\n" {
+		t.Errorf("--repo e: code %d stdout %q stderr %q", code, out, errs)
 	}
 }

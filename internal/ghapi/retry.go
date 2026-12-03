@@ -64,7 +64,7 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			lastErr = fmt.Errorf("github: %s: %w", what, redact(err, c.token))
+			lastErr = fmt.Errorf("github: %s: %w", what, redact(c.shortURLError(err), c.token))
 			// A write that failed on the network may have reached GitHub:
 			// only reads (GET, GraphQL queries) are sent again.
 			if !isNetworkError(err) || (method != http.MethodGet && !c.isGraphQL(u)) {
@@ -313,5 +313,36 @@ func (c *Client) logPath(u string) string {
 	} else if i := strings.IndexByte(p, '?'); i >= 0 {
 		p = p[:i]
 	}
+	if c.short {
+		return shortPath(p)
+	}
 	return p
+}
+
+// shortURLError, under WithShortPaths, drops the request URL that
+// http.Client's *url.Error carries (`Get "<url>": <cause>` becomes
+// `Get: <cause>`, cause still wrapped); otherwise it returns err.
+func (c *Client) shortURLError(err error) error {
+	var ue *url.Error
+	if !c.short || !errors.As(err, &ue) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+}
+
+// shortPath is p cut after /repos/<owner>/<repo>, /orgs/<org> or
+// /users/<user>, else after its first segment; a cut part becomes [...].
+func shortPath(p string) string {
+	seg := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	keep := 1
+	switch seg[0] {
+	case "repos":
+		keep = 3
+	case "orgs", "users":
+		keep = 2
+	}
+	if len(seg) <= keep {
+		return p
+	}
+	return "/" + strings.Join(seg[:keep], "/") + "/[...]"
 }

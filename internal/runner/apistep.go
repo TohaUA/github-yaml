@@ -123,7 +123,7 @@ func (e *engine) apiClient() (*ghapi.Client, error) {
 	if e.cfg.Kind != "user" {
 		gate = ghapi.NewGate(e.budget, clockNow, clockSleep, logf)
 	}
-	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithGate(gate), ghapi.WithLogger(logf))
+	c, err := newClient(e.opt.clientOpts(ghapi.WithGate(gate))...)
 	if err != nil {
 		return nil, fmt.Errorf("API step: %w (a token that can write the repositories' settings is needed for community changes)", err)
 	}
