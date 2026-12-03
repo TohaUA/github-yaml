@@ -66,17 +66,10 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // scope public, the state repository checkout (.state/<path>/), opened
 // first, never the config repo; there every export that writes it commits
 // and pushes it to the state repository before it exits
-// (runner.PushBaseline). --no-baseline (CI adoption's read-only export-plan
-// job; a separate job records the baseline) writes, reads and pushes no
-// unsupported.txt and, in scope public, opens no state store; the
-// unsupported items print as usual.
+// (runner.PushBaseline).
 // --check-unsupported compares only the unsupported list with unsupported.txt
 // (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
 // unsupported.txt instead and touches no other file.
-//
-// In public CI (runner.PublicCI) the log is public: export and
-// --check-unsupported print counts, never an unsupported item
-// (printUnsupported, checkUnsupported). unsupported.txt is written the same.
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("export", stderr)
 	repo := fl.String("repo", "", "export one repository: repos/R.yaml")
@@ -87,7 +80,6 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
 	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
 	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
-	noBaseline := fl.Bool("no-baseline", false, "write and push no unsupported.txt (CI adoption records it in a separate job)")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -102,8 +94,6 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage("--update only applies with --check-unsupported")
 	case *check && *checkUns:
 		return usage("pass --check or --check-unsupported, not both")
-	case *noBaseline && (*check || *checkUns):
-		return usage("--no-baseline only applies to an export that writes files")
 	case (*check || *checkUns) && (*repo != "" || *org || *missing || *overwrite || *admins != ""):
 		return usage("--check and --check-unsupported cover the whole config; they take no target or write flag")
 	case *missing && (*repo != "" || *org):
@@ -147,8 +137,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	}
 	export.EngineVersion = engineVersion()
-	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil), publicCI: runner.PublicCI(cfg), noBaseline: *noBaseline}
-	if cfg.Scope() == config.ScopePublic && !*noBaseline {
+	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil)}
+	if cfg.Scope() == config.ScopePublic {
 		// The baseline lives in the state repository checkout, never in a
 		// public config repo: open the state clone before anything is read.
 		st, err := runner.OpenStore(cfg, client)
@@ -178,7 +168,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "export:", err)
 			return x.pushBaseline(exitError)
 		}
-		x.printUnsupported("org", uns)
+		printUnsupported(stdout, "org", uns)
 		return x.pushBaseline(0)
 	case *repo != "":
 		if code := x.inScope(*repo); code != 0 {
@@ -239,8 +229,7 @@ func scrubIdentity(cfg config.Config, err error) error {
 // pushBaseline, in scope public (x.st set), commits and pushes the baseline
 // an export wrote into the state clone (runner.PushBaseline) and returns
 // code, or exitError when the push fails (the commit then stays in .state/
-// for github-yaml state push). Outside scope public, or with --no-baseline
-// (no store opened), it returns code.
+// for github-yaml state push). Outside scope public it returns code.
 func (x exporter) pushBaseline(code int) int {
 	if x.st == nil {
 		return code
@@ -279,8 +268,6 @@ type exporter struct {
 	stdout, stderr io.Writer
 	uns            string            // the unsupported baseline (runner.UnsupportedPath)
 	st             *statestore.Store // the state clone holding uns (scope public), else nil
-	publicCI       bool              // runner.PublicCI: print counts, never unsupported items
-	noBaseline     bool              // --no-baseline: read and write no unsupported.txt
 }
 
 // inScope refuses, outside scope all, a --repo whose live visibility
@@ -352,7 +339,7 @@ func (x exporter) repos(names []string, full, named bool) int {
 			continue
 		}
 		got["repos/"+r] = uns
-		x.printUnsupported("repos/"+r, uns)
+		printUnsupported(x.stdout, r, uns)
 	}
 	var drop func(stack string) bool
 	if full {
@@ -371,12 +358,8 @@ func (x exporter) repos(names []string, full, named bool) int {
 
 // mergeUnsupported rewrites unsupported.txt: the lines of every stack in got
 // are replaced by its new entries, lines whose stack drop reports are
-// removed, and the rest is kept. The file is always written, also empty,
-// except with --no-baseline (x.noBaseline), which neither reads nor writes it.
+// removed, and the rest is kept. The file is always written, also empty.
 func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack string) bool) error {
-	if x.noBaseline {
-		return nil
-	}
 	old, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		return err
@@ -512,10 +495,6 @@ func (x exporter) check() int {
 // runner.MergeUnsupported), so the CI READ PAT can run it (Q1). The check
 // names each such key on stderr (`export: <key>: not readable, not
 // compared`); stdout and the exit code are those of the known lines alone.
-// In public CI (x.publicCI) a count line replaces each kind of line:
-// `export: <k> unsupported item(s) not readable, not compared` and
-// `unsupported: <a> added, <r> removed`, each only when its count is not 0;
-// the exit code is the same.
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
@@ -535,47 +514,25 @@ func (x exporter) checkUnsupported(update bool) int {
 		return 0
 	}
 	added, removed, skipped := runner.DiffUnsupported(base, lines)
-	changed := len(added)+len(removed) > 0
-	if x.publicCI {
-		if len(skipped) > 0 {
-			fmt.Fprintf(x.stderr, "export: %d unsupported item(s) not readable, not compared\n", len(skipped))
-		}
-		if changed {
-			fmt.Fprintf(x.stdout, "unsupported: %d added, %d removed\n", len(added), len(removed))
-		}
-	} else {
-		// Unknown is not a difference, but it is a blind spot: name it.
-		for _, k := range skipped {
-			fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
-		}
-		for _, l := range added {
-			fmt.Fprintln(x.stdout, "+", l)
-		}
-		for _, l := range removed {
-			fmt.Fprintln(x.stdout, "-", l)
-		}
+	// Unknown is not a difference, but it is a blind spot: name it.
+	for _, k := range skipped {
+		fmt.Fprintf(x.stderr, "export: %s: not readable, not compared\n", k)
 	}
-	if changed {
+	for _, l := range added {
+		fmt.Fprintln(x.stdout, "+", l)
+	}
+	for _, l := range removed {
+		fmt.Fprintln(x.stdout, "-", l)
+	}
+	if len(added)+len(removed) > 0 {
 		return exitFindings
 	}
 	return 0
 }
 
-// printUnsupported prints the unsupported items of stack (as unsupported.txt
-// names it: repos/<r> or org), one `unsupported: <r or org>: <item>` line
-// each. In public CI (x.publicCI) one line counts them instead,
-// `unsupported: <stack>: <n> item(s) (listed in the state repository's
-// unsupported.txt)`, and a stack without any prints nothing.
-func (x exporter) printUnsupported(stack string, uns []string) {
-	if x.publicCI {
-		if len(uns) > 0 {
-			fmt.Fprintf(x.stdout, "unsupported: %s: %d item(s) (listed in the state repository's unsupported.txt)\n", stack, len(uns))
-		}
-		return
-	}
-	name := strings.TrimPrefix(stack, "repos/")
+func printUnsupported(w io.Writer, stack string, uns []string) {
 	for _, u := range uns {
-		fmt.Fprintf(x.stdout, "unsupported: %s: %s\n", name, u)
+		fmt.Fprintf(w, "unsupported: %s: %s\n", stack, u)
 	}
 }
 

@@ -89,7 +89,7 @@ const usage = "usage: github-yaml version | validate [--ci-scope private|public|
 	"  label-rename --repo R --from A --to B | state push | rekey |\n" +
 	"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n" +
 	"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n" +
-	"         --check | --check-unsupported [--update]] [--no-baseline] | upgrade [--from vX.Y.Z] |\n" +
+	"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n" +
 	"  init --owner O --kind user|org [--state git|s3] [--visibility public|private|all]\n" +
 	"       [--bucket B --endpoint URL --region R --key-prefix P] [--module M] [--engine-version vX.Y.Z]\n" +
 	"       [--runner R]\n" +
