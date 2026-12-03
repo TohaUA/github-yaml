@@ -37,7 +37,7 @@ not part of `var.config`: the engine's API step (`internal/apistep`) sets it
 through the REST API after the apply.
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
-The engine's CI workflows install OpenTofu `1.13.9`, the version in
+The engine's CI workflows install OpenTofu `1.13.11`, the version in
 `.opentofu-version`. The module has no lock file: the roots pin the provider.
 
 ## Defaults
