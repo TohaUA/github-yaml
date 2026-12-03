@@ -115,6 +115,40 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.4.2 to v0.4.3
+
+v0.4.3 is a patch release ([docs/releases/v0.4.3.md](releases/v0.4.3.md)):
+every v0.4.2 file stays valid, and `go tool
+github-yaml upgrade` moves the pins and the `$schema` headers as usual. It
+adds no CI failure, and an existing config still plans `No changes.`. Two
+fixes avoid a 422 that was reported from the field and not verified here:
+
+- `allow_forking: false` is no longer sent for a non-public repository of
+  an organization whose `org/org.yaml` sets
+  `settings.members_can_fork_private_repositories: false`; the org policy
+  governs forking there, and an existing repository keeps the state's value.
+  Repo stacks now read `org/org.yaml`, so in an organization config a change
+  to it plans every repo stack as well as the org stack.
+- A repository the plan creates, with `security.vulnerability_alerts` and
+  `security.dependabot_security_updates` both false, gets no
+  `github_repository_dependabot_security_updates` on its first apply. The
+  next plan imports it: expect that one import once, on the run after the
+  repository is created. `compat/v0.1.0` to `compat/v0.4.0` were
+  regenerated for this, an owner-approved exception
+  ([Proof before release](#proof-before-release)).
+
+In git mode a `.state/` clone is now compared by its configured
+`remote.origin.url`, so a `url.*.insteadOf` rewrite of the state server no
+longer makes a run refuse its own clone.
+
+`forget` refuses a state whose repository is tainted with no repository ID
+(a create GitHub carried out, whose apply failed before the repository was
+read back) with a message naming the risk. Only the name can be checked
+there, and a token that cannot see a private repository also gets 404 for
+it, so confirm the repository is gone before rerunning with
+`--tainted-no-id`; the name must still be 404 or resolve to another owner,
+and `--reason moved` refuses the flag.
+
 ## v0.4.1 to v0.4.2
 
 v0.4.2 is a patch release ([docs/releases/v0.4.2.md](releases/v0.4.2.md)):
