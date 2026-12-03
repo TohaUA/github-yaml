@@ -33,7 +33,14 @@ import (
 // there) and the address its removed block forgets.
 type unmanagePart struct {
 	name, moduleFile, importBlock, removedFrom string
+	// cutFile and cut: text another module file holds only because of
+	// this part (a reference to its resource), cut from the copy with it.
+	cutFile, cut string
 }
+
+// alertsDependsOn is the line of the repository module's security.tf that
+// orders security updates after the alerts resource.
+const alertsDependsOn = "  depends_on = [github_repository_vulnerability_alerts.this]\n"
 
 // importBlock is the import block of imports.blocks.hcl for a singleton
 // import key into a module resource, with the blank line that follows it.
@@ -48,9 +55,9 @@ var labelsImportBlock = importBlock("labels", "module.repository.github_issue_la
 // unmanageParts is every part a stack root can leave, in the order the
 // record and removed.tf list them.
 var unmanageParts = []unmanagePart{
-	{"labels", "labels.tf", labelsImportBlock, "module.repository.github_issue_labels.this"},
-	{"pages", "pages.tf", importBlock("pages", "module.repository.github_repository_pages.this"), "module.repository.github_repository_pages.this"},
-	{"vulnerability_alerts", "vulnerability_alerts.tf", importBlock("vulnerability_alerts", "module.repository.github_repository_vulnerability_alerts.this"), "module.repository.github_repository_vulnerability_alerts.this"},
+	{"labels", "labels.tf", labelsImportBlock, "module.repository.github_issue_labels.this", "", ""},
+	{"pages", "pages.tf", importBlock("pages", "module.repository.github_repository_pages.this"), "module.repository.github_repository_pages.this", "", ""},
+	{"vulnerability_alerts", "vulnerability_alerts.tf", importBlock("vulnerability_alerts", "module.repository.github_repository_vulnerability_alerts.this"), "module.repository.github_repository_vulnerability_alerts.this", "security.tf", alertsDependsOn},
 }
 
 // lookupParts returns the table entries of names, in table order, or an
@@ -147,6 +154,22 @@ func (e *engine) stackRoot(s Stack, parts []string) (string, error) {
 	}
 	if err := os.WriteFile(blocks, []byte(text), 0o644); err != nil {
 		return "", fmt.Errorf("runner: stack root: %w", err)
+	}
+	for _, p := range ps {
+		if p.cutFile == "" {
+			continue
+		}
+		f := filepath.Join(base, "terraform", "modules", "repository", p.cutFile)
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("runner: stack root: %w", err)
+		}
+		if strings.Count(string(b), p.cut) != 1 {
+			return "", fmt.Errorf("runner: stack root: the %s reference is not in %s exactly once", p.name, p.cutFile)
+		}
+		if err := os.WriteFile(f, []byte(strings.Replace(string(b), p.cut, "", 1)), 0o644); err != nil {
+			return "", fmt.Errorf("runner: stack root: %w", err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(root, "removed.tf"), []byte(removed), 0o644); err != nil {
 		return "", fmt.Errorf("runner: stack root: %w", err)

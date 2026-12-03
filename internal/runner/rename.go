@@ -308,6 +308,7 @@ func checkRenamed(owner, from, to string, id int64) error {
 	}
 	var r struct {
 		ID       int64  `json:"id"`
+		Name     string `json:"name"`
 		FullName string `json:"full_name"`
 		Owner    struct {
 			Login string `json:"login"`
@@ -327,6 +328,11 @@ func checkRenamed(owner, from, to string, id int64) error {
 	}
 	if r.ID != id {
 		return fmt.Errorf("rename: %s is repository ID %d, but the state of %s holds %d; nothing was changed", full, r.ID, from, id)
+	}
+	// GitHub redirects a repository's former names: the same ID under
+	// another name means it was not renamed to `to` yet.
+	if r.Name != to {
+		return fmt.Errorf("rename: %s is a former name; GitHub still calls it %s: rename it on GitHub first, then run rename; nothing was changed", full, r.FullName)
 	}
 	return nil
 }

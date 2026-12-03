@@ -862,6 +862,9 @@ func TestRename_ForceNewRefusesUntilRenamedOnGitHub(t *testing.T) {
 		"not renamed on GitHub": {"", "rename it on GitHub first"},
 		"another repository":    {`{"id":7,"name":"b","full_name":"jdoe/b","owner":{"login":"jdoe"}}`, "repository ID 7"},
 		"another owner":         {`{"id":4242,"name":"b","full_name":"someone/b","owner":{"login":"someone"}}`, "resolves to someone/b"},
+		// GitHub redirects a former name: jdoe/b answered by the repository
+		// itself, still called a.
+		"a former name": {`{"id":4242,"name":"a","full_name":"jdoe/a","owner":{"login":"jdoe"}}`, "GitHub still calls it jdoe/a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)

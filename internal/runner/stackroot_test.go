@@ -239,6 +239,11 @@ func checkStackRoot(t *testing.T, parts ...string) {
 		}
 	}
 	for name, body := range msrc {
+		// security.tf loses exactly the alerts ordering line when alerts
+		// leave; every other copied module file is unchanged.
+		if name == "security.tf" && slices.Contains(parts, "vulnerability_alerts") {
+			body = strings.Replace(body, alertsDependsOn, "", 1)
+		}
 		if _, ok := mdst[name]; ok && mdst[name] != body {
 			t.Errorf("module file %s differs from the extracted module", name)
 		}
@@ -509,5 +514,35 @@ func TestPlanRoot_UnknownPartRefused(t *testing.T) {
 	}
 	if _, err := e.planRoot(s); err == nil || !strings.Contains(err.Error(), `unknown part "wiki"`) {
 		t.Fatalf("err = %v, want unknown part", err)
+	}
+}
+
+// The repository module orders security updates after the alerts resource;
+// a stack root that leaves alerts unmanaged cuts that reference with
+// vulnerability_alerts.tf, and only that one.
+func TestStackRoot_AlertsOrderingCut(t *testing.T) {
+	e := stackEngine(t)
+	src, err := os.ReadFile(filepath.Join(e.root, "terraform", "modules", "repository", "security.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(src), alertsDependsOn) != 1 {
+		t.Fatalf("security.tf must order security updates after alerts once (%q)", alertsDependsOn)
+	}
+	for _, tc := range []struct {
+		part    string
+		wantCut bool
+	}{{"vulnerability_alerts", true}, {"pages", false}, {"labels", false}} {
+		root, err := e.stackRoot(RepoStack("a"), []string{tc.part})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(root, "..", "..", "modules", "repository", "security.tf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), alertsDependsOn); got == tc.wantCut {
+			t.Errorf("%s: depends_on present = %v, want %v", tc.part, got, !tc.wantCut)
+		}
 	}
 }

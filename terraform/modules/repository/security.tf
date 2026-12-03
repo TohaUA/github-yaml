@@ -22,4 +22,11 @@ resource "github_repository_dependabot_security_updates" "this" {
 
   repository = github_repository.this.name
   enabled    = local.c.security.dependabot_security_updates
+
+  # Until v0.5.0 the alerts setting was an argument of github_repository, so
+  # it was always written before security updates; keep that order now that
+  # alerts are their own resource. A stack root that leaves alerts unmanaged
+  # cuts this line with vulnerability_alerts.tf (internal/runner
+  # stackroot.go).
+  depends_on = [github_repository_vulnerability_alerts.this]
 }
