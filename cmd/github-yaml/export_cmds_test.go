@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/statestore"
 )
 
 // fixtureServer serves internal/export/testdata/<base>.json (route key = path
@@ -862,6 +864,106 @@ func TestExportFlagConflicts(t *testing.T) {
 	}
 	if code, _, errs := do("export", "--log", "bogus", "--dir", dir); code != 2 || !strings.Contains(errs, "--log must be full or summary") {
 		t.Errorf("--log bogus: code %d err %q", code, errs)
+	}
+	for _, args := range [][]string{{"--check-unsupported", "--no-push"}, {"--check", "--no-push"}} {
+		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || !strings.Contains(errs, "--no-push only applies where export writes unsupported.txt") {
+			t.Errorf("%q: code %d err %q", args, code, errs)
+		}
+	}
+}
+
+// Outside scope public --no-push changes nothing: the same files are
+// written as without it, and no state clone is made.
+func TestExport_NoPushOutsidePublicIsNoop(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "repo_base", map[string]string{"/repos/acme-org/demo/hooks": hooksOne})
+	tree := func() string {
+		dir := writeTree(t, map[string]string{})
+		if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(fmt.Sprintf(hdr, "config")+cfgBody+"repos: {visibility: private}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	plain, noPush := tree(), tree()
+	mustExport(t, "--repo", "demo", "--dir", plain)
+	mustExport(t, "--repo", "demo", "--no-push", "--dir", noPush)
+	a, b := snapshot(t, plain), snapshot(t, noPush)
+	if !maps.Equal(a, b) {
+		t.Fatalf("--no-push wrote different files:\nwithout %q\nwith    %q", a, b)
+	}
+	if got := a["unsupported.txt"]; got != "repos/demo: webhooks: 1 (not managed)\n" {
+		t.Fatalf("the test cannot fail: unsupported.txt %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(noPush, statestore.Dir)); !os.IsNotExist(err) {
+		t.Fatalf("--no-push outside scope public made a state clone: %v", err)
+	}
+}
+
+// A baseline line for a stack the config repo has no file for (an adopt PR
+// closed unmerged) is its own verdict, not a removed line: `orphaned:` on
+// stdout, a hint on stderr, exit 1. Summary counts it.
+func TestExportCheckUnsupported_OrphanedBaselineVerdict(t *testing.T) {
+	const (
+		gone = "repos/gone: webhooks: 1 (not managed)"
+		hint = "export: 1 baseline line(s) for stacks not in this config repo (an adoption not merged?); run export --check-unsupported --update\n"
+	)
+	dir, _ := adopted(t, nil, "a")
+	p := filepath.Join(dir, "unsupported.txt")
+	if err := os.WriteFile(p, []byte(readFile(t, p)+gone+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "orphaned: "+gone+"\n" || errs != hint {
+		t.Fatalf("full: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "orphaned: 1\n" || errs != hint {
+		t.Fatalf("summary: code %d stdout %q stderr %q", code, out, errs)
+	}
+	// Next to a real removed line, each is reported once, as what it is.
+	known := "repos/a: webhooks: 1 (not managed)"
+	if err := os.WriteFile(p, []byte(known+"\n"+gone+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "- "+known+"\norphaned: "+gone+"\n" || errs != hint {
+		t.Fatalf("full with a removed line: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "removed: 1\norphaned: 1\n" || errs != hint {
+		t.Fatalf("summary with a removed line: code %d stdout %q stderr %q", code, out, errs)
+	}
+	// An orphaned line the baseline marks not readable is orphaned, not a
+	// key left out of the comparison.
+	unread := "repos/gone: webhooks: not readable with this token (HTTP 403 Forbidden)"
+	if err := os.WriteFile(p, []byte(unread+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "orphaned: "+unread+"\n" || errs != hint {
+		t.Fatalf("full, unreadable orphan: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "orphaned: 1\n" || errs != hint {
+		t.Fatalf("summary, unreadable orphan: code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+// --update drops baseline lines for stacks without a repos file (spec T-P5;
+// a regression pin: MergeUnsupported keeps only lines live reports).
+func TestExportCheckUnsupported_UpdateDropsOrphanedLines(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/repos/acme-org/a/hooks", hooksOne)
+	p := filepath.Join(dir, "unsupported.txt")
+	if err := os.WriteFile(p, []byte("repos/gone: webhooks: 1 (not managed)\nrepos/gone: webhooks: not readable with this token (HTTP 403 Forbidden)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, p); got != "repos/a: webhooks: 1 (not managed)\n" {
+		t.Fatalf("unsupported.txt after --update %q", got)
+	}
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || errs != "" {
+		t.Fatalf("after --update: code %d stdout %q stderr %q", code, out, errs)
 	}
 }
 

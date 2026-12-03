@@ -66,10 +66,17 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // scope public, the state repository checkout (.state/<path>/), opened
 // first, never the config repo; there every export that writes it commits
 // and pushes it to the state repository before it exits
-// (runner.PushBaseline).
+// (runner.PushBaseline), or with --no-push only commits it.
+// --no-push (scope public; a no-op elsewhere) commits the baseline in the
+// state clone without pushing it (runner.CommitBaseline), for a run that may
+// not push the state repository yet; github-yaml state push --baseline-only
+// pushes it. It is refused where export writes no baseline (--check,
+// --check-unsupported without --update).
 // --check-unsupported compares only the unsupported list with unsupported.txt
-// (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
-// unsupported.txt instead and touches no other file.
+// (`+ <line>` / `- <line>`, exit 1), a day-2 gate; a baseline line for a
+// stack with no file in the config repo is `orphaned: <line>` instead (exit
+// 1). With --update it rewrites unsupported.txt instead and touches no other
+// file.
 //
 // Output (--log, runner.LogMode: summary is forced in a public-scope config
 // repo when CI=true): full prints every unsupported item and error as it is.
@@ -89,6 +96,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
 	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
 	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
+	noPush := fl.Bool("no-push", false, "in scope public, commit the baseline in the state clone without pushing; github-yaml state push --baseline-only pushes it")
 	logMode := logFlag(fl)
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
@@ -102,6 +110,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage("pass --repo R or --org, not both")
 	case *update && !*checkUns:
 		return usage("--update only applies with --check-unsupported")
+	case *noPush && (*check || *checkUns && !*update):
+		return usage("--no-push only applies where export writes unsupported.txt")
 	case *check && *checkUns:
 		return usage("pass --check or --check-unsupported, not both")
 	case (*check || *checkUns) && (*repo != "" || *org || *missing || *overwrite || *admins != ""):
@@ -134,7 +144,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	}
 	x := exporter{dir: *dir, cfg: cfg, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil),
-		summary: runner.LogMode(cfg, logArg) == runner.LogSummary}
+		summary: runner.LogMode(cfg, logArg) == runner.LogSummary, noPush: *noPush}
 	if *org && cfg.Kind != "org" {
 		return usage(fmt.Sprintf("--org needs an org config repo; %s is kind %s", cfg.Owner, cfg.Kind))
 	}
@@ -245,12 +255,19 @@ func scrubIdentity(cfg config.Config, err error) error {
 // pushBaseline, in scope public (x.st set), commits and pushes the baseline
 // an export wrote into the state clone (runner.PushBaseline) and returns
 // code, or exitError when the push fails (the commit then stays in .state/
-// for github-yaml state push). Outside scope public it returns code.
+// for github-yaml state push). With --no-push it only commits it
+// (runner.CommitBaseline), so the next run reopens a clean clone; github-yaml
+// state push --baseline-only pushes it later. Outside scope public it
+// returns code.
 func (x exporter) pushBaseline(code int) int {
 	if x.st == nil {
 		return code
 	}
-	if err := runner.PushBaseline(x.cfg, x.st); err != nil {
+	save := runner.PushBaseline
+	if x.noPush {
+		save = runner.CommitBaseline
+	}
+	if err := save(x.cfg, x.st); err != nil {
 		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return exitError
 	}
@@ -285,6 +302,7 @@ type exporter struct {
 	uns            string            // the unsupported baseline (runner.UnsupportedPath)
 	st             *statestore.Store // the state clone holding uns (scope public), else nil
 	summary        bool              // --log summary (runner.LogMode): counts, no attribute values
+	noPush         bool              // --no-push: commit the baseline in the state clone, do not push it
 }
 
 // errText is how an export error is printed: as it is in full. In summary
@@ -550,6 +568,12 @@ func (x exporter) check() int {
 // In summary the keys and lines are counted, not named (keys hold
 // environment names): `export: <n> key(s) not readable, not compared`,
 // `added: <n>` and `removed: <n>`, each only when not zero.
+//
+// A baseline line for a stack the config repo has no file for (committed
+// repos/, plus org for kind org) is orphaned (runner.OrphanedUnsupported),
+// typically left by an adopt pull request closed unmerged: it is not a
+// removed line but its own verdict, `orphaned: <line>` (summary: `orphaned:
+// <n>`) and a hint on stderr to run --update, which drops it; exit 1.
 func (x exporter) checkUnsupported(update bool) int {
 	_, lines, code := x.render(false)
 	if code != 0 {
@@ -568,7 +592,17 @@ func (x exporter) checkUnsupported(update bool) int {
 		fmt.Fprintln(x.stdout, "wrote", runner.UnsupportedFile)
 		return 0
 	}
+	stacks, err := x.stacks()
+	if err != nil {
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
+		return exitError
+	}
+	orphaned := runner.OrphanedUnsupported(base, stacks)
 	added, removed, skipped := runner.DiffUnsupported(base, lines)
+	// An orphaned line is reported as orphaned only: not as removed, and
+	// its key (when the baseline marks it not readable) not as not compared.
+	removed = slices.DeleteFunc(removed, func(l string) bool { return slices.Contains(orphaned, l) })
+	skipped = slices.DeleteFunc(skipped, func(k string) bool { return !slices.Contains(stacks, runner.UnsupportedStack(k)) })
 	if x.summary {
 		if len(skipped) > 0 {
 			fmt.Fprintf(x.stderr, "export: %d key(s) not readable, not compared\n", len(skipped))
@@ -590,11 +624,37 @@ func (x exporter) checkUnsupported(update bool) int {
 		for _, l := range removed {
 			fmt.Fprintln(x.stdout, "-", l)
 		}
+		for _, l := range orphaned {
+			fmt.Fprintln(x.stdout, "orphaned:", l)
+		}
 	}
-	if len(added)+len(removed) > 0 {
+	if len(orphaned) > 0 {
+		if x.summary {
+			fmt.Fprintf(x.stdout, "orphaned: %d\n", len(orphaned))
+		}
+		fmt.Fprintf(x.stderr, "export: %d baseline line(s) for stacks not in this config repo (an adoption not merged?); run export --check-unsupported --update\n", len(orphaned))
+	}
+	if len(added)+len(removed)+len(orphaned) > 0 {
 		return exitFindings
 	}
 	return 0
+}
+
+// stacks is the config repo's stacks as baseline lines name them: repos/<r>
+// for each committed repos/<r>.yaml, and org for kind org.
+func (x exporter) stacks() ([]string, error) {
+	repos, err := repoNames(x.dir)
+	if err != nil {
+		return nil, err
+	}
+	var stacks []string
+	for _, r := range repos {
+		stacks = append(stacks, "repos/"+r)
+	}
+	if x.cfg.Kind == "org" {
+		stacks = append(stacks, "org")
+	}
+	return stacks, nil
 }
 
 // printUnsupported prints a stack's unsupported items: one line each in

@@ -706,3 +706,112 @@ func TestExportLogSummary_EmptyRepositoryTextKept(t *testing.T) {
 		t.Errorf("--repo e: code %d stdout %q stderr %q", code, out, errs)
 	}
 }
+
+// remoteRef is the state branch head of the bare remote, "" when the branch
+// does not exist.
+func remoteRef(t *testing.T, bare string) string {
+	t.Helper()
+	out, err := exec.Command("git", "-C", bare, "rev-parse", "--verify", "--quiet", "refs/heads/tfstate").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// export --no-push, in scope public, commits the baseline in the state clone
+// and does not push it: the remote state branch is unchanged, the clone is
+// one commit ahead, and that commit touches only the baseline.
+func TestPublicScope_ExportNoPushCommitsOnly(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, bare := publicGitTree(t, map[string]string{})
+	publicDemo(t, nil)
+	mustExport(t, "--repo", "demo", "--dir", dir)
+	before := remoteRef(t, bare)
+	if before == "" {
+		t.Fatal("the test cannot fail: the first export pushed no state branch")
+	}
+	publicDemo(t, map[string]string{"/repos/jdoe/demo/hooks": `[{"id":1},{"id":2}]`})
+	if code, out, errs := do("export", "--repo", "demo", "--no-push", "--dir", dir); code != 0 || errs != "" {
+		t.Fatalf("export --no-push: code %d stdout %q stderr %q", code, out, errs)
+	}
+	if got := remoteRef(t, bare); got != before {
+		t.Fatalf("export --no-push moved the remote state branch: %s -> %s", before, got)
+	}
+	clone := filepath.Join(dir, statestore.Dir)
+	if st := gitOut(t, clone, "status", "--porcelain"); st != "" {
+		t.Fatalf("the state clone is not clean:\n%s", st)
+	}
+	if n := gitOut(t, clone, "rev-list", "--count", before+"..HEAD"); n != "1" {
+		t.Fatalf("the clone is %s commit(s) ahead of the remote, want 1", n)
+	}
+	if got := gitOut(t, clone, "show", "--name-only", "--format=%s", "HEAD"); got != "state: unsupported (jdoe/cfg@0123abc)\n\nunsupported.txt" {
+		t.Fatalf("the --no-push commit:\n%s", got)
+	}
+	if got := gitOut(t, clone, "show", "HEAD:unsupported.txt"); got != "repos/demo: webhooks: 2 (not managed)" {
+		t.Fatalf("committed baseline %q", got)
+	}
+}
+
+// Two --no-push exports on a state repository with no state branch yet:
+// the second reopens the clone (its commit, not just its write, keeps the
+// clone clean), and runner.OpenStore then succeeds and keeps both commits;
+// nothing reaches the remote.
+func TestPublicScope_ExportNoPushTwiceThenOpens(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, bare := publicGitTree(t, map[string]string{})
+	noPushTwice(t, dir)
+	if got := remoteRef(t, bare); got != "" {
+		t.Fatalf("--no-push pushed the state branch: %s", got)
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ghapi.NewFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.OpenStore(cfg, c); err != nil {
+		t.Fatalf("OpenStore after two --no-push exports: %v", err)
+	}
+	clone := filepath.Join(dir, statestore.Dir)
+	if got := strings.Count(gitOut(t, clone, "log", "--format=%s"), "state: unsupported (jdoe/cfg@0123abc)"); got != 2 {
+		t.Fatalf("the clone keeps %d baseline commit(s), want 2:\n%s", got, gitOut(t, clone, "log", "--format=%s"))
+	}
+	if got := readFile(t, filepath.Join(clone, "unsupported.txt")); got != "repos/demo: webhooks: 2 (not managed)\n" {
+		t.Fatalf("baseline %q", got)
+	}
+}
+
+// noPushTwice runs export --repo demo --no-push twice, the second time with
+// one more webhook, so each makes a baseline commit.
+func noPushTwice(t *testing.T, dir string) {
+	t.Helper()
+	for i, hooks := range []string{`[{"id":1}]`, `[{"id":1},{"id":2}]`} {
+		publicDemo(t, map[string]string{"/repos/jdoe/demo/hooks": hooks})
+		if code, out, errs := do("export", "--repo", "demo", "--no-push", "--dir", dir); code != 0 || errs != "" {
+			t.Fatalf("export --no-push #%d: code %d stdout %q stderr %q", i+1, code, out, errs)
+		}
+	}
+}
+
+// After --no-push exports, state push --baseline-only pushes the baseline:
+// the remote then holds it, and the clone is level with the remote.
+func TestPublicScope_NoPushThenBaselinePush(t *testing.T) {
+	fakeTofu(t)
+	setEngineVersion(t, "v0.1.0")
+	dir, bare := publicGitTree(t, map[string]string{})
+	noPushTwice(t, dir)
+	if code, out, errs := do("state", "push", "--baseline-only", "--secrets", "env", "--dir", dir); code != 0 {
+		t.Fatalf("state push --baseline-only: code %d stdout %q stderr %q", code, out, errs)
+	}
+	if got := gitOut(t, bare, "show", "tfstate:unsupported.txt"); got != "repos/demo: webhooks: 2 (not managed)" {
+		t.Fatalf("remote unsupported.txt %q", got)
+	}
+	clone := filepath.Join(dir, statestore.Dir)
+	if head, remote := gitOut(t, clone, "rev-parse", "HEAD"), remoteRef(t, bare); head != remote {
+		t.Fatalf("clone HEAD %s, remote %s", head, remote)
+	}
+}
