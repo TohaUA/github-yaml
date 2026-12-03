@@ -67,9 +67,8 @@ Merged to `main`; tagged after its canaries pass.
 
 ## Later
 
-- **Operator agent pack:** opt-in skills (`agents:` config key) and
-  evaluations run before each release. `AGENTS.md` rendered into config
-  repos ships with the human documentation (item 3 of "After v0.5.0") instead.
+- **Operator agent pack:** `AGENTS.md` rendered into config repos, opt-in
+  skills (`agents:` config key), and evaluations run before each release.
 - **Merge settings with a read-only token:** a module variant that leaves
   merge fields unmanaged when the plan token cannot read them.
 - **App tokens in the CLI:** in a local organization run, the CLI's own
