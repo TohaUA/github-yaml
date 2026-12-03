@@ -831,3 +831,120 @@ func TestEngineApplyReviewReviewerDocs(t *testing.T) {
 		t.Error("init_user_git_private README: describes the apply-review reviewer check")
 	}
 }
+
+// engineCallSecrets returns the names under on.workflow_call.secrets of the
+// engine workflow rel, sorted.
+func engineCallSecrets(t *testing.T, rel string) []string {
+	t.Helper()
+	var wf struct {
+		On struct {
+			WorkflowCall struct {
+				Secrets map[string]any `yaml:"secrets"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(engineRead(t, rel)), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for n := range wf.On.WorkflowCall.Secrets {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestEngineAdoptRotateOrgDocs: since v0.5.0 ghyaml-adopt.yml and
+// ghyaml-rotate.yml serve kind org too. docs/ci.md names every secret they
+// declare, no longer calls them kind user only or says an organization has
+// no such caller, and describes the approved adopt pull request (§3.5 of
+// the owner check), rotate's dispatch-on-main rule and the public-scope
+// baseline push, each backed by the workflow that does it.
+func TestEngineAdoptRotateOrgDocs(t *testing.T) {
+	adopt := engineRead(t, ".github/workflows/ghyaml-adopt.yml")
+	rotate := engineRead(t, ".github/workflows/ghyaml-rotate.yml")
+	plan := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	for _, c := range []struct{ name, src, want string }{
+		{"ghyaml-rotate.yml", rotate, "::error::rotate runs only from a workflow_dispatch on main"},
+		{"ghyaml-adopt.yml", adopt, "go tool github-yaml state push --baseline-only"},
+		{"ghyaml-adopt.yml", adopt, "Approve workflows to run"},
+		{"ghyaml-adopt.yml", adopt, "Approve it only if its diff touches nothing but repos/*.yaml (and, outside scope public, unsupported.txt)."},
+		{"ghyaml-plan-apply.yml", plan, `[ "$ACTOR" = 'github-actions[bot]' ]`},
+		{"ghyaml-plan-apply.yml", plan, "case $HEAD_REF in adopt/?*) bot=true ;; esac"},
+	} {
+		if !strings.Contains(c.src, c.want) {
+			t.Fatalf("%s: no longer contains %q; update the docs and this test", c.name, c.want)
+		}
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	for _, rel := range []string{".github/workflows/ghyaml-adopt.yml", ".github/workflows/ghyaml-rotate.yml"} {
+		names := engineCallSecrets(t, rel)
+		if len(names) < 6 {
+			t.Fatalf("%s: found %d workflow_call secrets, want at least 6: %v", rel, len(names), names)
+		}
+		for _, n := range names {
+			if !strings.Contains(ci, "`"+n+"`") {
+				t.Errorf("docs/ci.md: secret %s of %s not named", n, rel)
+			}
+		}
+	}
+	for _, stale := range []string{"kind user only", "There is no `rotate-state-key.yml` or `adopt.yml` for an"} {
+		if strings.Contains(ci, stale) {
+			t.Errorf("docs/ci.md: still says %q", stale)
+		}
+	}
+	for _, want := range []string{
+		"Approve workflows to run",
+		"github-actions[bot]",
+		"adopt/",
+		"rotate runs only from a workflow_dispatch on main",
+		"state push --baseline-only",
+	} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+}
+
+// TestEngineAdoptPublicDocs: in scope public adopt.yml commits the
+// unsupported baseline in the state clone (export --no-push) and pushes it
+// with the read PAT (Push the baseline), so docs/ci.md and README.md say
+// that the read PAT needs Contents read and write on the state repository
+// there, and name export --no-push.
+func TestEngineAdoptPublicDocs(t *testing.T) {
+	adopt := engineRead(t, ".github/workflows/ghyaml-adopt.yml")
+	push := engineBetween(t, "ghyaml-adopt.yml", adopt, "- name: Push the baseline", "- name: Upload the adopted files")
+	if !strings.Contains(adopt, `go tool github-yaml export --repo "$n" --no-push`) ||
+		!strings.Contains(push, "secrets.GHYAML_READ_TOKEN") {
+		t.Fatal("ghyaml-adopt.yml: export no longer passes --no-push, or Push the baseline no longer uses the read PAT; update the docs and this test")
+	}
+	const want = "the read PAT's selection must include the state repository with Contents read and write"
+	for _, rel := range []string{"docs/ci.md", "README.md"} {
+		doc := engineDoc(t, rel)
+		for _, w := range []string{want, "`export --no-push`"} {
+			if !strings.Contains(doc, w) {
+				t.Errorf("%s: missing %q", rel, w)
+			}
+		}
+	}
+}
+
+// TestEngineReleaseNotesV050: the v0.5.0 notes say what this release adds
+// for organizations and public scope, its new flags and its behaviour
+// changes; docs/upgrading.md has the v0.4.2 to v0.5.0 section.
+func TestEngineReleaseNotesV050(t *testing.T) {
+	notes := engineDoc(t, "docs/releases/v0.5.0.md")
+	for _, want := range []string{
+		"kind: org", "adopt.yml", "rotate-state-key.yml", "--no-push",
+		"--baseline-only", "--log", "workflow_dispatch on main", "Approve workflows to run",
+		// Design §3.5: which adopt diff to approve, as the PR body says.
+		"whose diff touches nothing but `repos/*.yaml` (and, outside scope `public`, `unsupported.txt`)",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.5.0.md: missing %q", want)
+		}
+	}
+	if !strings.Contains(engineRead(t, "docs/upgrading.md"), "\n## v0.4.2 to v0.5.0\n") {
+		t.Error("docs/upgrading.md: no v0.4.2 to v0.5.0 section")
+	}
+}

@@ -249,7 +249,8 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 			pl.paths = append(pl.paths, f.path)
 			continue
 		}
-		// Not rendered in this scope (adopt.yml in scope public). One an
+		// Not rendered in this scope (a notPublic file in scope public;
+		// none ships since v0.5.0, when adopt.yml became public). One an
 		// earlier render left behind goes; a file without the managed
 		// header was never upgrade's.
 		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.path)))

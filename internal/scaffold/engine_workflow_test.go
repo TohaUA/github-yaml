@@ -3877,7 +3877,9 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 			t.Errorf("gh exit %d: PR step exit %d\n%s", ghRC, code, out)
 		}
 		log, _ := os.ReadFile(ghlog)
-		for _, w := range []string{"pr create", "--base main", "--head adopt/123-1", "repos/web: 1 to import.", "empty", "authoritative"} {
+		for _, w := range []string{"pr create", "--base main", "--head adopt/123-1", "repos/web: 1 to import.", "empty", "authoritative",
+			// Design §3.5: the body tells the owner which diff to approve.
+			"Approve it only if its diff touches nothing but repos/*.yaml (and, outside scope public, unsupported.txt)."} {
 			if !strings.Contains(string(log), w) {
 				t.Errorf("gh exit %d: gh call lacks %q:\n%s", ghRC, w, log)
 			}

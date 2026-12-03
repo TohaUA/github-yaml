@@ -784,7 +784,7 @@ jobs:
             cat "$DIR/summary.txt"
             echo '```'
             echo
-            echo "Approve the workflow run of this pull request (Approve workflows to run): its plan is authoritative, not the adopt plan above."
+            echo "Approve the workflow run of this pull request (Approve workflows to run): its plan is authoritative, not the adopt plan above. Approve it only if its diff touches nothing but repos/*.yaml (and, outside scope public, unsupported.txt)."
           } > "$body"
           # A pull request title is limited (256 characters) and 20 names
           # can pass that: the first names that fit in 120, then "and N

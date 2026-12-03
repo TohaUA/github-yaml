@@ -54,7 +54,7 @@ Each managed file carries the hash of its render in its first line:
 | unchanged since its render | rewrites it when the render differs |
 | missing (deleted) | writes it again |
 | edited by hand | leaves it, writes `<file>.new`, exits 1 |
-| `adopt.yml` after `repos.visibility` became `public` | removes it; a hand-edited one is left and reported (exit 1) until it is deleted |
+| `adopt.yml` after `repos.visibility` became `public` | rewrites it with the public-scope render (since v0.5.0; before, `upgrade` removed it); a hand-edited one gets `adopt.yml.new`, exit 1 |
 
 After a conflict, replace the file with the render (`mv <file>.new <file>`)
 and run `upgrade` again. A managed file cannot keep a hand edit; what a
@@ -105,6 +105,52 @@ not on `PATH`; CI has it.
 
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
+
+## v0.4.2 to v0.5.0
+
+### Adopt and rotate in CI: organizations and public scope
+
+v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).
+Every v0.4.2 file stays valid, and every change to the reusable workflows'
+inputs and secrets is optional or a relaxation, so a v0.4.x caller keeps
+working until `go tool github-yaml upgrade` rewrites it to the new pin.
+
+1. **Rotate runs only from `main`.** For both kinds, `ghyaml-rotate.yml`
+   now fails in preflight with `rotate runs only from a workflow_dispatch
+   on main (got <event> on <ref>)` unless it was dispatched on `main`.
+   Dispatch it with `gh workflow run rotate-state-key.yml --ref main`, or
+   from the Actions tab with branch `main`.
+2. **Organization config repository** (state mode git, `ci.runner` set,
+   scope `private` or `all`). `upgrade` adds `.github/workflows/adopt.yml`
+   and `.github/workflows/rotate-state-key.yml`. The existing secrets
+   suffice: the read App pair and `GHYAML_BILLING_EMAIL` as repository
+   secrets, the write App pair in environment `apply` (rotate's preflight
+   fails when a write App secret is a repository or organization secret),
+   and `GHYAML_STATE_KEY_NEXT` only during a rotation. For adopt to open
+   its pull request, turn on "Allow GitHub Actions to create and approve
+   pull requests" (Settings, Actions, General); without it the run prints
+   a compare link. The pull request is opened by `github-actions[bot]`
+   from an `adopt/` branch: an organization owner selects "Approve
+   workflows to run" on it, after checking that its diff touches nothing
+   but `repos/*.yaml` and `unsupported.txt` (docs/ci.md, "The adopt pull
+   request").
+3. **Public-scope user config repository.** `upgrade` adds
+   `.github/workflows/adopt.yml`, which passes `GHYAML_STATE_REPO` (already
+   set for plan-apply). The read PAT now pushes the unsupported baseline
+   to the state repository (`export --no-push`, then `state push
+   --baseline-only` after an adopt-clean plan), so add the state
+   repository to the read PAT's selection with Contents read and write
+   before the first adopt run; otherwise Push the baseline fails and
+   nothing is adopted. A hand-written `adopt.yml` (or a hand-edited one) is
+   not overwritten: `upgrade` writes `adopt.yml.new` beside it and exits 1;
+   replace it with the render (`mv .github/workflows/adopt.yml.new
+   .github/workflows/adopt.yml`) and run `upgrade` again.
+4. **Output.** In a public-scope CI run `export` prints counts, never item
+   text (`--log summary` is forced there; locally it stays full unless
+   `--log summary`). `export --check-unsupported` reports a baseline line
+   whose stack has no `repos/<r>.yaml` (an adoption pull request closed
+   unmerged) as `orphaned`, exit 1; `task export -- --check-unsupported
+   --update` drops it.
 
 ## v0.4.1 to v0.4.2
 
