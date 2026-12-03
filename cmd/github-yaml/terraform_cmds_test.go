@@ -101,6 +101,29 @@ func userTree(t *testing.T) string {
 	return dir
 }
 
+// orgGitTree is a valid org-kind config repo in state mode git with
+// repos/x.yaml.
+func orgGitTree(t *testing.T) string {
+	t.Helper()
+	dir := writeTree(t, map[string]string{"repos/x.yaml": fmt.Sprintf(hdr, "repo") + "description: ok\n"})
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(fmt.Sprintf(hdr, "config")+orgGitBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// orgStateOnlyEnv is an org's CI environment for a state-only command: the
+// state branch's token and the state key, no GitHub App.
+func orgStateOnlyEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_YAML_STATE_KEY", "key-value")
+	for _, k := range []string{"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE"} {
+		t.Setenv(k, "")
+	}
+}
+
 func TestCmdApply_InterruptedExits75(t *testing.T) {
 	t.Setenv("GITHUB_YAML_IN_OP", "1")
 	dir := userTree(t)
@@ -302,6 +325,77 @@ func TestCmdStatePush(t *testing.T) {
 		if code, _, errs := do(args...); code != 2 || !strings.Contains(errs, "state push") {
 			t.Errorf("%q: code %d stderr %q", args, code, errs)
 		}
+	}
+}
+
+// state push --baseline-only runs runner.StatePushBaseline, never
+// runner.StatePush, and reports its error like state push.
+func TestCmdStatePush_BaselineOnly(t *testing.T) {
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	dir := userTree(t)
+	oldPush, oldBase := runStatePush, runStatePushBaseline
+	t.Cleanup(func() { runStatePush, runStatePushBaseline = oldPush, oldBase })
+	runStatePush = func(config.Config) error {
+		t.Error("state push --baseline-only ran runStatePush")
+		return nil
+	}
+	var got string
+	runStatePushBaseline = func(cfg config.Config) error {
+		got = cfg.Dir
+		return errors.New("only for repos.visibility public")
+	}
+	code, _, errs := do("state", "push", "--baseline-only", "--dir", dir)
+	if code != 2 || got != dir || !strings.HasPrefix(errs, "state push: ") || !strings.Contains(errs, "only for repos.visibility public") {
+		t.Fatalf("code %d dir %q stderr %q", code, got, errs)
+	}
+	runStatePushBaseline = func(config.Config) error { return nil }
+	if code, _, errs := do("state", "push", "--baseline-only", "--dir", dir); code != 0 || errs != "" {
+		t.Fatalf("code %d stderr %q", code, errs)
+	}
+	if code, out, _ := do("state", "--help"); code != 0 || !strings.Contains(out, "[--baseline-only]") {
+		t.Errorf("usage %q lacks [--baseline-only]", out)
+	}
+}
+
+// An org in state git rotates its key in CI without its App: --secrets env
+// with GITHUB_TOKEN and the state key alone reaches rekey.
+func TestCmdRekey_OrgEnvWithoutApp(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	orgStateOnlyEnv(t)
+	dir := orgGitTree(t)
+	old := runRekey
+	t.Cleanup(func() { runRekey = old })
+	called := false
+	runRekey = func(config.Config) (runner.RekeyResult, error) {
+		called = true
+		return runner.RekeyResult{Rekeyed: 1}, nil
+	}
+	code, out, errs := do("rekey", "--dir", dir, "--secrets", "env")
+	if code != 0 || !called || out != "rekeyed=1 failed=0\n" || errs != "" {
+		t.Fatalf("code %d called %v stdout %q stderr %q", code, called, out, errs)
+	}
+	if ran() {
+		t.Error("op ran")
+	}
+}
+
+// The same for state push, which the rotation's push step runs.
+func TestCmdStatePush_OrgEnvWithoutApp(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	orgStateOnlyEnv(t)
+	dir := orgGitTree(t)
+	old := runStatePush
+	t.Cleanup(func() { runStatePush = old })
+	called := false
+	runStatePush = func(config.Config) error {
+		called = true
+		return nil
+	}
+	if code, _, errs := do("state", "push", "--dir", dir, "--secrets", "env"); code != 0 || !called || errs != "" {
+		t.Fatalf("code %d called %v stderr %q", code, called, errs)
+	}
+	if ran() {
+		t.Error("op ran")
 	}
 }
 

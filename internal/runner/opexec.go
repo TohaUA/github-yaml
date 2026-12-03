@@ -153,11 +153,31 @@ func requiredEnv(cfg config.Config) []string {
 	return names
 }
 
-// EnsureInOp makes the CLI run inside exactly one `op run`, or, with
+// requiredEnvFor is requiredEnv for the command cmd (the CLI's command
+// name, "" for none). An org in state mode git needs only GITHUB_TOKEN and
+// the state key for rekey and `state push`: neither starts the GitHub
+// provider, so neither needs the App's variables. Rekey runs OpenTofu in a
+// temporary root holding only backend.tf (stateRoot), and `state push` runs
+// no OpenTofu at all; both only clone and push the state branch with
+// GITHUB_TOKEN and read the state repository's visibility with it. An org
+// can then rotate its state key, or recover a push, in CI without its App.
+func requiredEnvFor(cfg config.Config, cmd string) []string {
+	if cfg.Kind == "org" && cfg.StateMode() == config.StateGit && (cmd == "rekey" || cmd == "state push") {
+		return []string{"GITHUB_TOKEN", EnvStateKey}
+	}
+	return requiredEnv(cfg)
+}
+
+// EnsureInOp is EnsureInOpFor with no command: the full requiredEnv.
+func EnsureInOp(cfg config.Config, fromEnv bool) (reexeced bool, err error) {
+	return EnsureInOpFor(cfg, fromEnv, "")
+}
+
+// EnsureInOpFor makes the CLI run inside exactly one `op run`, or, with
 // fromEnv (SecretsFromEnv), checks that the environment already holds the
-// credentials (requiredEnv) and returns false, nil without executing
-// anything. A missing or empty variable is named in the error; no value
-// ever is.
+// credentials that command needs (requiredEnvFor; "" is every credential)
+// and returns false, nil without executing anything. A missing or empty
+// variable is named in the error; no value ever is.
 //
 // Without fromEnv, unless GITHUB_YAML_IN_OP is exactly "1", it runs
 //
@@ -176,10 +196,10 @@ func requiredEnv(cfg config.Config) []string {
 // With GITHUB_YAML_SOUND=1, `afplay /System/Library/Sounds/Glass.aiff` runs
 // first so an unattended 1Password prompt is noticed; it is skipped when
 // afplay is not on PATH, and its errors are ignored.
-func EnsureInOp(cfg config.Config, fromEnv bool) (reexeced bool, err error) {
+func EnsureInOpFor(cfg config.Config, fromEnv bool, command string) (reexeced bool, err error) {
 	if fromEnv {
 		var missing []string
-		for _, k := range requiredEnv(cfg) {
+		for _, k := range requiredEnvFor(cfg, command) {
 			if os.Getenv(k) == "" {
 				missing = append(missing, k)
 			}

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
@@ -278,4 +280,67 @@ func PushBaseline(cfg config.Config, st *statestore.Store) error {
 		return fmt.Errorf("state: %w", err)
 	}
 	return st.CommitAndPush(context.Background(), stateCommitMsg(dir, []string{"unsupported"}), statePaths(cfg, nil))
+}
+
+// CommitBaseline commits the unsupported baseline in st (scope public;
+// UnsupportedPath) in one commit `state: unsupported (...)`
+// (stateCommitMsg), like PushBaseline, but does not push it: a run that may
+// not push the state branch yet leaves the commit for
+// `state push --baseline-only` (StatePushBaseline). An unchanged baseline is
+// no commit. Outside scope public, or with no store, it does nothing.
+func CommitBaseline(cfg config.Config, st *statestore.Store) error {
+	if st == nil || cfg.Scope() != config.ScopePublic {
+		return nil
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return fmt.Errorf("state: %w", err)
+	}
+	return st.Commit(context.Background(), stateCommitMsg(dir, []string{"unsupported"}), statePaths(cfg, nil))
+}
+
+// StatePushBaseline is `state push --baseline-only`: it pushes the
+// unsupported baseline commits CommitBaseline left in the existing state
+// clone (.state/), and nothing else. Only in scope public, where the
+// baseline lives in the state repository. The state repository is checked
+// first (checkStateRepo). It refuses, pushing nothing, when the clone holds
+// any change (UnpushedPaths) other than the baseline or the bootstrap's
+// README.md and .gitignore; the error names no path, since a state file's
+// name is a stack's name.
+func StatePushBaseline(cfg config.Config) error {
+	if cfg.Scope() != config.ScopePublic {
+		return errors.New("state push --baseline-only: only for repos.visibility public")
+	}
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return fmt.Errorf("state push --baseline-only: %w", err)
+	}
+	ctx := context.Background()
+	self := statestore.SelfRepo(ctx, dir, gitRunner)
+	loc, err := statestore.LocationFromEnv(cfg, self)
+	if err != nil {
+		return err
+	}
+	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
+	if err != nil {
+		return fmt.Errorf("state: a GitHub token is needed to check the state repository: %w", err)
+	}
+	if err := checkStateRepo(c, cfg, loc, self); err != nil {
+		return err
+	}
+	st, err := statestore.Attach(ctx, loc, dir, gitRunner)
+	if err != nil {
+		return err
+	}
+	changed, err := st.UnpushedPaths(ctx)
+	if err != nil {
+		return err
+	}
+	allowed := []string{path.Join(loc.Path, UnsupportedFile), "README.md", ".gitignore"}
+	for _, p := range changed {
+		if !slices.Contains(allowed, p) {
+			return errors.New("state push --baseline-only: the state clone holds changes other than the unsupported baseline; nothing pushed")
+		}
+	}
+	return st.CommitAndPush(ctx, stateCommitMsg(dir, []string{"unsupported"}), statePaths(cfg, nil))
 }

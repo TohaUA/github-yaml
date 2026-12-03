@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,6 +197,52 @@ func TestRequiredEnv_ByKindAndState(t *testing.T) {
 		got := requiredEnv(config.Config{Kind: tc.kind, State: config.State{Mode: tc.mode}})
 		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
 			t.Errorf("%s/%s: requiredEnv = %v, want %v", tc.kind, tc.mode, got, tc.want)
+		}
+	}
+}
+
+// rekey and state push never start the GitHub provider, so an org in state
+// git needs only the state branch's token and the state key for them; every
+// other command, and every other kind or state mode, needs requiredEnv.
+func TestRequiredEnvFor_StateOnlyCommands(t *testing.T) {
+	for _, kind := range []string{"user", "org"} {
+		for _, mode := range []string{config.StateGit, config.StateS3} {
+			cfg := config.Config{Kind: kind, State: config.State{Mode: mode}}
+			for _, cmd := range []string{"", "plan", "plan-all", "apply", "apply-all", "rekey", "state push"} {
+				want := requiredEnv(cfg)
+				if kind == "org" && mode == config.StateGit && (cmd == "rekey" || cmd == "state push") {
+					want = []string{"GITHUB_TOKEN", "GITHUB_YAML_STATE_KEY"}
+				}
+				if got := requiredEnvFor(cfg, cmd); !slices.Equal(got, want) {
+					t.Errorf("%s/%s %q: requiredEnvFor = %v, want %v", kind, mode, cmd, got, want)
+				}
+			}
+		}
+	}
+}
+
+// An org rotating its state key in CI has no App variables: rekey and
+// state push pass with the token and the state key alone, plan still names
+// the three App variables, and never a value.
+func TestEnsureInOpFor_OrgRekeyWithoutApp(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv("GITHUB_YAML_STATE_KEY", "key-value")
+	t.Setenv("GITHUB_APP_ID", "")
+	t.Setenv("GITHUB_APP_INSTALLATION_ID", "")
+	t.Setenv("GITHUB_APP_PEM_FILE", "")
+	orgGit := config.Config{Kind: "org", State: config.State{Mode: config.StateGit}}
+	for _, cmd := range []string{"rekey", "state push"} {
+		if re, err := EnsureInOpFor(orgGit, true, cmd); re || err != nil {
+			t.Errorf("%s: reexeced %v err %v, want false, nil", cmd, re, err)
+		}
+	}
+	_, err := EnsureInOpFor(orgGit, true, "plan")
+	if err == nil || !strings.Contains(err.Error(), "GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PEM_FILE not set") {
+		t.Fatalf("plan: err = %v, want the three App variables", err)
+	}
+	for _, v := range []string{"tok", "key-value"} {
+		if strings.Contains(err.Error(), v) {
+			t.Fatalf("plan: err = %v names a value", err)
 		}
 	}
 }
