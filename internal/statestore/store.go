@@ -386,9 +386,11 @@ func (s *Store) remoteHasBranch(ctx context.Context) (bool, error) {
 	return false, s.fail("ls-remote", err, out)
 }
 
-// checkClone refuses a clone of another repository or branch.
+// checkClone refuses a clone of another repository or branch. It compares the
+// configured origin URL: `git remote get-url` applies url.*.insteadOf
+// rewrites, so a user's global rewrite would refuse every reuse.
 func (s *Store) checkClone(ctx context.Context) error {
-	out, err := s.run(ctx, "remote", "get-url", "origin")
+	out, err := s.run(ctx, "config", "--get", "remote.origin.url")
 	if err != nil || strings.TrimSpace(string(out)) != s.loc.url() {
 		return errors.New("state: " + Dir + "/ is a clone of another state location; push or remove it")
 	}
