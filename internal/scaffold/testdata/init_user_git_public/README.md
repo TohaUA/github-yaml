@@ -177,6 +177,12 @@ Deleting or transferring a repository is a manual owner action on GitHub.
 
 ### Rename a repository
 
+Rename it on GitHub first (Settings, Repository name; owner go). A
+repository that is not archived has a Dependabot alerts resource (and
+perhaps a Pages one) that the next plan reads by the new name, so `rename`
+refuses, changing nothing, until GitHub answers to that name with the
+repository ID in state.
+
 ```sh
 task rename -- --from web --to site  # moves the state, repos/web.yaml and its unsupported.txt lines
 task plan -- --repo site
@@ -188,7 +194,7 @@ task verify
 
 `rename` also moves the repository's `unsupported.txt` lines, so `verify`
 sees no stale baseline. It moves the state before the plan; if the owner says
-no, undo it before committing:
+no, rename the repository back on GitHub and undo it before committing:
 
 ```sh
 task rename -- --from site --to web
@@ -460,6 +466,7 @@ personal access tokens" for git push (Contents write):
 | Actions | read | read | environments and their deployment branch policies |
 | Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings, the state branch (the write PAT pushes it), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
+| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |
 | Variables | read | read and write | Actions variables |
 
 Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
@@ -701,7 +708,8 @@ table, the adopt flow, the digest) is
   replaces, forgets, a shrinking label set, a lowered or removed ruleset or
   one whose rules, conditions or bypass list loosen, a loosened branch
   protection, archiving, a visibility change, a removed collaborator, a
-  grant raised to admin or maintain, a loosened `community` value, and any
+  grant raised to admin or maintain, a loosened `community` value,
+  Dependabot alerts turned off (`alerts-disabled`), and any
   change to a config or state repository are unsafe: this config repo, its
   state repository.
 - **Apply** (`main` only, when the plan has changes): a safe plan applies in

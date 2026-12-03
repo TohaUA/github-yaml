@@ -8,6 +8,7 @@ package docfacts
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -829,5 +830,139 @@ func TestEngineApplyReviewReviewerDocs(t *testing.T) {
 	// say it is.
 	if strings.Contains(templateREADME(t, "init_user_git_private"), "has no required reviewer") {
 		t.Error("init_user_git_private README: describes the apply-review reviewer check")
+	}
+}
+
+// TestEngineUpgradingV050ProviderDeprecations: v0.5.0 moves Dependabot
+// alerts and Pages to their own resources and removes features.downloads.
+// The upgrade note says what upgrade deletes, that the first plan imports
+// only (naming both new addresses), that the imports of a self repository
+// are held and fail the drift run, and that Pages needs a token permission;
+// the README and scaffold token tables carry the Pages row, and the README
+// lists the classify reason alerts-disabled.
+func TestEngineUpgradingV050ProviderDeprecations(t *testing.T) {
+	up := engineSection(t, "docs/upgrading.md", "## v0.4.2 to v0.5.0")
+	for _, want := range []string{
+		"`features.downloads`",
+		"imports only",
+		"`module.repository.github_repository_vulnerability_alerts.this[0]`",
+		"`module.repository.github_repository_pages.this[0]`",
+		"`unsafe(self)`",
+		"`--require no-changes`",
+		"`unsafe(alerts-disabled)`",
+	} {
+		if !strings.Contains(up, want) {
+			t.Errorf("docs/upgrading.md v0.4.2 to v0.5.0: missing %s", want)
+		}
+	}
+	if !regexp.MustCompile(`Pages[^.]{0,80}GHYAML_READ_TOKEN`).MatchString(up) {
+		t.Error("docs/upgrading.md v0.4.2 to v0.5.0: does not name the Pages permission of GHYAML_READ_TOKEN")
+	}
+	if !strings.Contains(engineSection(t, "docs/upgrading.md", "## Proof before release"), "`features.downloads`") {
+		t.Error("docs/upgrading.md Proof before release: no v0.5.0 fixture exception for features.downloads")
+	}
+	const row = "| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |"
+	docs := map[string]string{
+		"README.md":                    engineRead(t, "README.md"),
+		"init_user_git_private README": templateREADME(t, "init_user_git_private"),
+		"init_user_git_public README":  templateREADME(t, "init_user_git_public"),
+	}
+	for name, doc := range docs {
+		if !strings.Contains(doc, "\n"+row+"\n") {
+			t.Errorf("%s: the token table has no row %q", name, row)
+		}
+		if !strings.Contains(doc, "alerts-disabled") {
+			t.Errorf("%s: the classify reasons omit alerts-disabled", name)
+		}
+	}
+	if strings.Contains(engineBetween(t, "README.md", engineDoc(t, "README.md"), "Archived repositories omit", "which the provider"), "features.downloads") {
+		t.Error("README.md: archived repositories still omit features.downloads, which no longer exists")
+	}
+}
+
+// TestEngineUpgradingV050CompatNote: v0.5.0 regenerated every compat
+// fixture's expected.json, so the Proof note says what changed in them
+// rather than that they did not change.
+func TestEngineUpgradingV050CompatNote(t *testing.T) {
+	proof := engineSection(t, "docs/upgrading.md", "## Proof before release")
+	if strings.Contains(proof, "`expected.json` did not change for it") {
+		t.Error("docs/upgrading.md Proof before release: says the v0.5.0 compat expected.json did not change")
+	}
+	for _, v := range []string{"v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"} {
+		if !strings.Contains(engineRead(t, "compat/"+v+"/expected.json"), "module.repository.github_repository_vulnerability_alerts.this[0]") {
+			t.Fatalf("compat/%s/expected.json: no alerts resource; this test's premise is stale", v)
+		}
+	}
+	for _, want := range []string{"`has_downloads` null", "`vulnerability_alerts` false", "the mock provider's value",
+		"`module.repository.github_repository_vulnerability_alerts.this[0]`"} {
+		if !strings.Contains(proof, want) {
+			t.Errorf("docs/upgrading.md Proof before release: the v0.5.0 compat note lacks %s", want)
+		}
+	}
+}
+
+// TestEngineUpgradingV050AlertsCheckScript runs the pre-upgrade alerts
+// check of docs/upgrading.md against a fake gh: 204 is on, 404 is off, an
+// archived repository is skipped, and any other error stops the script
+// with the error instead of reading as off.
+func TestEngineUpgradingV050AlertsCheckScript(t *testing.T) {
+	up := engineRead(t, "docs/upgrading.md")
+	_, rest, ok := strings.Cut(up, "\n## v0.4.2 to v0.5.0\n")
+	if !ok {
+		t.Fatal("docs/upgrading.md: no v0.4.2 to v0.5.0 section")
+	}
+	_, rest, ok = strings.Cut(rest, "Check before upgrading")
+	if !ok {
+		t.Fatal("docs/upgrading.md v0.4.2 to v0.5.0: no alerts check")
+	}
+	_, rest, ok = strings.Cut(rest, "```sh\n")
+	block, _, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("docs/upgrading.md v0.4.2 to v0.5.0: the alerts check has no sh block")
+	}
+	script := strings.ReplaceAll(block, "<owner>", "o")
+	bin := t.TempDir()
+	fake := `#!/bin/sh
+for a; do case $a in repos/*) p=$a ;; esac; done
+case $p in
+  repos/o/*/vulnerability-alerts)
+    r=${p#repos/o/}; r=${r%/vulnerability-alerts}
+    case $r in
+      on) exit 0 ;;
+      off) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1 ;;
+    esac ;;
+  repos/o/arch) echo true ;;
+  repos/o/*) echo false ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(repos ...string) (string, string, error) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "repos"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range repos {
+			if err := os.WriteFile(filepath.Join(dir, "repos", r+".yaml"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		return out.String(), errb.String(), err
+	}
+	out, stderr, err := run("arch", "off", "on")
+	if err != nil || out != "arch archived, skipped\noff off\non on\n" {
+		t.Errorf("on/off/archived: err %v, stdout %q, stderr %q", err, out, stderr)
+	}
+	out, stderr, err = run("denied")
+	if err == nil || strings.Contains(out, "off") || !strings.Contains(stderr, "HTTP 403") {
+		t.Errorf("a 403 must stop the script with the error, not read as off: err %v, stdout %q, stderr %q", err, out, stderr)
 	}
 }
