@@ -161,7 +161,7 @@ var files = []file{
 	{tmpl: "dependabot.yml.tmpl", path: ".github/dependabot.yml"},
 	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml"},
 	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml", kind: "user"},
-	// CI adoption is not available in scope public yet (design §6.1.3).
+	// CI adoption is not available in scope public yet (docs/ci.md#architecture).
 	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml", kind: "user", notPublic: true},
 	{path: "repos/.gitkeep"},
 	{path: "org/.gitkeep", kind: "org"},

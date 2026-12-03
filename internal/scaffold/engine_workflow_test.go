@@ -18,8 +18,8 @@ import (
 )
 
 // The engine's reusable workflows (.github/workflows/ghyaml-*.yml), called
-// from the thin callers init and upgrade render into a config repo (design
-// §6.1). Every test here loops over the files present, so a new ghyaml-*.yml
+// from the thin callers init and upgrade render into a config repo. Every
+// test here loops over the files present, so a new ghyaml-*.yml
 // is covered as soon as it exists; a table keyed by file name fails for a
 // file it does not list, so a new file has to be entered there too.
 
@@ -451,7 +451,7 @@ func TestEngine_RunsOnInputRunner(t *testing.T) {
 }
 
 // A called job without permissions: would inherit the calling job's grant
-// (write, for adopt), so every job declares its own (design §6.1).
+// (write, for adopt), so every job declares its own.
 func TestEngine_JobPermissionsExplicit(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
 		for jn, j := range f.w.Jobs {
@@ -595,7 +595,8 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 }
 
 // One ENGINE_VERSION for all engine workflows, a release version without a
-// prerelease suffix (design §6.1, §8.3); every job runs Engine version,
+// prerelease suffix (scripts/check-release.sh holds it equal to the
+// release tag); every job runs Engine version,
 // with no if: and no secret, before Secrets present.
 func TestEngine_VersionAgrees(t *testing.T) {
 	re := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
@@ -765,7 +766,7 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 				}
 			}
 		}
-		// Gating contexts (design §6.3).
+		// Gating contexts (docs/ci.md#gating).
 		plan := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
 		gating := map[string]map[string]any{}
 		for _, kind := range []string{"user", "org"} {
@@ -791,7 +792,7 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 	}
 }
 
-// A Dependabot run gets no secrets (design §6.3): skew and validate only.
+// A Dependabot run gets no secrets: skew and validate only.
 // Its rebase of a gomod PR the owner already fixed with upgrade goes green.
 func TestEngine_DependabotValidateOnly(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
@@ -939,7 +940,7 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 	}
 }
 
-// The design §6.3 gating table, on the live visibility: apply and
+// The gating table (docs/ci.md#gating), on the live visibility: apply and
 // apply-skipped never both run, and the Approve check agrees with them.
 func TestEngine_Gating(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
@@ -2262,9 +2263,9 @@ func TestEngine_RotatePreflightActorCheck(t *testing.T) {
 	}
 }
 
-// base64 -w0 is GNU-only; self-hosted runners may not be GNU (design
-// §6.1.2). The purge builds its basic auth header portably, and the header
-// decodes to x-access-token:<token> on one line.
+// base64 -w0 is GNU-only; self-hosted runners may not be GNU. The purge
+// builds its basic auth header portably, and the header decodes to
+// x-access-token:<token> on one line.
 var base64Wrap = regexp.MustCompile(`base64\s+(-w|--wrap)`)
 
 func TestEngine_RotateBase64NoWrap(t *testing.T) {
@@ -2309,7 +2310,8 @@ func TestEngine_RotateBase64NoWrap(t *testing.T) {
 	}
 }
 
-// adoptRefusal is the design §6.1.3 message for a public-scope adopt.
+// adoptRefusal is the message for a public-scope adopt, which gets no
+// adopt.yml (docs/ci.md#architecture).
 const adoptRefusal = "CI adoption is not available for public scope yet; use `task adopt-repo`"
 
 // adoptChecks are the adopt preflight's check steps: every step before its
@@ -2333,7 +2335,7 @@ func adoptChecks(t *testing.T, w workflow) []wfStep {
 	return out
 }
 
-// The adopt preflight (design §6.4 step 2): only a workflow_dispatch on
+// The adopt preflight (docs/ci.md#adopt): only a workflow_dispatch on
 // main by the owner (actor and triggering_actor, ignoring case) passes; the
 // job condition is false or a check script exits 1 otherwise. export-plan
 // needs preflight and open-pr needs export-plan.
@@ -2388,7 +2390,7 @@ func TestEngine_AdoptPreflight(t *testing.T) {
 	}
 }
 
-// Public scope gets no CI adoption in 0.3.0 (design §6.1.3): the first
+// Public scope gets no CI adoption (docs/ci.md#architecture): the first
 // step refuses it, and also a config repository whose live visibility is
 // public (its artifact and logs would be public).
 func TestEngine_AdoptPublicScopeRefused(t *testing.T) {
@@ -2422,7 +2424,7 @@ func TestEngine_AdoptPublicScopeRefused(t *testing.T) {
 	}
 }
 
-// open-pr holds the write GITHUB_TOKEN and no PAT (design §6.4 step 4).
+// open-pr holds the write GITHUB_TOKEN and no PAT (docs/ci.md#adopt).
 func TestEngine_OpenPRHasNoPAT(t *testing.T) {
 	f := engineWorkflow(t, adoptFile)
 	j, ok := f.w.Jobs["open-pr"]

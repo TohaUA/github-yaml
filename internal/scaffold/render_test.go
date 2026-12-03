@@ -8,8 +8,8 @@ import (
 )
 
 // A managed file's first line names the engine version and the sha256 of
-// every byte below it (design §6.2 "Render hash"), so upgrade can tell a
-// file it rendered from a hand-edited one.
+// every byte below it (docs/upgrading.md#what-upgrade-writes), so upgrade
+// can tell a file it rendered from a hand-edited one.
 func TestRenderHeader(t *testing.T) {
 	body := "# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.\nname: x\non:\n  push:\n"
 	stamped := stampHeader([]byte(body), "v0.3.0")

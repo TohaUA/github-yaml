@@ -7,8 +7,8 @@ import (
 	"regexp"
 )
 
-// headerPrefix starts line 1 of every file init and upgrade manage (design
-// §6.2, §8.4).
+// headerPrefix starts line 1 of every file init and upgrade manage
+// (docs/upgrading.md#what-upgrade-writes).
 const headerPrefix = "# Managed by github-yaml "
 
 // managedFiles are the config-repo files upgrade re-renders: the caller

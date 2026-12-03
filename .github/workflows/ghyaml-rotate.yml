@@ -12,7 +12,7 @@
 # GHYAML_STATE_KEY_NEXT. purge_history (after a suspected key leak only)
 # replaces the state branch with one commit of the current files.
 #
-# Rules (design §6.1): every job declares its permissions and runs on
+# Rules: every job declares its permissions and runs on
 # inputs.runner; inputs.* and github.event.* reach a script only through env;
 # the state secrets reach only step env; never pull_request_target, never
 # secrets: inherit, never GH_TOKEN (the engine would prefer it).

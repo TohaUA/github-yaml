@@ -19,7 +19,7 @@ import (
 )
 
 // legacyTemplates are the v0.2.6 templates of the files upgrade recognises,
-// copied byte for byte from the v0.2.6 tag (design §8.4: one-time v0.2.6
+// copied byte for byte from the v0.2.6 tag (docs/upgrading.md#v026-to-v030: one-time v0.2.6
 // recognition), plus its README for the README patch.
 //
 //go:embed legacy/v0.2.6/*.tmpl
@@ -83,7 +83,7 @@ var (
 	stepPinRe = regexp.MustCompile(`(?m)(uses: [^@\s]+)@[0-9a-f]{40} # \S+$`)
 )
 
-// normaliseV026 replaces what recognition tolerates (design §8.4): every
+// normaliseV026 replaces what recognition tolerates (docs/upgrading.md#v026-to-v030): every
 // runs-on value, and the SHA and tag comment of every step pin.
 func normaliseV026(b []byte) []byte {
 	b = runsOnRe.ReplaceAll(b, []byte("$1 <R>"))
@@ -404,7 +404,7 @@ func CheckUpgrade(dir string, cfg config.Config, o UpgradeOptions) error {
 }
 
 // Upgrade re-renders the managed files of the config repo at dir for
-// o.Version (design §8.4). A file whose render hash matches, a recognised
+// o.Version (docs/upgrading.md#v026-to-v030). A file whose render hash matches, a recognised
 // v0.2.6 render and a missing file are (re)written; anything else is a hand
 // edit and gets <file>.new instead, never an overwrite. v0.2.6 workflows
 // that ran on one runs-on value move it into ci.runner, unless the owner
