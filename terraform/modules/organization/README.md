@@ -31,7 +31,7 @@ module "organization" {
 Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key).
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
-The engine's CI workflows install OpenTofu `1.13.9`, the version in
+The engine's CI workflows install OpenTofu `1.13.11`, the version in
 `.opentofu-version`. The module has no lock file: `terraform/root/org` pins
 the provider.
 

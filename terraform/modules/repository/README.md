@@ -20,7 +20,7 @@ module "repository" {
 | `github_repository_ruleset.this["<name>"]` | `rulesets` |
 | `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
 | `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
-| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates` |
+| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates`; absent while `keep_security_updates` is false and `security.vulnerability_alerts` and `security.dependabot_security_updates` are both false. The repo root sets `keep_security_updates` false for a repository the plan creates and for a live one whose state holds the repository but not this resource (created that way), so it stays unmanaged with no follow-up import: creating it with `enabled = false` sends `DELETE .../automated-security-fixes`, reported to fail with 422 while alerts are off. Turning both off on an existing repository still updates it to `enabled = false`, which sends the same `DELETE` (only the create path is covered) |
 | `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed`, `actions.selected` |
 | `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
 | `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |
@@ -29,7 +29,8 @@ module "repository" {
 | `github_repository_environment_deployment_policy.this["<env>/<pattern>"]` | `environment_branch_patterns` |
 | `github_issue_labels.this[0]` | `labels` (authoritative); absent when `labels` is null |
 
-Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
+Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool),
+`dependabot_security_updates_managed` (bool).
 
 `community` (fork-PR approval, private vulnerability reporting, pull request
 creation, code scanning default setup) has no provider 6.13.0 resource and is
@@ -37,7 +38,7 @@ not part of `var.config`: the engine's API step (`internal/apistep`) sets it
 through the REST API after the apply.
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
-The engine's CI workflows install OpenTofu `1.13.9`, the version in
+The engine's CI workflows install OpenTofu `1.13.11`, the version in
 `.opentofu-version`. The module has no lock file: the roots pin the provider.
 
 ## Defaults
@@ -58,7 +59,7 @@ locked version, where only `web_commit_signoff_required` differs.
 | `is_template` | `is_template` | `false` | REST `default: false` |
 | `topics` | `topics` | `[]` | REST: none on create |
 | `default_branch` | `github_branch_default.branch` | `main` | GitHub's default branch name for new repos (an owner setting can change it); provider `github_repository` create rejects any other `default_branch` |
-| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos |
+| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos. `false` is not sent for a non-public repo when `org_forbids_private_forking` is true (the repo root sets it from `org/org.yaml` `settings.members_can_fork_private_repositories: false`): sending it there was reported to fail with 422 |
 | `features.issues` | `has_issues` | `true` | REST `default: true` |
 | `features.wiki` | `has_wiki` | `true` | REST `default: true` |
 | `features.projects` | `has_projects` | `true` | REST `default: true` |

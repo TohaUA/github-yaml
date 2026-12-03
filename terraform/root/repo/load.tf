@@ -97,3 +97,19 @@ locals {
   # The module's default; used by the visibility check.
   visibility = coalesce(lookup(local.effective, "visibility", null), "private")
 }
+
+# org/org.yaml settings.members_can_fork_private_repositories: false, for the
+# module's allow_forking (allow_forking: false on a non-public repository of
+# such an org was reported to fail with 422). Same blank/comment-only rule and
+# no try() around the decode; `github-yaml validate` checks org.yaml against its
+# schema before any plan. An absent file, settings or key does not forbid.
+locals {
+  org_path = "${var.config_dir}/org/org.yaml"
+  org_text = var.owner_kind == "org" && fileexists(local.org_path) ? file(local.org_path) : ""
+  org_yaml = trimspace(join("\n", [
+    for l in split("\n", local.org_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.org_text
+  org_settings = lookup(yamldecode(local.org_yaml), "settings", null)
+
+  org_forbids_private_forking = local.org_settings == null ? false : lookup(local.org_settings, "members_can_fork_private_repositories", null) == false
+}

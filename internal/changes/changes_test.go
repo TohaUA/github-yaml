@@ -124,6 +124,13 @@ func TestAffected(t *testing.T) {
 		{"delete with tombstone, user", []string{"D\trepos/x.yaml", "A\tforgotten/x.yaml"}, "user", []Stack{}},
 		{"sorted, deduped, org last", []string{"M\trepos/c.yaml", "M\trepos/a.yaml", "M\trepos/a.yaml", "M\torg/teams.yaml"}, "org", org(r("a", "c"))},
 		{"org dir ignored for user", []string{"M\torg/members.yaml"}, "user", []Stack{}},
+		// Repo stacks read org/org.yaml settings.members_can_fork_private_repositories.
+		{"org.yaml, org", []string{"M\torg/org.yaml"}, "org", org(r("a", "b", "c"))},
+		{"org.yaml added, org", []string{"A\torg/org.yaml"}, "org", org(r("a", "b", "c"))},
+		{"org.yaml deleted, org", []string{"D\torg/org.yaml"}, "org", org(r("a", "b", "c"))},
+		{"org.yaml ignored for user", []string{"M\torg/org.yaml"}, "user", []Stack{}},
+		{"other org file, org only", []string{"M\torg/teams.yaml"}, "org", org(nil)},
+		{"org.yaml below org/ is not org.yaml", []string{"M\torg/x/org.yaml"}, "org", org(nil)},
 		{"space separated", []string{"M repos/a.yaml"}, "user", r("a")},
 		{"empty lines", []string{"", "M\trepos/a.yaml"}, "user", r("a")},
 	}

@@ -931,7 +931,7 @@ func TestEngineAdoptPublicDocs(t *testing.T) {
 
 // TestEngineReleaseNotesV050: the v0.5.0 notes say what this release adds
 // for organizations and public scope, its new flags and its behaviour
-// changes; docs/upgrading.md has the v0.4.2 to v0.5.0 section.
+// changes; docs/upgrading.md has the v0.4.3 to v0.5.0 section.
 func TestEngineReleaseNotesV050(t *testing.T) {
 	notes := engineDoc(t, "docs/releases/v0.5.0.md")
 	for _, want := range []string{
@@ -944,7 +944,7 @@ func TestEngineReleaseNotesV050(t *testing.T) {
 			t.Errorf("docs/releases/v0.5.0.md: missing %q", want)
 		}
 	}
-	if !strings.Contains(engineRead(t, "docs/upgrading.md"), "\n## v0.4.2 to v0.5.0\n") {
-		t.Error("docs/upgrading.md: no v0.4.2 to v0.5.0 section")
+	if !strings.Contains(engineRead(t, "docs/upgrading.md"), "\n## v0.4.3 to v0.5.0\n") {
+		t.Error("docs/upgrading.md: no v0.4.3 to v0.5.0 section")
 	}
 }

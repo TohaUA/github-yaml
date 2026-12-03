@@ -512,3 +512,77 @@ run "labels_absent_unmanaged" {
     error_message = "no labels key in either file must leave labels unmanaged"
   }
 }
+
+# org/org.yaml settings.members_can_fork_private_repositories: false reaches
+# the module, which then does not send allow_forking: false (reported to fail
+# with 422; see modules/repository/tests/forking.tftest.hcl).
+run "org_forbidding_private_forking_reaches_module" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_forbidden"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == true
+    error_message = "members_can_fork_private_repositories: false must reach the module"
+  }
+}
+
+run "org_allowing_private_forking" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_allowed"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "members_can_fork_private_repositories: true must not forbid"
+  }
+}
+
+run "org_settings_without_forking_key" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_unset"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "an org.yaml without the setting must not forbid"
+  }
+}
+
+run "org_without_org_yaml" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    repo       = "empty"
+    config_dir = "tests/fixtures/empty"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "a config without org/org.yaml must not forbid"
+  }
+}
+
+run "user_owner_ignores_org_yaml" {
+  command = plan
+
+  variables {
+    owner_kind = "user"
+    config_dir = "tests/fixtures/forking_forbidden"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "a user owner has no org policy"
+  }
+}

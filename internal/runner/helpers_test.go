@@ -102,8 +102,14 @@ func (c *fakeClock) sleeps() []time.Duration {
 const (
 	stateWithRepo = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"demo","repo_id":4242}}]}]}`
 	stateNoRepoID = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"demo"}}]}]}`
-	stateEmptied  = `{"version":4,"terraform_version":"1.17.2","serial":4,"lineage":"lin-1","outputs":{},"resources":[]}`
-	stateDataOnly = `{"version":4,"terraform_version":"1.17.2","serial":2,"lineage":"lin-2","outputs":{},"resources":[{"mode":"data","type":"github_repository","name":"live","instances":[]}]}`
+	// stateTaintedNoID is a create that GitHub carried out but whose apply
+	// failed before Read recorded repo_id (provider v6.13.0 sets the ID to
+	// the repository name right after the create call succeeds; repo_id is
+	// set only in Read): the instance is tainted, its id is the name, and
+	// it holds no repo_id.
+	stateTaintedNoID = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"status":"tainted","attributes":{"id":"demo","name":"demo"}}]}]}`
+	stateEmptied     = `{"version":4,"terraform_version":"1.17.2","serial":4,"lineage":"lin-1","outputs":{},"resources":[]}`
+	stateDataOnly    = `{"version":4,"terraform_version":"1.17.2","serial":2,"lineage":"lin-2","outputs":{},"resources":[{"mode":"data","type":"github_repository","name":"live","instances":[]}]}`
 )
 
 // seed stores a state object at key in the fake backend.
