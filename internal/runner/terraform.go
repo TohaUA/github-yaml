@@ -619,14 +619,15 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err != nil {
 			return res, err
 		}
-		// Leaving label management: plan in the stack root (stackRoot),
-		// initialised like the shared one, and record it for apply.
-		unmanage, err := e.unmanageLabels(s, st)
+		// Leaving a part (labels, Pages, alerts): plan in the stack root
+		// (stackRoot), initialised like the shared one, and record the
+		// parts for apply.
+		parts, err := e.unmanagedParts(s, st)
 		if err != nil {
 			return res, err
 		}
-		if unmanage {
-			if chdir, err = e.stackRoot(s, true); err != nil {
+		if len(parts) > 0 {
+			if chdir, err = e.stackRoot(s, parts); err != nil {
 				return res, err
 			}
 			if err := e.retryStack(s, "init", func() (string, error) {
@@ -634,10 +635,10 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			}); err != nil {
 				return res, err
 			}
-			if err := os.WriteFile(e.unmanageLabelsFile(s), nil, 0o644); err != nil {
+			if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
 				return res, err
 			}
-			logf("stack %s: labels no longer managed; planned in a stack root that forgets them", name)
+			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
 	}
 	if err := e.retryStack(s, "plan", func() (string, error) {

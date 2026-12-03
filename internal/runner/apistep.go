@@ -26,13 +26,14 @@ func APIFile(s Stack) string { return filepath.Join(".plans", "api", "repos", s.
 func (e *engine) apiFile(s Stack) string { return filepath.Join(e.dir, APIFile(s)) }
 
 // removePlanFiles removes everything a stack's plan saved for apply: the
-// .tfplan, the UnmanageLabelsFile record and, for a repo stack, the API
-// diff. Missing files are fine.
+// .tfplan, the UnmanageFile record (and a v0.4 .unmanage-labels one) and,
+// for a repo stack, the API diff. Missing files are fine.
 func removePlanFiles(dir string, s Stack) {
 	_ = os.Remove(filepath.Join(dir, PlanFile(s)))
 	_ = os.Remove(filepath.Join(dir, NoChangesFile(s)))
 	if s.Kind == "repo" {
-		_ = os.Remove(filepath.Join(dir, UnmanageLabelsFile(s)))
+		_ = os.Remove(filepath.Join(dir, UnmanageFile(s)))
+		_ = os.Remove(filepath.Join(dir, legacyUnmanageLabelsFile(s)))
 		_ = os.Remove(filepath.Join(dir, APIFile(s)))
 	}
 }
