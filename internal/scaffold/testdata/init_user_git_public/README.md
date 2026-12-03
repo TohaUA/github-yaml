@@ -40,6 +40,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
+| `task untaint -- --repo R` | `untaint` | 1 |
 | `task export -- …` | `export` | 1 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` | `refresh` (a refresh-only plan) | 1 |
@@ -64,7 +65,7 @@ inside `op run --env-file=op.env` (one 1Password prompt): `op.env` supplies
 state with, while the API reads keep the `gh` token. `op run` resolves
 the state keys in `op.env` too; `export` never decrypts state, so the task
 removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
-starts. `plan`, `plan-all`, `refresh` and `forget` use
+starts. `plan`, `plan-all`, `refresh`, `forget` and `untaint` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses. Each prompting task plays a sound before
