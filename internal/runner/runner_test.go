@@ -3,11 +3,13 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -704,6 +706,190 @@ func TestRenameMovesFiles(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "renamed/old.yaml") {
 		t.Fatalf("marker not staged:\n%s", out)
+	}
+}
+
+// stateWithForceNew is a state of repo a holding module.repository's Pages
+// and alerts (repository ForceNew), its labels, and an alerts instance
+// outside module.repository.
+const stateWithForceNew = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[` +
+	`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
+	`{"mode":"managed","type":"github_repository_pages","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"4242","repository":"a","build_type":"legacy"}}]},` +
+	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"4242","repository":"a","enabled":true}}]},` +
+	`{"mode":"managed","type":"github_issue_labels","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
+	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"other","module":"module.other","instances":[{"attributes":{"repository":"a"}}]}]}`
+
+// repositoryAttrs returns "<module> <type>.<name>=<repository>" for every
+// instance of state that has a repository attribute.
+func repositoryAttrs(t *testing.T, state []byte) []string {
+	t.Helper()
+	st, err := parseState(state)
+	if err != nil || st == nil {
+		t.Fatalf("parse %s: %v", state, err)
+	}
+	var out []string
+	for _, r := range st.Resources {
+		for _, in := range r.Instances {
+			if v, ok := in.Attributes["repository"]; ok {
+				out = append(out, r.Module+" "+r.Type+"."+r.Name+"="+v.(string))
+			}
+		}
+	}
+	return out
+}
+
+func TestRenameRepositoryAttr(t *testing.T) {
+	cases := []struct {
+		name, state string
+		want        []string // nil: the input bytes come back
+		wantState   string   // when set, the whole result as JSON
+	}{
+		{
+			name:  "pages and alerts follow the rename; labels and other modules do not",
+			state: stateWithForceNew,
+			wantState: strings.Replace(strings.Replace(stateWithForceNew,
+				`"repository":"a","build_type"`, `"repository":"b","build_type"`, 1),
+				`"repository":"a","enabled"`, `"repository":"b","enabled"`, 1),
+			want: []string{
+				"module.repository github_repository_pages.this=b",
+				"module.repository github_repository_vulnerability_alerts.this=b",
+				"module.repository github_issue_labels.this=a",
+				"module.other github_repository_vulnerability_alerts.other=a",
+			},
+		},
+		{
+			name:  "an instance already named b is untouched",
+			state: strings.ReplaceAll(stateWithForceNew, `"repository":"a"`, `"repository":"b"`),
+		},
+		{name: "a state without either type", state: stateWithRepo},
+		{
+			name:  "a data source of either type",
+			state: strings.Replace(stateWithForceNew, `{"mode":"managed","type":"github_repository_pages"`, `{"mode":"data","type":"github_repository_pages"`, 1),
+			want: []string{
+				"module.repository github_repository_pages.this=a",
+				"module.repository github_repository_vulnerability_alerts.this=b",
+				"module.repository github_issue_labels.this=a",
+				"module.other github_repository_vulnerability_alerts.other=a",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := renameRepositoryAttr([]byte(tc.state), "a", "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				if string(got) != tc.state {
+					t.Fatalf("changed a state with nothing to rewrite:\n%s", got)
+				}
+				return
+			}
+			if a := repositoryAttrs(t, got); !slices.Equal(a, tc.want) {
+				t.Fatalf("repository attributes %q\nwant %q", a, tc.want)
+			}
+			before, _ := parseState([]byte(tc.state))
+			after, _ := parseState(got)
+			if after.Lineage != before.Lineage || after.Serial != before.Serial || len(after.Resources) != len(before.Resources) {
+				t.Fatalf("lineage/serial/resources changed: %s/%d/%d, want %s/%d/%d",
+					after.Lineage, after.Serial, len(after.Resources), before.Lineage, before.Serial, len(before.Resources))
+			}
+			// Everything but the rewritten attributes survives, numbers
+			// included (repo_id is not turned into a float).
+			if tc.wantState != "" && !jsonEqual(t, got, []byte(tc.wantState)) {
+				t.Fatalf("state\n%s\nwant (as JSON)\n%s", got, tc.wantState)
+			}
+		})
+	}
+	if _, err := renameRepositoryAttr([]byte(`{"resources":`), "a", "b"); err == nil {
+		t.Fatal("a state that is not JSON was accepted")
+	}
+}
+
+// jsonEqual compares two JSON documents by value, numbers as written.
+func jsonEqual(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var va, vb any
+	for _, p := range []struct {
+		raw []byte
+		v   *any
+	}{{a, &va}, {b, &vb}} {
+		d := json.NewDecoder(bytes.NewReader(p.raw))
+		d.UseNumber()
+		if err := d.Decode(p.v); err != nil {
+			t.Fatalf("decode %s: %v", p.raw, err)
+		}
+	}
+	return reflect.DeepEqual(va, vb)
+}
+
+// A rename moves the state key, but GitHub's Pages and alerts resources
+// read their repository from state and never refresh it (ForceNew): the
+// copy at the new key names the new repository, so the next plan updates
+// nothing there instead of replacing the site. The repository was renamed
+// on GitHub first: GitHub answers to b with the state's repository ID.
+func TestRename_RewritesForceNewRepositoryAttributes(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/repos/jdoe/b"] = `{"id":4242,"name":"b","full_name":"jdoe/b","owner":{"login":"jdoe"}}`
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/a.yaml": "@repo description: d\n",
+	})
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "-A")
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWithForceNew)
+	if err := Rename(cfg, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	got := repositoryAttrs(t, mustRead(t, e.object("github/jdoe/repos/b.tfstate")))
+	want := []string{
+		"module.repository github_repository_pages.this=b",
+		"module.repository github_repository_vulnerability_alerts.this=b",
+		"module.repository github_issue_labels.this=a",
+		"module.other github_repository_vulnerability_alerts.other=a",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("pushed state at the new key: %q\nwant %q", got, want)
+	}
+	assertEmptied(t, mustRead(t, e.object("github/jdoe/repos/a.tfstate")))
+}
+
+// The rewritten Pages and alerts instances are refreshed by the name they
+// hold, so the next plan works only once GitHub answers to the new name: a
+// rename not yet made on GitHub (404), or a name that is another
+// repository, is refused before any state is written.
+func TestRename_ForceNewRefusesUntilRenamedOnGitHub(t *testing.T) {
+	for name, c := range map[string]struct{ route, want string }{
+		"not renamed on GitHub": {"", "rename it on GitHub first"},
+		"another repository":    {`{"id":7,"name":"b","full_name":"jdoe/b","owner":{"login":"jdoe"}}`, "repository ID 7"},
+		"another owner":         {`{"id":4242,"name":"b","full_name":"someone/b","owner":{"login":"someone"}}`, "resolves to someone/b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			if c.route != "" {
+				e.gh.routes["/repos/jdoe/b"] = c.route
+			}
+			cfg := tree(t, "user", "", map[string]string{
+				"repos/a.yaml": "@repo description: d\n",
+			})
+			git(t, cfg.Dir, "init", "-q")
+			git(t, cfg.Dir, "add", "-A")
+			e.seed(t, "github/jdoe/repos/a.tfstate", stateWithForceNew)
+			err := Rename(cfg, "a", "b")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+			for _, call := range readCalls(t, e.tfLog) {
+				if call.sub() == "state" && call.args[2] == "push" {
+					t.Fatal("state pushed")
+				}
+			}
+			if got := string(mustRead(t, e.object("github/jdoe/repos/a.tfstate"))); got != stateWithForceNew {
+				t.Fatal("old key touched")
+			}
+			if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", "a.yaml")); err != nil {
+				t.Errorf("repos/a.yaml moved: %v", err)
+			}
+		})
 	}
 }
 
