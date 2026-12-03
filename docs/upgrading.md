@@ -18,8 +18,9 @@ database adds a second check: a published version can never change.
 
 ## Update flow
 
-- Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
-  `go get -tool` records the engine as `// indirect`.
+- Dependabot `gomod` PR. The `.github/dependabot.yml` that `init` writes
+  already has `allow: dependency-type: all`; a config repo not made by `init`
+  needs it, because `go get -tool` records the engine as `// indirect`.
 
   The pull request moves `go.mod` and `go.sum` only, which is half an
   upgrade: the `$schema` headers and, in a user config repo in git mode,

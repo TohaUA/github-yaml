@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.4.2. **Next** is in shipping
+What is planned for github-yaml after v0.4.3. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -24,23 +24,20 @@ versions.
   deleted repo file, `validate --ci-kind`; in v0.4.1, GitHub Apps named by
   client ID and `apply-all` skipping unchanged stacks; in v0.4.2, a public
   config repository fails preflight without a required reviewer on
-  `apply-review`, and export names the code-scanning plan limit.
+  `apply-review`, and export names the code-scanning plan limit; in v0.4.3,
+  four fixes from creating repositories: the state clone check compares the
+  configured remote, not the URL after `url.*.insteadOf` rewrites;
+  `allow_forking: false` is not sent where the organization forbids forking
+  of private repositories (a reported 422); `forget --tainted-no-id` retires
+  a tainted create that has no repository ID (refused without the flag); and
+  a new repository with vulnerability alerts off no longer hits the reported
+  422 from turning automated security fixes off.
 
 ## Next
 
-### v0.4.3 (patch): fixes from creating repositories
-
-- The state clone check compares the configured remote, not the URL after
-  `url.*.insteadOf` rewrites. Today a global rewrite to SSH fails every plan
-  after the first with ".state/ is a clone of another state location".
-- `allow_forking: false` on an organization that already forbids forking of
-  private repositories returns 422 and leaves the new repository tainted.
-- A repository whose create failed before GitHub returned an ID can be
-  neither planned nor forgotten; `forget` handles it.
-- A new repository with vulnerability alerts off no longer fails with 422
-  when the engine turns automated security fixes off.
-
 ### v0.5.0: organizations and public scope without a local run; provider deprecations
+
+Merged to `main`; tagged after its canaries pass.
 
 - `ghyaml-adopt.yml` and `ghyaml-rotate.yml` gain `kind: org`. An adopt pull
   request opened by the workflow runs its CI once an organization owner
