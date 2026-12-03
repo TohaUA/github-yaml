@@ -210,6 +210,14 @@ run "no_children_by_default" {
     condition     = github_workflow_repository_permissions.this[0].can_approve_pull_request_reviews == false
     error_message = "actions.can_approve_prs must default to false"
   }
+  assert {
+    condition     = length(github_repository_pages.this) == 0
+    error_message = "pages must be unmanaged by default"
+  }
+  assert {
+    condition     = length(github_repository_vulnerability_alerts.this) == 1
+    error_message = "a repository that is not archived manages its Dependabot alerts"
+  }
 }
 
 run "actions_disabled_omits_allowed" {
@@ -472,12 +480,17 @@ run "archiving_keeps_children_setup" {
       deploy_keys = { "ci-bot" = { key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly" } }
       variables   = { SOME_NAME = "value" }
       access      = { collaborators = { jdoe = "push" } }
+      pages       = { build_type = "legacy", source_branch = "gh-pages" }
     }
   }
 
   assert {
     condition     = length(github_repository_ruleset.this) == 1 && length(github_repository_collaborators.this) == 1
     error_message = "setup must create the children"
+  }
+  assert {
+    condition     = length(github_repository_vulnerability_alerts.this) == 1
+    error_message = "setup must create the alerts resource"
   }
 }
 
@@ -491,6 +504,7 @@ run "archiving_keeps_children" {
       deploy_keys = { "ci-bot" = { key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly" } }
       variables   = { SOME_NAME = "value" }
       access      = { collaborators = { jdoe = "push" } }
+      pages       = { build_type = "legacy", source_branch = "gh-pages" }
     }
   }
 
@@ -517,6 +531,17 @@ run "archiving_keeps_children" {
   assert {
     condition     = length(github_repository_dependabot_security_updates.this) == 1 && length(github_actions_repository_permissions.this) == 1 && length(github_workflow_repository_permissions.this) == 1
     error_message = "archiving must keep security and Actions settings"
+  }
+  assert {
+    condition     = length(github_repository_pages.this) == 1
+    error_message = "archiving must keep pages"
+  }
+  # The module alone plans this delete. The engine never runs that plan: it
+  # plans the archive as a forget in a stack root (internal/runner
+  # stackroot.go), never as a delete, so alerts stay as they are.
+  assert {
+    condition     = length(github_repository_vulnerability_alerts.this) == 0
+    error_message = "an archived repository has no alerts resource"
   }
 }
 

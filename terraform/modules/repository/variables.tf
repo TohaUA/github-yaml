@@ -58,7 +58,6 @@ variable "config" {
       wiki        = optional(bool, true)
       projects    = optional(bool, true)
       discussions = optional(bool, false)
-      downloads   = optional(bool, true)
     }), {})
 
     merge = optional(object({

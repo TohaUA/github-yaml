@@ -64,6 +64,12 @@ var seamOverrides = map[string]string{
   override_resource {
     target = module.repository.github_issue_labels.this
   }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
   override_data {
     target = data.github_repository.live
     values = { visibility = "%VISIBILITY%" }

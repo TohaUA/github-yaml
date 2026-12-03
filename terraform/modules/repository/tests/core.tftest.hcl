@@ -47,8 +47,8 @@ run "defaults_produce_private_repo" {
     error_message = "features.discussions must default to false"
   }
   assert {
-    condition     = github_repository.this.has_downloads == true
-    error_message = "features.downloads must default to true"
+    condition     = github_repository.this.has_downloads == null
+    error_message = "has_downloads is not managed (features.downloads was removed in v0.5.0)"
   }
 
   # merge: README defaults table
@@ -98,11 +98,11 @@ run "defaults_produce_private_repo" {
   }
 
   assert {
-    condition     = github_repository.this.vulnerability_alerts == false
+    condition     = github_repository_vulnerability_alerts.this[0].enabled == false
     error_message = "security.vulnerability_alerts must default to false"
   }
   assert {
-    condition     = length(github_repository.this.pages) == 0
+    condition     = length(github_repository_pages.this) == 0
     error_message = "pages must be absent by default"
   }
   assert {
@@ -135,7 +135,7 @@ run "archived_module_passes_null_for_unread_attrs" {
     config = {
       archived      = true
       allow_forking = true
-      features      = { downloads = true, issues = false }
+      features      = { issues = false }
       merge = {
         merge_commit                = false
         squash                      = true
@@ -165,12 +165,16 @@ run "archived_module_passes_null_for_unread_attrs" {
   # still plans its SDK Default for nine of these (see README.md, Archived
   # repositories), and the mock provider applies no defaults at all.
   assert {
-    condition     = length(local.unread) == 13
-    error_message = "the module must null exactly the 13 attributes the provider does not read back"
+    condition     = length(local.unread) == 12
+    error_message = "the module must null exactly the 12 attributes the provider does not read back"
   }
   assert {
-    condition     = local.unread.has_downloads == null
-    error_message = "module must pass null for has_downloads on archived repos"
+    condition     = github_repository.this.has_downloads == null
+    error_message = "has_downloads is never set"
+  }
+  assert {
+    condition     = length(github_repository_vulnerability_alerts.this) == 0
+    error_message = "an archived repository has no alerts resource"
   }
   assert {
     condition     = local.unread.allow_merge_commit == null
@@ -271,12 +275,16 @@ run "pages_and_secret_scanning" {
   }
 
   assert {
-    condition     = github_repository.this.pages[0].build_type == "legacy"
+    condition     = github_repository_pages.this[0].build_type == "legacy"
     error_message = "pages build_type must pass through"
   }
   assert {
-    condition     = github_repository.this.pages[0].source[0].branch == "gh-pages"
+    condition     = github_repository_pages.this[0].source[0].branch == "gh-pages"
     error_message = "pages source branch must pass through"
+  }
+  assert {
+    condition     = length(github_repository.this.pages) == 0
+    error_message = "the deprecated pages block must never be set"
   }
   assert {
     condition     = github_repository.this.security_and_analysis[0].secret_scanning[0].status == "enabled"
@@ -285,6 +293,44 @@ run "pages_and_secret_scanning" {
   assert {
     condition     = length(github_repository.this.security_and_analysis[0].secret_scanning_push_protection) == 0
     error_message = "unset push protection must stay unmanaged"
+  }
+}
+
+run "vulnerability_alerts_pass_through" {
+  command = plan
+
+  variables {
+    config = { security = { vulnerability_alerts = true } }
+  }
+
+  assert {
+    condition     = github_repository_vulnerability_alerts.this[0].enabled == true
+    error_message = "security.vulnerability_alerts must pass through"
+  }
+  assert {
+    condition     = github_repository_vulnerability_alerts.this[0].repository == "demo"
+    error_message = "the alerts resource must target the repository"
+  }
+}
+
+run "pages_workflow_without_source" {
+  command = plan
+
+  variables {
+    config = { pages = { cname = "docs.example.test" } }
+  }
+
+  assert {
+    condition     = github_repository_pages.this[0].build_type == "workflow"
+    error_message = "pages build_type must default to workflow"
+  }
+  assert {
+    condition     = length(github_repository_pages.this[0].source) == 0
+    error_message = "a workflow build sends no source block"
+  }
+  assert {
+    condition     = github_repository_pages.this[0].cname == "docs.example.test"
+    error_message = "pages cname must pass through"
   }
 }
 
