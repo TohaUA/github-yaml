@@ -538,6 +538,28 @@ manual owner action outside github-yaml. A replace is checked before the
 repo root always declares `github_repository.this`, so a plain delete
 means a stale engine tree or a bug.
 
+**A create that failed part-way.** GitHub can create a repository and the
+same apply then fail. With a fine-grained PAT limited to selected
+repositories this is what happens: GitHub does not add a repository the
+token creates to that token's selection, so the provider's next writes to
+it fail, and the state keeps `github_repository.this` tainted, usually
+without a repository ID. The next plan would replace it and is refused, as
+above. Add the repository to the selection of every fine-grained PAT that
+reads or writes it (in CI, `GHYAML_READ_TOKEN` and `GHYAML_WRITE_TOKEN`),
+then run `untaint --repo R` (`task untaint -- --repo R`). It checks that
+`GET /repos/<owner>/R` answers 200 under this owner by that name and, when
+the state holds a repository ID, with that ID; any other answer, a 404
+included (a token that cannot see a private repository gets 404 too), is
+refused and nothing is changed. It then runs `tofu untaint
+module.repository.github_repository.this` on the stack's state, and
+nothing else. The state is written as every state write is (encrypted with
+`GITHUB_YAML_STATE_KEY` when it is set, never with
+`GITHUB_YAML_STATE_KEY_NEXT`), and in state mode git it is committed and
+pushed like a `rename`. The next plan
+refreshes the repository instead of replacing it. If GitHub does not have
+the repository, retire the state with `forget --reason other
+--tainted-no-id` instead (see [State moves](#state-moves)).
+
 ### Gates (`--require`)
 
 The summary line gains ` CREATES REPOSITORY` when the plan creates the

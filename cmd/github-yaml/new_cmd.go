@@ -110,6 +110,12 @@ func cmdNew(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "new:", err)
 		return exitError
 	}
-	fmt.Fprintf(stdout, "new: GitHub has no %s/%s visible to this token; wrote %s; the plan must say CREATES REPOSITORY\n", cfg.Owner, *repo, rel)
+	// GitHub does not add a repository a token creates to that token's
+	// selection, so an apply with selected-repository PATs creates it and
+	// then fails to write to it, leaving it tainted (runner.Untaint).
+	fmt.Fprintf(stdout, "new: GitHub has no %s/%s visible to this token; wrote %s; the plan must say CREATES REPOSITORY; "+
+		"with fine-grained PATs limited to selected repositories, add %s/%s to both PATs' selection as soon as the apply creates it "+
+		"(GitHub does not add a repository a token creates to that token's selection), then, if that apply failed, run github-yaml untaint --repo %s\n",
+		cfg.Owner, *repo, rel, cfg.Owner, *repo, *repo)
 	return 0
 }

@@ -684,7 +684,10 @@ func TestRepositoryDestroyed(t *testing.T) {
 		{"tainted",
 			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_because_tainted"),
 			[]string{"the plan would replace repository jdoe/demo (delete, then create) because the state marks it tainted (a create that failed part-way, or a manual taint);",
-				"clearing the taint is a manual owner action outside github-yaml"}},
+				"with archive_on_destroy the delete archives jdoe/demo and the create then fails on the taken name; " +
+					"if GitHub has the repository (a create that failed part-way), make sure both tokens can write to it " +
+					"(a fine-grained PAT limited to selected repositories needs it added to its selection), then run github-yaml untaint --repo demo; " +
+					"if it does not, run github-yaml forget --repo demo --reason other --tainted-no-id"}},
 		{"replace with no forcing attribute",
 			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_by_request"),
 			[]string{"the plan would replace repository jdoe/demo (delete, then create); the plan names no forcing attribute (action_reason replace_by_request);", tail}},
@@ -721,6 +724,9 @@ func TestRepositoryDestroyed(t *testing.T) {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("err %q\nlacks %q", err, w)
 				}
+			}
+			if strings.Contains(err.Error(), "clearing the taint is a manual owner action") {
+				t.Errorf("err %q still calls clearing the taint a manual action", err)
 			}
 			// --log summary keeps a stack error's first line up to its first
 			// quote character: the refusal is one line without quotes.

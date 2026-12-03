@@ -39,7 +39,9 @@ func TestNew_WritesPrivateRepoFile(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dir, "repos", "a.yaml")); err != nil || string(got) != want {
 		t.Fatalf("repos/a.yaml %q %v, want %q", got, err, want)
 	}
-	if !strings.Contains(out, "new: GitHub has no jdoe/a visible to this token; wrote repos/a.yaml; the plan must say CREATES REPOSITORY") {
+	if !strings.Contains(out, "new: GitHub has no jdoe/a visible to this token; wrote repos/a.yaml; the plan must say CREATES REPOSITORY; "+
+		"with fine-grained PATs limited to selected repositories, add jdoe/a to both PATs' selection as soon as the apply creates it "+
+		"(GitHub does not add a repository a token creates to that token's selection), then, if that apply failed, run github-yaml untaint --repo a\n") {
 		t.Errorf("stdout %q", out)
 	}
 	if code, out, _ := do("validate", "--dir", dir); code != 0 {
