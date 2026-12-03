@@ -424,12 +424,12 @@ groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
 a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
-`plan-all`, `refresh` and `forget`; for an organization in state mode git it
-passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those four and to
-`apply`, `apply-all`, `rekey`, `state push` and `rename`, because git clones and
-pushes the state branch with `GITHUB_TOKEN` and the organization's `op.env`
-holds only the App. A user's `plan`, `plan-all`, `refresh`
-and `forget` keep the token from `op.env`, so the expiry warning checks the
+`plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
+mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
+and to `apply`, `apply-all`, `rekey`, `state push` and `rename`, because git
+clones and pushes the state branch with `GITHUB_TOKEN` and the organization's
+`op.env` holds only the App. A user's `plan`, `plan-all`, `refresh`, `forget`
+and `untaint` keep the token from `op.env`, so the expiry warning checks the
 token OpenTofu uses. For an organization the merge-settings check therefore
 reads with the operator's token (a classic token with `repo` sees merge
 settings; a fine-grained one needs Contents read and write), not the App:
