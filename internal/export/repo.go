@@ -207,10 +207,7 @@ func (e *repoExport) build() (obj, error) {
 	doc.set("default_branch", db)
 
 	features := obj{}
-	for _, k := range [][2]string{{"issues", "has_issues"}, {"wiki", "has_wiki"}, {"projects", "has_projects"}, {"discussions", "has_discussions"}, {"downloads", "has_downloads"}} {
-		if archived && k[0] == "downloads" {
-			continue
-		}
+	for _, k := range [][2]string{{"issues", "has_issues"}, {"wiki", "has_wiki"}, {"projects", "has_projects"}, {"discussions", "has_discussions"}} {
 		e.boolField(&features, "features", k[0], r, k[1])
 	}
 	doc.set("features", features)

@@ -257,6 +257,9 @@ func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Pr
 		}
 		doc = v
 	}
+	if t.schema == "repo" && dropRemovedDownloads(doc) {
+		probs = append(probs, prob("/features/downloads", removedDownloads))
+	}
 	if err := schema.Validate(doc); err != nil {
 		var ve *jsonschema.ValidationError
 		if errors.As(err, &ve) {
@@ -268,6 +271,21 @@ func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Pr
 		}
 	}
 	return probs
+}
+
+const removedDownloads = "features.downloads was removed in v0.5.0 (the provider deprecates has_downloads); delete it, or run github-yaml upgrade"
+
+// dropRemovedDownloads deletes features.downloads from a repo-file document
+// and reports whether it was there, so validate names the removed key
+// instead of the schema's generic unknown-key error.
+func dropRemovedDownloads(doc any) bool {
+	m, _ := doc.(map[string]any)
+	f, _ := m["features"].(map[string]any)
+	if _, ok := f["downloads"]; !ok {
+		return false
+	}
+	delete(f, "downloads")
+	return true
 }
 
 func checkHeader(t target, b []byte, opts Options) []Problem {

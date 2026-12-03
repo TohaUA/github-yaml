@@ -6,7 +6,6 @@ default_branch: main
 features:
   issues: true
   discussions: false
-  downloads: true
 actions:
   enabled: true
   allowed: selected

@@ -8,7 +8,7 @@ allow_forking: null
 template: null
 topics: [a, b]
 default_branch: main
-features: {issues: true, wiki: true, projects: true, discussions: false, downloads: true}
+features: {issues: true, wiki: true, projects: true, discussions: false}
 merge:
   merge_commit: true
   squash: true

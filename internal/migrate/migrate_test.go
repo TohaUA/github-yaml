@@ -369,3 +369,170 @@ func TestMigrate_NullCIGetsDefaults(t *testing.T) {
 		}
 	}
 }
+
+// v042Tree returns a v0.4.2 config tree (github-yaml.yaml and defaults.yaml
+// from testdata) with files (slash path -> body) added under a v0.4.2
+// `$schema` header.
+func v042Tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := copyTree(t, "testdata/v026_user_git")
+	for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/demo.yaml"} {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.WriteFile(p, []byte(replaceHeaderVersion(readFile(t, dir, f), "v0.2.6", "v0.4.2")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for f, body := range files {
+		schema := "repo"
+		if f == "github-yaml.yaml" {
+			schema = "config"
+		}
+		hdr := "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.2/schema/" + schema + ".schema.json\n"
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f)), []byte(hdr+body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// body returns s without its `$schema` header line.
+func body(s string) string {
+	_, rest, _ := strings.Cut(s, "\n")
+	return rest
+}
+
+func TestMigrate_DropsDownloads(t *testing.T) {
+	dir := v042Tree(t, map[string]string{"repos/a.yaml": "features:\n  wiki: false\n  downloads: true\n"})
+	if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := body(readFile(t, dir, "repos/a.yaml")), "features:\n  wiki: false\n"; got != want {
+		t.Errorf("repos/a.yaml:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestMigrate_DropsEmptyFeatures(t *testing.T) {
+	dir := v042Tree(t, map[string]string{
+		"repos/a.yaml":  "description: a\nfeatures:\n  downloads: false\n",
+		"defaults.yaml": "visibility: private\nfeatures: {downloads: true}\n",
+	})
+	changed, err := Run(dir, "v0.4.2", "v0.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := body(readFile(t, dir, "repos/a.yaml")), "description: a\n"; got != want {
+		t.Errorf("repos/a.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := body(readFile(t, dir, "defaults.yaml")), "visibility: private\n"; got != want {
+		t.Errorf("defaults.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if !slices.Contains(changed, "repos/a.yaml") || !slices.Contains(changed, "defaults.yaml") {
+		t.Errorf("changed = %q", changed)
+	}
+}
+
+func TestMigrate_DropDownloadsKeepsComments(t *testing.T) {
+	dir := v042Tree(t, map[string]string{"repos/a.yaml": "features: # repo features\n  # keep the wiki off\n  wiki: false\n  downloads: true\n"})
+	if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, dir, "repos/a.yaml")
+	for _, c := range []string{"# repo features", "# keep the wiki off"} {
+		if !strings.Contains(got, c) {
+			t.Errorf("comment %q lost:\n%s", c, got)
+		}
+	}
+	if strings.Contains(got, "downloads") {
+		t.Errorf("downloads kept:\n%s", got)
+	}
+}
+
+// A features block that held only downloads goes, but the comments on it
+// stay in the file: before it, after it, on its key line and on the
+// downloads line, with features first, last or alone in the file.
+func TestMigrate_DropFeaturesKeepsComments(t *testing.T) {
+	for name, c := range map[string]struct {
+		in       string
+		comments []string
+	}{
+		"first, with a leading comment": {"# Owner note about this repo\nfeatures:\n  downloads: true\ndescription: x\n", []string{"# Owner note about this repo"}},
+		"after a blank line":            {"description: x\n\n# Owner note\nfeatures:\n  downloads: true\ntopics:\n  - t\n", []string{"# Owner note"}},
+		"last, with a trailing comment": {"description: x\nfeatures:\n  downloads: true\n# trailing note\n", []string{"# trailing note"}},
+		"line comments":                 {"description: x\nfeatures: # f\n  downloads: true # d\n", []string{"# f", "# d"}},
+		"alone in the file":             {"# only features\nfeatures: # f\n  # about downloads\n  downloads: true # d\n# end\n", []string{"# only features", "# f", "# about downloads", "# d", "# end"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := v042Tree(t, map[string]string{"repos/a.yaml": c.in})
+			if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+				t.Fatal(err)
+			}
+			got := readFile(t, dir, "repos/a.yaml")
+			if n := strings.Count(got, "$schema="); n != 1 || !strings.HasPrefix(got, "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.0/") {
+				t.Errorf("want one v0.5.0 header, first:\n%s", got)
+			}
+			for _, cm := range c.comments {
+				if !strings.Contains(got, cm) {
+					t.Errorf("comment %q lost:\n%s", cm, got)
+				}
+			}
+			if strings.Contains(got, "features:") || strings.Contains(got, "downloads: true") {
+				t.Errorf("features kept:\n%s", got)
+			}
+			if strings.Contains(c.in, "description: x") && !strings.Contains(got, "description: x") {
+				t.Errorf("description lost:\n%s", got)
+			}
+		})
+	}
+}
+
+// Comments on a removed downloads line move to the features that stay.
+func TestMigrate_DropDownloadsMovesItsComments(t *testing.T) {
+	dir := v042Tree(t, map[string]string{"repos/a.yaml": "features:\n  wiki: false\n  # about downloads\n  downloads: true # d\n  # after downloads\n"})
+	if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, dir, "repos/a.yaml")
+	for _, cm := range []string{"# about downloads", "# d", "# after downloads", "wiki: false"} {
+		if !strings.Contains(got, cm) {
+			t.Errorf("%q lost:\n%s", cm, got)
+		}
+	}
+	if strings.Contains(got, "downloads: true") {
+		t.Errorf("downloads kept:\n%s", got)
+	}
+}
+
+func TestMigrate_DropDownloadsLeavesOtherFilesByteIdentical(t *testing.T) {
+	// Odd but valid formatting a re-encode would change.
+	other := "description:   b   # spaced\nfeatures: {wiki: false,   issues: true}\ntopics:\n- x\n"
+	dir := v042Tree(t, map[string]string{"repos/b.yaml": other})
+	before := map[string]string{}
+	for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/b.yaml"} {
+		before[f] = readFile(t, dir, f)
+	}
+	if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	for f, b := range before {
+		if got, want := readFile(t, dir, f), replaceHeaderVersion(b, "v0.4.2", "v0.5.0"); got != want {
+			t.Errorf("%s: want only the header rewritten:\n%s", f, got)
+		}
+	}
+}
+
+// testdata/v042_export/demo.yaml is the v0.4.2 export golden
+// internal/export/testdata/plain/repos/demo.yaml, frozen: the live golden no
+// longer writes features.downloads.
+func TestMigrate_DropDownloadsExportStyle(t *testing.T) {
+	golden := readFile(t, "testdata/v042_export", "demo.yaml")
+	dir := v042Tree(t, map[string]string{"repos/demo.yaml": body(golden)})
+	if !strings.Contains(golden, "\n  downloads: true\n") {
+		t.Fatalf("golden has no downloads line:\n%s", golden)
+	}
+	if _, err := Run(dir, "v0.4.2", "v0.5.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := body(readFile(t, dir, "repos/demo.yaml")), strings.Replace(body(golden), "  downloads: true\n", "", 1); got != want {
+		t.Errorf("repos/demo.yaml:\n%s\nwant:\n%s", got, want)
+	}
+}

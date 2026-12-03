@@ -250,9 +250,6 @@
         },
         "discussions": {
           "type": "boolean"
-        },
-        "downloads": {
-          "type": "boolean"
         }
       }
     },

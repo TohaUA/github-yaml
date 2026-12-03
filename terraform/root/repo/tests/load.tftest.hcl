@@ -152,6 +152,18 @@ run "unknown_nested_key_fails" {
   expect_failures = [terraform_data.schema]
 }
 
+# features.downloads was removed in v0.5.0: the schema refuses it like any
+# unknown key (validate names it and upgrade deletes it).
+run "features_downloads_is_unknown_key" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/downloads_removed"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
 run "unknown_ruleset_rule_fails" {
   command = plan
 

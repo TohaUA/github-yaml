@@ -100,10 +100,13 @@ func TestExportRepo_Plain(t *testing.T) {
 	if !has(doc, "community", "code_scanning_default_setup") {
 		t.Errorf("community.code_scanning_default_setup not written: %v", doc["community"])
 	}
-	for _, k := range []string{"issues", "wiki", "projects", "discussions", "downloads"} {
+	for _, k := range []string{"issues", "wiki", "projects", "discussions"} {
 		if !has(doc, "features", k) {
 			t.Errorf("features.%s not written", k)
 		}
+	}
+	if has(doc, "features", "downloads") {
+		t.Errorf("features.downloads written; it was removed in v0.5.0: %v", doc["features"])
 	}
 	for _, k := range []string{"merge_commit", "squash", "rebase", "auto_merge", "delete_branch_on_merge", "update_branch",
 		"squash_title", "squash_message", "merge_title", "merge_message", "web_commit_signoff_required"} {
