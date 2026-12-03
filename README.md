@@ -859,10 +859,12 @@ A repository the plan creates is not in either PAT's selection when the
 PATs are limited to selected repositories: GitHub does not add a
 repository a fine-grained token creates to that token's selection. The
 apply that creates it then fails after the create, leaving the repository
-on GitHub without the rest of its settings, and the next plan's preflight
-reports that the token cannot see its merge settings. Once the repository
-exists, add it to the selection of both PATs, then run the apply again. A
-PAT with access to all repositories needs no such step.
+on GitHub without the rest of its settings and its state entry tainted;
+the next plan's preflight reports that the token cannot see its merge
+settings. Once the repository exists, add it to the selection of both
+PATs, then run `untaint --repo R` and plan again ("A create that failed
+part-way" under [Plan classification](#plan-classification-adopt-clean)).
+A PAT with access to all repositories needs no such step.
 
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
