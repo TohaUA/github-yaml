@@ -3,7 +3,7 @@
 #   CALL / one argv element per line / ENV lines for the watched variables / END
 # ghFake appends `GH <path>` lines to the same log (readSeq reads both).
 # Behaviour is steered by FAKE_TF_* variables (see runner_test.go), and per
-# call by $FAKE_TF_SCRIPT_DIR: call N of <cmd> (init, plan, apply, show, state)
+# call by $FAKE_TF_SCRIPT_DIR: call N of <cmd> (init, plan, apply, show, state, untaint)
 # first sleeps for <cmd>.<N>.sleep seconds if that file exists; then, if
 # <cmd>.<N>.rc exists, it prints <cmd>.<N>.out / .err (each optional) and exits
 # with that code instead of behaving as below; without <cmd>.<N>.rc, any
@@ -46,7 +46,7 @@ n=""
 while ! mkdir "$log.lock" 2>/dev/null; do sleep 0.01; done
 printf '%sEND\n' "$rec" >>"$log"
 if [ -n "$FAKE_TF_SCRIPT_DIR" ]; then
-  case "$cmd" in init | plan | apply | show | state)
+  case "$cmd" in init | plan | apply | show | state | untaint)
     mkdir -p "$FAKE_TF_SCRIPT_DIR"
     n=$(cat "$FAKE_TF_SCRIPT_DIR/$cmd.n" 2>/dev/null || echo 0)
     n=$((n + 1))
@@ -158,6 +158,16 @@ state)
     # The fake cannot decrypt: a state file that exists lists cleanly.
     [ -f "$obj" ] || { echo "fake tofu: no state at $obj" >&2; exit 1; } ;;
   esac
+  ;;
+untaint)
+  # Clears the first tainted status in the state the data dir is initialised
+  # on and bumps its serial, like the real untaint; the address is not
+  # checked.
+  if [ -f "$TF_DATA_DIR/fake-path" ]; then obj=$(cat "$TF_DATA_DIR/fake-path")
+  else obj="$FAKE_TF_BACKEND/$(tr / _ <"$TF_DATA_DIR/fake-key")"; fi
+  [ -f "$obj" ] || { echo "fake tofu: no state at $obj" >&2; exit 1; }
+  s=$(sed -n 's/.*"serial":\([0-9]*\).*/\1/p' "$obj")
+  sed -e 's/"status":"tainted",//' -e "s/\"serial\":$s,/\"serial\":$((s + 1)),/" "$obj" >"$obj.tmp" && mv "$obj.tmp" "$obj"
   ;;
 apply)
   [ -n "$FAKE_TF_APPLY_FAIL" ] && { echo "apply failed" >&2; exit 1; }
