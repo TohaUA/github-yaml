@@ -39,7 +39,9 @@ func TestNew_WritesPrivateRepoFile(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dir, "repos", "a.yaml")); err != nil || string(got) != want {
 		t.Fatalf("repos/a.yaml %q %v, want %q", got, err, want)
 	}
-	if !strings.Contains(out, "new: GitHub has no jdoe/a visible to this token; wrote repos/a.yaml; the plan must say CREATES REPOSITORY") {
+	if !strings.Contains(out, "new: GitHub has no jdoe/a visible to this token; wrote repos/a.yaml; the plan must say CREATES REPOSITORY; "+
+		"with fine-grained PATs limited to selected repositories, the apply that creates jdoe/a fails after the create "+
+		"(GitHub does not add a repository a token creates to that token's selection): add jdoe/a to both PATs' selection, then run github-yaml untaint --repo a\n") {
 		t.Errorf("stdout %q", out)
 	}
 	if code, out, _ := do("validate", "--dir", dir); code != 0 {
@@ -87,8 +89,12 @@ func TestNew_OrgOwner(t *testing.T) {
 	setEngineVersion(t, "v0.1.0")
 	f := newFake(t, map[string]string{"/orgs/acme-org": `{"login":"acme-org"}`, "/repos/acme-org/a": `{"$status":404}`})
 	dir := writeTree(t, map[string]string{})
-	if code, out, errs := do("new", "--dir", dir, "--repo", "a"); code != 0 {
+	code, out, errs := do("new", "--dir", dir, "--repo", "a")
+	if code != 0 {
 		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	if strings.Contains(out, "PAT") {
+		t.Errorf("an organization uses GitHub Apps, not PATs; stdout %q", out)
 	}
 	if got := f.Requested("/users/"); len(got) != 0 {
 		t.Errorf("org owner looked up as a user: %q", got)

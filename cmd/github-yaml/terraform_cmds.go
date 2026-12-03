@@ -68,6 +68,7 @@ var (
 	runStatePush         = runner.StatePush
 	runRekey             = runner.Rekey
 	runStatePushBaseline = runner.StatePushBaseline
+	runUntaint           = runner.Untaint
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -506,6 +507,39 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
+	return 0
+}
+
+// cmdUntaint is `untaint --repo R`: clear the taint a create that failed
+// part-way left on github_repository.this (runner.Untaint). A refusal is
+// reported like forget's: the error on stderr, exit 2 (exitError).
+func cmdUntaint(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("untaint", stderr)
+	secrets := secretsFlag(fl)
+	repo := fl.String("repo", "", "repository whose github_repository.this is tainted after a create that failed part-way; GitHub must show it under this owner")
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
+	}
+	if *repo == "" {
+		fmt.Fprintln(stderr, "untaint: --repo R is required")
+		return exitError
+	}
+	if err := config.ValidRepoName(*repo); err != nil {
+		fmt.Fprintln(stderr, "untaint:", err)
+		return exitError
+	}
+	cfg, done, code := inOp("untaint", *dir, *secrets, stderr)
+	if done {
+		return code
+	}
+	runner.Stdout, runner.Stderr = stdout, stderr
+	id, err := runUntaint(cfg, *repo)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitError
+	}
+	fmt.Fprintf(stdout, "untaint: %s: github_repository.this is no longer tainted (GitHub repository %d); run plan --repo %s next\n",
+		runner.StackName(runner.RepoStack(*repo)), id, *repo)
 	return 0
 }
 
