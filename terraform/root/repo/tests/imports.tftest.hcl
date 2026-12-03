@@ -164,11 +164,16 @@ run "labels_not_imported_when_unmanaged" {
   }
 }
 
-# A repository GitHub does not have yet ({} imports) is new: the module then
-# leaves Dependabot security updates unmanaged while vulnerability alerts and
-# security updates are both off (terraform/modules/repository/security.tf).
-# A live repository is never new, whatever its config says.
-run "no_live_repository_is_new" {
+# github_repository_dependabot_security_updates follows its import entry
+# while vulnerability alerts and security updates are both off
+# (terraform/modules/repository/security.tf). The engine writes the entry for
+# every live repository except one whose stack state holds the repository
+# but not this resource: a repository created while both were off. With no
+# entry the module leaves it unmanaged, so the plan after the create is
+# "No changes." instead of an import.
+
+# A repository GitHub does not have yet ({} imports): created without it.
+run "new_repository_without_security_updates" {
   command = plan
 
   variables {
@@ -178,19 +183,22 @@ run "no_live_repository_is_new" {
   }
 
   assert {
-    condition     = local.new_repository == true
-    error_message = "a repository without a live import entry must be new"
+    condition     = local.keep_security_updates == false
+    error_message = "a repository without a live import entry has no security updates to keep"
   }
   # demo.yaml leaves security unset: vulnerability alerts and security
   # updates both default to false. Fails unless main.tf passes
-  # new_repository to the module (its default is false).
+  # keep_security_updates to the module (its default is true).
   assert {
     condition     = module.repository.dependabot_security_updates_managed == false
     error_message = "a new repository with alerts and security updates off must not plan github_repository_dependabot_security_updates"
   }
 }
 
-run "live_repository_is_not_new" {
+# A live repository created by the engine with both off: its state holds no
+# security updates resource, so the engine leaves the entry out
+# (hand_written/imports.json has none). Nothing is imported or created.
+run "live_repository_created_with_both_off_stays_unmanaged" {
   command = plan
 
   variables {
@@ -207,11 +215,36 @@ run "live_repository_is_not_new" {
   }
 
   assert {
-    condition     = local.new_repository == false
-    error_message = "a repository with a live import entry must not be new"
+    condition     = module.repository.dependabot_security_updates_managed == false
+    error_message = "a live repository whose state lacks the resource must not import it while alerts and security updates are off"
+  }
+}
+
+# A live repository whose state holds the resource (every repository applied
+# before v0.4.3), or one being adopted (no state): the entry is written, so
+# the resource is kept or imported whatever the alerts say.
+run "live_repository_with_entry_keeps_security_updates" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/hand_written"
+    imports_file = "tests/fixtures/security_updates_imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = local.keep_security_updates == true
+    error_message = "an import entry for dependabot_security_updates must keep the resource"
   }
   assert {
     condition     = module.repository.dependabot_security_updates_managed == true
-    error_message = "a live repository keeps github_repository_dependabot_security_updates whatever its alerts say"
+    error_message = "a live repository with an import entry keeps github_repository_dependabot_security_updates whatever its alerts say"
   }
 }

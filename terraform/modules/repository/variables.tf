@@ -30,15 +30,16 @@ variable "org_forbids_private_forking" {
   nullable    = false
 }
 
-# The repository does not exist on GitHub yet: this plan creates it. The
-# root sets it when the live import map has no repository entry. With
+# Keep (or import) github_repository_dependabot_security_updates whatever
+# the alerts say. The repo root sets it from the live import map: false for a
+# repository the plan creates, and for a live one whose stack state holds the
+# repository but not this resource (created while both were off). With
 # security.vulnerability_alerts and security.dependabot_security_updates both
-# off, a new repository gets no github_repository_dependabot_security_updates
-# (see security.tf).
-variable "new_repository" {
-  description = "The repository does not exist on GitHub yet; this plan creates it."
+# off and this false, the resource is not managed (see security.tf).
+variable "keep_security_updates" {
+  description = "Keep or import github_repository_dependabot_security_updates whatever the alerts say (false: a repository created, or being created, with alerts and security updates off)."
   type        = bool
-  default     = false
+  default     = true
   nullable    = false
 }
 

@@ -20,7 +20,7 @@ module "repository" {
 | `github_repository_ruleset.this["<name>"]` | `rulesets` |
 | `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
 | `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
-| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates`; absent on a repository the plan creates (`new_repository`, set by the repo root) while `security.vulnerability_alerts` and `security.dependabot_security_updates` are both false: turning security updates off there was reported to fail with 422; the next plan imports it |
+| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates`; absent while `keep_security_updates` is false and `security.vulnerability_alerts` and `security.dependabot_security_updates` are both false. The repo root sets `keep_security_updates` false for a repository the plan creates and for a live one whose state holds the repository but not this resource (created that way), so it stays unmanaged with no follow-up import: creating it with `enabled = false` sends `DELETE .../automated-security-fixes`, reported to fail with 422 while alerts are off. Turning both off on an existing repository still updates it to `enabled = false`, which sends the same `DELETE` (only the create path is covered) |
 | `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed`, `actions.selected` |
 | `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
 | `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |

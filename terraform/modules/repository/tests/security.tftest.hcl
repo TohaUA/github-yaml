@@ -4,8 +4,11 @@
 # (resource_github_repository_dependabot_security_updates.go). That was
 # reported to fail with 422 while vulnerability alerts are off, so a new
 # repository with both off failed its first apply. The module does not
-# create the resource then; an existing repository keeps it, so its state
-# and plan do not change.
+# create the resource then (keep_security_updates false: the repo root sets
+# it for a repository being created, and for one created that way, whose
+# state lacks the resource); an existing repository whose state holds it
+# keeps it (keep_security_updates true), so its state and plan do not
+# change.
 
 mock_provider "github" {}
 
@@ -18,8 +21,8 @@ run "new_repo_alerts_off_not_managed" {
   command = plan
 
   variables {
-    new_repository = true
-    config         = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
+    keep_security_updates = false
+    config                = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
   }
 
   assert {
@@ -32,8 +35,8 @@ run "new_repo_defaults_not_managed" {
   command = plan
 
   variables {
-    new_repository = true
-    config         = {}
+    keep_security_updates = false
+    config                = {}
   }
 
   assert {
@@ -46,8 +49,8 @@ run "new_repo_alerts_on_managed" {
   command = plan
 
   variables {
-    new_repository = true
-    config         = { security = { vulnerability_alerts = true } }
+    keep_security_updates = false
+    config                = { security = { vulnerability_alerts = true } }
   }
 
   assert {
@@ -60,8 +63,8 @@ run "new_repo_updates_on_managed" {
   command = plan
 
   variables {
-    new_repository = true
-    config         = { security = { vulnerability_alerts = true, dependabot_security_updates = true } }
+    keep_security_updates = false
+    config                = { security = { vulnerability_alerts = true, dependabot_security_updates = true } }
   }
 
   assert {
@@ -77,8 +80,8 @@ run "existing_repo_alerts_off_kept" {
   command = apply
 
   variables {
-    new_repository = false
-    config         = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
+    keep_security_updates = true
+    config                = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
   }
 
   assert {
@@ -94,8 +97,8 @@ run "existing_repo_updates_on_applied" {
   command = apply
 
   variables {
-    new_repository = false
-    config         = { security = { vulnerability_alerts = true, dependabot_security_updates = true } }
+    keep_security_updates = true
+    config                = { security = { vulnerability_alerts = true, dependabot_security_updates = true } }
   }
 
   assert {
@@ -108,8 +111,8 @@ run "existing_repo_turns_alerts_off_kept" {
   command = plan
 
   variables {
-    new_repository = false
-    config         = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
+    keep_security_updates = true
+    config                = { security = { vulnerability_alerts = false, dependabot_security_updates = false } }
   }
 
   assert {

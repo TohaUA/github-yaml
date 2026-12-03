@@ -601,12 +601,13 @@ is pushed over it.
   out, but whose apply failed before the repository was read back, leaves
   it tainted in state with no repository ID (in provider 6.13.0 the
   resource ID is set to the name right after the create call, and
-  `repo_id` only when the repository is read back). Such a state is refused by default, because only the name
-  can be checked and a token that cannot see a private repository also
-  gets 404 for it. `--tainted-no-id` accepts it when every instance of the
-  repository in state is tainted and has no ID: the name must still be 404
-  or resolve to another owner. The flag does not apply to a state that is
-  not tainted, and `--reason moved` refuses it. It then copies the state to
+  `repo_id` only when the repository is read back). Such a state is
+  refused by default, because only the name can be checked and a token
+  that cannot see a private repository also gets 404 for it.
+  `--tainted-no-id` accepts it when every instance of the repository in
+  state is tainted and has no ID: the name must still be 404 or resolve to
+  another owner. The flag does not apply to a state that is not tainted,
+  and `--reason moved` refuses it. It then copies the state to
   `<prefix>/forgotten/<repo>-<date>.tfstate` and empties the original. The
   tombstone `forgotten/<repo>.yaml` records `forgotten_on`, `reason`,
   `new_location`, `state_key` (the copy) and `original_key` (the emptied

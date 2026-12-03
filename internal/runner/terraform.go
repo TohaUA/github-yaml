@@ -619,6 +619,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err != nil {
 			return res, err
 		}
+		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
+			return res, err
+		}
 		// Leaving label management: plan in the stack root (stackRoot),
 		// initialised like the shared one, and record it for apply.
 		unmanage, err := e.unmanageLabels(s, st)
@@ -924,6 +927,37 @@ func (st *tfState) taintedWithoutID() bool {
 		}
 	}
 	return found
+}
+
+// holds reports whether module.repository's <typ>.this is in the state.
+func (st *tfState) holds(typ string) bool {
+	for _, r := range st.Resources {
+		if r.Mode == "managed" && r.Type == typ && r.Name == "this" && r.Module == "module.repository" && len(r.Instances) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// dropUnheldSecurityUpdates rewrites a repo stack's import map without its
+// dependabot_security_updates entry when the stack's state holds the
+// repository but not github_repository_dependabot_security_updates: the
+// repository was created while vulnerability alerts and security updates
+// were both off, so the module did not create the resource
+// (terraform/modules/repository/security.tf). Without the entry the root
+// leaves it unmanaged while both stay off, so the plan after such a create
+// is "No changes." instead of an import. A state that holds the resource
+// (every repository applied before v0.4.3), and an adoption (no state, or
+// none of module.repository), keep the entry.
+func (e *engine) dropUnheldSecurityUpdates(s Stack, ids imports.Map, st *tfState) error {
+	if st == nil || !st.holds("github_repository") || st.holds("github_repository_dependabot_security_updates") {
+		return nil
+	}
+	if _, ok := ids["dependabot_security_updates"]; !ok {
+		return nil
+	}
+	delete(ids, "dependabot_security_updates")
+	return imports.Write(e.importsFile(s), ids)
 }
 
 // pullState returns the state at the initialised backend, nil when none.

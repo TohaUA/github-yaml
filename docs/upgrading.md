@@ -106,7 +106,7 @@ existing ones, an owner-approved exception: v0.4.3 removes
 fixture repository is one the plan creates, and since v0.4.3 a new
 repository with `security.vulnerability_alerts` and
 `security.dependabot_security_updates` both false gets no such resource. A
-repository GitHub already has (a live import entry) still plans it, so an
+repository whose state holds it, or one being adopted, still plans it, so an
 existing config plans no change. The test skips when `tofu` is
 not on `PATH`; CI has it.
 
@@ -131,11 +131,16 @@ fixes avoid a 422 that was reported from the field and not verified here:
   to it plans every repo stack as well as the org stack.
 - A repository the plan creates, with `security.vulnerability_alerts` and
   `security.dependabot_security_updates` both false, gets no
-  `github_repository_dependabot_security_updates` on its first apply. The
-  next plan imports it: expect that one import once, on the run after the
-  repository is created. `compat/v0.1.0` to `compat/v0.4.0` were
-  regenerated for this, an owner-approved exception
-  ([Proof before release](#proof-before-release)).
+  `github_repository_dependabot_security_updates`, and later plans leave it
+  unmanaged while both stay false: the engine writes no import entry for it
+  when the stack's state holds the repository but not the resource. The plan
+  after the create is `No changes.`; no second apply is needed. Turning
+  alerts or security updates on later creates it. A repository whose state
+  holds it (every one applied before v0.4.3) keeps it, and adoption still
+  imports it. Only the create path is covered: turning both off on an
+  existing repository still sends the `DELETE` reported to fail with 422.
+  `compat/v0.1.0` to `compat/v0.4.0` were regenerated for this, an
+  owner-approved exception ([Proof before release](#proof-before-release)).
 
 In git mode a `.state/` clone is now compared by its configured
 `remote.origin.url`, so a `url.*.insteadOf` rewrite of the state server no
