@@ -424,7 +424,7 @@ run "fork_sets_source_on_create" {
 # (ForceNewIfChange(valueChangedButNotEmpty)); the mock provider does not run
 # that CustomizeDiff, so the runs assert the cause instead: the planned values
 # equal the state's, which gives the provider nothing to replace on. The
-# real-provider replace check is a canary item (plan Task 21).
+# real-provider replace check is a release canary.
 run "fork_seed" {
   command = apply
 

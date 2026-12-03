@@ -3010,7 +3010,7 @@ func TestEngine_AdoptOrgPreflight(t *testing.T) {
 			}
 		}
 	}
-	// R3: CI adoption scope stays step 0, Kind input is step 1.
+	// CI adoption scope stays step 0, Kind input is step 1.
 	if len(pre.Steps) < 2 || pre.Steps[0].Name != "CI adoption scope" || pre.Steps[1].Name != "Kind input" {
 		t.Fatalf("preflight steps 0 and 1 are not CI adoption scope, Kind input")
 	}
@@ -4545,7 +4545,7 @@ func TestEngine_TokensMintedNextToUse(t *testing.T) {
 	}
 }
 
-// R5: every user with write on an org config repo is an organization owner,
+// Every user with write on an org config repo is an organization owner,
 // and the repository is private (or internal). The visibility is read from
 // the API with the read App token, not from github.event, which a schedule
 // run lacks (finding 3); anything but private or internal fails, an API
@@ -4649,7 +4649,7 @@ const orgOwnerStep = "Started by an organization owner"
 // orgOwnerError is its ::error:: line.
 const orgOwnerError = "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
 
-// R6, and the final review's finding 1: every org run that can apply (a
+// Every org run that can apply (a
 // push or a dispatch) needs both actors to be active organization owners.
 // The read App has Contents write and can push to main; a push by an App or
 // a bot must never apply. A pull request is checked too: its plan runs code

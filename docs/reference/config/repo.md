@@ -105,7 +105,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 |---|---|---|---|
 | `security` | object | `{}` | Dependabot alerts, Dependabot security updates and secret scanning. Merged one level deep with defaults.yaml; a key set in neither file takes the module default. |
 | `security.vulnerability_alerts` | boolean | `false` | Dependabot alerts on (github_repository_vulnerability_alerts). Absent = false. Ignored for an archived repository (validate warns). |
-| `security.dependabot_security_updates` | boolean | `false` | Dependabot security updates on (github_repository_dependabot_security_updates, always managed). Absent = false. |
+| `security.dependabot_security_updates` | boolean | `false` | Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off (or archived) gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it. |
 | `security.secret_scanning` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
 | `security.secret_scanning_push_protection` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
 

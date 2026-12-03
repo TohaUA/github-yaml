@@ -357,7 +357,7 @@
           "type": "boolean"
         },
         "dependabot_security_updates": {
-          "description": "Dependabot security updates on (github_repository_dependabot_security_updates, always managed). Absent = false.",
+          "description": "Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off (or archived) gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it.",
           "type": "boolean"
         },
         "secret_scanning": {

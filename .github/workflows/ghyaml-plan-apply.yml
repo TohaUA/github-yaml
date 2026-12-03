@@ -103,7 +103,7 @@ on:
         description: safe or unsafe
         value: ${{ jobs.plan.outputs.class }}
       plan_digest:
-        description: The plan's content digest, 64 hex (the summary's # digest trailer)
+        description: "The plan's content digest, 64 hex (the summary's # digest trailer)"
         value: ${{ jobs.plan.outputs.plan_digest }}
 
 # The go.mod version of the engine, minus any prerelease suffix, must equal

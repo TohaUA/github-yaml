@@ -66,7 +66,7 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 |---|---|
 | `changes` | true when the plan changes anything |
 | `class` | safe or unsafe |
-| `plan_digest` | The plan's content digest, 64 hex (the summary's |
+| `plan_digest` | The plan's content digest, 64 hex (the summary's # digest trailer) |
 
 ### Jobs
 

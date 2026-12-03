@@ -47,7 +47,7 @@ func TestPlanOutputDocs(t *testing.T) {
 		".plans/changes.txt",
 		"<stack> <address> <action> after=<64hex>",
 		"<stack> api:<key> <method> want=<64hex>",
-		// Task 16 links #reasons and #digest.
+		// The plan output page links #reasons and #digest.
 		"\n## Reasons\n",
 		"\n## Digest\n",
 	} {

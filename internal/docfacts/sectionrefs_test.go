@@ -31,7 +31,7 @@ type secrefSite struct {
 	Goldens []string
 }
 
-// secrefGoldens are the five rendered config repos (R8).
+// secrefGoldens are the five rendered config repos.
 var secrefGoldens = []string{"init_user", "init_org", "init_org_git_ci", "init_user_git_private", "init_user_git_public"}
 
 const secrefGoldenDir = "internal/scaffold/testdata"

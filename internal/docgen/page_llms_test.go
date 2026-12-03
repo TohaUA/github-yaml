@@ -90,7 +90,7 @@ func llmsShapeProblems(doc string) []string {
 	return out
 }
 
-// TestLLMSTxt_ListsThePages: each section holds the pages R14 puts there,
+// TestLLMSTxt_ListsThePages: each section holds the pages the llms.txt layout puts there,
 // found by glob, so a new reference or maintainer page is listed without
 // an edit here.
 func TestLLMSTxt_ListsThePages(t *testing.T) {
@@ -136,7 +136,7 @@ func TestLLMSTxt_ListsThePages(t *testing.T) {
 	}
 	for p := range sectionOf {
 		if _, ok := want[p]; !ok {
-			t.Errorf("%s: listed, but not a page R14 lists", p)
+			t.Errorf("%s: listed, but not a page the llms.txt layout lists", p)
 		}
 	}
 }

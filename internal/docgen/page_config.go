@@ -17,7 +17,7 @@ import (
 )
 
 // configPage is one page of docs/reference/config/: the schema it lists and
-// where its Default column comes from (Ruling R3): the module variables
+// where its Default column comes from: the module variables
 // named in vars, or, with no vars, the schema's own "default".
 type configPage struct {
 	name   string // page file name without .md

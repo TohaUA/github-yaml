@@ -171,7 +171,7 @@ func doccmdNewChecker(t *testing.T) *doccmdChecker {
 }
 
 // doccmdEngineFiles is every *.md under root, minus .git, testdata/,
-// .terraform/, compat/, internal/scaffold/legacy/ and docs/releases/ (R9).
+// .terraform/, compat/, internal/scaffold/legacy/ and docs/releases/ (historical or generated text).
 // AGENTS.md, CLAUDE.md and .claude/skills are included when present.
 func doccmdEngineFiles(t *testing.T, root string) []string {
 	t.Helper()
