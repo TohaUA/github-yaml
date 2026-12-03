@@ -115,7 +115,7 @@ tasks:
     cmds:
       - {{$p}}go tool github-yaml label-rename {{$a}}
   rekey:
-    desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git; README \"Rotate the state key\")"
+    desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git{{if eq .State "git"}}; README \"Rotate the state key\"{{end}})"
     cmds:
       - {{$w}}go tool github-yaml rekey {{$a}}
   state-push:

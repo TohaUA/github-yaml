@@ -67,7 +67,7 @@ tasks:
     cmds:
       - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml label-rename {{.CLI_ARGS}}
   rekey:
-    desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git; README \"Rotate the state key\")"
+    desc: "Rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT (state.mode git)"
     cmds:
       - go tool github-yaml rekey {{.CLI_ARGS}}
   state-push:
