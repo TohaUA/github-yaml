@@ -1,0 +1,101 @@
+# The fine-grained permissions of the four CI tokens: the read and write
+# PATs of a user's config repository and the read and write GitHub Apps of
+# an organization's. docs/reference/permissions.md is generated from this
+# file (go generate ./...). internal/docfacts/permissions_test.go binds it to
+# the hand copies: the PAT table of README.md "CI", the same table in the
+# config repository README (internal/scaffold/templates/README.md.tmpl), and
+# the App paragraphs of docs/ci.md "Organizations". Change all of them
+# together.
+#
+# A token's value is read, read and write, none (a source says the token
+# does not need it), or "" (no source states it; shown as "not stated").
+# level is repository or organization. or names the alternative permission
+# the README tables accept for the PATs. for is what the engine uses the
+# permission for, "" where no source states it.
+tokens: [read-pat, write-pat, read-app, write-app]
+permissions:
+  - name: Metadata
+    level: repository
+    read-pat: read
+    write-pat: read
+    read-app: read
+    write-app: read
+    for: repositories, collaborators, rulesets, private vulnerability reporting
+  - name: Administration
+    level: repository
+    read-pat: read
+    write-pat: read and write
+    read-app: read
+    write-app: read and write
+    for: repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup
+  - name: Actions
+    level: repository
+    read-pat: read
+    write-pat: read
+    read-app: read
+    write-app: read
+    for: environments and their deployment branch policies
+  - name: Contents
+    level: repository
+    read-pat: read and write
+    write-pat: read and write
+    read-app: read and write
+    write-app: read and write
+    for: merge settings (GitHub shows them only to Contents read and write), the state branch, `.github/dependabot.yml`
+  - name: Issues
+    level: repository
+    or: Pull requests
+    read-pat: read
+    write-pat: read and write
+    read-app: read
+    write-app: read and write
+    for: labels
+  - name: Variables
+    level: repository
+    read-pat: read
+    write-pat: read and write
+    read-app: read
+    write-app: read and write
+    for: Actions variables
+  - name: Pages
+    level: repository
+    read-pat: ""
+    write-pat: ""
+    read-app: read
+    write-app: read and write
+    for: ""
+  - name: Secrets
+    level: repository
+    read-pat: none
+    write-pat: none
+    read-app: ""
+    write-app: ""
+    for: "`export` only: what the token cannot read (Actions secret names) is recorded as `unreadable`, never as a change"
+  - name: Webhooks
+    level: repository
+    read-pat: none
+    write-pat: none
+    read-app: ""
+    write-app: ""
+    for: "`export` only: what the token cannot read (webhooks) is recorded as `unreadable`, never as a change"
+  - name: Administration
+    level: organization
+    read-pat: ""
+    write-pat: ""
+    read-app: read
+    write-app: read and write
+    for: ""
+  - name: Members
+    level: organization
+    read-pat: ""
+    write-pat: ""
+    read-app: read
+    write-app: read and write
+    for: ""
+  - name: Self-hosted runners
+    level: organization
+    read-pat: ""
+    write-pat: ""
+    read-app: read
+    write-app: read and write
+    for: ""
