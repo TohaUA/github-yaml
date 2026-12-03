@@ -49,11 +49,11 @@ func regularFiles(t *testing.T, dir string) map[string]string {
 func TestStackRoot_UnmanageLabelsAddsRemoved(t *testing.T) {
 	e := stackEngine(t)
 	s := RepoStack("a")
-	shared, err := e.stackRoot(s, false)
+	shared, err := e.stackRoot(s, nil)
 	if err != nil || shared != e.rootDir(s) {
-		t.Fatalf("stackRoot(false) = %q, %v; want the shared root %q", shared, err, e.rootDir(s))
+		t.Fatalf("stackRoot(nil) = %q, %v; want the shared root %q", shared, err, e.rootDir(s))
 	}
-	got, err := e.stackRoot(s, true)
+	got, err := e.stackRoot(s, []string{"labels"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestStackRoot_UnmanageLabelsAddsRemoved(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("# stale\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.stackRoot(s, true); err != nil {
+	if _, err := e.stackRoot(s, []string{"labels"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -148,24 +148,192 @@ func TestStackRoot_Validates(t *testing.T) {
 	if err != nil {
 		t.Skip("tofu not on PATH")
 	}
+	plugins := t.TempDir()
+	for _, part := range []string{"labels", "pages", "vulnerability_alerts"} {
+		t.Run(part, func(t *testing.T) {
+			e := stackEngine(t)
+			root, err := e.stackRoot(RepoStack("a"), []string{part})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The generated backend.tf (local) needs no settings for validate.
+			env := append(os.Environ(), "TF_DATA_DIR="+t.TempDir(), "TF_PLUGIN_CACHE_DIR="+plugins, "TF_IN_AUTOMATION=1",
+				"GITHUB_APP_ID=1", "GITHUB_APP_INSTALLATION_ID=1", "GITHUB_APP_PEM_FILE=dummy")
+			for _, args := range [][]string{
+				{"init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"},
+				{"validate", "-no-color"},
+			} {
+				cmd := exec.Command(tofu, append([]string{"-chdir=" + root}, args...)...)
+				cmd.Env = env
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("tofu %s: %v\n%s", args[0], err, out)
+				}
+			}
+		})
+	}
+}
+
+// removedBlock is the removed block stackRoot writes for a part.
+func removedBlock(from string) string {
+	return "removed {\n  from = " + from + "\n  lifecycle {\n    destroy = false\n  }\n}\n"
+}
+
+// partSpec is what a test expects stackRoot to drop for one part: the
+// module file, a string only that part's import block holds, and the
+// removed block's address.
+var partSpec = []struct{ name, moduleFile, importTarget, from string }{
+	{"labels", "labels.tf", "module.repository.github_issue_labels.this[0]", "module.repository.github_issue_labels.this"},
+	{"pages", "pages.tf", "module.repository.github_repository_pages.this[0]", "module.repository.github_repository_pages.this"},
+	{"vulnerability_alerts", "vulnerability_alerts.tf", "module.repository.github_repository_vulnerability_alerts.this[0]", "module.repository.github_repository_vulnerability_alerts.this"},
+}
+
+// checkStackRoot builds the stack root for parts and checks that exactly
+// the listed parts lost their module file and import block, that every
+// other file is the extracted one, and that removed.tf holds one removed
+// block per listed part, in table order, and nothing else.
+func checkStackRoot(t *testing.T, parts ...string) {
+	t.Helper()
 	e := stackEngine(t)
-	root, err := e.stackRoot(RepoStack("a"), true)
+	s := RepoStack("a")
+	got, err := e.stackRoot(s, parts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The generated backend.tf (local) needs no settings for validate.
-	env := append(os.Environ(), "TF_DATA_DIR="+t.TempDir(), "TF_PLUGIN_CACHE_DIR="+t.TempDir(), "TF_IN_AUTOMATION=1",
-		"GITHUB_APP_ID=1", "GITHUB_APP_INSTALLATION_ID=1", "GITHUB_APP_PEM_FILE=dummy")
-	for _, args := range [][]string{
-		{"init", "-backend=false", "-input=false", "-lockfile=readonly", "-no-color"},
-		{"validate", "-no-color"},
-	} {
-		cmd := exec.Command(tofu, append([]string{"-chdir=" + root}, args...)...)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("tofu %s: %v\n%s", args[0], err, out)
+	src, dst := regularFiles(t, e.rootDir(s)), regularFiles(t, got)
+	msrc := regularFiles(t, filepath.Join(e.root, "terraform", "modules", "repository"))
+	mdst := regularFiles(t, filepath.Join(got, "..", "..", "modules", "repository"))
+	removed := dst["removed.tf"]
+	var want string
+	drops := 0
+	for _, p := range partSpec {
+		listed := slices.Contains(parts, p.name)
+		if _, ok := msrc[p.moduleFile]; !ok {
+			t.Fatalf("extracted module has no %s", p.moduleFile)
 		}
+		if !strings.Contains(src[importBlocksFile], p.importTarget) {
+			t.Fatalf("extracted import blocks lack %s", p.importTarget)
+		}
+		if _, ok := mdst[p.moduleFile]; ok == listed {
+			t.Errorf("%s: copied module has %s = %v, want %v", p.name, p.moduleFile, ok, !listed)
+		}
+		if has := strings.Contains(dst[importBlocksFile], p.importTarget); has == listed {
+			t.Errorf("%s: copy's import blocks hold %s = %v, want %v", p.name, p.importTarget, has, !listed)
+		}
+		if listed {
+			want += removedBlock(p.from)
+			drops++
+		} else if strings.Contains(removed, p.from) {
+			t.Errorf("removed.tf names unlisted part %s:\n%s", p.name, removed)
+		}
+	}
+	if !strings.HasPrefix(removed, "# Generated by github-yaml") || !strings.HasSuffix(removed, want) || strings.Count(removed, "removed {") != len(parts) {
+		t.Errorf("removed.tf\n%s\nwant the header and then exactly\n%s", removed, want)
+	}
+	if n, m := strings.Count(dst[importBlocksFile], "import {"), strings.Count(src[importBlocksFile], "import {"); n != m-drops {
+		t.Errorf("copy has %d import blocks, extracted %d, dropped %d", n, m, drops)
+	}
+	for name, body := range src {
+		if name != importBlocksFile && dst[name] != body {
+			t.Errorf("root file %s differs from the extracted root", name)
+		}
+	}
+	for name, body := range msrc {
+		if _, ok := mdst[name]; ok && mdst[name] != body {
+			t.Errorf("module file %s differs from the extracted module", name)
+		}
+	}
+	if len(mdst) != len(msrc)-drops {
+		t.Errorf("copied module has %d files, extracted %d, dropped %d", len(mdst), len(msrc), drops)
+	}
+}
+
+// Archiving a repository forgets its Dependabot alerts resource: the plan
+// never disables alerts (provider 6.13.0 Delete turns them off).
+func TestStackRoot_UnmanageAlertsOnArchive(t *testing.T) {
+	checkStackRoot(t, "vulnerability_alerts")
+}
+
+// pages: null on a managed site forgets github_repository_pages: the plan
+// never deletes the site (D1).
+func TestStackRoot_UnmanagePagesOnNull(t *testing.T) {
+	checkStackRoot(t, "pages")
+}
+
+// All three parts at once: three removed blocks in table order.
+func TestStackRoot_UnmanageAllParts(t *testing.T) {
+	checkStackRoot(t, "labels", "pages", "vulnerability_alerts")
+}
+
+// An unknown part is refused, never silently planned in the shared root.
+func TestStackRoot_UnknownPartRefused(t *testing.T) {
+	e := stackEngine(t)
+	if _, err := e.stackRoot(RepoStack("a"), []string{"wiki"}); err == nil || !strings.Contains(err.Error(), `unknown part "wiki"`) {
+		t.Fatalf("err = %v, want unknown part", err)
+	}
+}
+
+// partsState is a repo stack state that holds labels, Pages and alerts.
+const partsState = `{"version":4,"terraform_version":"1.13.9","serial":5,"lineage":"lin-r","outputs":{},"resources":[` +
+	`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
+	`{"mode":"managed","type":"github_issue_labels","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
+	`{"mode":"managed","type":"github_repository_pages","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
+	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]}]}`
+
+// unmanagedParts lists, in table order, the parts the state holds and the
+// effective config no longer manages.
+func TestUnmanagedParts(t *testing.T) {
+	const labels = "labels: {bug: {color: d73a4a}}\n"
+	const pages = "pages: {build_type: workflow}\n"
+	empty := `{"version":4,"terraform_version":"1.13.9","serial":1,"lineage":"lin-r","outputs":{},"resources":[]}`
+	for _, tc := range []struct {
+		name, state, defaults, file string
+		want                        []string
+	}{
+		{"archived", partsState, "", "archived: true\n", []string{"labels", "pages", "vulnerability_alerts"}},
+		{"archived keeps pages", partsState, "", "archived: true\n" + pages, []string{"labels", "vulnerability_alerts"}},
+		{"archived ignores defaults pages", partsState, pages, "archived: true\n", []string{"labels", "pages", "vulnerability_alerts"}},
+		{"pages null", partsState, "", labels + "pages: null\n", []string{"pages"}},
+		{"pages null over defaults", partsState, pages, labels + "pages: null\n", []string{"pages"}},
+		{"pages from defaults", partsState, pages, labels, nil},
+		{"all managed", partsState, "", labels + pages, nil},
+		{"empty state", empty, "", "archived: true\n", nil},
+		{"labels only in state", labelsState, "", "archived: true\n", []string{"labels"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &engine{dir: t.TempDir()}
+			if err := os.MkdirAll(filepath.Join(e.dir, "repos"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(e.dir, "repos", "a.yaml"), []byte(tc.file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.defaults != "" {
+				if err := os.WriteFile(filepath.Join(e.dir, "defaults.yaml"), []byte(tc.defaults), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := parseState([]byte(tc.state))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.unmanagedParts(RepoStack("a"), st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("unmanagedParts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// No state at all, and a non-repo stack, never leave a part.
+	e := &engine{dir: t.TempDir()}
+	if got, err := e.unmanagedParts(RepoStack("a"), nil); err != nil || len(got) != 0 {
+		t.Errorf("nil state: %q, %v", got, err)
+	}
+	st, _ := parseState([]byte(partsState))
+	if got, err := e.unmanagedParts(OrgStack(), st); err != nil || len(got) != 0 {
+		t.Errorf("org stack: %q, %v", got, err)
 	}
 }
 
@@ -209,9 +377,12 @@ func TestPlan_UnmanageLabelsPlansInStackRoot(t *testing.T) {
 	if got := chdirs(t, e, "init"); !slices.Equal(got, []string{shared, copyRoot}) {
 		t.Fatalf("init chdirs %q, want the shared root then the stack root", got)
 	}
-	marker := filepath.Join(cfg.Dir, UnmanageLabelsFile(s))
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("no unmanage-labels record: %v", err)
+	marker := filepath.Join(cfg.Dir, UnmanageFile(s))
+	if b, err := os.ReadFile(marker); err != nil || string(b) != "labels\n" {
+		t.Fatalf("unmanage record %q, %v; want %q", b, err, "labels\n")
+	}
+	if want := "stack repos/a: labels no longer managed; planned in a stack root that forgets them"; !strings.Contains(stderrText(), want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderrText())
 	}
 	if _, err := os.Stat(filepath.Join(copyRoot, "removed.tf")); err != nil {
 		t.Fatal(err)
@@ -263,7 +434,80 @@ func TestPlan_NoLabelsInStateUsesSharedRoot(t *testing.T) {
 	if got := chdirs(t, e, "plan"); !slices.Equal(got, []string{shared}) {
 		t.Fatalf("plan chdir %q, want the shared root", got)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.Dir, UnmanageLabelsFile(RepoStack("a")))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(cfg.Dir, UnmanageFile(RepoStack("a")))); !os.IsNotExist(err) {
 		t.Errorf("record written: %v", err)
+	}
+}
+
+// Archiving a repository whose state holds its Dependabot alerts plans in
+// the stack root that forgets them: the plan never disables alerts.
+func TestPlan_ArchivePlansInStackRootThatForgetsAlerts(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_vulnerability_alerts", "0", `{"id":"a","repository":"a"}`))
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo archived: true\n"})
+	s := RepoStack("a")
+	if _, err := Plan(cfg, s, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	copyRoot := filepath.Join(cfg.Dir, ".terraform-data", "stacks", "a", "terraform", "root", "repo")
+	if got := chdirs(t, e, "plan"); !slices.Equal(got, []string{copyRoot}) {
+		t.Fatalf("plan chdir %q, want the stack root %q", got, copyRoot)
+	}
+	if b, err := os.ReadFile(filepath.Join(cfg.Dir, UnmanageFile(s))); err != nil || string(b) != "vulnerability_alerts\n" {
+		t.Fatalf("unmanage record %q, %v; want %q", b, err, "vulnerability_alerts\n")
+	}
+	if r := string(mustRead(t, filepath.Join(copyRoot, "removed.tf"))); !strings.HasSuffix(r, removedBlock("module.repository.github_repository_vulnerability_alerts.this")) || strings.Count(r, "removed {") != 1 {
+		t.Errorf("removed.tf:\n%s", r)
+	}
+	if _, err := os.Stat(filepath.Join(copyRoot, "..", "..", "modules", "repository", "vulnerability_alerts.tf")); !os.IsNotExist(err) {
+		t.Errorf("stack root module keeps vulnerability_alerts.tf: %v", err)
+	}
+	if want := "stack repos/a: vulnerability_alerts no longer managed; planned in a stack root that forgets them"; !strings.Contains(stderrText(), want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderrText())
+	}
+}
+
+// removeStalePlans removes the unmanage record and a v0.4 .unmanage-labels
+// record, and keeps .plans/imports/.
+func TestRemoveStalePlans_RemovesUnmanageRecords(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		filepath.Join(".plans", "repos", "a.unmanage"),
+		filepath.Join(".plans", "repos", "b.unmanage-labels"),
+		filepath.Join(".plans", "imports", "repos", "a.json"),
+	}
+	for _, p := range files {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("labels\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := removeStalePlans(dir); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range files {
+		if got, want := exists(filepath.Join(dir, p)), i == 2; got != want {
+			t.Errorf("%s exists = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// planRoot refuses a record that names a part outside the table.
+func TestPlanRoot_UnknownPartRefused(t *testing.T) {
+	e := stackEngine(t)
+	s := RepoStack("a")
+	p := filepath.Join(e.dir, UnmanageFile(s))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("labels\n\nwiki\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.planRoot(s); err == nil || !strings.Contains(err.Error(), `unknown part "wiki"`) {
+		t.Fatalf("err = %v, want unknown part", err)
 	}
 }

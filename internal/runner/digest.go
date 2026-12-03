@@ -34,7 +34,9 @@ var volatileAttrs = map[string][]string{
 	"github_repository_deploy_key":                    {"etag"},
 	"github_repository_environment":                   {"repository_id"},
 	"github_repository_environment_deployment_policy": {"policy_id", "repository_id"},
+	"github_repository_pages":                         {"api_url", "build_status", "custom_404", "html_url", "repository_id"},
 	"github_repository_ruleset":                       {"etag", "node_id", "ruleset_id"},
+	"github_repository_vulnerability_alerts":          {"repository_id"},
 	"github_team":                                     {"etag", "members_count", "node_id", "slug"},
 }
 

@@ -1,0 +1,2 @@
+# Manages Pages: the live site is imported.
+pages: {build_type: legacy, source_branch: gh-pages}

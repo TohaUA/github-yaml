@@ -535,3 +535,21 @@ func TestConfigCI(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_FeaturesDownloadsRemoved(t *testing.T) {
+	const msg = "features.downloads was removed in v0.5.0 (the provider deprecates has_downloads); delete it, or run github-yaml upgrade"
+	files := repo("features:\n  wiki: false\n  downloads: true\n")
+	files["repos/a.yaml"] = files["repos/demo.yaml"]
+	delete(files, "repos/demo.yaml")
+	files["defaults.yaml"] = header("repo") + "features: {downloads: false}\n"
+	probs := tree(t, files)
+	if len(probs) != 2 {
+		t.Fatalf("want 2 problems, got %d: %+v", len(probs), probs)
+	}
+	for i, file := range []string{"defaults.yaml", "repos/a.yaml"} {
+		want := Problem{File: file, Path: "/features/downloads", Message: msg}
+		if probs[i] != want {
+			t.Errorf("problem %d = %+v, want %+v", i, probs[i], want)
+		}
+	}
+}

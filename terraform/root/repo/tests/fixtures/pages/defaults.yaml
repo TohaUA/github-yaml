@@ -1,0 +1,2 @@
+# Root import filters for pages and Dependabot alerts (imports.tftest.hcl).
+security: {vulnerability_alerts: true}

@@ -74,6 +74,30 @@ var moduleRuleCases = []struct {
 		},
 	},
 	{
+		"pages source_branch with a workflow build",
+		map[string]string{
+			"github-yaml.yaml":    cfgKind("org"),
+			"defaults.yaml":       header("repo") + "pages: {build_type: legacy, source_branch: gh-pages}\n",
+			"repos/inherit.yaml":  header("repo") + "description: x\n",
+			"repos/flow.yaml":     header("repo") + "pages: {build_type: workflow}\n",
+			"repos/flownull.yaml": header("repo") + "pages: {build_type: workflow, source_branch: null}\n",
+		},
+		[]string{
+			"repos/flow.yaml:/pages/source_branch: pages.source_branch is only allowed when pages.build_type is legacy.",
+		},
+	},
+	{
+		"pages source_branch with the module default build",
+		map[string]string{
+			"github-yaml.yaml":  cfgKind("org"),
+			"repos/def.yaml":    header("repo") + "pages: {source_branch: gh-pages}\n",
+			"repos/legacy.yaml": header("repo") + "pages: {build_type: legacy, source_branch: gh-pages}\n",
+		},
+		[]string{
+			"repos/def.yaml:/pages/source_branch: pages.source_branch is only allowed when pages.build_type is legacy.",
+		},
+	},
+	{
 		"access.teams for a user owner",
 		map[string]string{
 			"github-yaml.yaml":   cfgKind("user"),
@@ -167,6 +191,7 @@ func TestModuleValidationsHaveCounterparts(t *testing.T) {
 		"actions.default_token must be read or write.":                                                             {"schema", "actions: {default_token: X}\n"},
 		"pages.build_type must be legacy or workflow.":                                                             {"schema", "pages: {build_type: X}\n"},
 		"pages.source_branch is required when pages.build_type is legacy.":                                         {"semantic", "pages legacy without source_branch"},
+		"pages.source_branch is only allowed when pages.build_type is legacy.":                                     {"semantic", "pages source_branch with the module default build"},
 		"rulesets.*.target must be branch or tag.":                                                                 {"schema", "rulesets: {main: {target: X}}\n"},
 		"rulesets.*.rules.required_checks needs at least one entry in checks.":                                     {"semantic", "required_checks without checks"},
 		"access.teams is only allowed for org owners.":                                                             {"semantic", "access.teams for a user owner"},

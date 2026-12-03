@@ -2,18 +2,18 @@ locals {
   c        = var.config
   archived = var.config.archived
 
-  # Attributes the provider never reads back for an archived repo
-  # (resource_github_repository.go v6.11.1 lines 838-852). The module passes
-  # null for all of them when archived. The provider still plans its SDK
+  # The 12 attributes the module sets that the provider never reads back for
+  # an archived repo (resource_github_repository.go v6.13.0 Read, lines
+  # 848-862; has_downloads, the 13th there, is not managed). The module
+  # passes null for all of them when archived. The provider still plans its SDK
   # Default for nine of them (allow_merge_commit, allow_squash_merge,
   # allow_rebase_merge, allow_auto_merge, delete_branch_on_merge,
   # squash_merge_commit_title, squash_merge_commit_message, merge_commit_title,
   # merge_commit_message), so a real plan shows those defaults, not null. That
-  # is harmless: Update returns early for archived repos (lines 914-917), and
+  # is harmless: Update returns early for archived repos (lines 925-928), and
   # the engine's Classify allowlist treats those nine as state-only. Tests assert
   # these locals, i.e. what the module passes, not what the provider plans.
   unread = {
-    has_downloads               = local.archived ? null : local.c.features.downloads
     allow_merge_commit          = local.archived ? null : local.c.merge.merge_commit
     allow_squash_merge          = local.archived ? null : local.c.merge.squash
     allow_rebase_merge          = local.archived ? null : local.c.merge.rebase
@@ -57,7 +57,6 @@ resource "github_repository" "this" {
   has_wiki        = local.c.features.wiki
   has_projects    = local.c.features.projects
   has_discussions = local.c.features.discussions
-  has_downloads   = local.unread.has_downloads
 
   allow_merge_commit          = local.unread.allow_merge_commit
   allow_squash_merge          = local.unread.allow_squash_merge
@@ -71,8 +70,6 @@ resource "github_repository" "this" {
   merge_commit_message        = local.unread.merge_commit_message
   web_commit_signoff_required = local.unread.web_commit_signoff_required
   allow_forking               = local.unread.allow_forking
-
-  vulnerability_alerts = local.c.security.vulnerability_alerts
 
   # A new repo needs a commit before github_branch_default can point at a
   # branch; a template or a fork supplies its own. Create-only, see
@@ -96,22 +93,6 @@ resource "github_repository" "this" {
       owner                = template.value.owner
       repository           = template.value.repo
       include_all_branches = template.value.include_all_branches
-    }
-  }
-
-  dynamic "pages" {
-    for_each = local.c.pages == null ? [] : [local.c.pages]
-    content {
-      build_type = pages.value.build_type
-      cname      = pages.value.cname
-
-      dynamic "source" {
-        for_each = pages.value.source_branch == null ? [] : [pages.value]
-        content {
-          branch = source.value.source_branch
-          path   = source.value.source_path
-        }
-      }
     }
   }
 
@@ -140,7 +121,13 @@ resource "github_repository" "this" {
     # change from a non-empty value (provider 6.13.0
     # ForceNewIfChange(valueChangedButNotEmpty)), so a detach (live fork
     # "false") or a renamed parent must never reach the plan.
-    ignore_changes = [template, auto_init, fork, source_owner, source_repo]
+    # pages and has_downloads are deprecated in provider 6.13.0 and no longer
+    # set. Both are Optional and not Computed, so without ignore_changes a
+    # state that holds them would plan "- pages" (Update calls DisablePages
+    # and deletes the site) or "has_downloads: true -> null". Pages live on
+    # github_repository_pages (pages.tf) and Dependabot alerts on
+    # github_repository_vulnerability_alerts (vulnerability_alerts.tf).
+    ignore_changes = [template, auto_init, fork, source_owner, source_repo, pages, has_downloads]
   }
 }
 

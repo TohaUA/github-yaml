@@ -11,5 +11,6 @@
     "staging": "demo:staging"
   },
   "repository": "demo",
+  "vulnerability_alerts": "demo",
   "workflow_permissions": "demo"
 }

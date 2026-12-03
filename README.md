@@ -195,9 +195,10 @@ reads a secret value.
   source of a non-public fork (`fork` is for public repositories only), settings
   the token cannot read, and so on). Settle each before the first apply.
 - Every value is the one the provider reads back, so an adoption plan is
-  import-only. Archived repositories omit `merge`, `features.downloads` and
-  `allow_forking`, which the provider does not read for them; their child
-  resources are still exported. Collaborators of a personal repository are
+  import-only. Archived repositories omit `merge` and `allow_forking`,
+  which the provider does not read for them, and
+  `security.vulnerability_alerts`, which has no resource on an archived
+  repository; their child resources are still exported. Collaborators of a personal repository are
   written as `push` (the provider requires it) and the owner is left out.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
@@ -583,6 +584,16 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`.
+- A state that holds `github_repository_pages` or
+  `github_repository_vulnerability_alerts` (every repository that is not
+  archived) is renamed on GitHub first. Both resources' `repository` is
+  ForceNew in provider 6.13.0 and never refreshed, so `rename` rewrites it
+  to the new name, and the next plan reads them by that name. `rename`
+  therefore first checks that `GET /repos/<owner>/<to>` answers under the
+  owner with the repository ID in state, and refuses, changing nothing,
+  when it does not (a 404 means: rename on GitHub, then run `rename`). A
+  state without either resource may still be moved first and renamed on
+  GitHub by the next plan.
 - With `state.mode: git` on a case-insensitive disk (macOS by default), a
   case-only rename (`--from demo --to Demo`) is refused before any state is
   read: both keys are one file in `.state/`. Run it from a checkout on a
@@ -787,6 +798,7 @@ personal access tokens" for git push (Contents write):
 | Actions | read | read | environments and their deployment branch policies |
 | Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings (`GET /repos/{owner}/{repo}` returns them only with Contents read and write), the state branch (the write PAT pushes it; in scope `public` the read PAT pushes the unsupported baseline that `adopt.yml` exports), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
+| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |
 | Variables | read | read and write | Actions variables |
 
 The plan token needs Contents read and write, although the plan job writes
@@ -901,7 +913,11 @@ visibility change; a collaborator removed; an organization member made
 admin, a team member made maintainer, or a collaborator or team raised to
 `maintain`, `admin` or a custom role, creates included, so a new
 repository whose access grants `admin` or `maintain` is held for review
-(`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
+(`permission-raised`); a `community` value made looser; Dependabot alerts
+turned off (`alerts-disabled`: an update of
+`github_repository_vulnerability_alerts` whose `enabled` was true, an
+import included, or a create of it whose `enabled` is not true, unless the
+plan creates the repository too); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

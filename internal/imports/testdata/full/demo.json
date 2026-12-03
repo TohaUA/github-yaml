@@ -9,6 +9,7 @@
   "environments": {
     "production": "demo:production"
   },
+  "pages": "demo",
   "repository": "demo",
   "rulesets": {
     "main": "demo:101"
@@ -17,5 +18,6 @@
     "ON": "demo:ON",
     "REGION": "demo:REGION"
   },
+  "vulnerability_alerts": "demo",
   "workflow_permissions": "demo"
 }

@@ -149,6 +149,12 @@ Deleting or transferring a repository is a manual owner action on GitHub.
 
 ### Rename a repository
 
+Rename it on GitHub first (Settings, Repository name; owner go). A
+repository that is not archived has a Dependabot alerts resource (and
+perhaps a Pages one) that the next plan reads by the new name, so `rename`
+refuses, changing nothing, until GitHub answers to that name with the
+repository ID in state.
+
 ```sh
 task rename -- --from web --to site  # moves the state, repos/web.yaml and its unsupported.txt lines
 task plan -- --repo site
@@ -160,7 +166,7 @@ task verify
 
 `rename` also moves the repository's `unsupported.txt` lines, so `verify`
 sees no stale baseline. It moves the state before the plan; if the owner says
-no, undo it before committing:
+no, rename the repository back on GitHub and undo it before committing:
 
 ```sh
 task rename -- --from site --to web

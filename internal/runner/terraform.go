@@ -622,14 +622,15 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
 			return res, err
 		}
-		// Leaving label management: plan in the stack root (stackRoot),
-		// initialised like the shared one, and record it for apply.
-		unmanage, err := e.unmanageLabels(s, st)
+		// Leaving a part (labels, Pages, alerts): plan in the stack root
+		// (stackRoot), initialised like the shared one, and record the
+		// parts for apply.
+		parts, err := e.unmanagedParts(s, st)
 		if err != nil {
 			return res, err
 		}
-		if unmanage {
-			if chdir, err = e.stackRoot(s, true); err != nil {
+		if len(parts) > 0 {
+			if chdir, err = e.stackRoot(s, parts); err != nil {
 				return res, err
 			}
 			if err := e.retryStack(s, "init", func() (string, error) {
@@ -637,10 +638,10 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			}); err != nil {
 				return res, err
 			}
-			if err := os.WriteFile(e.unmanageLabelsFile(s), nil, 0o644); err != nil {
+			if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
 				return res, err
 			}
-			logf("stack %s: labels no longer managed; planned in a stack root that forgets them", name)
+			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
 	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
@@ -929,16 +930,6 @@ func (st *tfState) taintedWithoutID() bool {
 	return found
 }
 
-// holds reports whether module.repository's <typ>.this is in the state.
-func (st *tfState) holds(typ string) bool {
-	for _, r := range st.Resources {
-		if r.Mode == "managed" && r.Type == typ && r.Name == "this" && r.Module == "module.repository" && len(r.Instances) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // dropUnheldSecurityUpdates rewrites a repo stack's import map without its
 // dependabot_security_updates entry when the stack's state holds the
 // repository but not github_repository_dependabot_security_updates: the
@@ -950,7 +941,7 @@ func (st *tfState) holds(typ string) bool {
 // (every repository applied before v0.4.3), and an adoption (no state, or
 // none of module.repository), keep the entry.
 func (e *engine) dropUnheldSecurityUpdates(s Stack, ids imports.Map, st *tfState) error {
-	if st == nil || !st.holds("github_repository") || st.holds("github_repository_dependabot_security_updates") {
+	if st == nil || !st.has("github_repository") || st.has("github_repository_dependabot_security_updates") {
 		return nil
 	}
 	if _, ok := ids["dependabot_security_updates"]; !ok {

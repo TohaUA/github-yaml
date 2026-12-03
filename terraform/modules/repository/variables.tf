@@ -81,7 +81,6 @@ variable "config" {
       wiki        = optional(bool, true)
       projects    = optional(bool, true)
       discussions = optional(bool, false)
-      downloads   = optional(bool, true)
     }), {})
 
     merge = optional(object({
@@ -265,6 +264,13 @@ variable "config" {
   validation {
     condition     = var.config.pages == null ? true : (var.config.pages.build_type != "legacy" || var.config.pages.source_branch != null)
     error_message = "pages.source_branch is required when pages.build_type is legacy."
+  }
+
+  # github_repository_pages refuses a source block for a workflow build
+  # (CustomizeDiff), and workflow is the default: name it before the plan.
+  validation {
+    condition     = var.config.pages == null ? true : (var.config.pages.build_type != "workflow" || var.config.pages.source_branch == null)
+    error_message = "pages.source_branch is only allowed when pages.build_type is legacy."
   }
 
   # --- Task 3 (child resources) ---
