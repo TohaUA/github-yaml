@@ -3,6 +3,7 @@ package scaffold
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -517,11 +518,14 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			reqSecrets: []string{"GHYAML_STATE_KEY"},
 			outputs:    []string{"changes", "class", "plan_digest"},
 		},
+		// v0.5.0: kind org relaxes the two PATs to optional; each job's
+		// Secrets present still requires them for kind user.
 		rotateFile: {
-			inputs:     []string{"purge_history", "runner", "scope"},
-			required:   []string{"runner", "scope"},
-			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_STATE_REPO", "GHYAML_WRITE_TOKEN"},
-			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT", "GHYAML_WRITE_TOKEN"},
+			inputs:   []string{"kind", "purge_history", "runner", "scope"},
+			required: []string{"runner", "scope"},
+			secrets: []string{"GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT",
+				"GHYAML_STATE_REPO", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
+			reqSecrets: []string{"GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT"},
 		},
 		adoptFile: {
 			inputs:     []string{"repos", "runner", "scope"},
@@ -566,6 +570,17 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			ph, _ := in["purge_history"].(map[string]any)
 			if ph["type"] != "boolean" || ph["default"] != false {
 				t.Errorf("purge_history input = %v, want boolean default false", ph)
+			}
+			// A caller without kind (every caller before v0.5.0) is kind
+			// user; the declaration is plan-apply's, word for word.
+			k, _ := in["kind"].(map[string]any)
+			if k["type"] != "string" || k["default"] != "user" || k["required"] != false {
+				t.Errorf("rotate kind input = %v, want optional string default \"user\"", k)
+			}
+			pwc, _ := engineWorkflow(t, planApplyFile).w.On["workflow_call"].(map[string]any)
+			pin, _ := pwc["inputs"].(map[string]any)
+			if fmt.Sprint(k) != fmt.Sprint(pin["kind"]) {
+				t.Errorf("rotate kind input = %v, want plan-apply's %v", k, pin["kind"])
 			}
 		}
 		if f.name == adoptFile {
@@ -1993,12 +2008,9 @@ func TestEngine_ApplyReviewReviewerChecked(t *testing.T) {
 			if strings.Contains(s.Run, "${{") {
 				t.Errorf("the script interpolates an expression; it must read env only:\n%s", s.Run)
 			}
-			// plan-apply's token is empty for kind org
-			// (TestEngine_OrgTokenNeverFallsBackToPAT); rotate has no kind.
-			wantToken := "${{ secrets.GHYAML_READ_TOKEN }}"
-			if f.name == planApplyFile {
-				wantToken = "${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
-			}
+			// The token is empty for kind org in both files
+			// (TestEngine_OrgTokenNeverFallsBackToPAT).
+			const wantToken = "${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
 			if s.Env["GITHUB_TOKEN"] != wantToken || s.Env["REPO"] != "${{ github.repository }}" {
 				t.Errorf("env %v, want GITHUB_TOKEN %s and REPO github.repository", s.Env, wantToken)
 			}
@@ -2009,12 +2021,12 @@ func TestEngine_ApplyReviewReviewerChecked(t *testing.T) {
 			for _, ev := range []string{"push", "workflow_dispatch", "pull_request", "schedule"} {
 				for _, vis := range []string{"public", "private", "internal"} {
 					for _, kind := range []string{"user", "org"} {
-						if f.name == rotateFile && (kind == "org" || ev != "workflow_dispatch") {
+						if f.name == rotateFile && ev != "workflow_dispatch" {
 							continue
 						}
 						in := callInputsKind(kind, "public", "")
 						if f.name == rotateFile {
-							in = map[string]any{"runner": testRunner, "scope": "public", "purge_history": false}
+							in = map[string]any{"runner": testRunner, "scope": "public", "purge_history": false, "kind": kind}
 						}
 						ctx := callCtx(t, f.w, ev, "refs/heads/main", testOwner, vis, in, plan)
 						runs := runsIn(t, s.If, ctx)
@@ -2140,8 +2152,19 @@ func TestEngine_RotatePurgeLeasesTheRekeyedTip(t *testing.T) {
 			t.Errorf("purge_history %v: purge runs = %v, want %v", purge, got, want)
 		}
 	}
-	if s.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_WRITE_TOKEN }}" {
-		t.Errorf("purge token = %q, want the write token", s.Env["GITHUB_TOKEN"])
+	// Kind user (and a caller without kind) purges with the write PAT;
+	// kind org with its own write App token (TestEngine_RotateOrgStepEnv).
+	if s.Env["GITHUB_TOKEN"] != purgeTokenExpr {
+		t.Errorf("purge token = %q, want %q", s.Env["GITHUB_TOKEN"], purgeTokenExpr)
+	}
+	for _, in := range []map[string]any{
+		{"runner": testRunner, "scope": "private", "purge_history": true},
+		{"runner": testRunner, "scope": "private", "purge_history": true, "kind": "user"},
+	} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", in, nil)
+		if got := envIn(t, s, ctx)["GITHUB_TOKEN"]; got != "write" {
+			t.Errorf("inputs %v: purge token = %q, want the write token", in, got)
+		}
 	}
 	for name, concurrent := range map[string]bool{"concurrent push": true, "quiet remote": false} {
 		t.Run(name, func(t *testing.T) {
@@ -2231,17 +2254,26 @@ func TestEngine_RotateNothingRunsAfterAFailedRekey(t *testing.T) {
 
 // The rotate preflight refuses unless both actor and triggering_actor (a
 // re-run keeps the first run's actor) are the repository owner, ignoring
-// case. The caller is dispatch-only, so the check has no if: and runs
-// before anything else, with the plan-apply dispatch check's script.
+// case. The caller is dispatch-only, so for kind user (and a caller without
+// kind) the check runs right after the input and ref checks, before
+// checkout, with the plan-apply dispatch check's script. Kind org checks
+// its actors against the organization's owners instead
+// (TestEngine_RotateOrgPreflight).
 func TestEngine_RotatePreflightActorCheck(t *testing.T) {
 	f := engineWorkflow(t, rotateFile)
 	pre := f.w.Jobs["preflight"]
 	s := stepByName(t, f.w, "preflight", "Dispatched by the owner")
-	if i := stepIndex(pre, s.Name); i != 0 {
-		t.Errorf("the actor check is step %d of preflight, want 0", i)
+	if i := stepIndex(pre, s.Name); i != 2 || stepIndex(pre, "Kind input") != 0 || stepIndex(pre, "Dispatched on main") != 1 {
+		t.Errorf("the actor check is step %d of preflight, want 2, after Kind input and Dispatched on main", i)
 	}
-	if s.If != "" {
-		t.Errorf("the actor check has if %q, want none", s.If)
+	if s.If != "inputs.kind != 'org'" {
+		t.Errorf("the actor check has if %q, want inputs.kind != 'org'", s.If)
+	}
+	for _, in := range []map[string]any{nil, {"kind": "user"}, {"kind": "org"}} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", in, nil)
+		if got, want := runsIn(t, s.If, ctx), in["kind"] != "org"; got != want {
+			t.Errorf("inputs %v: the actor check runs = %v, want %v", in, got, want)
+		}
 	}
 	if want := stepByName(t, engineWorkflow(t, planApplyFile).w, "preflight", "Dispatched by the owner").Run; s.Run != want {
 		t.Error("the rotate actor check script differs from the plan-apply one")
@@ -2313,6 +2345,332 @@ func TestEngine_RotateBase64NoWrap(t *testing.T) {
 	}
 	if string(dec) != "x-access-token:"+token {
 		t.Errorf("auth header decodes to %q", dec)
+	}
+}
+
+// purgeTokenExpr is the purge step's GITHUB_TOKEN: its own write App token
+// for kind org (never a PAT), the write PAT for kind user.
+const purgeTokenExpr = "${{ inputs.kind == 'org' && steps.write_app_purge.outputs.token || inputs.kind != 'org' && secrets.GHYAML_WRITE_TOKEN || '' }}"
+
+// rotateInputs are a rotate caller's with: values for kind (user or org).
+func rotateInputs(kind string, purge bool) map[string]any {
+	return map[string]any{"runner": testRunner, "scope": "private", "purge_history": purge, "kind": kind}
+}
+
+// rotateCtx is a dispatch of rotate on main by the owner of a private
+// config repo of kind kind.
+func rotateCtx(t *testing.T, w workflow, kind string, purge bool) map[string]any {
+	t.Helper()
+	return callCtx(t, w, "workflow_dispatch", "refs/heads/main", testOwner, "private", rotateInputs(kind, purge), nil)
+}
+
+// Rekey runs the dispatched ref's go.mod with the write credential and both
+// state keys, so rotate runs only from a workflow_dispatch on main, for
+// both kinds. The check has no if: and runs before checkout, so a refused
+// ref never builds or reaches a secret.
+func TestEngine_RotateDispatchedOnMain(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	pre := f.w.Jobs["preflight"]
+	s := stepByName(t, f.w, "preflight", "Dispatched on main")
+	if s.If != "" {
+		t.Errorf("Dispatched on main has if %q, want none", s.If)
+	}
+	i := stepIndex(pre, s.Name)
+	co := slices.IndexFunc(pre.Steps, func(s wfStep) bool { return strings.HasPrefix(s.Uses, "actions/checkout@") })
+	if co < 0 || i > co {
+		t.Errorf("Dispatched on main is step %d, checkout %d; want it before checkout", i, co)
+	}
+	for _, prior := range pre.Steps[:i] {
+		if len(stepSecrets(prior)) > 0 || prior.Uses != "" {
+			t.Errorf("preflight step %q runs before Dispatched on main", prior.Name)
+		}
+	}
+	if !dependsOn(f.w, "rekey", "preflight") {
+		t.Error("rekey does not need preflight")
+	}
+	if s.Env["EVENT"] != "${{ github.event_name }}" || s.Env["REF"] != "${{ github.ref }}" {
+		t.Errorf("Dispatched on main env %v, want EVENT github.event_name and REF github.ref", s.Env)
+	}
+	if strings.Contains(s.Run, "${{") {
+		t.Errorf("the script interpolates an expression; it must read env only:\n%s", s.Run)
+	}
+	for _, kind := range []string{"user", "org"} {
+		for _, tc := range []struct {
+			event, ref string
+			code       int
+		}{
+			{"workflow_dispatch", "refs/heads/main", 0},
+			{"workflow_dispatch", "refs/heads/feature", 1},
+			{"workflow_dispatch", "refs/heads/main-old", 1},
+			{"workflow_dispatch", "refs/heads/x/refs/heads/main", 1},
+			{"workflow_dispatch", "refs/tags/main", 1},
+			{"workflow_dispatch", "main", 1},
+			{"workflow_dispatch", "", 1},
+			{"push", "refs/heads/main", 1},
+			{"schedule", "refs/heads/main", 1},
+			{"", "refs/heads/main", 1},
+		} {
+			ctx := callCtx(t, f.w, tc.event, tc.ref, testOwner, "private", rotateInputs(kind, false), nil)
+			if !runsIn(t, s.If, ctx) {
+				t.Errorf("kind %s %s on %s: the check does not run", kind, tc.event, tc.ref)
+			}
+			out, code := runStepScript(t, s, "", envIn(t, s, ctx), nil)
+			if code != tc.code {
+				t.Errorf("kind %s %s on %q: exit %d, want %d\n%s", kind, tc.event, tc.ref, code, tc.code, out)
+			}
+			if msg := "::error::rotate runs only from a workflow_dispatch on main (got " + tc.event + " on " + tc.ref + ")"; tc.code != 0 && !strings.Contains(out, msg) {
+				t.Errorf("kind %s %s on %q: output lacks %q:\n%s", kind, tc.event, tc.ref, msg, out)
+			}
+		}
+	}
+}
+
+// Kind org: preflight mints a read App token for the organization, checks
+// that both actors are active organization owners and that only
+// organization owners can write, with plan-apply's scripts; the kind user
+// checks (the owner's dispatch, no other collaborator, the apply-review
+// reviewer) do not run. Kind user is the reverse.
+func TestEngine_RotateOrgPreflight(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	pa := engineWorkflow(t, planApplyFile)
+	pre := f.w.Jobs["preflight"]
+	ifs := map[string]string{
+		"Read App token":                     "inputs.kind == 'org'",
+		orgOwnerStep:                         "inputs.kind == 'org'",
+		"Only organization owners can write": "inputs.kind == 'org'",
+		"Dispatched by the owner":            "inputs.kind != 'org'",
+		"No collaborators besides the owner": "inputs.kind != 'org'",
+		reviewerStep:                         "github.event.repository.visibility == 'public' && inputs.kind != 'org'",
+	}
+	for n, want := range ifs {
+		if got := stepByName(t, f.w, "preflight", n).If; got != want {
+			t.Errorf("preflight %q if %q, want %q", n, got, want)
+		}
+	}
+	org := map[string]bool{"Read App token": true, orgOwnerStep: true, "Only organization owners can write": true}
+	for _, vis := range []string{"private", "public"} {
+		for _, kind := range []string{"user", "org"} {
+			ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, vis, rotateInputs(kind, false), nil)
+			for n := range ifs {
+				want := org[n] == (kind == "org")
+				if n == reviewerStep {
+					want = kind == "user" && vis == "public"
+				}
+				if got := runsIn(t, stepByName(t, f.w, "preflight", n).If, ctx); got != want {
+					t.Errorf("kind %s live %s: %q runs = %v, want %v", kind, vis, n, got, want)
+				}
+			}
+		}
+	}
+	// The org checks come after Secrets present (which checks the read App
+	// pair), the read token first.
+	sp, r := stepIndex(pre, "Secrets present"), stepIndex(pre, "Read App token")
+	if sp < 0 || r < sp || stepIndex(pre, "Only organization owners can write") < r {
+		t.Errorf("preflight: Secrets present %d, Read App token %d, Only organization owners can write %d", sp, r, stepIndex(pre, "Only organization owners can write"))
+	}
+	// plan-apply's checks, word for word.
+	for _, n := range []string{orgOwnerStep, "Only organization owners can write"} {
+		got, want := stepByName(t, f.w, "preflight", n), stepByName(t, pa.w, "preflight", n)
+		if got.Run != want.Run || fmt.Sprint(got.Env) != fmt.Sprint(want.Env) {
+			t.Errorf("preflight %q differs from plan-apply's (run or env)", n)
+		}
+	}
+	got, want := stepByName(t, f.w, "preflight", "Read App token"), stepByName(t, pa.w, "preflight", "Read App token")
+	if got.Uses != want.Uses || got.ID != want.ID || fmt.Sprint(got.With) != fmt.Sprint(want.With) {
+		t.Errorf("preflight Read App token = %v %v %v, want plan-apply's %v %v %v", got.ID, got.Uses, got.With, want.ID, want.Uses, want.With)
+	}
+}
+
+// A re-run of rekey alone keeps the preflight's result, so rekey checks the
+// actors again with the read App token before it mints the write App
+// token; the purge token and the purge run for kind org only once that
+// check passed. Kind user purges with its PAT and mints nothing.
+func TestEngine_RotateRekeyRechecksOrgOwner(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	j := f.w.Jobs["rekey"]
+	r, c, w := stepIndex(j, "Read App token"), stepIndex(j, orgOwnerStep), stepIndex(j, "Write App token")
+	rk, wp, fp := stepIndex(j, "Rekey"), stepIndex(j, "Write App token for purge"), stepIndex(j, purgeStep)
+	if r < 0 || r >= c || c >= w || w+1 != rk || rk >= wp || wp+1 != fp {
+		t.Errorf("rekey: Read App token %d, %s %d, Write App token %d, Rekey %d, Write App token for purge %d, purge %d", r, orgOwnerStep, c, w, rk, wp, fp)
+	}
+	for n, want := range map[string]string{
+		"Read App token":            "inputs.kind == 'org'",
+		orgOwnerStep:                "inputs.kind == 'org'",
+		"Write App token":           "inputs.kind == 'org'",
+		"Rekey":                     "",
+		"Write App token for purge": "inputs.purge_history && inputs.kind == 'org' && steps.org_owner.outcome == 'success'",
+		purgeStep:                   "inputs.purge_history && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')",
+	} {
+		if got := strings.TrimSpace(stepByName(t, f.w, "rekey", n).If); got != want {
+			t.Errorf("rekey %q if %q, want %q", n, got, want)
+		}
+	}
+	s := stepByName(t, f.w, "rekey", orgOwnerStep)
+	if s.ID != "org_owner" {
+		t.Errorf("rekey %q id %q, want org_owner", orgOwnerStep, s.ID)
+	}
+	pre := stepByName(t, f.w, "preflight", orgOwnerStep)
+	if s.Run != pre.Run || fmt.Sprint(s.Env) != fmt.Sprint(pre.Env) {
+		t.Errorf("rekey %q differs from the preflight's (run or env)", orgOwnerStep)
+	}
+	// Only Secrets present names a write secret before the check.
+	write := func(n string) bool {
+		return n == "GHYAML_WRITE_TOKEN" || strings.HasPrefix(n, "GHYAML_WRITE_APP_")
+	}
+	for i, prior := range j.Steps[:c] {
+		if prior.Name != "Secrets present" && slices.ContainsFunc(stepSecrets(prior), write) {
+			t.Errorf("rekey step %d %q holds a write secret before %s", i, prior.Name, orgOwnerStep)
+		}
+	}
+	tokens := []string{"Read App token", "Write App token", "Write App token for purge"}
+	for _, tc := range []struct {
+		kind, owner      string
+		purge            bool
+		purgeToken, runs bool
+	}{
+		{"org", "success", true, true, true},
+		{"org", "failure", true, false, false},
+		{"org", "skipped", true, false, false},
+		{"org", "success", false, false, false},
+		{"user", "skipped", true, false, true},
+		{"user", "skipped", false, false, false},
+	} {
+		ctx := rotateCtx(t, f.w, tc.kind, tc.purge)
+		ctx["steps"].(map[string]any)["org_owner"] = map[string]any{"outcome": tc.owner}
+		if got := runsIn(t, stepByName(t, f.w, "rekey", "Write App token for purge").If, ctx); got != tc.purgeToken {
+			t.Errorf("kind %s owner check %s purge %v: purge token minted = %v, want %v", tc.kind, tc.owner, tc.purge, got, tc.purgeToken)
+		}
+		if got := runsIn(t, stepByName(t, f.w, "rekey", purgeStep).If, ctx); got != tc.runs {
+			t.Errorf("kind %s owner check %s purge %v: purge runs = %v, want %v", tc.kind, tc.owner, tc.purge, got, tc.runs)
+		}
+		if tc.kind == "user" {
+			for _, n := range append(tokens, orgOwnerStep) {
+				if runsIn(t, stepByName(t, f.w, "rekey", n).If, ctx) {
+					t.Errorf("kind user purge %v: %q runs", tc.purge, n)
+				}
+			}
+		}
+	}
+	// A re-run of rekey by someone who is not an owner fails, with the read
+	// App token.
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+	for _, tc := range []struct {
+		triggering string
+		code       int
+	}{{"boss", 0}, {"member", 1}, {"ghyaml-read[bot]", 1}, {"", 1}} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", "boss", "private", rotateInputs("org", true), nil)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" {
+			t.Errorf("rekey %s GITHUB_TOKEN = %q, want the read App token", orgOwnerStep, env["GITHUB_TOKEN"])
+		}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+		if code != tc.code {
+			t.Errorf("re-run by %q: exit %d, want %d\n%s", tc.triggering, code, tc.code, out)
+		}
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+			t.Errorf("re-run by %q: output lacks %q:\n%s", tc.triggering, orgOwnerError, out)
+		}
+	}
+}
+
+// Rekey and the purge write the state branch with the write App's tokens
+// for kind org (rekey never starts the GitHub provider, so no GITHUB_APP_*)
+// and keep the state on this repository even when GHYAML_STATE_REPO is
+// set; kind user keeps the write PAT and the state repository secret. The
+// state keys are the callCtx secrets.
+func TestEngine_RotateOrgStepEnv(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	rekey, purge := stepByName(t, f.w, "rekey", "Rekey"), stepByName(t, f.w, "rekey", purgeStep)
+	if rekey.Env["GITHUB_TOKEN"] != writeTokenExpr || purge.Env["GITHUB_TOKEN"] != purgeTokenExpr {
+		t.Errorf("Rekey GITHUB_TOKEN %q, purge %q; want %q and %q", rekey.Env["GITHUB_TOKEN"], purge.Env["GITHUB_TOKEN"], writeTokenExpr, purgeTokenExpr)
+	}
+	for k := range rekey.Env {
+		if strings.HasPrefix(k, "GITHUB_APP_") {
+			t.Errorf("Rekey env sets %s; rekey never starts the GitHub provider", k)
+		}
+	}
+	for _, tc := range []struct{ kind, token, stateRepo, purgeToken string }{
+		{"org", "wtok", "", "wptok"},
+		{"user", "write", "other/state", "write"},
+	} {
+		ctx := rotateCtx(t, f.w, tc.kind, true)
+		sec := ctx["secrets"].(map[string]any)
+		sec["GHYAML_STATE_REPO"] = "other/state"
+		want := map[string]string{
+			"GITHUB_TOKEN": tc.token, "GITHUB_YAML_STATE_REPO": tc.stateRepo,
+			"GITHUB_YAML_STATE_KEY": fmt.Sprint(sec["GHYAML_STATE_KEY"]), "GITHUB_YAML_STATE_KEY_NEXT": fmt.Sprint(sec["GHYAML_STATE_KEY_NEXT"]),
+		}
+		env := envIn(t, rekey, ctx)
+		if len(env) != len(want) {
+			t.Errorf("kind %s Rekey env %d keys, want exactly %v", tc.kind, len(env), slices.Sorted(maps.Keys(want)))
+		}
+		for k, v := range want {
+			if got, ok := env[k]; !ok || got != v {
+				t.Errorf("kind %s Rekey %s = %q (set %v), want %q", tc.kind, k, got, ok, v)
+			}
+		}
+		if got := envIn(t, purge, ctx)["GITHUB_TOKEN"]; got != tc.purgeToken {
+			t.Errorf("kind %s purge GITHUB_TOKEN = %q, want %q", tc.kind, got, tc.purgeToken)
+		}
+	}
+}
+
+// Rekey never initialises terraform/root/org, the one root that declares
+// billing_email, so no rotate step and no workflow_call secret takes
+// GHYAML_BILLING_EMAIL.
+func TestEngine_RotateNeverTakesBillingEmail(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	wc, _ := f.w.On["workflow_call"].(map[string]any)
+	sec, _ := wc["secrets"].(map[string]any)
+	if _, ok := sec["GHYAML_BILLING_EMAIL"]; ok {
+		t.Error("rotate declares the secret GHYAML_BILLING_EMAIL")
+	}
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			if slices.Contains(stepSecrets(s), "GHYAML_BILLING_EMAIL") || strings.Contains(s.Env["NEED"], "GHYAML_BILLING_EMAIL") {
+				t.Errorf("job %s step %q takes GHYAML_BILLING_EMAIL", jn, s.Name)
+			}
+			for k, v := range s.Env {
+				if strings.Contains(strings.ToUpper(k+" "+v), "BILLING") {
+					t.Errorf("job %s step %q env %s=%q", jn, s.Name, k, v)
+				}
+			}
+		}
+	}
+}
+
+// Kind org binds the kind input to github-yaml.yaml in rekey before any App
+// token is minted. Kind user does not validate: a config error elsewhere
+// must not block an emergency rotation.
+func TestEngine_RotateValidatesKind(t *testing.T) {
+	f := engineWorkflow(t, rotateFile)
+	j := f.w.Jobs["rekey"]
+	s := stepByName(t, f.w, "rekey", "Validate")
+	if s.If != "inputs.kind == 'org'" {
+		t.Errorf("Validate if %q, want inputs.kind == 'org'", s.If)
+	}
+	if s.Env["KIND"] != "${{ inputs.kind }}" || !strings.Contains(s.Run, `--ci-kind "$KIND"`) || strings.Contains(s.Run, "${{") {
+		t.Errorf("Validate env %v run %q, want KIND and --ci-kind \"$KIND\"", s.Env, s.Run)
+	}
+	if len(stepSecrets(s)) > 0 {
+		t.Error("Validate holds a secret")
+	}
+	if v, r := stepIndex(j, "Validate"), stepIndex(j, "Read App token"); v < 0 || v > r {
+		t.Errorf("rekey: Validate %d, Read App token %d; want Validate first", v, r)
+	}
+	for kind, want := range map[string]bool{"org": true, "user": false} {
+		if got := runsIn(t, s.If, rotateCtx(t, f.w, kind, false)); got != want {
+			t.Errorf("kind %s: Validate runs = %v, want %v", kind, got, want)
+		}
 	}
 }
 
@@ -3095,6 +3453,32 @@ var orgSpecs = map[string]orgSpec{
 		writeOutside:    writeOutsideApply,
 		writeSecrets:    []string{"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY"},
 		secretsJobs:     3,
+	},
+	rotateFile: {
+		tokenIDs:     map[string]string{"Read App token": "read_app", "Write App token": "write_app", "Write App token for purge": "write_app_purge"},
+		writeMintJob: "rekey",
+		mints:        4,
+		nextUse: map[string][][2]string{
+			"preflight": {{"Read App token", orgOwnerStep}},
+			"rekey": {
+				{"Read App token", orgOwnerStep},
+				{"Write App token", "Rekey"},
+				{"Write App token for purge", purgeStep},
+			},
+		},
+		credAllowed: map[string]map[string][]string{
+			"GHYAML_READ_APP_": {
+				"preflight": {"Secrets present", "Read App token"},
+				"rekey":     {"Secrets present", "Read App token"},
+			},
+			"GHYAML_WRITE_APP_": {"rekey": {"Secrets present", "Write App token", "Write App token for purge"}},
+		},
+		// Preflight has no environment: a write App secret it sees is a
+		// repository or organization secret.
+		writeOutsideJob: "preflight",
+		writeOutside:    "${{ secrets.GHYAML_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}",
+		writeSecrets:    []string{"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"},
+		secretsJobs:     2,
 	},
 }
 
