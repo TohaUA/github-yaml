@@ -1,10 +1,11 @@
 # Roadmap
 
-What is planned for github-yaml after v0.4.1. The **Next** releases are listed
-in the order they are meant to ship; **Later** and **Open questions** are not
-ordered. Nothing here is a promise of a date. Before 1.0 a minor release may
-rename or remove keys; each one ships its migrations (see
-[docs/upgrading.md](docs/upgrading.md)). What has shipped is on the
+What is planned for github-yaml after v0.4.2. **Next** is in shipping
+order; only the next two releases have version numbers, because what ships
+after them depends on how they go. **Later** and **Open questions** are not
+ordered. There are no dates. Before 1.0 a minor release may rename or
+remove keys; each one ships its migrations (see
+[docs/upgrading.md](docs/upgrading.md)). Shipped releases are on the
 [releases page](https://github.com/TohaUA/github-yaml/releases), in
 `docs/releases/` from v0.3.1 on, and in `docs/upgrading.md` for earlier
 versions.
@@ -21,71 +22,77 @@ versions.
 - **v0.4.x:** CI for organization config repos (state mode git), `ci.unsafe`,
   repositories archived instead of deleted, a check for state left behind by a
   deleted repo file, `validate --ci-kind`; in v0.4.1, GitHub Apps named by
-  client ID and `apply-all` skipping unchanged stacks.
+  client ID and `apply-all` skipping unchanged stacks; in v0.4.2, a public
+  config repository fails preflight without a required reviewer on
+  `apply-review`, and export names the code-scanning plan limit.
 
 ## Next
 
-### v0.4.2 (patch)
+### v0.4.3 (patch): fixes from creating repositories
 
-- A public config repository: preflight fails when the `apply-review`
-  environment has no required reviewer, since an unsafe plan or a state key
-  rotation would then run unreviewed. Covers `ghyaml-plan-apply.yml` and
-  `ghyaml-rotate.yml`. This is a new CI failure in a patch release, so
-  `docs/upgrading.md` gets a note.
-- Export: when code scanning default setup returns 403 because the repository
-  has no Advanced Security (a plan limit), say so instead of "not readable
-  with this token". Telling the two apart needs the response body, not the
-  status alone.
+- The state clone check compares the configured remote, not the URL after
+  `url.*.insteadOf` rewrites. Today a global rewrite to SSH fails every plan
+  after the first with ".state/ is a clone of another state location".
+- `allow_forking: false` on an organization that already forbids forking of
+  private repositories returns 422 and leaves the new repository tainted.
+- A repository whose create failed before GitHub returned an ID can be
+  neither planned nor forgotten; `forget` handles it.
+- A new repository with vulnerability alerts off no longer fails with 422
+  when the engine turns automated security fixes off.
 
-### v0.5.0: organizations and public scope without a local run
+### v0.5.0: organizations and public scope without a local run; provider deprecations
 
-Today `ghyaml-adopt.yml` serves user config repos whose scope is `private` or
-`all` and whose repository is private, and `ghyaml-rotate.yml` serves user
-config repos only. An organization config repo adopts a repository and rotates
-its state key locally; a public config repo adopts locally.
-
-- `ghyaml-adopt.yml` gains `kind: org`, with the read App for export and plan.
-- `ghyaml-rotate.yml` gains `kind: org`.
-- Public scope: adoption writes `unsupported.txt` to the state repository, not
-  the public config repo, and prints no attribute values in public logs.
+- `ghyaml-adopt.yml` and `ghyaml-rotate.yml` gain `kind: org`. An adopt pull
+  request opened by the workflow runs its CI once an organization owner
+  approves the run.
+- Public scope: adoption runs in CI. `unsupported.txt` goes to the state
+  repository only, and public logs show counts, not attribute values.
 - `init` and `upgrade` render the callers for both.
+- `pages` and `vulnerability_alerts` move from `github_repository` to their
+  own resources, which the first v0.5.0 plan imports without changing
+  anything on GitHub. Removing either new resource is classified unsafe.
+  `has_downloads` is no longer managed: `features.downloads` is removed, and
+  `upgrade` deletes it from config files.
 
-### v0.6.0: documentation in two tracks
+### After v0.5.0, in this order
 
-- **Sources of truth:** a command registry with `help [cmd]`, schema
-  descriptions for every key, generated reference pages (CLI, exit codes,
-  config, plan output, permissions, CI workflows).
-- **Doc tests:** extend `internal/docfacts` with general checks for broken
-  anchors and unparsable commands, each with a test that proves it can fail.
-- **Human docs:** a landing README that says in one screen whether
-  github-yaml fits, tutorials, how-to pages split from the config repo
-  template.
-- **Managed config repo README:** a short README that `upgrade` owns and that
-  links versioned how-to pages; owner text moves to `NOTES.md` (with a
-  migration).
-- **Agent files in the engine:** `AGENTS.md`, contributor skills, `llms.txt`.
+1. **Documentation sources of truth:** `help [command]`, a description for
+   every schema key, reference pages generated from the code, doc tests that
+   prove they can fail, and `AGENTS.md` for contributors.
+2. **Faster CI for large configs:** a pull request plans only the stacks its
+   files feed; the apply job re-plans only the stacks the plan changed;
+   `plan-all` logs per-stack phase times and API usage, and `--jobs` rises
+   only if those numbers show room. Changes the plan digest, so a plan held
+   under an earlier version is held again.
+3. **Human documentation:** a landing README, tutorials, how-to pages, and
+   a short config repo README that `upgrade` owns, with owner text moved to
+   `NOTES.md`.
 
 ## Later
 
 - **Operator agent pack:** `AGENTS.md` rendered into config repos, opt-in
   skills (`agents:` config key), and evaluations run before each release.
 - **Merge settings with a read-only token:** a module variant that leaves
-  merge fields unmanaged when the plan token cannot read them, instead of
-  requiring Contents: write on the read token.
+  merge fields unmanaged when the plan token cannot read them.
 - **App tokens in the CLI:** in a local organization run, the CLI's own
-  requests (preflight, import resolution, export) and the state branch clone
-  and push use the operator's `gh` token; OpenTofu already uses the App. The
-  CLI would mint an App installation token for them instead.
-- **`fork-sync`:** the command and a scheduled workflow that act on the
-  existing `fork.sync` key (`mirror`, `pr` or `off`), which is validated
-  today but read by nothing.
+  requests and the state branch clone and push use the operator's `gh`
+  token; OpenTofu already uses the App.
+- **`fork-sync`:** the command and a scheduled workflow for the existing
+  `fork.sync` key, which is validated today but read by nothing.
 - **Repository files (`profiles:`):** files placed in repositories through the
   config repo; never on forks.
 - **`community.interaction_limit`:** reserved; validate refuses it until it
   ships.
+- **Pushes that plan only changed stacks:** needs a record of the inputs each
+  stack last applied. Scoping a push by its own diff would miss the change of
+  a run GitHub cancelled, and a held or failed apply.
 
 ## Open questions
 
+- **The provider's new HTTP client** (`legacy_client = false`) sends a
+  stack's requests concurrently, but on a primary rate limit it fails the
+  request where the legacy client waits. A spike decides whether the engine
+  can retry that and whether its plans come out identical.
 - **S3 state.** Locking (`backend.lock`) and the empty-state push behind
   `rename` and `forget` are proven on the local backend only, and S3 has no
   CI (`ci:` is refused) and no `rekey`. Either S3 gets them, or it is marked
