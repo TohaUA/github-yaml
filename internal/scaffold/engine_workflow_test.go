@@ -3715,6 +3715,166 @@ exit 2`
 	}
 }
 
+// orgOwnerCopies is every step named orgOwnerStep in f, by job name, in job
+// name order.
+func orgOwnerCopies(t *testing.T, f engineFile) ([]string, []wfStep) {
+	t.Helper()
+	var names []string
+	for jn := range f.w.Jobs {
+		names = append(names, jn)
+	}
+	sort.Strings(names)
+	var jobs []string
+	var steps []wfStep
+	for _, jn := range names {
+		for _, s := range f.w.Jobs[jn].Steps {
+			if s.Name == orgOwnerStep {
+				jobs, steps = append(jobs, jn), append(steps, s)
+			}
+		}
+	}
+	return jobs, steps
+}
+
+// Spec Q1: an organization's adopt pull request is opened by
+// github-actions[bot] from adopt/<run id>-<run attempt> of this repository,
+// and its run starts only once an organization owner approves it. For that
+// run alone (pull_request, actor exactly github-actions[bot], head repo this
+// repository, head ref adopt/ and more) only the triggering actor is checked,
+// and it must still be an active organization owner. Every other run keeps
+// the rule that both actors are. Run against every copy of the step.
+func TestEngine_OrgOwnerCheckAcceptsApprovedAdoptPR(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	jobs, steps := orgOwnerCopies(t, f)
+	if !slices.Equal(jobs, []string{"apply", "preflight"}) {
+		t.Fatalf("%s: %q in jobs %v, want apply and preflight", planApplyFile, orgOwnerStep, jobs)
+	}
+	const this = "example-user/github-config"
+	const bot = "github-actions[bot]"
+	rows := []struct {
+		event, actor, triggering, headRepo, headRef string
+		code                                        int
+	}{
+		{"pull_request", bot, "boss", this, "adopt/123-1", 0},
+		{"pull_request", bot, "member", this, "adopt/123-1", 1},
+		{"pull_request", bot, "pending", this, "adopt/123-1", 1},
+		{"pull_request", bot, bot, this, "adopt/123-1", 1},
+		{"pull_request", bot, "", this, "adopt/123-1", 1},
+		{"pull_request", bot, "boss", "other/github-config", "adopt/123-1", 1},
+		{"pull_request", bot, "boss", "", "adopt/123-1", 1},
+		{"pull_request", bot, "boss", this, "feature/x", 1},
+		{"pull_request", bot, "boss", this, "Adopt/123-1", 1},
+		{"pull_request", bot, "boss", this, "adopt/", 1},
+		{"pull_request", bot, "boss", this, "xadopt/1", 1},
+		{"pull_request", bot, "boss", this, "", 1},
+		{"pull_request", "GitHub-Actions[bot]", "boss", this, "adopt/123-1", 1},
+		{"pull_request", "github-actions", "boss", this, "adopt/123-1", 1},
+		{"pull_request", "other-app[bot]", "boss", this, "adopt/123-1", 1},
+		{"pull_request_target", bot, "boss", this, "adopt/123-1", 1},
+		{"push", bot, "boss", this, "adopt/123-1", 1},
+		{"workflow_dispatch", bot, "boss", this, "adopt/123-1", 1},
+		{"pull_request", "boss", "boss", this, "adopt/123-1", 0},
+		{"pull_request", "boss", "member", this, "adopt/123-1", 1},
+		{"pull_request", "member", "boss", this, "adopt/123-1", 1},
+		// REPO empty: the head repository cannot be compared.
+		{"pull_request", bot, "boss", this, "adopt/123-1", 1},
+		// Beyond the spec's 22: REPO and HEAD_REPO both empty are equal, and
+		// only the non-empty test on REPO refuses.
+		{"pull_request", bot, "boss", "", "adopt/123-1", 1},
+	}
+	for i, s := range steps {
+		for n, tc := range rows {
+			row := n + 1
+			calls := filepath.Join(t.TempDir(), "calls")
+			gh := `printf '%s\n' "$*" >> '` + calls + `'
+for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/acme-org/memberships/pending) echo "pending admin"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+			repo := this
+			if row >= 22 {
+				repo = ""
+			}
+			env := map[string]string{
+				"EVENT": tc.event, "ACTOR": tc.actor, "TRIGGERING_ACTOR": tc.triggering,
+				"HEAD_REPO": tc.headRepo, "HEAD_REF": tc.headRef, "REPO": repo,
+				"OWNER": "acme-org", "GITHUB_TOKEN": "rtok",
+			}
+			out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+			if code != tc.code {
+				t.Errorf("%s row %d %+v: exit %d, want %d\n%s", jobs[i], row, tc, code, tc.code, out)
+			}
+			if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+				t.Errorf("%s row %d: output lacks the ::error:: line:\n%s", jobs[i], row, out)
+			}
+			for _, login := range []string{"boss", "member", "pending", "github-actions", "GitHub-Actions", "other-app", tc.actor, tc.triggering} {
+				if login != "" && strings.Contains(out, login) {
+					t.Errorf("%s row %d: output names %q:\n%s", jobs[i], row, login, out)
+				}
+			}
+			if row == 1 {
+				b, err := os.ReadFile(calls)
+				if err != nil {
+					t.Fatalf("%s row 1: gh was not called: %v", jobs[i], err)
+				}
+				got := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+				if len(got) != 1 || !strings.Contains(got[0], "orgs/acme-org/memberships/boss") {
+					t.Errorf("%s row 1: gh calls %q, want one, about boss", jobs[i], got)
+				}
+			}
+		}
+	}
+}
+
+// The owner check's new env reaches the script from the event: in a pull
+// request run the event name, this repository, the head repository and the
+// head ref; in a push run the head values are empty.
+func TestEngine_OrgOwnerCheckEnvBinding(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	jobs, steps := orgOwnerCopies(t, f)
+	if len(steps) != 2 {
+		t.Fatalf("%s: %q in jobs %v, want two copies", planApplyFile, orgOwnerStep, jobs)
+	}
+	for i, s := range steps {
+		for k, want := range map[string]string{
+			"EVENT":     "${{ github.event_name }}",
+			"REPO":      "${{ github.repository }}",
+			"HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}",
+			"HEAD_REF":  "${{ github.event.pull_request.head.ref }}",
+		} {
+			if s.Env[k] != want {
+				t.Errorf("%s env %s = %q, want %q", jobs[i], k, s.Env[k], want)
+			}
+		}
+		pr := callCtx(t, f.w, "pull_request", "refs/pull/7/merge", "github-actions[bot]", "private", callInputsKind("org", "private", ""), nil)
+		head := pr["github"].(map[string]any)["event"].(map[string]any)["pull_request"].(map[string]any)["head"].(map[string]any)
+		head["ref"] = "adopt/7-1"
+		env := envIn(t, s, pr)
+		for k, want := range map[string]string{
+			"EVENT": "pull_request", "REPO": "example-user/github-config",
+			"HEAD_REPO": "example-user/github-config", "HEAD_REF": "adopt/7-1",
+		} {
+			if env[k] != want {
+				t.Errorf("%s pull request: %s = %q, want %q", jobs[i], k, env[k], want)
+			}
+		}
+		push := callCtx(t, f.w, "push", "refs/heads/main", "boss", "private", callInputsKind("org", "private", ""), nil)
+		env = envIn(t, s, push)
+		for k, want := range map[string]string{
+			"EVENT": "push", "REPO": "example-user/github-config", "HEAD_REPO": "", "HEAD_REF": "",
+		} {
+			if got, ok := env[k]; !ok || got != want {
+				t.Errorf("%s push: %s = %q (set %v), want %q", jobs[i], k, got, ok, want)
+			}
+		}
+	}
+}
+
 // For kind org no step's GITHUB_TOKEN can resolve to a user PAT secret
 // (GHYAML_READ_TOKEN, GHYAML_WRITE_TOKEN), even when the App token step
 // left its output empty: the expression yields an empty string (fails

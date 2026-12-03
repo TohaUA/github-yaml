@@ -254,6 +254,17 @@ jobs:
       # writer that is not a user (an installed App with Contents write, a
       # deploy key) is not in the collaborator list checked below. A re-run
       # keeps the first run's actor; triggering_actor is who re-ran.
+      # One exemption: the adopt pull request that ghyaml-adopt.yml's open-pr
+      # opens as github-actions[bot] from adopt/<run id>-<run attempt> of
+      # this repository. Its run starts only once a user with write access
+      # approves it ("Approve workflows to run"), so for a pull_request run
+      # whose actor is exactly github-actions[bot], whose head repository is
+      # this one and whose head ref starts with adopt/, only triggering_actor
+      # (the approver) is checked, and it must still be an active
+      # organization owner. These actor values are to be confirmed on a
+      # canary. The approval runs the branch's code, its go.mod included,
+      # with the read App key: approve only a diff that touches repos/*.yaml
+      # (and unsupported.txt outside scope public).
       - name: Started by an organization owner
         if: inputs.kind == 'org' && github.event_name != 'schedule' && github.actor != 'dependabot[bot]'
         env:
@@ -261,9 +272,23 @@ jobs:
           ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          for a in "$ACTOR" "$TRIGGERING_ACTOR"; do
+          bot=false
+          if [ "$EVENT" = pull_request ] && [ "$ACTOR" = 'github-actions[bot]' ] &&
+            [ -n "$REPO" ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            case $HEAD_REF in adopt/?*) bot=true ;; esac
+          fi
+          if [ "$bot" = true ]; then
+            check=("$TRIGGERING_ACTOR")
+          else
+            check=("$ACTOR" "$TRIGGERING_ACTOR")
+          fi
+          for a in "${check[@]}"; do
             r=''
             if [ -n "$a" ]; then
               r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
@@ -797,9 +822,23 @@ jobs:
           ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          for a in "$ACTOR" "$TRIGGERING_ACTOR"; do
+          bot=false
+          if [ "$EVENT" = pull_request ] && [ "$ACTOR" = 'github-actions[bot]' ] &&
+            [ -n "$REPO" ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            case $HEAD_REF in adopt/?*) bot=true ;; esac
+          fi
+          if [ "$bot" = true ]; then
+            check=("$TRIGGERING_ACTOR")
+          else
+            check=("$ACTOR" "$TRIGGERING_ACTOR")
+          fi
+          for a in "${check[@]}"; do
             r=''
             if [ -n "$a" ]; then
               r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
