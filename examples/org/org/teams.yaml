@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.3/schema/teams.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.0/schema/teams.schema.json
 core:
   name: Core
   description: Core team

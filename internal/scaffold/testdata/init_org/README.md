@@ -39,6 +39,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
+| `task untaint -- --repo R` | `untaint` | 1 |
 | `task export -- …` | `export` | 0 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` / `-- --org` | `refresh` (a refresh-only plan) | 1 |
@@ -55,8 +56,8 @@ and stops at the first one that fails, so its exit status is the result.
 
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
-for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
-for the CLI's own reads (preflight, import resolution, forget's checks), so
+for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh`, `forget` and `untaint` also use the `gh` token
+for the CLI's own reads (preflight, import resolution, forget's and untaint's checks), so
 the token needs `read:org` (and `admin:org_hook` for `export --org`). Exporting
 the organization's repositories also reads its runner groups, which needs
 `admin:org` on a classic PAT or OAuth token, or the organization "Self-hosted

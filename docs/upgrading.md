@@ -137,6 +137,12 @@ every other v0.4.3 file stays valid. Every change to the reusable
 workflows' inputs and secrets is optional or a relaxation, so a v0.4.x
 caller keeps working until `upgrade` rewrites it to the new pin.
 
+A stack whose plan is refused because its repository is tainted (a create
+that failed part-way) is recovered with `go tool github-yaml untaint --repo
+R` (README, "A create that failed part-way"). `upgrade` does not add the
+`untaint` task to an existing `Taskfile.yml`: copy it from a fresh `init`,
+or run the line of the `forget` task with `untaint` in place of `forget`.
+
 ### Adopt and rotate in CI: organizations and public scope
 
 1. **Rotate runs only from `main`.** For both kinds, `ghyaml-rotate.yml`

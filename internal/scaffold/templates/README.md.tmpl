@@ -55,6 +55,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
+| `task untaint -- --repo R` | `untaint` | 1 |
 | `task export -- …` | `export` | {{if $xp}}1{{else}}0{{end}} |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R`{{if $org}} / `-- --org`{{end}} | `refresh` (a refresh-only plan) | 1 |
@@ -88,13 +89,13 @@ the state keys in `op.env` too; `export` never decrypts state, so the task
 removes `GITHUB_YAML_STATE_KEY` and `GITHUB_YAML_STATE_KEY_NEXT` before it
 starts.
 {{- end}}
-{{- if $org}}{{if $git}} `plan`, `plan-all`, `refresh`, `forget`, `apply`,
+{{- if $org}}{{if $git}} `plan`, `plan-all`, `refresh`, `forget`, `untaint`, `apply`,
 `apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`
 (the task removes `GH_TOKEN`): the CLI's own reads (preflight, import
-resolution, forget's checks) use it, and git clones and pushes the state
+resolution, forget's and untaint's checks) use it, and git clones and pushes the state
 branch with it, so the token needs Contents read and write on this
-repository and `read:org`{{else}} `plan`, `plan-all`, `refresh` and `forget` also use the `gh` token
-for the CLI's own reads (preflight, import resolution, forget's checks), so
+repository and `read:org`{{else}} `plan`, `plan-all`, `refresh`, `forget` and `untaint` also use the `gh` token
+for the CLI's own reads (preflight, import resolution, forget's and untaint's checks), so
 the token needs `read:org`{{end}} (and `admin:org_hook` for `export --org`). Exporting
 the organization's repositories also reads its runner groups, which needs
 `admin:org` on a classic PAT or OAuth token, or the organization "Self-hosted
@@ -104,7 +105,7 @@ settings only to a token with Contents read and write, so the App needs the
 repository permission Contents: read and write (a fine-grained `gh` token
 too; a classic one with `repo` sees them); without it every plan updates
 every repository's merge settings.
-{{- else}} `plan`, `plan-all`, `refresh` and `forget` use
+{{- else}} `plan`, `plan-all`, `refresh`, `forget` and `untaint` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses.

@@ -417,8 +417,11 @@ func repositoryDestroyed(p planJSON, owner string, s Stack) error {
 			parts = append(parts, fmt.Sprintf(replace+" because %s cannot change in place; %s. Change %s back%s",
 				repo, strings.Join(attrs, ", "), archives, yaml, retire))
 		case rc.ActionReason == "replace_because_tainted":
-			parts = append(parts, fmt.Sprintf(replace+" because the state marks it tainted (a create that failed part-way, or a manual taint); %s; clearing the taint is a manual owner action outside github-yaml",
-				repo, archives))
+			parts = append(parts, fmt.Sprintf(replace+" because the state marks it tainted (a create that failed part-way, or a manual taint); %s; "+
+				"if GitHub has the repository (a create that failed part-way; check as the owner, since a token outside its selection gets 404), "+
+				"add it to the selection of every fine-grained PAT that reads or writes it, then run github-yaml untaint --repo %s; "+
+				"if GitHub does not have it, run github-yaml forget --repo %s --reason other --tainted-no-id",
+				repo, archives, s.Repo, s.Repo))
 		default:
 			parts = append(parts, fmt.Sprintf(replace+"; the plan names no forcing attribute%s; %s. Change %s back%s",
 				repo, reason, archives, yaml, retire))

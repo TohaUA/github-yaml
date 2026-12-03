@@ -152,6 +152,7 @@ engine, so it needs no network.
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `untaint --repo R` | clear the taint a create that failed part-way left on the repository in state, once GitHub shows it under this owner (see [Plan classification](#plan-classification-adopt-clean), "A create that failed part-way"); refuses, changing nothing, otherwise |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
@@ -309,7 +310,7 @@ supported`; to go back, see "Rollback" in docs/upgrading.md).
 ## Running OpenTofu
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
+`untaint`, `state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
 run inside exactly one `op run --env-file=<env_file> --`
 (unless credentials come from the environment, see [1Password](#1password)): unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
@@ -426,12 +427,12 @@ groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
 a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
-`plan-all`, `refresh` and `forget`; for an organization in state mode git it
-passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those four and to
-`apply`, `apply-all`, `rekey`, `state push` and `rename`, because git clones and
-pushes the state branch with `GITHUB_TOKEN` and the organization's `op.env`
-holds only the App. A user's `plan`, `plan-all`, `refresh`
-and `forget` keep the token from `op.env`, so the expiry warning checks the
+`plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
+mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
+and to `apply`, `apply-all`, `rekey`, `state push` and `rename`, because git
+clones and pushes the state branch with `GITHUB_TOKEN` and the organization's
+`op.env` holds only the App. A user's `plan`, `plan-all`, `refresh`, `forget`
+and `untaint` keep the token from `op.env`, so the expiry warning checks the
 token OpenTofu uses. For an organization the merge-settings check therefore
 reads with the operator's token (a classic token with `repo` sees merge
 settings; a fine-grained one needs Contents read and write), not the App:
@@ -539,6 +540,28 @@ manual owner action outside github-yaml. A replace is checked before the
 `vanished` check, so it is never reported as a vanished repository. The
 repo root always declares `github_repository.this`, so a plain delete
 means a stale engine tree or a bug.
+
+**A create that failed part-way.** GitHub can create a repository and the
+same apply then fail. With a fine-grained PAT limited to selected
+repositories this is what happens: GitHub does not add a repository the
+token creates to that token's selection, so the provider's next writes to
+it fail, and the state keeps `github_repository.this` tainted, usually
+without a repository ID. The next plan would replace it and is refused, as
+above. Add the repository to the selection of every fine-grained PAT that
+reads or writes it (in CI, `GHYAML_READ_TOKEN` and `GHYAML_WRITE_TOKEN`),
+then run `untaint --repo R` (`task untaint -- --repo R`). It checks that
+`GET /repos/<owner>/R` answers 200 under this owner by that name and, when
+the state holds a repository ID, with that ID; any other answer, a 404
+included (a token that cannot see a private repository gets 404 too), is
+refused and nothing is changed. It then runs `tofu untaint
+module.repository.github_repository.this` on the stack's state, and
+nothing else. The state is written as every state write is (encrypted with
+`GITHUB_YAML_STATE_KEY` when it is set, never with
+`GITHUB_YAML_STATE_KEY_NEXT`), and in state mode git it is committed and
+pushed like a `rename`. The next plan
+refreshes the repository instead of replacing it. If GitHub does not have
+the repository, retire the state with `forget --reason other
+--tainted-no-id` instead (see [State moves](#state-moves)).
 
 ### Gates (`--require`)
 
@@ -1020,7 +1043,7 @@ pushed`.
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
+`untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
 [1Password](#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,

@@ -40,6 +40,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
+| `task untaint -- --repo R` | `untaint` | 1 |
 | `task export -- …` | `export` | 0 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` | `refresh` (a refresh-only plan) | 1 |
@@ -57,7 +58,7 @@ and stops at the first one that fails, so its exit status is the result.
 
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
-for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` use
+for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh`, `forget` and `untaint` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses. Each prompting task plays a sound before
