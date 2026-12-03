@@ -155,6 +155,49 @@ func TestSemantic_LabelNamesCaseInsensitiveUnique(t *testing.T) {
 	}
 }
 
+// An archived repository has no github_repository_vulnerability_alerts (the
+// provider refuses to create one and its Read errors on one whose alerts are
+// off), so an archived repo file that sets security.vulnerability_alerts is a
+// warning. The same file without archived is fine, and so is a defaults.yaml
+// value, which an archived repository ignores.
+func TestSemantic_ArchivedAlertsIgnored(t *testing.T) {
+	const msg = "ignored: an archived repository's Dependabot alerts are not managed"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"archived", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {vulnerability_alerts: true}\n",
+		}, []string{"repos/a.yaml:/security/vulnerability_alerts: " + msg}},
+		{"archived false value", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {vulnerability_alerts: false}\n",
+		}, []string{"repos/a.yaml:/security/vulnerability_alerts: " + msg}},
+		{"not archived", map[string]string{
+			"repos/a.yaml": header("repo") + "security: {vulnerability_alerts: true}\n",
+		}, nil},
+		{"archived without the key", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {dependabot_security_updates: false}\n",
+		}, nil},
+		{"defaults only", map[string]string{
+			"defaults.yaml": header("repo") + "security: {vulnerability_alerts: true}\n",
+			"repos/a.yaml":  header("repo") + "archived: true\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if !p.Warning {
+					t.Errorf("%s: an error, want a warning", p)
+				}
+			}
+		})
+	}
+}
+
 func problemStrings(t *testing.T, dir string) ([]string, []Problem) {
 	t.Helper()
 	probs, err := TreeOptions(dir, githubyaml.FS, Options{RunningVersion: "v0.0.2"})

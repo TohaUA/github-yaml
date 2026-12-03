@@ -2,11 +2,16 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -962,5 +967,74 @@ func TestLockErrorGitModeRun(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "force-unlock") || !strings.Contains(err.Error(), "never remove the lock by hand") {
 		t.Errorf("plan: err %v", err)
+	}
+}
+
+// In summary (a public run log), the GitHub clients of plan and apply name a
+// request in their wait and retry lines only by method and owner/repository
+// (ghapi.WithShortPaths): the rest of a path can name an environment. In
+// full they log the whole path, as before.
+func TestRunnerClients_ShortPathsInSummary(t *testing.T) {
+	const p = "/repos/o/r/environments/sentinel-env/variables"
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if hits++; hits%2 == 1 { // every first try is limited once
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		fmt.Fprint(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("GH_TOKEN", "tok")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	clock := time.Unix(1_700_000_000, 0)
+	oldNow, oldSleep, oldStderr := now, sleep, Stderr
+	now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	sleep = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(d)
+		return nil
+	}
+	var buf bytes.Buffer
+	Stderr = &buf
+	t.Cleanup(func() { now, sleep, Stderr = oldNow, oldSleep, oldStderr })
+
+	for _, log := range []string{LogFull, LogSummary} {
+		buf.Reset()
+		opt := Options{Log: log, RetryBudget: time.Hour}
+		gh, budget, err := invocationClient(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gh.Get(context.Background(), p, nil); err != nil {
+			t.Fatalf("%s: plan client: %v", log, err)
+		}
+		e := &engine{cfg: config.Config{Owner: "o", Kind: "org"}, opt: opt, budget: budget}
+		api, err := e.apiClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := api.Get(context.Background(), p, nil); err != nil {
+			t.Fatalf("%s: API step client: %v", log, err)
+		}
+		out := buf.String()
+		if n := strings.Count(out, "rate limited (retry-after) on GET "); n != 2 {
+			t.Fatalf("%s: want two wait lines, got %d:\n%s", log, n, out)
+		}
+		switch log {
+		case LogFull:
+			if strings.Count(out, "on GET "+p+":") != 2 {
+				t.Errorf("full: the whole path is not logged:\n%s", out)
+			}
+		case LogSummary:
+			if strings.Count(out, "on GET /repos/o/r/[...]:") != 2 || strings.Contains(out, "sentinel") {
+				t.Errorf("summary: a path beyond the repository is logged:\n%s", out)
+			}
+		}
 	}
 }

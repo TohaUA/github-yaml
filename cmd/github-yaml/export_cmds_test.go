@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/statestore"
 )
 
 // fixtureServer serves internal/export/testdata/<base>.json (route key = path
@@ -113,10 +115,25 @@ func serveRoutesSet(t *testing.T, routes map[string]json.RawMessage) (*httptest.
 		}
 		if strings.Contains(string(body), `"$status"`) {
 			var st struct {
-				S int `json:"$status"`
+				S    int             `json:"$status"`
+				M    string          `json:"$message"`
+				RA   string          `json:"$retryAfter"`
+				Then json.RawMessage `json:"$then"`
 			}
 			_ = json.Unmarshal(body, &st)
+			if st.RA != "" {
+				// {"$retryAfter": s}: a Retry-After header.
+				w.Header().Set("Retry-After", st.RA)
+			}
+			if st.Then != nil {
+				// {"$then": body}: this answer once, then body.
+				routes[key] = st.Then
+			}
 			w.WriteHeader(st.S)
+			if st.M != "" {
+				// {"$status": n, "$message": m}: GitHub's error body.
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": st.M})
+			}
 			return
 		}
 		// {"$redirect": path}: a 301 to path on this server, as GitHub
@@ -845,6 +862,109 @@ func TestExportFlagConflicts(t *testing.T) {
 			t.Errorf("%q: code %d err %q", args, code, errs)
 		}
 	}
+	if code, _, errs := do("export", "--log", "bogus", "--dir", dir); code != 2 || !strings.Contains(errs, "--log must be full or summary") {
+		t.Errorf("--log bogus: code %d err %q", code, errs)
+	}
+	for _, args := range [][]string{{"--check-unsupported", "--no-push"}, {"--check", "--no-push"}} {
+		if code, _, errs := do(append(append([]string{"export"}, args...), "--dir", dir)...); code != 2 || !strings.Contains(errs, "--no-push only applies where export writes unsupported.txt") {
+			t.Errorf("%q: code %d err %q", args, code, errs)
+		}
+	}
+}
+
+// Outside scope public --no-push changes nothing: the same files are
+// written as without it, and no state clone is made.
+func TestExport_NoPushOutsidePublicIsNoop(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "repo_base", map[string]string{"/repos/acme-org/demo/hooks": hooksOne})
+	tree := func() string {
+		dir := writeTree(t, map[string]string{})
+		if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(fmt.Sprintf(hdr, "config")+cfgBody+"repos: {visibility: private}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	plain, noPush := tree(), tree()
+	mustExport(t, "--repo", "demo", "--dir", plain)
+	mustExport(t, "--repo", "demo", "--no-push", "--dir", noPush)
+	a, b := snapshot(t, plain), snapshot(t, noPush)
+	if !maps.Equal(a, b) {
+		t.Fatalf("--no-push wrote different files:\nwithout %q\nwith    %q", a, b)
+	}
+	if got := a["unsupported.txt"]; got != "repos/demo: webhooks: 1 (not managed)\n" {
+		t.Fatalf("the test cannot fail: unsupported.txt %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(noPush, statestore.Dir)); !os.IsNotExist(err) {
+		t.Fatalf("--no-push outside scope public made a state clone: %v", err)
+	}
+}
+
+// A baseline line for a stack the config repo has no file for (an adopt PR
+// closed unmerged) is its own verdict, not a removed line: `orphaned:` on
+// stdout, a hint on stderr, exit 1. Summary counts it.
+func TestExportCheckUnsupported_OrphanedBaselineVerdict(t *testing.T) {
+	const (
+		gone = "repos/gone: webhooks: 1 (not managed)"
+		hint = "export: 1 baseline line(s) for stacks not in this config repo (an adoption not merged?); run export --check-unsupported --update\n"
+	)
+	dir, _ := adopted(t, nil, "a")
+	p := filepath.Join(dir, "unsupported.txt")
+	if err := os.WriteFile(p, []byte(readFile(t, p)+gone+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "orphaned: "+gone+"\n" || errs != hint {
+		t.Fatalf("full: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "orphaned: 1\n" || errs != hint {
+		t.Fatalf("summary: code %d stdout %q stderr %q", code, out, errs)
+	}
+	// Next to a real removed line, each is reported once, as what it is.
+	known := "repos/a: webhooks: 1 (not managed)"
+	if err := os.WriteFile(p, []byte(known+"\n"+gone+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "- "+known+"\norphaned: "+gone+"\n" || errs != hint {
+		t.Fatalf("full with a removed line: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "removed: 1\norphaned: 1\n" || errs != hint {
+		t.Fatalf("summary with a removed line: code %d stdout %q stderr %q", code, out, errs)
+	}
+	// An orphaned line the baseline marks not readable is orphaned, not a
+	// key left out of the comparison.
+	unread := "repos/gone: webhooks: not readable with this token (HTTP 403 Forbidden)"
+	if err := os.WriteFile(p, []byte(unread+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--dir", dir)
+	if code != exitFindings || out != "orphaned: "+unread+"\n" || errs != hint {
+		t.Fatalf("full, unreadable orphan: code %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = do("export", "--check-unsupported", "--log", "summary", "--dir", dir)
+	if code != exitFindings || out != "orphaned: 1\n" || errs != hint {
+		t.Fatalf("summary, unreadable orphan: code %d stdout %q stderr %q", code, out, errs)
+	}
+}
+
+// --update drops baseline lines for stacks without a repos file (spec T-P5;
+// a regression pin: MergeUnsupported keeps only lines live reports).
+func TestExportCheckUnsupported_UpdateDropsOrphanedLines(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/repos/acme-org/a/hooks", hooksOne)
+	p := filepath.Join(dir, "unsupported.txt")
+	if err := os.WriteFile(p, []byte("repos/gone: webhooks: 1 (not managed)\nrepos/gone: webhooks: not readable with this token (HTTP 403 Forbidden)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustExport(t, "--check-unsupported", "--update", "--dir", dir)
+	if got := readFile(t, p); got != "repos/a: webhooks: 1 (not managed)\n" {
+		t.Fatalf("unsupported.txt after --update %q", got)
+	}
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" || errs != "" {
+		t.Fatalf("after --update: code %d stdout %q stderr %q", code, out, errs)
+	}
 }
 
 // v026 is a copy of scaffold's v0.2.6 init render of scope (a config repo
@@ -1113,10 +1233,11 @@ func TestCmdUpgrade_DisagreeingRunsOnRefusedBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// repos.visibility moved from private to public after the upgrade: the next
-// upgrade removes the managed adopt.yml and says so; a hand-edited one
-// stays, as a conflict (exit 1).
-func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
+// repos.visibility moved from private to public: adopt.yml is rendered in
+// scope public too since v0.5.0, so upgrade rewrites a managed one (updated,
+// not removed) and treats a hand-edited one like any other managed file:
+// adopt.yml.new, a conflict, exit 1.
+func TestCmdUpgrade_ScopeChangeRewritesAdopt(t *testing.T) {
 	const adopt = ".github/workflows/adopt.yml"
 	dir := v026(t, "private")
 	if code, out, errs := do("upgrade", "--dir", dir); code != 0 {
@@ -1127,33 +1248,35 @@ func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
 	managed := readFile(t, full)
 	replaceIn(t, dir, "github-yaml.yaml", `visibility: private`, "visibility: public")
 
-	// Hand-edited first: left alone, exit 1.
+	// Hand-edited first: left alone, the public render beside it, exit 1.
 	edited := strings.Replace(managed, "name: adopt", "name: adopT", 1)
 	if err := os.WriteFile(full, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := do("upgrade", "--dir", dir)
-	want := "conflict: " + adopt + ": hand-edited, and repos.visibility public has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n"
-	if code != 1 || !strings.Contains(errs, want) || strings.Contains(out, "removed") {
+	want := "conflict: " + adopt + ": hand-edited; wrote " + adopt + ".new. A managed file cannot keep a hand edit: replace it (mv " + adopt + ".new " + adopt + ") and run upgrade again\n"
+	if code != 1 || !strings.Contains(errs, want) || strings.Contains(errs, "has no such workflow") || strings.Contains(out, "removed") || strings.Contains(out, "updated "+adopt) {
 		t.Fatalf("hand-edited adopt.yml: code %d out %q err %q", code, out, errs)
 	}
 	if got := readFile(t, full); got != edited {
 		t.Error("the hand-edited adopt.yml was changed")
 	}
-	if _, err := os.Stat(full + ".new"); !os.IsNotExist(err) {
-		t.Error("a .new was written for a file this scope does not render")
+	next := readFile(t, full+".new")
+	if !strings.Contains(next, "GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}") {
+		t.Errorf("adopt.yml.new is not the public caller:\n%s", next)
 	}
+	os.Remove(full + ".new")
 
-	// Intact: removed and reported.
+	// Intact: rewritten into the public caller and reported as updated.
 	if err := os.WriteFile(full, []byte(managed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs = do("upgrade", "--dir", dir)
-	if code != 0 || !strings.Contains(out, "removed "+adopt+"\n") || strings.Contains(out, "already at") {
+	if code != 0 || !strings.Contains(out, "updated "+adopt+"\n") || strings.Contains(out, "removed") || errs != "" {
 		t.Fatalf("managed adopt.yml: code %d out %q err %q", code, out, errs)
 	}
-	if _, err := os.Stat(full); !os.IsNotExist(err) {
-		t.Errorf("adopt.yml is still there (stat: %v)", err)
+	if got := readFile(t, full); got != next {
+		t.Errorf("adopt.yml is not the public caller upgrade offered as .new:\n%s", got)
 	}
 }
 

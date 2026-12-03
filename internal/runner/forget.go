@@ -162,7 +162,7 @@ func Forget(cfg config.Config, repo, reason, newLocation string, taintedNoID boo
 			return err
 		}
 	}
-	for _, p := range []string{repoFile, e.planFile(RepoStack(repo)), e.apiFile(RepoStack(repo)), e.unmanageLabelsFile(RepoStack(repo))} {
+	for _, p := range []string{repoFile, e.planFile(RepoStack(repo)), e.apiFile(RepoStack(repo)), e.unmanageFile(RepoStack(repo)), filepath.Join(e.dir, legacyUnmanageLabelsFile(RepoStack(repo)))} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("forget: %w", err)
 		}

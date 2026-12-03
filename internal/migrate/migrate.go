@@ -31,6 +31,98 @@ type Migration struct {
 // Registry holds the engine's migrations.
 var Registry = []Migration{
 	{From: "v0.2.0", To: "v0.3.0", Apply: addCI},
+	{From: "v0.4.0", To: "v0.5.0", Apply: dropDownloads},
+}
+
+// dropDownloads deletes features.downloads, removed in v0.5.0 (the provider
+// deprecates has_downloads), from defaults.yaml and repos/*.yaml. A
+// `features` mapping it leaves empty goes too: a bare `features:` in a repo
+// file is null, which would drop the features of defaults.yaml.
+func dropDownloads(file string, doc *yaml.Node) (bool, error) {
+	if file != "defaults.yaml" && (!strings.HasPrefix(file, "repos/") || !strings.HasSuffix(file, ".yaml")) {
+		return false, nil
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return false, nil // not a repo file the schema accepts; validate reports it
+	}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "features" {
+			continue
+		}
+		f := root.Content[i+1]
+		if f.Kind != yaml.MappingNode {
+			return false, nil
+		}
+		for j := 0; j+1 < len(f.Content); j += 2 {
+			if f.Content[j].Value != "downloads" {
+				continue
+			}
+			kept := nodeComments(f.Content[j], f.Content[j+1])
+			f.Content = append(f.Content[:j], f.Content[j+2:]...)
+			if len(f.Content) > 0 {
+				keepComments(doc, f, j, kept)
+				return true, nil
+			}
+			// The features key, its mapping and the downloads pair, in
+			// file order: the key's head and line comments, then the
+			// mapping's own, then the pair's.
+			kept = append(nodeComments(root.Content[i]), append([]string{f.HeadComment, f.LineComment}, append(kept, f.FootComment)...)...)
+			root.Content = append(root.Content[:i], root.Content[i+2:]...)
+			keepComments(doc, root, i, kept)
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+// nodeComments returns the comments on nodes and their descendants, in
+// file order, empty ones included (keepComments drops them).
+func nodeComments(nodes ...*yaml.Node) []string {
+	var out []string
+	for _, n := range nodes {
+		out = append(out, n.HeadComment, n.LineComment)
+		out = append(out, nodeComments(n.Content...)...)
+		out = append(out, n.FootComment)
+	}
+	return out
+}
+
+// keepComments puts the comments of a pair removed from mapping m at key
+// index i back into the document: above the key that now sits at i, else
+// below m's last value, else (m is now empty) at the document's head, where
+// a `$schema` header among them stays the first line. Line comments become
+// lines of their own.
+func keepComments(doc, m *yaml.Node, i int, comments []string) {
+	var lines []string
+	for _, c := range comments {
+		if c != "" {
+			lines = append(lines, c)
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	join := func(a, b string) string {
+		if a == "" {
+			return b
+		}
+		if b == "" {
+			return a
+		}
+		return a + "\n" + b
+	}
+	text := strings.Join(lines, "\n")
+	switch {
+	case i < len(m.Content):
+		m.Content[i].HeadComment = join(text, m.Content[i].HeadComment)
+	case len(m.Content) > 0:
+		last := m.Content[len(m.Content)-2]
+		last.FootComment = join(last.FootComment, text)
+	default:
+		doc.HeadComment = join(doc.HeadComment, text)
+	}
 }
 
 // addCI adds the v0.3.0 `ci:` block with its defaults to github-yaml.yaml

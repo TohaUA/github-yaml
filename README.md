@@ -195,9 +195,10 @@ reads a secret value.
   source of a non-public fork (`fork` is for public repositories only), settings
   the token cannot read, and so on). Settle each before the first apply.
 - Every value is the one the provider reads back, so an adoption plan is
-  import-only. Archived repositories omit `merge`, `features.downloads` and
-  `allow_forking`, which the provider does not read for them; their child
-  resources are still exported. Collaborators of a personal repository are
+  import-only. Archived repositories omit `merge` and `allow_forking`,
+  which the provider does not read for them, and
+  `security.vulnerability_alerts`, which has no resource on an archived
+  repository; their child resources are still exported. Collaborators of a personal repository are
   written as `push` (the provider requires it) and the owner is left out.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
@@ -254,10 +255,9 @@ git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 `.state/`, and for `--visibility public` also `op.env` and
 `unsupported.txt`), `Taskfile.yml`, `README.md`, `.github/dependabot.yml`
 and, for `--kind user` with `--state git`, the CI callers
-`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and, unless
-`--visibility public`, `adopt.yml`; for `--kind org` with `--state git` and
-`--runner`, outside `--visibility public`, `github-as-code.yml` alone (see
-[CI](#ci)). The callers pin the
+`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and
+`adopt.yml`; for `--kind org` with `--state git` and `--runner`, outside
+`--visibility public`, the same three (see [CI](#ci)). The callers pin the
 commit of the engine release, which `init` resolves through the Go proxy
 and `git ls-remote` before it writes anything, so it needs the network (as
 `go get` below does). For an organization without callers it prints why:
@@ -289,8 +289,9 @@ records the hash of its render in its first line:
 - a file edited by hand is left; the new render goes to `<file>.new` and
   `upgrade` exits 1. Replace the file with it (`mv <file>.new <file>`) and
   run `upgrade` again; a managed file cannot keep a hand edit;
-- `adopt.yml` is removed when `repos.visibility` became `public`; a
-  hand-edited one is reported (exit 1) until the owner deletes it.
+- since v0.5.0 every scope renders `adopt.yml`, so a change of
+  `repos.visibility` rewrites it like any caller (before, `upgrade`
+  removed it in scope `public`).
 
 The first upgrade from v0.2.6 converts its workflows and takes `ci.runner`
 from their `runs-on`; it exits 2 before writing anything when they do not
@@ -583,6 +584,16 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`.
+- A state that holds `github_repository_pages` or
+  `github_repository_vulnerability_alerts` (every repository that is not
+  archived) is renamed on GitHub first. Both resources' `repository` is
+  ForceNew in provider 6.13.0 and never refreshed, so `rename` rewrites it
+  to the new name, and the next plan reads them by that name. `rename`
+  therefore first checks that `GET /repos/<owner>/<to>` answers under the
+  owner with the repository ID in state, and refuses, changing nothing,
+  when it does not (a 404 means: rename on GitHub, then run `rename`). A
+  state without either resource may still be moved first and renamed on
+  GitHub by the next plan.
 - With `state.mode: git` on a case-insensitive disk (macOS by default), a
   case-only rename (`--from demo --to Demo`) is refused before any state is
   read: both keys are one file in `.state/`. Run it from a checkout on a
@@ -747,8 +758,8 @@ with the next key first and falls back to the current one).
 ## CI
 
 For a user config repo in git mode, `init` writes thin callers
-(`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and, outside
-scope `public`, `adopt.yml`) of the engine's reusable workflows
+(`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and
+`adopt.yml`, in every scope) of the engine's reusable workflows
 `.github/workflows/ghyaml-plan-apply.yml`, `ghyaml-rotate.yml` and
 `ghyaml-adopt.yml`, each pinned to the commit of the engine release in the
 config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
@@ -758,9 +769,9 @@ GitHub-hosted Ubuntu label only; `ci.watch`: workflows of the owner's other
 repositories, as `<repo>/<file>.yml`, that the drift run checks for being
 disabled; `ci.unsafe`: `hold` or `auto`, rendered as the caller's
 `unsafe: auto` for `auto`). For an organization config repo in git mode with `ci.runner`
-set (scope `private` or `all`), `init` and `upgrade` write the
-`github-as-code.yml` caller alone, which passes `kind: org` and the read and
-write GitHub App secrets ([docs/ci.md](docs/ci.md#organizations)). The
+set (scope `private` or `all`), `init` and `upgrade` write the same three
+callers, which pass `kind: org` and the GitHub App secrets each needs
+([docs/ci.md](docs/ci.md#organizations)). The
 reference, with inputs, secrets, the gating table and the adopt flow, is
 [docs/ci.md](docs/ci.md). Every action
 is pinned by commit SHA; no workflow uses `pull_request_target`,
@@ -785,8 +796,9 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings (`GET /repos/{owner}/{repo}` returns them only with Contents read and write), the state branch (the write PAT pushes it), `.github/dependabot.yml` |
+| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings (`GET /repos/{owner}/{repo}` returns them only with Contents read and write), the state branch (the write PAT pushes it; in scope `public` the read PAT pushes the unsupported baseline that `adopt.yml` exports), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
+| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |
 | Variables | read | read and write | Actions variables |
 
 The plan token needs Contents read and write, although the plan job writes
@@ -801,6 +813,13 @@ repository in its selection. Only the owner's own pull requests and pushes
 get the secret (fork pull requests are refused, Dependabot gets no secrets,
 and the preflight refuses other collaborators), so the added risk is a
 stolen token or a bad change in the owner's own pull request.
+
+In scope `public`, `adopt.yml` keeps the unsupported baseline in the state
+repository: `export --no-push` commits it in the state clone, and once the
+plan is adopt-clean `state push --baseline-only` pushes it with the read
+PAT, from a job without an environment. So, in scope `public`, the read
+PAT's selection must include the state repository with Contents read and
+write ([docs/ci.md](docs/ci.md#adopt)).
 
 Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
 the READ PAT, and what that token cannot read (Actions secret names,
@@ -858,13 +877,22 @@ token is the exception: GitHub answers 200 without the merge settings.
   `ci.watch` it also runs `watch-workflows` and fails when a watched
   workflow is disabled (a public repository's scheduled workflows stop
   after 60 days without activity; re-enable it in the Actions tab).
-- `adopt.yml` (not in scope `public`), started by hand by the owner with
-  repository names or `missing`, checks the names (`adopt-check`), exports
-  them with the read token, plans them with `plan-all --only <names>
-  --require adopt-clean --classify`, and opens a pull request with the files
-  and the plan summary from a separate job that holds only a write
-  `GITHUB_TOKEN`. GitHub holds that pull request's CI until the owner
-  selects "Approve workflows to run".
+- `adopt.yml`, dispatched from `main` by the owner (for an organization, an
+  organization owner) with repository names or `missing`, checks the names
+  (`adopt-check`), exports them with the read token, plans them with
+  `plan-all --only <names> --require adopt-clean --classify` (an
+  organization also plans its own stack, which must have no changes), and
+  opens a pull request as `github-actions[bot]` with the files and the plan
+  summary from a separate job that holds only a write `GITHUB_TOKEN`.
+  GitHub holds that pull request's CI until the owner (an organization
+  owner) selects "Approve workflows to run". In scope `public` the logs and
+  step summary carry names and counts, not attribute values; the artifact
+  and pull request carry the adopted repositories' `repos/*.yaml`, which
+  merging publishes anyway, and the unsupported baseline goes to the state
+  repository only.
+- `rotate-state-key.yml` runs only from a `workflow_dispatch` on `main`
+  (since v0.5.0, both kinds); `rekey` runs in environment `apply` (in a
+  public repository `apply-review`) with the write credential.
 - GitHub keeps one pending run or job per concurrency group and cancels the
   older pending one when a newer one queues (`cancel-in-progress: false`
   protects only the running one). A pending push-to-main run replaced by a
@@ -885,7 +913,11 @@ visibility change; a collaborator removed; an organization member made
 admin, a team member made maintainer, or a collaborator or team raised to
 `maintain`, `admin` or a custom role, creates included, so a new
 repository whose access grants `admin` or `maintain` is held for review
-(`permission-raised`); a `community` value made looser; any change to the config repository or the state repository,
+(`permission-raised`); a `community` value made looser; Dependabot alerts
+turned off (`alerts-disabled`: an update of
+`github_repository_vulnerability_alerts` whose `enabled` was true, an
+import included, or a create of it whose `enabled` is not true, unless the
+plan creates the repository too); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

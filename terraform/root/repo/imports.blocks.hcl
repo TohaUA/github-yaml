@@ -32,6 +32,18 @@ import {
 }
 
 import {
+  for_each = local.import_one.vulnerability_alerts
+  to       = module.repository.github_repository_vulnerability_alerts.this[0]
+  id       = each.value
+}
+
+import {
+  for_each = local.import_one.pages
+  to       = module.repository.github_repository_pages.this[0]
+  id       = each.value
+}
+
+import {
   for_each = local.import_one.dependabot_security_updates
   to       = module.repository.github_repository_dependabot_security_updates.this[0]
   id       = each.value

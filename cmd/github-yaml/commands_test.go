@@ -217,7 +217,7 @@ func TestUsage_V02Forms(t *testing.T) {
 	if !strings.Contains(strings.Join(strings.Fields(errs), " "), init) {
 		t.Fatalf("top-level usage lacks %q:\n%s", init, errs)
 	}
-	if _, _, errs := do("state", "nope"); !strings.Contains(errs, "usage: github-yaml state push [--dir D] [--secrets op|env]") {
+	if _, _, errs := do("state", "nope"); !strings.Contains(errs, "usage: github-yaml state push [--baseline-only] [--dir D] [--secrets op|env]") {
 		t.Fatalf("state usage %q", errs)
 	}
 	if _, _, errs := do("rekey", "extra"); !strings.Contains(errs, "usage: github-yaml rekey [--dir D] [--secrets op|env]") {

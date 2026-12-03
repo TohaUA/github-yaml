@@ -15,8 +15,8 @@ The engine repository holds three reusable workflows, triggered only by
 | Engine workflow | Called by (config repo) | Jobs |
 |---|---|---|
 | `.github/workflows/ghyaml-plan-apply.yml` | `.github/workflows/github-as-code.yml` (pull requests, pushes to `main`, a daily schedule, `workflow_dispatch`) | `preflight`, `plan`, `apply-skipped`, `apply` |
-| `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch`; kind user only) | `preflight`, `rekey` |
-| `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch`; kind user only, not rendered in scope `public`) | `preflight`, `export-plan`, `open-pr` |
+| `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch` on `main`; both kinds) | `preflight`, `rekey` |
+| `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch` on `main`; kind user in every scope, kind org in scope `private` or `all`) | `preflight`, `export-plan`, `open-pr` |
 
 The config repository keeps only the callers. `init` writes them and
 `upgrade` owns them, together with `.github/dependabot.yml`: each managed
@@ -31,10 +31,11 @@ upgrade` instead of editing a caller. On each run `upgrade`:
   replace it with the render (`mv <file>.new <file>`) and run `upgrade`
   again. Editing the file and deleting `<file>.new` gives the same conflict
   on the next run;
-- removes `adopt.yml` when `repos.visibility` is now `public` (`removed
-  .github/workflows/adopt.yml`); a hand-edited one is left and reported
-  (exit 1) until the owner deletes it. A file at that path without the
-  managed header is not touched.
+- renders the same callers in every scope. Before v0.5.0 scope `public`
+  had no `adopt.yml` and `upgrade` removed it there; since v0.5.0 `upgrade`
+  writes it in scope `public` too (rewriting a managed one, or writing
+  `adopt.yml.new` beside a hand-edited one or one without the managed
+  header, exit 1).
 
 Each caller pins its engine workflow by the commit of the engine release in
 the config repository's `go.mod` (`uses: <owner>/github-yaml/.github/workflows/<file>@<sha> # <version>`).
@@ -75,25 +76,30 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 | all | `runner` | string, required | `ci.runner` |
 | all | `scope` | string, required | `repos.visibility`; see below |
 | plan-apply | `approve_digest` | string, default empty | the digest of a held unsafe plan (64 lowercase hex, no `sha256:` prefix) |
-| plan-apply | `kind` | string, default `user` | `user` or `org`; must equal `kind` in `github-yaml.yaml` (`inputs.kind`, checked by `validate --ci-kind`) |
+| all | `kind` | string, default `user` | `user` or `org`; must equal `kind` in `github-yaml.yaml` (`inputs.kind`, checked by `validate --ci-kind` in plan-apply's plan job, adopt's export-plan and, for kind `org`, rotate's rekey) |
 | plan-apply | `unsafe` | string, default `hold` | `hold` or `auto`; must equal `ci.unsafe` in `github-yaml.yaml` (default `hold`; checked by `validate --ci-unsafe`). The caller passes it only for `ci.unsafe: auto`. See [Gating](#gating) |
 | rotate | `purge_history` | boolean, default false | squash the state branch's history after the rekey |
 | adopt | `repos` | string, required | repository names separated by spaces, or `missing`; at most 20 |
 
 | Secret | plan-apply | rotate | adopt | Where it lives |
 |---|---|---|---|---|
-| `GHYAML_READ_TOKEN` | kind `user` | required | required | repository secret |
+| `GHYAML_READ_TOKEN` | kind `user` | kind `user` | kind `user` | repository secret |
 | `GHYAML_STATE_KEY` | required | required | required | repository secret |
-| `GHYAML_WRITE_TOKEN` | kind `user` | required | — | environment secret of `apply` (and `apply-review`) |
+| `GHYAML_WRITE_TOKEN` | kind `user` | kind `user` | — | environment secret of `apply` (and `apply-review`) |
 | `GHYAML_STATE_KEY_NEXT` | — | required | — | repository secret, during a rotation only |
-| `GHYAML_STATE_REPO` | kind `user`, scope `public` | scope `public` | — | repository secret |
-| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY`, `GHYAML_BILLING_EMAIL` | kind `org` | — | — | repository secrets ([Organizations](#organizations)) |
-| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | — | — | environment secrets of `apply` |
+| `GHYAML_STATE_REPO` | kind `user`, scope `public` | kind `user`, scope `public` | kind `user`, scope `public` | repository secret |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | kind `org` | kind `org` | kind `org` | repository secrets ([Organizations](#organizations)) |
+| `GHYAML_BILLING_EMAIL` | kind `org` | — | kind `org` | repository secret |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | kind `org` | — | environment secrets of `apply` |
 | `GHYAML_READ_APP_ID`, `GHYAML_WRITE_APP_ID` | declared, never read (v0.4.0 names) | — | — | delete them after the upgrade to v0.4.1 |
 
-At the `workflow_call` boundary plan-apply requires only `GHYAML_STATE_KEY`;
-each of its jobs checks the names of the caller's kind in its "Secrets
-present" step and fails on an empty one.
+At the `workflow_call` boundary plan-apply and adopt require only
+`GHYAML_STATE_KEY`, and rotate `GHYAML_STATE_KEY` and
+`GHYAML_STATE_KEY_NEXT`; each job checks the names of the caller's kind in
+its "Secrets present" step and fails on an empty one. Until v0.4.2 rotate
+and adopt also required `GHYAML_READ_TOKEN` (and rotate
+`GHYAML_WRITE_TOKEN`) there; kind `user` still needs them, through Secrets
+present. Adopt declares no write secret of either kind.
 
 What each workflow does with `scope`:
 
@@ -105,12 +111,18 @@ What each workflow does with `scope`:
   state push uploads nothing (a public repository's artifacts are public); elsewhere the apply job
   uploads the encrypted state files as the artifact `encrypted-state`
   (7 days).
-- **adopt**: `preflight` refuses scope `public` (and a config repository
-  that is public, whatever the scope); `export-plan` runs `validate
-  --ci-scope <scope>`.
+- **adopt**: `preflight` refuses kind `org` with scope `public`
+  (`organization CI adoption is private or all scope only`), and, outside
+  scope `public`, a config repository that is public (its logs and
+  artifact would publish repositories that need not be public). Scope
+  `public` (kind `user`) runs from a config repository of any visibility.
+  `export-plan` runs `validate --ci-scope <scope> --ci-kind <kind>`. In
+  scope `public`, `GHYAML_STATE_REPO` must be set, and the unsupported
+  baseline goes to the state repository only ([Adopt](#adopt)).
 - **rotate**: `scope` is not compared with `github-yaml.yaml`. It only
-  decides whether `GHYAML_STATE_REPO` must be set (scope `public`). `rekey`
-  itself reads `repos.visibility` from `github-yaml.yaml`.
+  decides whether `GHYAML_STATE_REPO` must be set (kind `user`, scope
+  `public`); kind `org` never reads it. `rekey` itself reads
+  `repos.visibility` from `github-yaml.yaml`.
 
 Secrets are passed by name (never `secrets: inherit`); an environment secret
 resolves inside the called job that sets `environment:`. A secret the caller
@@ -251,44 +263,96 @@ and the state match what CI planned. Pass the 64 hex digits, without
 
 ## Adopt
 
-`adopt.yml`, started by the owner from the Actions tab (or `gh workflow run
-adopt.yml -f repos="web api"`):
+`adopt.yml`, dispatched from `main` (or `gh workflow run adopt.yml -f
+repos="web api"`). Any other event or ref fails `adopt runs only from a
+workflow_dispatch on main` in preflight. Kind `org` is described under
+[Organizations](#organizations); this section holds for both kinds.
 
-1. **preflight**: the owner started it, the secrets are set, no collaborator
-   besides the owner (listed with the workflow's own `GITHUB_TOKEN`, not a
-   PAT).
-2. **export-plan** (read PAT, `contents: read`): `adopt-check` validates the
-   names (valid, not already in `repos/` in any case spelling, owned by this
-   owner, in this config repository's scope; `missing` resolves to every
-   unmanaged repository, empty ones skipped), `export --repo` each, then
-   `plan-all --only <names> --require adopt-clean --classify` (`plan-all`
-   refuses an empty `--only`, exit 2, rather than plan every stack). The
-   files and the summary go to an artifact.
-3. **open-pr** (`contents: write`, `pull-requests: write`, no PAT): commits the
-   files on branch `adopt/<run id>-<run attempt>` (a re-run pushes its own
-   branch; nothing deletes the earlier one) and opens a pull request whose
-   body lists every name and the plan summary. The title is `adopt: <names>`,
-   cut to at most 120 characters as `adopt: <first names> and <n> more`.
-   When `gh pr create` fails, the job still succeeds: the branch stays
-   pushed, and a warning and the job summary carry gh's error and a compare
-   link to open the pull request by hand. `gh pr create` fails this way
-   while "Allow GitHub Actions to create and approve pull requests"
-   (Settings, Actions, General) is off.
+1. **preflight**: the scope rules above, then, for kind `user`, the owner
+   started it, the secrets are set, and no collaborator besides the owner
+   (listed with the workflow's own `GITHUB_TOKEN`, not a PAT); for kind
+   `org`, the organization owner checks with a read App token.
+2. **export-plan** (`contents: read`; the read PAT, or for kind `org` read
+   App tokens): `adopt-check` validates the names (valid, not already in
+   `repos/` in any case spelling, owned by this owner, in this config
+   repository's scope; `missing` resolves to every unmanaged repository,
+   empty ones skipped), `export --repo <name> --no-push` each, then
+   `plan-all --only <names> --require adopt-clean --classify --log summary`
+   (`plan-all` refuses an empty `--only`, exit 2, rather than plan every
+   stack). The files and the summary go to an artifact, only after those
+   plans pass.
+3. **open-pr** (`contents: write`, `pull-requests: write`, no PAT, no App
+   token): commits the files on branch `adopt/<run id>-<run attempt>` (a
+   re-run pushes its own branch; nothing deletes the earlier one) and opens
+   a pull request as `github-actions[bot]` whose body lists every name and
+   the plan summary. The title is `adopt: <names>`, cut to at most 120
+   characters as `adopt: <first names> and <n> more`. When `gh pr create`
+   fails, the job still succeeds: the branch stays pushed, and a warning
+   and the job summary carry gh's error and a compare link to open the
+   pull request by hand. `gh pr create` fails this way while "Allow GitHub
+   Actions to create and approve pull requests" (Settings, Actions,
+   General) is off.
 
 A pull request opened with the workflow's `GITHUB_TOKEN` gets its CI in an
-approval-required state: select **Approve workflows to run** on it. If the
-approved run reports missing secrets, close and reopen the pull request
-(owner action) so the run starts from the owner. Merging applies the
-adoption like any change (imports are `class=safe`; a config or state
-repository is `unsafe(self)`).
+approval-required state: select **Approve workflows to run** on it. Approve
+it only when its diff touches nothing but `repos/*.yaml` (and, outside
+scope `public`, `unsupported.txt`): its plan runs the branch's code. Kind
+`user`: if the approved run reports missing secrets, close and reopen the
+pull request (owner action) so the run starts from the owner. Kind `org`:
+see "The adopt pull request" under [Organizations](#organizations). Merging applies the adoption like any
+change (imports are `class=safe`; a config or state repository is
+`unsafe(self)`).
 
-The read PAT runs `export` here. What it cannot read (Actions secret names,
-webhooks) is recorded as `unreadable`, never as a change; `export
+The read credential runs `export` here. What it cannot read (Actions secret
+names, webhooks) is recorded as `unreadable`, never as a change; `export
 --check-unsupported` treats such a line as unknown, leaves it out of the
 comparison and names it on stderr (`export: <stack>: <item>: not readable,
-not compared`). `missing` lists the
-repositories the read PAT can see: give it "All repositories" to adopt by
+not compared`; with `--log summary`, only their count). `missing` lists the
+repositories the read credential can see: give the read PAT "All
+repositories", or install the read App on all repositories, to adopt by
 `missing`.
+
+**Scope `public`** (kind `user`). The adopted repositories are public, so
+the run's logs, step summary and artifact may be public too, and it runs
+from a config repository of any visibility. The logs and step summary
+carry names and counts, not attribute values. The artifact and the adopt
+pull request carry the adopted repositories' `repos/*.yaml`, which merging
+publishes anyway, and the plan summary:
+
+- `export` and `plan-all` print summaries only: `--log summary` is forced
+  in a public-scope run when `CI=true`. `export` then prints `unsupported:
+  <stack>: <n> item(s)` instead of the items, counts for
+  `--check-unsupported`, and each error as one line without GitHub's
+  message;
+- `adopt-check` refuses every name it cannot adopt with the same `<name>:
+  not a public repository of this owner` (no visibility, owner or other
+  name), and a failed call with `<name>: cannot check it on GitHub (HTTP
+  <status>)`. A name typed into the dispatch of a public repository belongs
+  to its run, which anyone can read;
+- the unsupported baseline (`unsupported.txt`) stays in the state
+  repository that `GHYAML_STATE_REPO` names, never in the config
+  repository, the artifact or the adopt branch: Plan stages it only outside
+  scope `public`, open-pr's "Allowed files only" fails on an artifact that
+  holds one, and the branch push copies it only outside scope `public`.
+  `export --no-push` commits it in the state clone without pushing. Once
+  the plan is adopt-clean, the step Push the baseline runs `state push
+  --baseline-only`, which refuses (and pushes nothing) when the state clone
+  holds any other change, and pushes the baseline. A run that is not
+  adopt-clean pushes nothing to the state repository, and a failed push
+  fails the job before the upload, so no pull request opens.
+
+That push uses the read PAT, from a job without an environment and outside
+the `state` concurrency group (joining it could cancel a queued apply; the
+push rebases and retries instead, and a real conflict fails with `state
+moved`: re-run the job). So, in scope `public`, the read PAT's selection
+must include the state repository with Contents read and write.
+
+A pull request closed unmerged leaves its baseline lines in the state
+repository, for stacks without `repos/<name>.yaml`. `export
+--check-unsupported` reports them with their own verdict, `orphaned: <line>`
+(with `--log summary`, `orphaned: <n>`) and on stderr `export: <n> baseline
+line(s) for stacks not in this config repo (an adoption not merged?); run
+export --check-unsupported --update`, exit 1; `--update` drops them.
 
 ## Tokens
 
@@ -297,6 +361,13 @@ permissions plus Contents read and write (GitHub shows merge settings only to
 contents:write), and Actions read for `ci.watch`. The write PAT is an
 environment secret of the apply environments only. See the README, "CI", for
 the permission table.
+
+In scope `public` the read PAT also pushes the state repository: adopt's
+`export --no-push` commits the unsupported baseline in the state clone, and
+Push the baseline (`state push --baseline-only`) pushes it once the plan is
+adopt-clean ([Adopt](#adopt)). So the read PAT's selection must include the
+state repository with Contents read and write. Every other state push uses
+the write PAT, in an apply environment.
 
 The preflight's collaborator check uses the workflow's own `GITHUB_TOKEN`
 (GitHub lists "List repository collaborators" under the Metadata repository
@@ -307,18 +378,19 @@ it, and its stack when `repos/` manages it.
 
 ## Organizations
 
-An organization config repository in state mode git gets one caller,
-`github-as-code.yml`, which passes `kind: org` (`inputs.kind`) to
-`ghyaml-plan-apply.yml`. `ci.runner` is required for kind `org`: it is what
-turns the caller on, and `init --kind org --state git` without `--runner`,
-or an org config without `ci.runner`, has no callers. Org CI is for
+An organization config repository in state mode git gets three callers,
+`github-as-code.yml`, `adopt.yml` and `rotate-state-key.yml`, which pass
+`kind: org` (`inputs.kind`) to `ghyaml-plan-apply.yml`, `ghyaml-adopt.yml`
+and `ghyaml-rotate.yml` (before v0.5.0, `github-as-code.yml` alone).
+`ci.runner` is required for kind `org`: it is what turns the callers on,
+and `init --kind org --state git` without `--runner`, or an org config
+without `ci.runner`, has no callers. Org CI is for
 `repos.visibility` `private` or `all` only (`ci:` with scope `public` is
 refused): the state stays on the config repository's own `tfstate` branch,
 encrypted with the state key, exactly as for a user in those scopes, so
 the organization passes no `GHYAML_STATE_REPO`. An organization in state
-mode s3 has no CI. There is no `rotate-state-key.yml` or `adopt.yml` for an
-organization: rotate the state key locally, and adopt with `task
-adopt-repo` and a pull request.
+mode s3 has no CI. Rotating the state key and adopting repositories still
+work locally too (`task rekey`, `task adopt-repo`).
 
 Two GitHub Apps split read from write. The CLI does not mint App tokens;
 each job mints an installation token with `actions/create-github-app-token`
@@ -334,10 +406,11 @@ the App from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
 
 | Secret | Holds | Where it lives | Used by |
 |---|---|---|---|
-| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | preflight, Plan, Plan again, Watch workflows; clones the state branch |
-| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | Plan, Plan again, Apply, Push state |
-| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | Plan, Plan again, Apply (`TF_VAR_billing_email`) |
-| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | Apply, Push state; pushes the state branch |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | plan-apply: preflight, Plan, Plan again, Watch workflows; clones the state branch. adopt: the owner checks, Export, Plan, Plan the organization. rotate: the owner checks of preflight and rekey |
+| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | plan-apply: Plan, Plan again, Apply, Push state. adopt: Plan, Plan the organization. rotate: Rekey |
+| `GHYAML_STATE_KEY_NEXT` | the next state key, during a rotation only | repository secret | rotate: Rekey |
+| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | plan-apply: Plan, Plan again, Apply. adopt: Plan, Plan the organization (`TF_VAR_billing_email`). Never rotate |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | plan-apply: Apply, Push state. rotate: Rekey, FORCE PUSH tfstate; both push the state branch. Never adopt |
 
 **The App's client ID.** A `*_APP_CLIENT_ID` secret holds the App's client
 ID (`Iv23…`), shown as Client ID on the App's settings page (organization
@@ -363,8 +436,10 @@ reaches every job, pull request runs included, so the plan job's Secrets
 present step fails (`a write secret of kind org (GHYAML_WRITE_APP_*) is a
 repository or organization secret; move it to the environment apply`) when
 any of them (`GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY`, or the
-v0.4.0 `GHYAML_WRITE_APP_ID`) is set outside the environment. It sees only whether one is set,
-never its value. The apply job plans again with the read App (so its
+v0.4.0 `GHYAML_WRITE_APP_ID`) is set outside the environment; rotate's
+preflight, which has no environment, fails the same way on the two
+`*_CLIENT_ID`/`*_KEY` names. It sees only whether one is set, never its
+value. The apply job plans again with the read App (so its
 digest matches the plan job's), then mints the write App token and
 applies; `apply-all` pushes the state as it goes. Push state, the final
 step, mints a write App token of its own (Apply's may be past its hour) and
@@ -418,12 +493,85 @@ checks, with a read App token:
   so does a pull request an App opened or pushed to: a pull request's plan
   runs code its branch chose (`go.mod` can replace the engine) while it
   holds the read App key. Open and update pull requests as an organization
-  owner. Dependabot's pull requests skip the check: they get no secrets and
-  only validate. The drift schedule runs `main`'s code. "Re-run
+  owner. One exception, the adopt pull request below: for a
+  `pull_request` run whose `github.actor` is exactly
+  `github-actions[bot]`, whose head repository is this repository and
+  whose head branch starts with `adopt/` (and has more after it), only
+  `github.triggering_actor` is checked, and it must be an active
+  organization owner. Dependabot's pull requests skip the check: they get
+  no secrets and only validate. The drift schedule runs `main`'s code. "Re-run
   this job" on apply reruns apply alone and keeps the preflight's result,
   so the apply job runs the same check again after Plan again, before it
   mints either write App token; Push state runs only after that check
   passed.
+
+**The adopt pull request.** `adopt.yml` opens its pull request as
+`github-actions[bot]`, from branch `adopt/<run id>-<run attempt>` of this
+repository. GitHub runs the workflows of a pull request opened by
+`github-actions[bot]` once a user with write access approves them
+("Approve workflows to run"; GitHub changelog 2026-06-11,
+[Bot-created pull requests can run workflows if approved](https://github.blog/changelog/2026-06-11-bot-created-pull-requests-can-run-workflows-if-approved/));
+here that user is an
+organization owner, since no one else has write access. The exemption above
+lets that approved run pass "Started by an organization owner" when the
+approver is an organization owner. Every other run keeps the rule that both
+actors are organization owners; in adopt and rotate, and in plan-apply's
+apply job, the event is never `pull_request`, so the exemption cannot fire
+there. If the approved run reports the approving owner as both actors,
+the both-owners rule passes it instead; if it fits neither rule, it fails
+"Started by an organization owner": adopt those repositories locally with
+`task adopt-repo`.
+
+Residual risk, accepted by approving: anything that can make
+`github-actions[bot]` push to an `adopt/` branch of this repository (a
+workflow with `contents: write`) gets a run with the read App key once an
+organization owner approves it, and that run uses the branch's `go.mod`.
+The approval is the review: approve only a pull request whose diff touches
+nothing but `repos/*.yaml` and `unsupported.txt`. The engine does not check
+the diff.
+
+**Adopt** (`ghyaml-adopt.yml`, kind `org`, scope `private` or `all`). It
+runs only from a `workflow_dispatch` on `main`. preflight checks the kind,
+the secrets, and, with a read App token, the organization owner checks
+above (the visibility, the write principals, both actors). export-plan runs
+`validate --ci-kind org`, checks the owners again with its own read App
+token (so "Re-run this job" on export-plan alone, which keeps preflight's
+result, checks too), then mints a fresh read App token right before each of
+Export, Plan and Plan the organization. Plan the organization runs `plan
+--org --require no-changes`: an adoption that changes the organization
+stack (a repository's runner group or `archived` there) fails it, and
+nothing is uploaded; adopt such a repository locally with `task
+adopt-repo`. It runs after Plan has staged `summary.txt`, so the pull
+request shows plan-all's summary. `adopt-check` lists `missing` through the
+organization's repositories, which with an App token are only those the
+read App is installed on. open-pr then opens the pull request above.
+
+Threat model: adopt holds no write App secret, but the read App has
+Contents write on every repository it is installed on, and its tokens are
+minted for the whole organization, so each read App token in adopt, and the
+key that Plan and Plan the organization get as `GITHUB_APP_PEM_FILE`, could
+push to any repository of the organization. What guards them: the run is a
+`workflow_dispatch` on `main`, so the code that holds them is `main`'s
+`go.mod`; both actors are active organization owners, checked in preflight
+and again in export-plan before the first token reaches engine code; and
+every user with write access is an organization owner. plan-apply's plan
+job already gives the same key to a pull request's branch code.
+
+**Rotate** (`ghyaml-rotate.yml`, kind `org`). For both kinds it runs only
+from a `workflow_dispatch` on `main`: preflight fails `rotate runs only
+from a workflow_dispatch on main (got <event> on <ref>)` before any secret
+is used, since rekey runs the dispatched ref's `go.mod` with the write
+credential and both state keys. For kind `org` preflight runs the owner
+checks above with a read App token and refuses a write App secret outside
+the environment. rekey runs in environment `apply` and the `state`
+concurrency group: `validate --ci-kind org`, the owner check again with a
+read App token (a re-run of rekey alone keeps preflight's result), then a
+write App token right before Rekey. With `purge_history`, a second write
+App token and FORCE PUSH tfstate run only when that owner check passed.
+Rekey gets no `GITHUB_APP_*` and rotate takes no `GHYAML_BILLING_EMAIL`:
+`rekey` never starts the GitHub provider, so for kind `org` it needs only
+`GITHUB_TOKEN` and `GITHUB_YAML_STATE_KEY` (and the next key). The write
+App's tokens are minted only in rekey.
 
 **Token lifetime.** An installation token lasts 1 hour. A plan or an apply
 step that runs longer than that fails with GitHub's 401 from that point on

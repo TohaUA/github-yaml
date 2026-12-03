@@ -144,8 +144,9 @@ var ownerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
 // file is a file Init writes: its template ("" for an empty file), its path
 // in the config repo, the kind it is limited to ("" for both), and, for
-// notPublic, that it is not written in scope public. A workflow template is
-// written only when InitOptions.Workflows.
+// notPublic, that it is not written in scope public (no shipped file uses it
+// since v0.5.0; upgrade's removal path still honours it). A workflow
+// template is written only when InitOptions.Workflows.
 type file struct {
 	tmpl, path, kind string
 	notPublic        bool
@@ -160,9 +161,10 @@ var files = []file{
 	{tmpl: "README.md.tmpl", path: "README.md"},
 	{tmpl: "dependabot.yml.tmpl", path: ".github/dependabot.yml"},
 	{tmpl: "workflow-github-as-code.yml.tmpl", path: ".github/workflows/github-as-code.yml"},
-	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml", kind: "user"},
-	// CI adoption is not available in scope public yet (design §6.1.3).
-	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml", kind: "user", notPublic: true},
+	// Since v0.5.0 rotate and adopt callers exist for both kinds, and adopt
+	// in scope public too; Workflows still decides where callers exist.
+	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml"},
+	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml"},
 	{path: "repos/.gitkeep"},
 	{path: "org/.gitkeep", kind: "org"},
 }

@@ -152,6 +152,18 @@ run "unknown_nested_key_fails" {
   expect_failures = [terraform_data.schema]
 }
 
+# features.downloads was removed in v0.5.0: the schema refuses it like any
+# unknown key (validate names it and upgrade deletes it).
+run "features_downloads_is_unknown_key" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/downloads_removed"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
 run "unknown_ruleset_rule_fails" {
   command = plan
 
@@ -369,6 +381,12 @@ run "full_contract_org_imports_every_target" {
   override_resource {
     target = module.repository.github_repository_environment_deployment_policy.this
   }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
   override_data {
     target = data.github_repository.live
     values = { visibility = "private" }
@@ -379,6 +397,7 @@ run "full_contract_org_imports_every_target" {
       "repository", "branch_default", "rulesets", "branch_protections", "collaborators",
       "dependabot_security_updates", "actions_permissions", "workflow_permissions",
       "deploy_keys", "variables", "environments", "deployment_policies",
+      "pages", "vulnerability_alerts",
     ])
     error_message = "every import key of the contract must be kept"
   }

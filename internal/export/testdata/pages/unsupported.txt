@@ -1,0 +1,1 @@
+pages: not managed (adopt via github_repository_pages later)

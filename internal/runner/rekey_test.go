@@ -332,6 +332,101 @@ func TestRekey_RealTofu_FinishThenReadWithNewKeyAlone(t *testing.T) {
 	}
 }
 
+// The real OpenTofu: a rotation interrupted half-way leaves the remote with
+// one state on the next key and one still on the current key. Rekey run
+// again with the same two keys rekeys both (it reads with the next key
+// first, then the current one), and afterwards each reads with the next key
+// alone.
+func TestRekey_RerunOnPartlyRekeyedRemoteIsIdempotent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real tofu: skipped under -short")
+	}
+	tofu, err := exec.LookPath(tofuBin)
+	if err != nil {
+		t.Skip("tofu not on PATH")
+	}
+	e := setup(t)
+	cfg := userTree(t, "x")
+	r := gitMode(t, e, &cfg)
+	t.Setenv("PATH", filepath.Dir(tofu)+":/usr/bin:/bin")
+	key := func(id string) string {
+		raw := make([]byte, 33)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		return id + ":" + base64.StdEncoding.EncodeToString(raw)
+	}
+	cur, next := key("k1"), key("k2")
+	t.Setenv(EnvStateKey, cur)
+
+	root := filepath.Join(e.tmp, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tf := "terraform {\n  backend \"local\" {}\n}\n\nresource \"terraform_data\" \"x\" {\n  input = \"hello\"\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(tf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	run := func(enc, state string, args ...string) error {
+		dd := filepath.Join(e.tmp, "data-"+filepath.Base(state))
+		for _, a := range [][]string{{"init", "-input=false", "-reconfigure", "-backend-config=path=" + state}, args} {
+			c := exec.Command(tofu, append([]string{"-chdir=" + root}, a...)...)
+			c.Env = append(credentialFreeEnv(), "TF_DATA_DIR="+dd, "TF_ENCRYPTION="+enc)
+			c.Stdout, c.Stderr = &log, &log
+			if err := c.Run(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	seed := filepath.Join(e.tmp, "seed.tfstate")
+	if err := run(encFor(t, cur, ""), seed, "apply", "-auto-approve", "-input=false"); err != nil {
+		t.Fatalf("apply: %v\n%s", err, log.String())
+	}
+	body := string(mustRead(t, seed))
+	paths := []string{"repos/x.tfstate", "forgotten/y-2026-11-01.tfstate"}
+	r.push(t, map[string]string{paths[0]: body, paths[1]: body})
+
+	t.Setenv(EnvStateKeyNext, next)
+	if res, err := Rekey(cfg); err != nil || res != (RekeyResult{Rekeyed: 2}) {
+		t.Fatalf("first rekey: %+v %v\n%s%s", res, err, stdoutText(), stderrText())
+	}
+	// Half-way: one state back on its pre-rekey blob (the current key).
+	r.push(t, map[string]string{paths[0]: body})
+	if got := r.show(t, paths[0]); got != body {
+		t.Fatalf("%s not reset to its pre-rekey blob", paths[0])
+	}
+	if res, err := Rekey(cfg); err != nil || res != (RekeyResult{Rekeyed: 2}) {
+		t.Fatalf("rerun: %+v %v\n%s%s", res, err, stdoutText(), stderrText())
+	}
+
+	// Finish, then read each with the next key alone.
+	t.Setenv(EnvStateKey, next)
+	os.Unsetenv(EnvStateKeyNext)
+	check := filepath.Join(e.tmp, "check")
+	if err := os.MkdirAll(check, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		got := r.show(t, p)
+		if !strings.Contains(got, `"key_provider.pbkdf2.k2"`) || strings.Contains(got, "pbkdf2.k1") {
+			t.Fatalf("%s after the rerun is not on k2 alone", p)
+		}
+		f := filepath.Join(check, filepath.Base(p))
+		if err := os.WriteFile(f, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		log.Reset()
+		if err := run(encFor(t, next, ""), f, "plan", "-detailed-exitcode", "-input=false", "-lock=false"); err != nil {
+			t.Fatalf("%s: plan with the next key alone: %v\n%s", p, err, log.String())
+		}
+		if !strings.Contains(log.String(), "No changes.") {
+			t.Errorf("%s: plan output:\n%s", p, log.String())
+		}
+	}
+}
+
 // A rekey commit that conflicts with the remote was never pushed, and a
 // local rerun would rebase the same commit into the same conflict: the
 // advice is to remove .state/ and rekey again. That loses nothing because

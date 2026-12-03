@@ -519,37 +519,16 @@ func (s *Store) StateKeys() ([]string, error) {
 // rejected push.
 const maxRebases = 3
 
-// CommitAndPush commits the given keys (relative to loc.Path; files that do
-// not exist are skipped) in one commit with msg, through an explicit
-// pathspec (never `add -A`), then pushes the branch. Nothing staged is no
-// commit; a commit an earlier push left unpushed is still pushed.
+// CommitAndPush commits the given keys (Commit), then pushes the branch. A
+// commit an earlier push left unpushed is still pushed.
 //
 // A rejected push is followed by fetch and rebase, then a new push, at most
 // maxRebases times. A rebase conflict aborts the rebase and returns
 // ErrStateMoved with the conflicting keys. Any other push failure returns
 // ErrNotPushed, and the commit stays in .state/. It never force-pushes.
 func (s *Store) CommitAndPush(ctx context.Context, msg string, paths []string) error {
-	var add []string
-	for _, k := range paths {
-		r := s.rel(k)
-		if _, err := os.Lstat(filepath.Join(s.dir, filepath.FromSlash(r))); err == nil {
-			add = append(add, r)
-		}
-	}
-	if len(add) > 0 {
-		if out, err := s.run(ctx, append([]string{"add", "--"}, add...)...); err != nil {
-			return s.fail("add", err, out)
-		}
-		out, err := s.run(ctx, append([]string{"diff", "--cached", "--quiet", "--"}, add...)...)
-		switch {
-		case err == nil: // nothing staged
-		case exitCode(err) == 1:
-			if out, err := s.run(ctx, append([]string{"commit", "--quiet", "-m", msg, "--"}, add...)...); err != nil {
-				return s.fail("commit", err, out)
-			}
-		default:
-			return s.fail("diff", err, out)
-		}
+	if err := s.Commit(ctx, msg, paths); err != nil {
+		return err
 	}
 	ahead, err := s.ahead(ctx)
 	if err != nil || !ahead {
@@ -572,6 +551,38 @@ func (s *Store) CommitAndPush(ctx context.Context, msg string, paths []string) e
 	}
 }
 
+// Commit commits the given keys (relative to loc.Path; files that do not
+// exist are skipped) in one commit with msg, through an explicit pathspec
+// (never `add -A`). Nothing staged is no commit. It never pushes: a run
+// that must not push yet (a public config repo's baseline, pushed later by
+// `state push --baseline-only`) commits with it, and CommitAndPush pushes.
+func (s *Store) Commit(ctx context.Context, msg string, paths []string) error {
+	var add []string
+	for _, k := range paths {
+		r := s.rel(k)
+		if _, err := os.Lstat(filepath.Join(s.dir, filepath.FromSlash(r))); err == nil {
+			add = append(add, r)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	if out, err := s.run(ctx, append([]string{"add", "--"}, add...)...); err != nil {
+		return s.fail("add", err, out)
+	}
+	out, err := s.run(ctx, append([]string{"diff", "--cached", "--quiet", "--"}, add...)...)
+	switch {
+	case err == nil: // nothing staged
+	case exitCode(err) == 1:
+		if out, err := s.run(ctx, append([]string{"commit", "--quiet", "-m", msg, "--"}, add...)...); err != nil {
+			return s.fail("commit", err, out)
+		}
+	default:
+		return s.fail("diff", err, out)
+	}
+	return nil
+}
+
 func (s *Store) notPushed(err error, out []byte) error {
 	return fmt.Errorf("%w (the commit stays in %s/; run github-yaml state push): %w", ErrNotPushed, Dir, s.fail("push", err, out))
 }
@@ -586,6 +597,38 @@ func rejected(out []byte) bool {
 // have (a commit an earlier failed push left, or a bootstrap never pushed),
 // judged from the remote-tracking ref without network access.
 func (s *Store) Unpushed(ctx context.Context) (bool, error) { return s.ahead(ctx) }
+
+// UnpushedPaths lists, repository-relative, sorted and unique, what the
+// clone holds beyond the remote branch: the paths changed by commits ahead
+// of the remote-tracking ref (every file of HEAD when that ref does not
+// exist: never pushed), tracked files changed in the working tree or the
+// index, and untracked *.tfstate files. Other untracked files are not
+// listed: no state commit takes them. Judged without network access.
+func (s *Store) UnpushedPaths(ctx context.Context) ([]string, error) {
+	ref := "refs/remotes/origin/" + s.loc.Branch
+	ahead := []string{"log", "-z", "--no-renames", "--format=", "--name-only", ref + "..HEAD"}
+	if _, err := s.run(ctx, "rev-parse", "--verify", "--quiet", ref); err != nil {
+		ahead = []string{"ls-tree", "-r", "-z", "--name-only", "HEAD"}
+	}
+	var paths []string
+	for _, args := range [][]string{
+		ahead,
+		{"diff", "-z", "--no-renames", "--name-only", "HEAD"},
+		{"ls-files", "-z", "--others", "--exclude-standard", "--", "*.tfstate"},
+	} {
+		out, err := s.run(ctx, args...)
+		if err != nil {
+			return nil, s.fail(args[0], err, out)
+		}
+		for _, p := range strings.Split(string(out), "\x00") {
+			if p = strings.Trim(p, "\n"); p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
+}
 
 // ahead reports local commits the remote branch does not have, judged from
 // the remote-tracking ref (no network): none means never pushed.

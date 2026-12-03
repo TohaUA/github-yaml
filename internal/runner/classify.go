@@ -221,6 +221,7 @@ const (
 	ReasonCollaboratorRemoved = "collaborator-removed"
 	ReasonPermissionRaised    = "permission-raised"
 	ReasonCommunityLoosened   = "community-loosened"
+	ReasonAlertsDisabled      = "alerts-disabled"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
 	ReasonUnreadable = "unreadable"
@@ -228,7 +229,8 @@ const (
 
 var reasonOrder = []string{
 	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
-	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened, ReasonSelf,
+	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
+	ReasonAlertsDisabled, ReasonSelf,
 }
 
 // strictness says, for one object of a plan (a resource or a nested block),
@@ -513,6 +515,14 @@ var forkPRApprovalStrictness = map[string]int{
 //     private_vulnerability_reporting false or code_scanning_default_setup
 //     not-configured, from a live value (a repository the plan creates has
 //     none, so nothing loosens);
+//   - alerts-disabled: an update or replace of
+//     github_repository_vulnerability_alerts whose enabled was true before
+//     and is not true after, or is unknown after (an import with hidden
+//     drift counts); or a create of it whose enabled is not true or is
+//     unknown, unless the plan also creates the repository. Create calls
+//     DisableVulnerabilityAlerts when enabled is false, and an existing
+//     repository without the resource (one being unarchived, or archived on
+//     GitHub only) may have alerts on;
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository names are api.Repo and the
@@ -542,6 +552,10 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	if api.Repo != "" {
 		names = append(names, api.Repo)
 	}
+	// A repository the plan creates has no alerts to turn off.
+	createsRepository := slices.ContainsFunc(p.ResourceChanges, func(rc resourceChange) bool {
+		return rc.Address == repositoryAddress && slices.Equal(rc.Change.Actions, []string{"create"})
+	})
 	for _, rc := range p.ResourceChanges {
 		if rc.Mode == "data" || (rc.Type == "terraform_data" && ignoredResources[rc.Name]) {
 			continue
@@ -599,6 +613,16 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			}
 			if !reflect.DeepEqual(ch.Before["visibility"], ch.After["visibility"]) || anyTrue(ch.AfterUnknown["visibility"]) {
 				found[ReasonVisibility] = true
+			}
+		case "github_repository_vulnerability_alerts":
+			// Turning alerts off is what deleting the resource does.
+			if (updates || (deletes && len(acts) == 2)) &&
+				((ch.Before["enabled"] == true && ch.After["enabled"] != true) || anyTrue(ch.AfterUnknown["enabled"])) {
+				found[ReasonAlertsDisabled] = true
+			}
+			if slices.Equal(acts, []string{"create"}) && !createsRepository &&
+				(ch.After["enabled"] != true || anyTrue(ch.AfterUnknown["enabled"])) {
+				found[ReasonAlertsDisabled] = true
 			}
 		case "github_repository_collaborators":
 			if (deletes || updates) && (lost(ch.Before, ch.After, ch.AfterUnknown, "user", "username") ||

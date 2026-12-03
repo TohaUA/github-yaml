@@ -261,8 +261,9 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 
 // removeStalePlans deletes .plans/summary.txt, .plans/changes.txt,
 // .plans/state-blobs.json, every *.tfplan under .plans/ and its
-// NoChangesFile record, every UnmanageLabelsFile record and every
-// saved API diff (.plans/api/), and nothing else: .plans/imports/ must
+// NoChangesFile record, every UnmanageFile record (and a v0.4
+// .unmanage-labels one) and every saved API diff (.plans/api/), and
+// nothing else: .plans/imports/ must
 // survive, because a saved plan re-reads its imports file at apply. A missing
 // .plans/ is not an error.
 func removeStalePlans(dir string) error {
@@ -275,7 +276,7 @@ func removeStalePlans(dir string) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || (p != summary && p != changes && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".tfplan.nochanges") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
+		if d.IsDir() || (p != summary && p != changes && p != blobs && !strings.HasSuffix(p, ".tfplan") && !strings.HasSuffix(p, ".tfplan.nochanges") && !strings.HasSuffix(p, ".unmanage") && !strings.HasSuffix(p, ".unmanage-labels") && !strings.HasPrefix(p, api)) {
 			return nil
 		}
 		return os.Remove(p)

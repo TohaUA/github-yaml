@@ -45,6 +45,23 @@ run "new_repo_defaults_not_managed" {
   }
 }
 
+# An archived repository's vulnerability_alerts is ignored (schema, validate
+# warns): it has no alerts resource. So it must not decide whether security
+# updates are created either; only dependabot_security_updates does.
+run "archived_repo_ignores_alerts" {
+  command = plan
+
+  variables {
+    keep_security_updates = false
+    config                = { archived = true, security = { vulnerability_alerts = true, dependabot_security_updates = false } }
+  }
+
+  assert {
+    condition     = length(github_repository_dependabot_security_updates.this) == 0
+    error_message = "an archived repository's ignored vulnerability_alerts must not create github_repository_dependabot_security_updates"
+  }
+}
+
 run "new_repo_alerts_on_managed" {
   command = plan
 
