@@ -314,8 +314,10 @@ repositories", or install the read App on all repositories, to adopt by
 
 **Scope `public`** (kind `user`). The adopted repositories are public, so
 the run's logs, step summary and artifact may be public too, and it runs
-from a config repository of any visibility. Nothing in them carries an
-attribute value:
+from a config repository of any visibility. The logs and step summary
+carry names and counts, not attribute values. The artifact and the adopt
+pull request carry the adopted repositories' `repos/*.yaml`, which merging
+publishes anyway, and the plan summary:
 
 - `export` and `plan-all` print summaries only: `--log summary` is forced
   in a public-scope run when `CI=true`. `export` then prints `unsupported:

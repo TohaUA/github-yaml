@@ -863,9 +863,11 @@ token is the exception: GitHub answers 200 without the merge settings.
   opens a pull request as `github-actions[bot]` with the files and the plan
   summary from a separate job that holds only a write `GITHUB_TOKEN`.
   GitHub holds that pull request's CI until the owner (an organization
-  owner) selects "Approve workflows to run". In scope `public` no attribute
-  value reaches its logs, step summary, artifact or pull request, and the
-  unsupported baseline goes to the state repository only.
+  owner) selects "Approve workflows to run". In scope `public` the logs and
+  step summary carry names and counts, not attribute values; the artifact
+  and pull request carry the adopted repositories' `repos/*.yaml`, which
+  merging publishes anyway, and the unsupported baseline goes to the state
+  repository only.
 - `rotate-state-key.yml` runs only from a `workflow_dispatch` on `main`
   (since v0.5.0, both kinds); `rekey` runs in environment `apply` (in a
   public repository `apply-review`) with the write credential.
