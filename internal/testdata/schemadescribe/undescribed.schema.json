@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Fixture for TestSchemaUndescribed_FindsPlantedKeys: exactly four planted gaps.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "owner": {
+      "$ref": "#/$defs/team"
+    },
+    "rules": {
+      "description": "A list of rules.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "Rule name.",
+            "type": "string"
+          }
+        },
+        "patternProperties": {
+          "^x-": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "rules"
+        ]
+      },
+      "then": {
+        "properties": {
+          "env": {
+            "description": "Variable name -> variable.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "description": "Variable value.",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "team": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

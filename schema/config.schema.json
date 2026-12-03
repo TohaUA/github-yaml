@@ -16,6 +16,7 @@
       "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
     },
     "kind": {
+      "description": "user: a personal account, with repository stacks only; OpenTofu authenticates with GITHUB_TOKEN. org: an organization, which adds the org stack (org/*.yaml); OpenTofu authenticates as the organization's GitHub App (GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PEM_FILE).",
       "enum": [
         "user",
         "org"
@@ -42,6 +43,7 @@
       "additionalProperties": false,
       "properties": {
         "visibility": {
+          "description": "Which repositories this config repo manages, by their visibility on GitHub. public: public repositories only, and it needs state.mode git. private: every repository that is not public. all: every repository. Absent = all. validate reports a repo file whose effective visibility is outside it, and plan and export refuse a repository whose live visibility is outside it.",
           "enum": [
             "public",
             "private",
@@ -72,15 +74,18 @@
       ],
       "properties": {
         "bucket": {
+          "description": "S3 bucket that holds the state files.",
           "type": "string",
           "minLength": 1
         },
         "endpoint": {
+          "description": "URL of the S3 endpoint, starting with http:// or https:// (for example https://s3.example.test).",
           "type": "string",
           "format": "uri",
           "pattern": "^https?://"
         },
         "region": {
+          "description": "S3 region. The CLI turns off the backend's region validation, so any region name the store accepts works.",
           "type": "string",
           "minLength": 1
         },
@@ -151,11 +156,13 @@
             ],
             "properties": {
               "ci": {
+                "description": "The rendered CI callers. ci.unsafe auto needs repos.visibility private or all.",
                 "required": [
                   "unsafe"
                 ],
                 "properties": {
                   "unsafe": {
+                    "description": "ci.unsafe auto is refused in repos.visibility public.",
                     "const": "auto"
                   }
                 }
@@ -165,8 +172,10 @@
           "then": {
             "properties": {
               "repos": {
+                "description": "Which repositories this config repo manages. ci.unsafe auto needs repos.visibility private or all.",
                 "properties": {
                   "visibility": {
+                    "description": "With ci.unsafe auto: private or all. A public config repo keeps the required reviewer of environment apply-review for its unsafe plans.",
                     "enum": [
                       "private",
                       "all"
@@ -180,11 +189,13 @@
       ],
       "properties": {
         "state": {
+          "description": "Where OpenTofu state lives. ci needs state.mode git.",
           "required": [
             "mode"
           ],
           "properties": {
             "mode": {
+              "description": "Must be git when ci is set: only state.mode git has CI workflows; a config repo in state.mode s3 runs locally only.",
               "const": "git"
             }
           }
@@ -196,6 +207,7 @@
         ],
         "properties": {
           "kind": {
+            "description": "user or org. For kind org, ci needs ci.runner and repos.visibility private or all.",
             "const": "org"
           }
         }
@@ -203,13 +215,16 @@
       "then": {
         "properties": {
           "ci": {
+            "description": "The rendered CI callers. For kind org, ci.runner is required: it turns on the CI callers.",
             "required": [
               "runner"
             ]
           },
           "repos": {
+            "description": "Which repositories this config repo manages. Kind org with ci needs repos.visibility private or all.",
             "properties": {
               "visibility": {
+                "description": "For kind org with ci: private or all, because org CI keeps the state on this config repo's own state branch.",
                 "enum": [
                   "private",
                   "all"
@@ -227,11 +242,13 @@
     ],
     "properties": {
       "state": {
+        "description": "Where OpenTofu state lives. With state.mode git, backend is refused; otherwise backend is required.",
         "required": [
           "mode"
         ],
         "properties": {
           "mode": {
+            "description": "git or s3. git refuses backend; s3, or no state.mode, requires it.",
             "const": "git"
           }
         }
