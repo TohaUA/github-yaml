@@ -257,6 +257,12 @@ with `github_repository_pages` and Dependabot alerts with
      on an archived repository file that sets
      `security.vulnerability_alerts`, and export no longer writes it for
      an archived repository;
+   - archive a managed repository through the YAML (`archived: true`), not
+     on GitHub first: once the state holds its alerts resource, a
+     repository archived on GitHub cannot be planned (the provider's Read
+     of that resource fails on an archived repository), and `plan` refuses
+     it with the recovery: unarchive it on GitHub, set `archived: true`,
+     plan and apply;
    - `pages: null` (or no `pages`) on a managed site forgets
      `github_repository_pages` and leaves the site. v0.4 disabled the site;
    - `pages.source_branch` needs `build_type: legacy`. Validate refuses it

@@ -622,6 +622,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
 			return res, err
 		}
+		if err := e.archivedOnGitHubWithAlerts(s, ids, st); err != nil {
+			return res, err
+		}
 		// Leaving a part (labels, Pages, alerts): plan in the stack root
 		// (stackRoot), initialised like the shared one, and record the
 		// parts for apply.
@@ -949,6 +952,28 @@ func (e *engine) dropUnheldSecurityUpdates(s Stack, ids imports.Map, st *tfState
 	}
 	delete(ids, "dependabot_security_updates")
 	return imports.Write(e.importsFile(s), ids)
+}
+
+// archivedOnGitHubWithAlerts refuses a repo stack whose state holds
+// github_repository_vulnerability_alerts while GitHub shows the repository
+// archived (the import map has the repository but no vulnerability_alerts
+// entry: imports.Repo leaves it out for an archived repository). The
+// provider's Read of that resource fails on an archived repository, before
+// the removed block of the stack root (unmanagedParts) can forget it, so
+// the plan could only end in the provider's error. Archiving through the
+// YAML archives in the same apply that forgets the resource.
+func (e *engine) archivedOnGitHubWithAlerts(s Stack, ids imports.Map, st *tfState) error {
+	if st == nil || !st.has("github_repository_vulnerability_alerts") {
+		return nil
+	}
+	if _, live := ids["repository"]; !live {
+		return nil
+	}
+	if _, ok := ids["vulnerability_alerts"]; ok {
+		return nil
+	}
+	return fmt.Errorf("%s: %s/%s is archived on GitHub, but the state still holds its Dependabot alerts resource, which the provider cannot read on an archived repository; unarchive it on GitHub, set archived: true in repos/%s.yaml, then plan and apply: the apply archives it and forgets the alerts resource; nothing was planned",
+		StackName(s), e.cfg.Owner, s.Repo, s.Repo)
 }
 
 // pullState returns the state at the initialised backend, nil when none.
