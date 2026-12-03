@@ -568,7 +568,12 @@ the repository, retire the state with `forget --reason other
 The summary line gains ` CREATES REPOSITORY` when the plan creates the
 repository and ` live-not-in-yaml=<n>` when the root's `unmanaged` output
 lists live objects the YAML does not declare (each is printed as
-`  live, not in YAML: <section>[<key>]`). Gates read `resource_changes` of
+`  live, not in YAML: <section>[<key>]`). The environment `github-pages`
+and its deployment branch policies are not listed while the YAML does not
+declare `github-pages`: GitHub creates them whenever Pages is on. Declared,
+`github-pages` is managed like any environment, and `export` still writes
+it, so `export --check` reports it for a repository whose Pages the engine
+turned on. Gates read `resource_changes` of
 `tofu show -json`, never the summary text, and ignore output changes:
 
 - `adopt-clean` fails on a repository create, on live objects not in YAML,
