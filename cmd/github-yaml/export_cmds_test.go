@@ -915,6 +915,65 @@ func TestExportCheckUnsupported_PublicCIPrintsCounts(t *testing.T) {
 	}
 }
 
+// --no-baseline writes the YAML and no unsupported.txt; the unsupported
+// items still print.
+func TestExport_NoBaselineWritesNoUnsupported(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	t.Setenv("CI", "")
+	serveRoutes(t, fixtureRoutes(t, "user_base", "web"))
+	dir := writeTree(t, map[string]string{})
+	cfg := fmt.Sprintf(hdr, "config") + "owner: jdoe\nkind: user\nstate: {mode: git}\nrepos: {visibility: private}\n"
+	if err := os.WriteFile(filepath.Join(dir, "github-yaml.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := mustExport(t, "--repo", "web", "--no-baseline", "--dir", dir)
+	if _, err := os.Stat(filepath.Join(dir, "repos", "web.yaml")); err != nil {
+		t.Fatalf("repos/web.yaml: %v (stdout %q)", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsupported.txt written: %v", err)
+	}
+	if strings.Contains(out, "unsupported.txt") {
+		t.Errorf("stdout %q names unsupported.txt", out)
+	}
+}
+
+// In scope public, --no-baseline opens no state store: with no state
+// repository configured the export still runs, and prints its unsupported
+// items through the same path (a count line in public CI).
+func TestExport_NoBaselinePublicOpensNoStore(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	serveWeb(t, `[{"id":1},{"id":2}]`, 0)
+	t.Setenv(statestore.EnvStateRepo, "")
+	t.Setenv("CI", "true")
+	if code, out, errs := do("export", "--repo", "web", "--dir", dir); code != exitError {
+		t.Fatalf("without --no-baseline: code %d stdout %q stderr %q, want a store error", code, out, errs)
+	}
+	code, out, errs := do("export", "--repo", "web", "--no-baseline", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "unsupported: repos/web: 1 item(s) (listed in the state repository's unsupported.txt)\n") ||
+		strings.Contains(out+errs, "webhooks:") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "repos", "web.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, statestore.Dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s exists: %v", statestore.Dir, err)
+	}
+}
+
+// --no-baseline only applies to an export that writes files.
+func TestExport_NoBaselineRefusedWithChecks(t *testing.T) {
+	dir := writeTree(t, map[string]string{})
+	for _, chk := range []string{"--check", "--check-unsupported"} {
+		code, out, errs := do("export", chk, "--no-baseline", "--dir", dir)
+		if code != exitError || out != "" || errs != "export: --no-baseline only applies to an export that writes files\n" {
+			t.Errorf("%s: code %d stdout %q stderr %q", chk, code, out, errs)
+		}
+	}
+}
+
 func TestExportFlagConflicts(t *testing.T) {
 	dir := writeTree(t, map[string]string{})
 	for _, args := range [][]string{

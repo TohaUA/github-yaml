@@ -66,7 +66,10 @@ func writeFiles(dir string, files map[string][]byte, stdout io.Writer) error {
 // scope public, the state repository checkout (.state/<path>/), opened
 // first, never the config repo; there every export that writes it commits
 // and pushes it to the state repository before it exits
-// (runner.PushBaseline).
+// (runner.PushBaseline). --no-baseline (CI adoption's read-only export-plan
+// job; a separate job records the baseline) writes, reads and pushes no
+// unsupported.txt and, in scope public, opens no state store; the
+// unsupported items print as usual.
 // --check-unsupported compares only the unsupported list with unsupported.txt
 // (`+ <line>` / `- <line>`, exit 1), a day-2 gate; with --update it rewrites
 // unsupported.txt instead and touches no other file.
@@ -84,6 +87,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	check := fl.Bool("check", false, "compare a fresh export with the committed files; write nothing")
 	checkUns := fl.Bool("check-unsupported", false, "compare the live unsupported list with unsupported.txt; write nothing")
 	update := fl.Bool("update", false, "with --check-unsupported: rewrite unsupported.txt instead")
+	noBaseline := fl.Bool("no-baseline", false, "write and push no unsupported.txt (CI adoption records it in a separate job)")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -98,6 +102,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage("--update only applies with --check-unsupported")
 	case *check && *checkUns:
 		return usage("pass --check or --check-unsupported, not both")
+	case *noBaseline && (*check || *checkUns):
+		return usage("--no-baseline only applies to an export that writes files")
 	case (*check || *checkUns) && (*repo != "" || *org || *missing || *overwrite || *admins != ""):
 		return usage("--check and --check-unsupported cover the whole config; they take no target or write flag")
 	case *missing && (*repo != "" || *org):
@@ -141,8 +147,8 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	}
 	export.EngineVersion = engineVersion()
-	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil), publicCI: runner.PublicCI(cfg)}
-	if cfg.Scope() == config.ScopePublic {
+	x := exporter{dir: *dir, cfg: cfg, c: client, stdout: stdout, stderr: stderr, uns: runner.UnsupportedPath(cfg, nil), publicCI: runner.PublicCI(cfg), noBaseline: *noBaseline}
+	if cfg.Scope() == config.ScopePublic && !*noBaseline {
 		// The baseline lives in the state repository checkout, never in a
 		// public config repo: open the state clone before anything is read.
 		st, err := runner.OpenStore(cfg, client)
@@ -233,7 +239,8 @@ func scrubIdentity(cfg config.Config, err error) error {
 // pushBaseline, in scope public (x.st set), commits and pushes the baseline
 // an export wrote into the state clone (runner.PushBaseline) and returns
 // code, or exitError when the push fails (the commit then stays in .state/
-// for github-yaml state push). Outside scope public it returns code.
+// for github-yaml state push). Outside scope public, or with --no-baseline
+// (no store opened), it returns code.
 func (x exporter) pushBaseline(code int) int {
 	if x.st == nil {
 		return code
@@ -273,6 +280,7 @@ type exporter struct {
 	uns            string            // the unsupported baseline (runner.UnsupportedPath)
 	st             *statestore.Store // the state clone holding uns (scope public), else nil
 	publicCI       bool              // runner.PublicCI: print counts, never unsupported items
+	noBaseline     bool              // --no-baseline: read and write no unsupported.txt
 }
 
 // inScope refuses, outside scope all, a --repo whose live visibility
@@ -363,8 +371,12 @@ func (x exporter) repos(names []string, full, named bool) int {
 
 // mergeUnsupported rewrites unsupported.txt: the lines of every stack in got
 // are replaced by its new entries, lines whose stack drop reports are
-// removed, and the rest is kept. The file is always written, also empty.
+// removed, and the rest is kept. The file is always written, also empty,
+// except with --no-baseline (x.noBaseline), which neither reads nor writes it.
 func (x exporter) mergeUnsupported(got map[string][]string, drop func(stack string) bool) error {
+	if x.noBaseline {
+		return nil
+	}
 	old, _, err := runner.ReadUnsupported(x.uns)
 	if err != nil {
 		return err

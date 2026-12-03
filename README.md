@@ -178,6 +178,10 @@ reads a secret value.
   repository's lines. In scope `public` the file lives in the state
   repository, and the export commits and pushes it there in one
   `state: unsupported (<config-repo>@<sha>)` commit before it exits.
+- `--no-baseline` writes and pushes no `unsupported.txt` (CI adoption
+  records it in a separate job): the export reads and writes no baseline,
+  in scope `public` opens no state store, and still prints the unsupported
+  items. It is refused with `--check` and `--check-unsupported` (exit 2).
 - `export --check` re-exports every committed file in memory and lists
   `differs: <path>` / `missing: <path>` (exit 1); it proves an adoption only
   until the first edit. `export --check-unsupported` compares only the live
