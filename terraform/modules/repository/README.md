@@ -58,7 +58,7 @@ locked version, where only `web_commit_signoff_required` differs.
 | `is_template` | `is_template` | `false` | REST `default: false` |
 | `topics` | `topics` | `[]` | REST: none on create |
 | `default_branch` | `github_branch_default.branch` | `main` | GitHub's default branch name for new repos (an owner setting can change it); provider `github_repository` create rejects any other `default_branch` |
-| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos |
+| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos. `false` is not sent for a non-public repo when `org_forbids_private_forking` is true (the repo root sets it from `org/org.yaml` `settings.members_can_fork_private_repositories: false`): sending it there was reported to fail with 422 |
 | `features.issues` | `has_issues` | `true` | REST `default: true` |
 | `features.wiki` | `has_wiki` | `true` | REST `default: true` |
 | `features.projects` | `has_projects` | `true` | REST `default: true` |

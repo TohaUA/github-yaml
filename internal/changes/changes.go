@@ -24,7 +24,9 @@ type Stack struct {
 // stack; the result is never nil.
 //
 // Rules: repos/<r>.yaml affects <r>; defaults.yaml, github-yaml.yaml, go.mod
-// and go.sum affect every repo; org/*.yaml affects the org. For an org config
+// and go.sum affect every repo; org/*.yaml affects the org, and for an org
+// config org/org.yaml also affects every repo (repo stacks read its
+// settings.members_can_fork_private_repositories). For an org config
 // the org stack also reads runner_group and archived from repo files and
 // runner_group from defaults.yaml, so any repo or defaults change adds it.
 // Everything else (README, Taskfile, .github, docs, forgotten tombstones,
@@ -111,6 +113,10 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 			orgHit = orgHit || kind == "org"
 		case p == "github-yaml.yaml", p == "go.mod", p == "go.sum":
 			all = true
+			orgHit = orgHit || kind == "org"
+		case p == "org/org.yaml":
+			// Repo stacks read settings.members_can_fork_private_repositories.
+			all = all || kind == "org"
 			orgHit = orgHit || kind == "org"
 		case strings.HasPrefix(p, "org/") && strings.HasSuffix(p, ".yaml"):
 			orgHit = orgHit || kind == "org"
