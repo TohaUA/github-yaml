@@ -397,8 +397,31 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 			"rekey": {"Secrets present", "Rekey"},
 		},
 		adoptFile: {
-			"export-plan": {"Secrets present", "Plan", "Plan the organization"},
+			"export-plan": {"Secrets present", "Plan", "Plan the organization", "Push the baseline"},
 		},
+	}
+	// repoOnly are the steps that get GHYAML_STATE_REPO and no other state
+	// secret: adopt's Export opens the state clone of a public-scope
+	// adoption to commit the baseline, which is not encrypted, so it never
+	// holds the state key.
+	repoOnly := map[string]map[string][]string{
+		adoptFile: {"export-plan": {"Export"}},
+	}
+	for _, f := range engineWorkflows(t) {
+		for jn, names := range repoOnly[f.name] {
+			for _, n := range names {
+				got := stepSecrets(stepByName(t, f.w, jn, n))
+				var state []string
+				for _, s := range got {
+					if strings.HasPrefix(s, "GHYAML_STATE_") {
+						state = append(state, s)
+					}
+				}
+				if !slices.Equal(state, []string{"GHYAML_STATE_REPO"}) {
+					t.Errorf("%s job %s step %q state secrets = %v, want only GHYAML_STATE_REPO", f.name, jn, n, state)
+				}
+			}
+		}
 	}
 	for _, f := range engineWorkflows(t) {
 		jobs, ok := want[f.name]
@@ -419,6 +442,9 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 						continue
 					}
 					key = key || n == "GHYAML_STATE_KEY"
+					if n == "GHYAML_STATE_REPO" && slices.Contains(repoOnly[f.name][jn], s.Name) {
+						continue
+					}
 					if !slices.Contains(jobs[jn], s.Name) {
 						t.Errorf("%s job %s step %q gets state secret %s", f.name, jn, s.Name, n)
 					}
@@ -532,10 +558,13 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 		},
 		// v0.5.0: kind org relaxes the read PAT to optional; each job's
 		// Secrets present still requires it for kind user. No write secret.
+		// GHYAML_STATE_REPO (optional) names the state repository of a
+		// public-scope adoption.
 		adoptFile: {
-			inputs:     []string{"kind", "repos", "runner", "scope"},
-			required:   []string{"repos", "runner", "scope"},
-			secrets:    []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
+			inputs:   []string{"kind", "repos", "runner", "scope"},
+			required: []string{"repos", "runner", "scope"},
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN", "GHYAML_STATE_KEY",
+				"GHYAML_STATE_REPO"},
 			reqSecrets: []string{"GHYAML_STATE_KEY"},
 		},
 	}
@@ -1325,24 +1354,43 @@ func TestEngine_WriteTokenJobsNeedPreflight(t *testing.T) {
 	}
 }
 
-// uploadGate is the condition every artifact upload carries: the scope
+// uploadGate is the condition plan-apply's state upload carries: the scope
 // input and the live visibility both not public.
 const uploadGate = "inputs.scope != 'public' && github.event.repository.visibility != 'public'"
+
+// adoptUploadGate is the adopt upload's whole if: (v0.5.0, Q4): a name left
+// to adopt, and scope public (whose artifact carries only public
+// repositories' YAML and the summary) or a config repository that is not
+// public.
+const adoptUploadGate = "steps.export.outputs.names != '' && (inputs.scope == 'public' || github.event.repository.visibility != 'public')"
 
 // An upload of state (or of adopted YAML) is gated on the scope input and
 // the live visibility; in plan-apply, a failed state push in a public run
 // points to README "After exit 75" instead.
 func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
-	combos := []struct {
+	type combo struct {
 		scope, vis string
 		upload     bool
-	}{
+	}
+	combos := []combo{
 		{"private", "private", true},
 		{"all", "private", true},
 		{"public", "private", false},
 		{"private", "public", false},
 		{"all", "public", false},
 		{"public", "public", false},
+	}
+	// v0.5.0 (Q4): the adopt artifact of scope public holds only public
+	// repositories' YAML and the summary, so it is uploaded whatever the
+	// live visibility; outside scope public, never from a public config
+	// repository.
+	adoptCombos := []combo{
+		{"private", "private", true},
+		{"all", "private", true},
+		{"public", "private", true},
+		{"private", "public", false},
+		{"all", "public", false},
+		{"public", "public", true},
 	}
 	for _, f := range engineWorkflows(t) {
 		uploads := 0
@@ -1352,10 +1400,16 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 					continue
 				}
 				uploads++
-				if !strings.Contains(s.If, uploadGate) {
+				cs := combos
+				if f.name == adoptFile {
+					cs = adoptCombos
+					if s.If != adoptUploadGate {
+						t.Errorf("%s job %s step %q if %q, want %q", f.name, jn, s.Name, s.If, adoptUploadGate)
+					}
+				} else if !strings.Contains(s.If, uploadGate) {
 					t.Errorf("%s job %s step %q if %q lacks %q", f.name, jn, s.Name, s.If, uploadGate)
 				}
-				for _, c := range combos {
+				for _, c := range cs {
 					ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, c.vis, callInputs(c.scope, ""), nil)
 					ctx["steps"] = map[string]any{
 						"push":   map[string]any{"outcome": "failure"},
@@ -1611,7 +1665,7 @@ func TestEngine_AdoptArtifactCarriesDotPrefixedRepos(t *testing.T) {
 	plant(t, work, map[string]string{".sum": ""})
 	stage := filepath.Join(temp, "adopt")
 	if out, code := runStepScript(t, planStep, work, map[string]string{"NAMES": names, "OUT": stage, "GITHUB_STEP_SUMMARY": gsum,
-		"ARGS_LOG": filepath.Join(work, ".args")}, map[string]string{"go": fakeAdoptGo}); code != 0 {
+		"ARGS_LOG": filepath.Join(work, ".args"), "SCOPE": "private"}, map[string]string{"go": fakeAdoptGo}); code != 0 {
 		t.Fatalf("Plan failed (%d):\n%s", code, out)
 	}
 	staged := []string{"adopt/repos/.github.yaml", "adopt/repos/web.yaml", "adopt/summary.txt", "adopt/unsupported.txt"}
@@ -1633,8 +1687,36 @@ func TestEngine_AdoptArtifactCarriesDotPrefixedRepos(t *testing.T) {
 		}
 		plant(t, dl, map[string]string{strings.TrimPrefix(p, "adopt/"): string(b)})
 	}
-	if out, code := runStepScript(t, allow, "", map[string]string{"NAMES": names, "DIR": dl}, nil); code != 0 {
+	if out, code := runStepScript(t, allow, "", map[string]string{"NAMES": names, "DIR": dl, "SCOPE": "private"}, nil); code != 0 {
 		t.Errorf("allowlist refused a dot-prefixed repository (%d):\n%s", code, out)
+	}
+}
+
+// In scope public the baseline stays in the state repository: a Plan run
+// whose config directory holds an unsupported.txt (a stale one, committed
+// before) stages none, so the artifact, which a public config repository
+// publishes, never carries one.
+func TestEngine_AdoptArtifactNeverHoldsBaselineInPublic(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	planStep := stepByName(t, f.w, "export-plan", "Plan")
+	ups := uploadSteps(f)
+	if len(ups) != 1 {
+		t.Fatalf("%d upload steps in %s", len(ups), adoptFile)
+	}
+	for scope, want := range map[string][]string{
+		"public":  {"adopt/repos/web.yaml", "adopt/summary.txt"},
+		"private": {"adopt/repos/web.yaml", "adopt/summary.txt", "adopt/unsupported.txt"},
+	} {
+		work, temp := t.TempDir(), t.TempDir()
+		plant(t, work, map[string]string{"repos/web.yaml": "name: web\n", "unsupported.txt": "repos/web: x\n", ".sum": ""})
+		if out, code := runStepScript(t, planStep, work, map[string]string{"NAMES": "web", "OUT": filepath.Join(temp, "adopt"),
+			"GITHUB_STEP_SUMMARY": filepath.Join(work, ".sum"), "ARGS_LOG": filepath.Join(work, ".args"), "SCOPE": scope},
+			map[string]string{"go": fakeAdoptGo}); code != 0 {
+			t.Fatalf("scope %s: Plan failed (%d):\n%s", scope, code, out)
+		}
+		if got := artifactFiles(t, ups[0], work, temp); !slices.Equal(got, want) {
+			t.Errorf("scope %s: artifact holds %q, want %q", scope, got, want)
+		}
 	}
 }
 
@@ -2690,8 +2772,10 @@ func TestEngine_RotateValidatesKind(t *testing.T) {
 	}
 }
 
-// adoptRefusal is the design §6.1.3 message for a public-scope adopt.
-const adoptRefusal = "CI adoption is not available for public scope yet; use `task adopt-repo`"
+// adoptPublicConfigRefusal refuses CI adoption outside scope public in a
+// public config repository: its logs and artifact are public, and the
+// adopted repositories need not be.
+const adoptPublicConfigRefusal = "::error::this config repository is public; CI adoption outside scope public would publish non-public repositories. Use `task adopt-repo`"
 
 // adoptOrgPublicRefusal refuses kind org with scope public: organization CI
 // keeps its state on this repository's state branch.
@@ -2804,46 +2888,47 @@ func TestEngine_AdoptPreflight(t *testing.T) {
 	}
 }
 
-// Public scope gets no CI adoption in 0.3.0 (design §6.1.3): the first
-// step refuses it, and also a config repository whose live visibility is
-// public (its artifact and logs would be public).
-func TestEngine_AdoptPublicScopeRefused(t *testing.T) {
+// The CI adoption scope matrix (v0.5.0): kind user adopts in scope public
+// from a config repository of any visibility, and in scope private or all
+// only from one that is not public; kind org adopts in scope private or all
+// only, from one that is not public ("Only organization owners can write"
+// checks the visibility again). The first step, with no if:, refuses the
+// rest with an ::error:: line. Kind "" leaves KIND unset: a caller from
+// before v0.5.0, kind user.
+func TestEngine_AdoptScopeMatrix(t *testing.T) {
 	f := engineWorkflow(t, adoptFile)
 	first := f.w.Jobs["preflight"].Steps[0]
-	if first.If != "" {
-		t.Errorf("the first adopt step has if %q, want none", first.If)
+	if first.Name != "CI adoption scope" || first.If != "" {
+		t.Errorf("the first adopt step is %q with if %q, want CI adoption scope with none", first.Name, first.If)
 	}
 	if first.Env["SCOPE"] != "${{ inputs.scope }}" || first.Env["VIS"] != "${{ github.event.repository.visibility }}" || first.Env["KIND"] != "${{ inputs.kind }}" {
 		t.Errorf("the first adopt step env = %v", first.Env)
 	}
-	// kind "" leaves KIND unset (the rows from before v0.5.0); kind org is
-	// private or all scope only.
-	for _, tc := range []struct {
-		kind, scope, vis string
-		code             int
-		msg              string
-	}{
-		{"", "public", "public", 1, adoptRefusal},
-		{"", "public", "private", 1, adoptRefusal},
-		{"", "private", "public", 1, "::error::"},
-		{"", "all", "public", 1, "::error::"},
-		{"", "private", "private", 0, ""},
-		{"", "all", "private", 0, ""},
-		{"org", "private", "private", 0, ""},
-		{"org", "all", "private", 0, ""},
-		{"org", "public", "private", 1, adoptOrgPublicRefusal},
-		{"org", "private", "public", 1, "::error::"},
-	} {
-		env := map[string]string{"SCOPE": tc.scope, "VIS": tc.vis}
-		if tc.kind != "" {
-			env["KIND"] = tc.kind
-		}
-		out, code := runStepScript(t, first, "", env, nil)
-		if code != tc.code {
-			t.Errorf("kind %q scope %s live %s: exit %d, want %d\n%s", tc.kind, tc.scope, tc.vis, code, tc.code, out)
-		}
-		if tc.msg != "" && !strings.Contains(out, tc.msg) {
-			t.Errorf("kind %q scope %s live %s: output lacks %q:\n%s", tc.kind, tc.scope, tc.vis, tc.msg, out)
+	for _, kind := range []string{"", "user", "org"} {
+		for _, scope := range []string{"private", "all", "public"} {
+			for _, vis := range []string{"private", "internal", "public"} {
+				var msg string
+				switch {
+				case kind == "org" && scope == "public":
+					msg = adoptOrgPublicRefusal
+				case vis == "public" && scope != "public":
+					msg = adoptPublicConfigRefusal
+				}
+				env := map[string]string{"SCOPE": scope, "VIS": vis}
+				if kind != "" {
+					env["KIND"] = kind
+				}
+				out, code := runStepScript(t, first, "", env, nil)
+				if want := map[bool]int{true: 1, false: 0}[msg != ""]; code != want {
+					t.Errorf("kind %q scope %s live %s: exit %d, want %d\n%s", kind, scope, vis, code, want, out)
+				}
+				if msg != "" && !strings.Contains(out, msg) {
+					t.Errorf("kind %q scope %s live %s: output lacks %q:\n%s", kind, scope, vis, msg, out)
+				}
+				if msg == "" && strings.Contains(out, "::error::") {
+					t.Errorf("kind %q scope %s live %s: passes with an ::error:: line:\n%s", kind, scope, vis, out)
+				}
+			}
 		}
 	}
 }
@@ -3126,7 +3211,7 @@ func TestEngine_AdoptOrgPlanAfterArtifactCopy(t *testing.T) {
 	first := "repos/web: 1 to import.\n# digest: sha256:" + digestA + "\n"
 	planGo := `mkdir -p .plans && printf 'repos/web: 1 to import.\n# digest: sha256:%s\n' "` + digestA + `" > .plans/summary.txt`
 	if out, code := runStepScript(t, stepByName(t, f.w, "export-plan", "Plan"), dir, map[string]string{"NAMES": "web", "OUT": stage,
-		"GITHUB_STEP_SUMMARY": filepath.Join(dir, ".sum")}, map[string]string{"go": planGo}); code != 0 {
+		"GITHUB_STEP_SUMMARY": filepath.Join(dir, ".sum"), "SCOPE": "private"}, map[string]string{"go": planGo}); code != 0 {
 		t.Fatalf("Plan failed (%d):\n%s", code, out)
 	}
 	before := stagedTree(t, stage)
@@ -3305,8 +3390,8 @@ func TestEngine_OpenPRHasNoPAT(t *testing.T) {
 // summary.txt, each a regular file, and every requested file present.
 func TestEngine_OpenPRFileAllowlist(t *testing.T) {
 	s := stepByName(t, engineWorkflow(t, adoptFile).w, "open-pr", "Allowed files only")
-	if s.Env["NAMES"] != "${{ needs.export-plan.outputs.names }}" {
-		t.Errorf("allowlist NAMES = %q", s.Env["NAMES"])
+	if s.Env["NAMES"] != "${{ needs.export-plan.outputs.names }}" || s.Env["SCOPE"] != "${{ inputs.scope }}" {
+		t.Errorf("allowlist NAMES = %q SCOPE = %q", s.Env["NAMES"], s.Env["SCOPE"])
 	}
 	good := map[string]string{"repos/web.yaml": "name: web\n", "repos/api.yaml": "name: api\n", "unsupported.txt": "", "summary.txt": "repos/web: 1 to import.\n"}
 	with := func(extra map[string]string, drop ...string) map[string]string {
@@ -3323,10 +3408,12 @@ func TestEngine_OpenPRFileAllowlist(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
+		scope   string // "" is private
 		names   string
 		files   map[string]string
 		symlink [2]string
 		code    int
+		msg     string
 	}{
 		{name: "requested files", names: "web api", files: good},
 		{name: "no unsupported.txt", names: "web api", files: with(nil, "unsupported.txt")},
@@ -3340,6 +3427,16 @@ func TestEngine_OpenPRFileAllowlist(t *testing.T) {
 		{name: "a symlink out of the artifact", names: "web api", files: with(nil, "repos/api.yaml"), symlink: [2]string{"repos/api.yaml", "../../x"}, code: 1},
 		{name: "a name crafted to span entries", names: "web api", files: with(map[string]string{"summary.txt unsupported.txt": "x"}), code: 1},
 		{name: "no names", names: "", files: good, code: 1},
+		// Scope public: the baseline stays in the state repository, so an
+		// unsupported.txt in the artifact is refused, by name.
+		{name: "public: requested files", scope: "public", names: "web", files: map[string]string{"repos/web.yaml": "name: web\n", "summary.txt": "x\n"}},
+		{name: "public: unsupported.txt", scope: "public", names: "web", files: map[string]string{"repos/web.yaml": "name: web\n", "summary.txt": "x\n", "unsupported.txt": ""},
+			code: 1, msg: "::error::the artifact holds unsupported.txt, which a public-scope adoption never commits"},
+		{name: "public: unsupported.txt a symlink", scope: "public", names: "web", files: map[string]string{"repos/web.yaml": "name: web\n", "summary.txt": "x\n"},
+			symlink: [2]string{"unsupported.txt", "summary.txt"}, code: 1, msg: "::error::the artifact holds unsupported.txt"},
+		{name: "public: no names", scope: "public", names: "", files: map[string]string{"summary.txt": "x\n"}, code: 1},
+		{name: "public: blank names", scope: "public", names: "  ", files: map[string]string{"summary.txt": "x\n"}, code: 1, msg: "::error::no repository names to adopt"},
+		{name: "public: another repo", scope: "public", names: "web", files: map[string]string{"repos/web.yaml": "x", "summary.txt": "x\n", "repos/other.yaml": "x"}, code: 1},
 	} {
 		dir := t.TempDir()
 		for p, body := range tc.files {
@@ -3356,12 +3453,19 @@ func TestEngine_OpenPRFileAllowlist(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out, code := runStepScript(t, s, "", map[string]string{"NAMES": tc.names, "DIR": dir}, nil)
+		scope := tc.scope
+		if scope == "" {
+			scope = "private"
+		}
+		out, code := runStepScript(t, s, "", map[string]string{"NAMES": tc.names, "DIR": dir, "SCOPE": scope}, nil)
 		if code != tc.code {
 			t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
 		}
 		if code != 0 && !strings.Contains(out, "::error::") {
 			t.Errorf("%s: refused without an ::error:: line:\n%s", tc.name, out)
+		}
+		if tc.msg != "" && !strings.Contains(out, tc.msg) {
+			t.Errorf("%s: output lacks %q:\n%s", tc.name, tc.msg, out)
 		}
 	}
 }
@@ -3463,8 +3567,8 @@ func TestEngine_AdoptExportStep(t *testing.T) {
 			t.Errorf("%s: skipped = %q, want %q", tc.name, outs["skipped"], tc.skipped)
 		}
 		for _, n := range strings.Fields(tc.exported) {
-			if !strings.Contains(string(log), "tool github-yaml export --repo "+n+"\n") {
-				t.Errorf("%s: %s not exported with export --repo:\n%s", tc.name, n, log)
+			if !strings.Contains(string(log), "tool github-yaml export --repo "+n+" --no-push\n") {
+				t.Errorf("%s: %s not exported with export --repo %s --no-push:\n%s", tc.name, n, n, log)
 			}
 		}
 		if tc.skipped != "" {
@@ -3497,7 +3601,13 @@ func TestEngine_AdoptPlanStep(t *testing.T) {
 			t.Errorf("kind %s: Plan GITHUB_TOKEN = %q, want %q", kind, got, want)
 		}
 	}
-	for _, rc := range []string{"0", "1"} {
+	if s.Env["SCOPE"] != "${{ inputs.scope }}" {
+		t.Errorf("Plan env SCOPE = %q, want ${{ inputs.scope }}", s.Env["SCOPE"])
+	}
+	// Scope public keeps the baseline in the state repository: a config
+	// directory's unsupported.txt is never staged there.
+	for _, tc := range []struct{ rc, scope string }{{"0", "private"}, {"1", "private"}, {"0", "public"}} {
+		rc := tc.rc
 		dir := t.TempDir()
 		for _, n := range []string{"web", "api", "old"} {
 			if err := os.MkdirAll(filepath.Join(dir, "repos"), 0o755); err != nil {
@@ -3515,7 +3625,7 @@ func TestEngine_AdoptPlanStep(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, code := runStepScript(t, s, dir, map[string]string{"NAMES": "web api", "OUT": stage, "GITHUB_STEP_SUMMARY": gsum,
-			"ARGS_LOG": args, "FAKE_PLAN_RC": rc}, map[string]string{"go": fakeAdoptGo})
+			"ARGS_LOG": args, "FAKE_PLAN_RC": rc, "SCOPE": tc.scope}, map[string]string{"go": fakeAdoptGo})
 		log, _ := os.ReadFile(args)
 		if want := "tool github-yaml plan-all --only repos/web,repos/api --require adopt-clean --classify --secrets env --log summary\n"; string(log) != want {
 			t.Errorf("rc %s: go called as %q, want %q", rc, log, want)
@@ -3545,8 +3655,138 @@ func TestEngine_AdoptPlanStep(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("Plan failed (%d):\n%s", code, out)
 		}
-		if want := []string{"repos/api.yaml", "repos/web.yaml", "summary.txt", "unsupported.txt"}; !slices.Equal(staged, want) {
-			t.Errorf("staged %v, want %v", staged, want)
+		want := []string{"repos/api.yaml", "repos/web.yaml", "summary.txt", "unsupported.txt"}
+		if tc.scope == "public" {
+			want = []string{"repos/api.yaml", "repos/web.yaml", "summary.txt"}
+		}
+		if !slices.Equal(staged, want) {
+			t.Errorf("scope %s: staged %v, want %v", tc.scope, staged, want)
+		}
+	}
+}
+
+// The state repository and the read PAT of a public-scope adoption: kind
+// user only, the kind expression of plan-apply (TestEngine_OrgNeverTakesStateRepoSecret
+// checks kind org for every step).
+const (
+	adoptStateRepoExpr     = "${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}"
+	adoptBaselineTokenExpr = "${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	adoptBaselineStep      = "Push the baseline"
+	adoptBaselineIf        = "steps.export.outputs.names != '' && inputs.scope == 'public' && inputs.kind != 'org'"
+)
+
+// adoptPublicCtx is adoptCtx for scope public, with GHYAML_STATE_REPO set.
+func adoptPublicCtx(t *testing.T, w workflow, kind string) map[string]any {
+	t.Helper()
+	ctx := adoptCtx(t, w, kind)
+	ctx["inputs"].(map[string]any)["scope"] = "public"
+	ctx["secrets"].(map[string]any)["GHYAML_STATE_REPO"] = "other/state"
+	return ctx
+}
+
+// In scope public, unsupported.txt lives in the state repository that
+// GHYAML_STATE_REPO names: Export and Plan get it (kind user only), and
+// Export commits the baseline there without pushing it (--no-push), so
+// nothing reaches the state repository before the plan is adopt-clean.
+func TestEngine_AdoptPublicExportUsesStateRepo(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	for _, n := range []string{"Export", "Plan"} {
+		s := stepByName(t, f.w, "export-plan", n)
+		if s.Env["GITHUB_YAML_STATE_REPO"] != adoptStateRepoExpr {
+			t.Errorf("%s GITHUB_YAML_STATE_REPO = %q, want %q", n, s.Env["GITHUB_YAML_STATE_REPO"], adoptStateRepoExpr)
+		}
+		for kind, want := range map[string]string{"user": "other/state", "org": ""} {
+			if got := envIn(t, s, adoptPublicCtx(t, f.w, kind))["GITHUB_YAML_STATE_REPO"]; got != want {
+				t.Errorf("kind %s: %s GITHUB_YAML_STATE_REPO = %q, want %q", kind, n, got, want)
+			}
+		}
+	}
+	s := stepByName(t, f.w, "export-plan", "Export")
+	dir := t.TempDir()
+	plant(t, dir, map[string]string{".out": "", ".sum": ""})
+	env := envIn(t, s, adoptPublicCtx(t, f.w, "user"))
+	for k, v := range map[string]string{"GITHUB_OUTPUT": filepath.Join(dir, ".out"), "GITHUB_STEP_SUMMARY": filepath.Join(dir, ".sum"),
+		"ARGS_LOG": filepath.Join(dir, ".args"), "EMPTY_MSG": export.EmptyRepository, "FAKE_NAMES": "web"} {
+		env[k] = v
+	}
+	if out, code := runStepScript(t, s, dir, env, map[string]string{"go": fakeAdoptGo}); code != 0 {
+		t.Fatalf("Export failed (%d):\n%s", code, out)
+	}
+	if log, _ := os.ReadFile(filepath.Join(dir, ".args")); !strings.Contains(string(log), "tool github-yaml export --repo web --no-push\n") {
+		t.Errorf("Export did not run export --repo web --no-push:\n%s", log)
+	}
+}
+
+// Push the baseline pushes the baseline Export committed to the state
+// repository, with state push --baseline-only, only after the adopt plan
+// passed (and the organization plan, which never runs with it), and before
+// the upload; kind user in scope public only. A failed push fails the job,
+// so nothing is uploaded and no pull request is opened.
+func TestEngine_AdoptBaselinePushAfterGates(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	j := f.w.Jobs["export-plan"]
+	p, o, b := stepIndex(j, "Plan"), stepIndex(j, adoptOrgPlanStep), stepIndex(j, adoptBaselineStep)
+	u := slices.IndexFunc(j.Steps, func(s wfStep) bool { return strings.Contains(s.Uses, "upload-artifact") })
+	if p < 0 || o <= p || b <= o || u <= b {
+		t.Fatalf("export-plan: Plan %d, %s %d, %s %d, upload %d; want that order", p, adoptOrgPlanStep, o, adoptBaselineStep, b, u)
+	}
+	s := j.Steps[b]
+	if s.If != adoptBaselineIf {
+		t.Errorf("%s if = %q, want %q", s.Name, s.If, adoptBaselineIf)
+	}
+	for _, tc := range []struct {
+		name, kind, scope, names string
+		runs                     bool
+	}{
+		{"user public", "user", "public", "web", true},
+		{"no kind public", "", "public", "web", true},
+		{"user public, nothing left", "user", "public", "", false},
+		{"user private", "user", "private", "web", false},
+		{"user all", "user", "all", "web", false},
+		{"org public", "org", "public", "web", false},
+		{"org private", "org", "private", "web", false},
+	} {
+		in := map[string]any{"runner": testRunner, "scope": tc.scope, "repos": "web"}
+		if tc.kind != "" {
+			in["kind"] = tc.kind
+		}
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "public", withInputDefaults(t, f.w, in), nil)
+		ctx["steps"].(map[string]any)["export"] = map[string]any{"outputs": map[string]any{"names": tc.names}}
+		if got := runsIn(t, s.If, ctx); got != tc.runs {
+			t.Errorf("%s: runs = %v, want %v", tc.name, got, tc.runs)
+		}
+	}
+	want := map[string]string{
+		"GITHUB_TOKEN":           adoptBaselineTokenExpr,
+		"GITHUB_YAML_STATE_KEY":  "${{ secrets.GHYAML_STATE_KEY }}",
+		"GITHUB_YAML_STATE_REPO": adoptStateRepoExpr,
+	}
+	if fmt.Sprint(s.Env) != fmt.Sprint(want) {
+		t.Errorf("%s env = %v, want %v", s.Name, s.Env, want)
+	}
+	env := envIn(t, s, adoptPublicCtx(t, f.w, "user"))
+	for k, v := range map[string]string{"GITHUB_TOKEN": "read", "GITHUB_YAML_STATE_KEY": "k:p", "GITHUB_YAML_STATE_REPO": "other/state"} {
+		if env[k] != v {
+			t.Errorf("user %s %s = %q, want %q", s.Name, k, env[k], v)
+		}
+	}
+	const fakeGo = `echo "$*" >> "$ARGS_LOG"; exit "${FAKE_RC:-0}"`
+	for _, rc := range []string{"0", "1", "2"} {
+		dir := t.TempDir()
+		env := map[string]string{"ARGS_LOG": filepath.Join(dir, ".args"), "FAKE_RC": rc}
+		out, code := runStepScript(t, s, dir, env, map[string]string{"go": fakeGo})
+		log, _ := os.ReadFile(filepath.Join(dir, ".args"))
+		if want := "tool github-yaml state push --baseline-only --secrets env\n"; string(log) != want {
+			t.Errorf("rc %s: go called as %q, want %q", rc, log, want)
+		}
+		if rc == "0" {
+			if code != 0 {
+				t.Errorf("rc 0: exit %d\n%s", code, out)
+			}
+			continue
+		}
+		if code != 1 || !strings.Contains(out, "::error::the unsupported baseline was not pushed to the state repository; nothing adopted. Re-run this job") {
+			t.Errorf("rc %s: exit %d, want 1 with the ::error:: line\n%s", rc, code, out)
 		}
 	}
 }
@@ -3565,7 +3805,16 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 			t.Errorf("step %q RUN_ID %q RUN_ATTEMPT %q, want github.run_id and github.run_attempt", s.Name, s.Env["RUN_ID"], s.Env["RUN_ATTEMPT"])
 		}
 	}
-	for _, ghRC := range []int{0, 1} {
+	if push.Env["SCOPE"] != "${{ inputs.scope }}" {
+		t.Errorf("step %q SCOPE = %q, want ${{ inputs.scope }}", push.Name, push.Env["SCOPE"])
+	}
+	// Scope public: an unsupported.txt in the artifact (as if planted past
+	// the allowlist) is never committed to the adopt branch.
+	for _, tc := range []struct {
+		scope string
+		ghRC  int
+	}{{"private", 0}, {"private", 1}, {"public", 0}} {
+		ghRC := tc.ghRC
 		tmp := t.TempDir()
 		genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}
 		git := func(dir string, args ...string) string {
@@ -3607,15 +3856,20 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := map[string]string{"NAMES": "web", "SKIPPED": "empty", "DIR": art, "GITHUB_TOKEN": "tok", "REPO": "example-user/github-config",
-			"RUN_ID": "123", "RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": gsum, "GH_LOG": ghlog, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1"}
+			"RUN_ID": "123", "RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": gsum, "GH_LOG": ghlog, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
+			"SCOPE": tc.scope}
 		if out, code := runStepScript(t, push, work, env, nil); code != 0 {
 			t.Fatalf("push failed (%d):\n%s", code, out)
 		}
 		if got := git(bare, "log", "-1", "--format=%an <%ae>", "refs/heads/adopt/123-1"); got != "github-yaml <41898282+github-actions[bot]@users.noreply.github.com>" {
 			t.Errorf("adopt commit author %q", got)
 		}
-		if got := git(bare, "diff", "--name-only", "main", "adopt/123-1"); got != "repos/web.yaml\nunsupported.txt" {
-			t.Errorf("adopt commit changes %q, want repos/web.yaml and unsupported.txt", got)
+		wantChanged := "repos/web.yaml\nunsupported.txt"
+		if tc.scope == "public" {
+			wantChanged = "repos/web.yaml"
+		}
+		if got := git(bare, "diff", "--name-only", "main", "adopt/123-1"); got != wantChanged {
+			t.Errorf("scope %s: adopt commit changes %q, want %q", tc.scope, got, wantChanged)
 		}
 		fake := map[string]string{"gh": fmt.Sprintf(`echo "$*" >> "$GH_LOG"; for a; do case $prev in --body-file) cat "$a" >> "$GH_LOG" ;; esac; prev=$a; done; exit %d`, ghRC)}
 		out, code := runStepScript(t, pr, work, env, fake)

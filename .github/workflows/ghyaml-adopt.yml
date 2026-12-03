@@ -2,9 +2,9 @@
 # §6.4).
 #
 # Called only by a config repository's adopt.yml, which `init` and `upgrade`
-# render (private and all scope only) and pin to a tagged commit of this file
-# (docs/ci.md). It is never triggered in this repository. It holds no owner
-# data: the runner, the scope, the names and the secrets come from the caller.
+# render and pin to a tagged commit of this file (docs/ci.md). It is never
+# triggered in this repository. It holds no owner data: the runner, the
+# scope, the names and the secrets come from the caller.
 #
 # preflight checks who dispatched it and where. export-plan exports each
 # name with the read credential and plans the new stacks adopt-clean (kind
@@ -24,10 +24,30 @@
 # Adopt runs only from a workflow_dispatch on main, for both kinds. It takes
 # no write secret of either kind.
 #
+# Scope public (kind user only; since v0.5.0): the adopted repositories are
+# public, so the logs, the step summaries and the artifact may be public
+# too, and CI adoption runs from a config repository of any visibility.
+# export and plan-all print no attribute value there (--log summary is
+# forced in a public-scope CI run), and adopt-check's refusals name no
+# visibility, owner or other name. The unsupported baseline
+# (unsupported.txt) never enters this repository, the artifact or the adopt
+# branch: it lives in the state repository GHYAML_STATE_REPO names. Export
+# commits it there without pushing it (export --no-push), and Push the
+# baseline pushes it (state push --baseline-only) only after the adopt plan
+# is adopt-clean; a run that is not pushes nothing. That push uses the read
+# PAT, from a job without an environment and outside the state concurrency
+# group, so the read PAT's selection must include the state repository with
+# Contents read and write. Outside scope public, a public config repository
+# gets no CI adoption: its logs and artifact would publish repositories that
+# need not be public.
+#
 # Secrets, mapped onto the variables the engine reads. Both kinds:
 #   GHYAML_STATE_KEY   the state key, <key-id>:<passphrase> (plan)
 # Kind user:
-#   GHYAML_READ_TOKEN  read PAT (preflight, adopt-check, export, plan)
+#   GHYAML_READ_TOKEN  read PAT (preflight, adopt-check, export, plan; in
+#                      scope public also Push the baseline)
+#   GHYAML_STATE_REPO  scope public only: owner/name of the private state
+#                      repository (export, plan, Push the baseline)
 # Kind org (inputs.kind org; scope private or all, so the state stays on
 # this repository's state branch); each App token is minted by
 # create-github-app-token right before the step that uses it, and is the
@@ -60,7 +80,7 @@ on:
         type: string
         required: true
       scope:
-        description: private or all (public scope has no CI adoption yet); must equal repos.visibility
+        description: private, public or all; must equal repos.visibility
         type: string
         required: true
       repos:
@@ -84,6 +104,8 @@ on:
         required: false
       GHYAML_BILLING_EMAIL:
         required: false
+      GHYAML_STATE_REPO:
+        required: false
 
 # The go.mod version of the engine, minus any prerelease suffix, must equal
 # this (Engine version step). A release never carries a suffix here.
@@ -102,9 +124,10 @@ jobs:
       contents: read
     steps:
       # The artifact holds repository YAML and the logs list repository
-      # names: never in a public config repository, whatever the scope.
-      # Kind org keeps its state on this repository's state branch, so its
-      # CI is private or all scope only.
+      # names: outside scope public, never in a public config repository.
+      # Scope public adopts only public repositories, from a config
+      # repository of any visibility. Kind org keeps its state on this
+      # repository's state branch, so its CI is private or all scope only.
       - name: CI adoption scope
         env:
           SCOPE: ${{ inputs.scope }}
@@ -116,12 +139,8 @@ jobs:
             echo "::error::organization CI adoption is private or all scope only"
             exit 1
           fi
-          if [ "$SCOPE" = public ]; then
-            echo "::error::CI adoption is not available for public scope yet; use \`task adopt-repo\`"
-            exit 1
-          fi
-          if [ "$VIS" = public ]; then
-            echo "::error::this config repository is public; CI adoption would publish the adopted files. Use \`task adopt-repo\`"
+          if [ "$VIS" = public ] && [ "$SCOPE" != public ]; then
+            echo "::error::this config repository is public; CI adoption outside scope public would publish non-public repositories. Use \`task adopt-repo\`"
             exit 1
           fi
       - name: Kind input
@@ -345,11 +364,12 @@ jobs:
         run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND"
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
           GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
           GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
@@ -451,11 +471,15 @@ jobs:
       # resolves missing; only its output is exported. An empty repository
       # (export exits 1 with the export.EmptyRepository text) is skipped;
       # any other export failure fails the job. For kind org adopt-check
-      # sees only the repositories the read App is installed on.
+      # sees only the repositories the read App is installed on. In scope
+      # public export writes unsupported.txt into the state clone and
+      # commits it there without pushing (--no-push, a no-op in the other
+      # scopes); Push the baseline pushes it after the plan.
       - name: Export
         id: export
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app_export.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           REPOS: ${{ inputs.repos }}
         run: |
           set -euo pipefail
@@ -467,7 +491,7 @@ jobs:
           err=$(mktemp)
           for n in $names; do
             rc=0
-            go tool github-yaml export --repo "$n" 2> "$err" || rc=$?
+            go tool github-yaml export --repo "$n" --no-push 2> "$err" || rc=$?
             cat "$err" >&2
             if [ "$rc" -eq 0 ]; then
               exported="$exported${exported:+ }$n"
@@ -498,19 +522,23 @@ jobs:
           owner: ${{ github.repository_owner }}
       # Only the new stacks are planned, so stacks with pending changes do
       # not block the adoption. The App variables are empty for kind user;
-      # the engine drops GITHUB_APP_* for user stacks.
+      # the engine drops GITHUB_APP_* for user stacks. In scope public the
+      # baseline stays in the state clone: unsupported.txt is staged only in
+      # the other scopes, whatever the config directory holds.
       - name: Plan
         id: plan
         if: steps.export.outputs.names != ''
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app_plan.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
           GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app_plan.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
           NAMES: ${{ steps.export.outputs.names }}
           OUT: ${{ runner.temp }}/adopt
+          SCOPE: ${{ inputs.scope }}
         run: |
           set -euo pipefail
           list=''
@@ -531,7 +559,7 @@ jobs:
           fi
           mkdir -p "$OUT/repos"
           for n in $NAMES; do cp -- "repos/$n.yaml" "$OUT/repos/$n.yaml"; done
-          if [ -f unsupported.txt ]; then cp -- unsupported.txt "$OUT/unsupported.txt"; fi
+          if [ "$SCOPE" != public ] && [ -f unsupported.txt ]; then cp -- unsupported.txt "$OUT/unsupported.txt"; fi
           cp -- .plans/summary.txt "$OUT/summary.txt"
       - name: Read App token for the organization plan
         id: read_app_org
@@ -573,8 +601,27 @@ jobs:
             echo "::error::the organization plan is not no-changes (exit $rc); no pull request"
             exit 1
           fi
-      # Private repository YAML: never where the scope or the live visibility
-      # is public (artifacts of a public repository are public).
+      # Scope public (kind user): push the baseline Export committed in the
+      # state clone, now that the plan is adopt-clean. --baseline-only
+      # refuses any other change in the clone. With the read PAT (see the
+      # header). A failure fails the job: nothing is uploaded and no pull
+      # request is opened.
+      - name: Push the baseline
+        if: steps.export.outputs.names != '' && inputs.scope == 'public' && inputs.kind != 'org'
+        env:
+          GITHUB_TOKEN: ${{ inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_YAML_STATE_REPO: ${{ inputs.kind != 'org' && secrets.GHYAML_STATE_REPO || '' }}
+        run: |
+          set -euo pipefail
+          go tool github-yaml state push --baseline-only --secrets env || {
+            echo "::error::the unsupported baseline was not pushed to the state repository; nothing adopted. Re-run this job"
+            exit 1
+          }
+      # Repository YAML of scope private or all: never where the live
+      # visibility is public (artifacts of a public repository are public).
+      # Scope public stages only public repositories' YAML and the summary
+      # (never unsupported.txt), so it uploads whatever the visibility.
       # The staged files by name, never the directory. A repository name may
       # start with a dot (.github), and the action leaves dot-names out
       # unless include-hidden-files is true.
@@ -582,7 +629,7 @@ jobs:
       # The name carries no attempt, so that open-pr re-run alone finds what
       # the earlier attempt uploaded.
       - name: Upload the adopted files
-        if: steps.export.outputs.names != '' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        if: steps.export.outputs.names != '' && (inputs.scope == 'public' || github.event.repository.visibility != 'public')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: adopt-${{ github.run_id }}
@@ -625,17 +672,25 @@ jobs:
         with:
           name: adopt-${{ github.run_id }}
           path: ${{ runner.temp }}/adopt
-      # repos/<name>.yaml for each exported name, unsupported.txt and
-      # summary.txt (read, not committed), each a regular file; anything
-      # else in the artifact fails the job.
+      # repos/<name>.yaml for each exported name, unsupported.txt (not in
+      # scope public) and summary.txt (read, not committed), each a regular
+      # file; anything else in the artifact fails the job.
       - name: Allowed files only
         env:
           NAMES: ${{ needs.export-plan.outputs.names }}
           DIR: ${{ runner.temp }}/adopt
+          SCOPE: ${{ inputs.scope }}
         run: |
           set -euo pipefail
           cd "$DIR"
-          allowed=(summary.txt unsupported.txt)
+          allowed=(summary.txt)
+          if [ "$SCOPE" != public ]; then
+            allowed+=(unsupported.txt)
+          elif [ -e unsupported.txt ] || [ -L unsupported.txt ]; then
+            echo "::error::the artifact holds unsupported.txt, which a public-scope adoption never commits"
+            exit 1
+          fi
+          count=0
           for n in $NAMES; do
             case $n in
               . | .. | *[!A-Za-z0-9._-]*)
@@ -647,8 +702,9 @@ jobs:
               exit 1
             fi
             allowed+=("repos/$n.yaml")
+            count=$((count + 1))
           done
-          if [ "${#allowed[@]}" -eq 2 ]; then
+          if [ "$count" -eq 0 ]; then
             echo "::error::no repository names to adopt"
             exit 1
           fi
@@ -674,6 +730,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_TOKEN: ${{ github.token }}
+          SCOPE: ${{ inputs.scope }}
         run: |
           set -euo pipefail
           branch="adopt/$RUN_ID-$RUN_ATTEMPT"
@@ -683,7 +740,8 @@ jobs:
             cp -- "$DIR/repos/$n.yaml" "repos/$n.yaml"
             git add -- "repos/$n.yaml"
           done
-          if [ -f "$DIR/unsupported.txt" ]; then
+          # Scope public: the baseline is in the state repository, never here.
+          if [ "$SCOPE" != public ] && [ -f "$DIR/unsupported.txt" ]; then
             cp -- "$DIR/unsupported.txt" unsupported.txt
             git add -- unsupported.txt
           fi
