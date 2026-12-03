@@ -832,6 +832,15 @@ compared` for it). The scaffolded Taskfile runs
 `export` with the operator's gh token as `GH_TOKEN`, which the CLI prefers
 over `GITHUB_TOKEN`.
 
+A repository the plan creates is not in either PAT's selection when the
+PATs are limited to selected repositories: GitHub does not add a
+repository a fine-grained token creates to that token's selection. The
+apply that creates it then fails after the create, leaving the repository
+on GitHub without the rest of its settings, and the next plan's preflight
+reports that the token cannot see its merge settings. Once the repository
+exists, add it to the selection of both PATs, then run the apply again. A
+PAT with access to all repositories needs no such step.
+
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
 header `X-Accepted-GitHub-Permissions`. A missing Contents write on the plan
