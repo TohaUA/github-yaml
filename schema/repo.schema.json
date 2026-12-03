@@ -62,7 +62,7 @@
       "type": "string"
     },
     "features": {
-      "description": "Repository features: issues, wiki, projects, discussions and downloads. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
+      "description": "Repository features: issues, wiki, projects and discussions. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/features"
     },
     "merge": {
@@ -455,7 +455,7 @@
           ]
         },
         "source_branch": {
-          "description": "Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy.",
+          "description": "Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy and refuses it when build_type is workflow.",
           "type": [
             "string",
             "null"

@@ -13,8 +13,8 @@ The fine-grained permissions of the four CI tokens. A user's config repository u
 | Actions | read | read | read | read | environments and their deployment branch policies |
 | Contents | read and write | read and write | read and write | read and write | merge settings (GitHub shows them only to Contents read and write), the state branch, `.github/dependabot.yml` |
 | Issues (PATs: or Pull requests) | read | read and write | read | read and write | labels |
+| Pages | read | read and write | read | read and write | GitHub Pages sites (only when a repository sets `pages`) |
 | Variables | read | read and write | read | read and write | Actions variables |
-| Pages | not stated | not stated | read | read and write | not stated |
 | Secrets | none | none | not stated | not stated | `export` only: what the token cannot read (Actions secret names) is recorded as `unreadable`, never as a change |
 | Webhooks | none | none | not stated | not stated | `export` only: what the token cannot read (webhooks) is recorded as `unreadable`, never as a change |
 

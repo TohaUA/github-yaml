@@ -50,6 +50,13 @@ permissions:
     read-app: read
     write-app: read and write
     for: labels
+  - name: Pages
+    level: repository
+    read-pat: read
+    write-pat: read and write
+    read-app: read
+    write-app: read and write
+    for: GitHub Pages sites (only when a repository sets `pages`)
   - name: Variables
     level: repository
     read-pat: read
@@ -57,13 +64,6 @@ permissions:
     read-app: read
     write-app: read and write
     for: Actions variables
-  - name: Pages
-    level: repository
-    read-pat: ""
-    write-pat: ""
-    read-app: read
-    write-app: read and write
-    for: ""
   - name: Secrets
     level: repository
     read-pat: none

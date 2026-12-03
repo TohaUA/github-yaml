@@ -208,6 +208,8 @@ usage: github-yaml forget [flags]
     	repository that left this owner or this config repo's visibility scope
   -secrets string
     	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
+  -tainted-no-id
+    	accept a state whose repository is tainted with no repository ID (GitHub created it, but the apply failed before its ID was recorded): only the name's 404 is checked, and a token that cannot see a private repository also gets 404; not for --reason moved
 ```
 
 ## label-rename
@@ -232,6 +234,8 @@ git mode: commit and push what a failed run left in .state/.
 
 ```text
 usage: github-yaml state push [flags]
+  -baseline-only
+    	push only the unsupported baseline (repos.visibility public); refuse when the state clone holds anything else
   -dir string
     	config repository root (default ".")
   -secrets string
@@ -298,8 +302,12 @@ usage: github-yaml export [flags]
     	compare the live unsupported list with unsupported.txt; write nothing
   -dir string
     	config repository root (default ".")
+  -log string
+    	output: full (default) or summary (stack names, counts and gate results only; forced in a public-scope config repo when CI=true)
   -missing
     	export only repositories that have no repos/R.yaml
+  -no-push
+    	in scope public, commit the baseline in the state clone without pushing; github-yaml state push --baseline-only pushes it
   -org
     	export the organization: org/*.yaml
   -overwrite

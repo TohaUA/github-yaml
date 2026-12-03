@@ -11,15 +11,20 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 | Name | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `runner` | string | yes |  | Runner label for every job (ci.runner in github-yaml.yaml) |
-| `scope` | string | yes |  | private or all (public scope has no CI adoption yet); must equal repos.visibility |
+| `scope` | string | yes |  | private, public or all; must equal repos.visibility |
 | `repos` | string | yes |  | Space-separated repository names, or missing |
+| `kind` | string | no | `user` | user or org; must equal kind in github-yaml.yaml |
 
 ### Secrets
 
 | Name | Required | Description |
 |---|---|---|
-| `GHYAML_READ_TOKEN` | yes |  |
+| `GHYAML_READ_TOKEN` | no |  |
 | `GHYAML_STATE_KEY` | yes |  |
+| `GHYAML_READ_APP_CLIENT_ID` | no |  |
+| `GHYAML_READ_APP_KEY` | no |  |
+| `GHYAML_BILLING_EMAIL` | no |  |
+| `GHYAML_STATE_REPO` | no |  |
 
 ### Jobs
 
@@ -79,16 +84,21 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 | `runner` | string | yes |  | Runner label for every job (ci.runner in github-yaml.yaml) |
 | `scope` | string | yes |  | private, public or all; must equal repos.visibility |
 | `purge_history` | boolean | no | `false` | After a suspected key leak: FORCE PUSH the state branch as one commit of the current files |
+| `kind` | string | no | `user` | user or org; must equal kind in github-yaml.yaml |
 
 ### Secrets
 
 | Name | Required | Description |
 |---|---|---|
-| `GHYAML_READ_TOKEN` | yes |  |
-| `GHYAML_WRITE_TOKEN` | yes |  |
+| `GHYAML_READ_TOKEN` | no |  |
+| `GHYAML_WRITE_TOKEN` | no |  |
 | `GHYAML_STATE_KEY` | yes |  |
 | `GHYAML_STATE_KEY_NEXT` | yes |  |
 | `GHYAML_STATE_REPO` | no |  |
+| `GHYAML_READ_APP_CLIENT_ID` | no |  |
+| `GHYAML_READ_APP_KEY` | no |  |
+| `GHYAML_WRITE_APP_CLIENT_ID` | no |  |
+| `GHYAML_WRITE_APP_KEY` | no |  |
 
 ### Jobs
 

@@ -76,12 +76,11 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `features` | object | `{}` | Repository features: issues, wiki, projects, discussions and downloads. Merged one level deep with defaults.yaml; a key set in neither file takes the module default. |
+| `features` | object | `{}` | Repository features: issues, wiki, projects and discussions. Merged one level deep with defaults.yaml; a key set in neither file takes the module default. |
 | `features.issues` | boolean | `true` | Issues on (the provider's has_issues). Absent = true. |
 | `features.wiki` | boolean | `true` | Wiki on (has_wiki). Absent = true. |
 | `features.projects` | boolean | `true` | Repository projects on (has_projects). Absent = true. |
 | `features.discussions` | boolean | `false` | Discussions on (has_discussions). Absent = false. |
-| `features.downloads` | boolean | `true` | Downloads on (has_downloads, deprecated in the provider). Absent = true. Not sent for an archived repository. |
 
 ## merge
 
@@ -105,7 +104,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `security` | object | `{}` | Dependabot alerts, Dependabot security updates and secret scanning. Merged one level deep with defaults.yaml; a key set in neither file takes the module default. |
-| `security.vulnerability_alerts` | boolean | `false` | Dependabot alerts on (vulnerability_alerts of github_repository). Absent = false. |
+| `security.vulnerability_alerts` | boolean | `false` | Dependabot alerts on (github_repository_vulnerability_alerts). Absent = false. Ignored for an archived repository (validate warns). |
 | `security.dependabot_security_updates` | boolean | `false` | Dependabot security updates on (github_repository_dependabot_security_updates, always managed). Absent = false. |
 | `security.secret_scanning` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
 | `security.secret_scanning_push_protection` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
@@ -130,7 +129,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 |---|---|---|---|
 | `pages` | object or null | `null` | GitHub Pages site. Merged one level deep with defaults.yaml. null, or absent from both files, = not managed: a live site is left as it is. |
 | `pages.build_type` | one of `legacy`, `workflow` | `workflow` | How the site is built: legacy (from a branch) or workflow (by a GitHub Actions workflow). Absent = workflow. |
-| `pages.source_branch` | string or null | `null` | Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy. |
+| `pages.source_branch` | string or null | `null` | Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy and refuses it when build_type is workflow. |
 | `pages.source_path` | string or null | `null` | Directory in source_branch the site is built from. Sent only with source_branch. Absent = null. |
 | `pages.cname` | string or null | `null` | Custom domain of the site. Absent = null. |
 
