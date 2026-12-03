@@ -253,10 +253,11 @@ var sameStateFile = func(a, b string) bool {
 // repository attribute is ForceNew and never refreshed by Read (provider
 // v6.13.0): after a rename their state still names the old repository, and
 // the next plan would replace them (Pages: the site is disabled and
-// re-enabled, its settings lost).
+// re-enabled, its settings lost; security updates: turned off, then on).
 var forceNewRepositoryTypes = map[string]bool{
-	"github_repository_pages":                true,
-	"github_repository_vulnerability_alerts": true,
+	"github_repository_pages":                       true,
+	"github_repository_vulnerability_alerts":        true,
+	"github_repository_dependabot_security_updates": true,
 }
 
 // renameRepositoryAttr sets attributes.repository to to on every managed
@@ -297,10 +298,11 @@ func renameRepositoryAttr(raw []byte, from, to string) ([]byte, error) {
 
 // checkRenamed fails unless GitHub answers GET /repos/<owner>/<to> under
 // owner with the repository ID id from state: the rename was made on GitHub,
-// so the rewritten Pages and alerts instances can be read by the new name.
+// so the rewritten Pages, alerts and security updates instances can be read
+// by the new name.
 func checkRenamed(owner, from, to string, id int64) error {
 	if id == 0 {
-		return fmt.Errorf("rename: the state of %s has no repository ID; refusing to rewrite its Pages and alerts resources", from)
+		return fmt.Errorf("rename: the state of %s has no repository ID; refusing to rewrite its Pages, alerts and security updates resources", from)
 	}
 	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
 	if err != nil {
@@ -318,7 +320,7 @@ func checkRenamed(owner, from, to string, id int64) error {
 	err = c.Get(context.Background(), "/repos/"+full, &r)
 	var ae *ghapi.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		return fmt.Errorf("rename: %s is not on GitHub (404); rename it on GitHub first, then run rename: the state's Pages and alerts resources are read by the new name, so the next plan would fail; nothing was changed", full)
+		return fmt.Errorf("rename: %s is not on GitHub (404); rename it on GitHub first, then run rename: the state's Pages, alerts and security updates resources are read by the new name, so the next plan would fail; nothing was changed", full)
 	}
 	if err != nil {
 		return fmt.Errorf("rename: %w", err)

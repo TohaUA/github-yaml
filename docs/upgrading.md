@@ -262,14 +262,15 @@ with `github_repository_pages` and Dependabot alerts with
    - `pages.source_branch` needs `build_type: legacy`. Validate refuses it
      with a `workflow` build (`build_type` defaults to `workflow`):
      `pages.source_branch is only allowed when pages.build_type is legacy.`;
-   - `rename` keeps Pages and alerts in place: it rewrites the repository
-     name both resources hold in state, so the next plan does not replace
-     them. Both resources are read by that name, so for a repository that
-     holds either (every repository that is not archived) rename it on
+   - `rename` keeps Pages, alerts and Dependabot security updates in
+     place: it rewrites the repository name these resources hold in state,
+     so the next plan does not replace them. They are read by that name,
+     so for a repository that holds any of them (every repository that is
+     not archived) rename it on
      GitHub first: `rename` now checks that GitHub answers to the new name
      with the repository ID in state, and otherwise refuses and changes
      nothing. Letting the next plan rename the repository on GitHub still
-     works for a state without either resource;
+     works for a state without any of them;
    - unarchiving a repository (or planning one archived on GitHub only)
      creates its alerts resource. A create with `enabled` not true is
      classified `alerts-disabled`, because it turns alerts off on GitHub;
