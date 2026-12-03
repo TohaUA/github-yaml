@@ -12,10 +12,12 @@
 # repository whose state holds it (every one applied before v0.4.3), or one
 # being adopted, keeps or imports it whatever the alerts say: dropping it
 # would plan a destroy, which sends the same DELETE. Turning alerts or
-# security updates on creates it.
+# security updates on creates it. An archived repository's
+# vulnerability_alerts is ignored (it has no alerts resource), so there only
+# dependabot_security_updates decides.
 resource "github_repository_dependabot_security_updates" "this" {
   count = (
-    !var.keep_security_updates && !local.c.security.vulnerability_alerts && !local.c.security.dependabot_security_updates
+    !var.keep_security_updates && (local.archived || !local.c.security.vulnerability_alerts) && !local.c.security.dependabot_security_updates
   ) ? 0 : 1
 
   repository = github_repository.this.name
