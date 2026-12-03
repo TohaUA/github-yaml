@@ -220,26 +220,29 @@ func runsIn(t *testing.T, cond string, ctx map[string]any) bool {
 	return truthy(v)
 }
 
-// envIn is step s's env with every ${{ }} value evaluated in ctx.
+// envIn is step s's env with every ${{ }} value evaluated in ctx. A value
+// with text around its ${{ }} (OUT: ${{ runner.temp }}/adopt) gets each
+// ${{ }} replaced by its value, as GitHub interpolates it.
 func envIn(t *testing.T, s wfStep, ctx map[string]any) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for k, v := range s.Env {
-		if !strings.HasPrefix(strings.TrimSpace(v), "${{") {
-			out[k] = v
-			continue
-		}
-		r, err := evalExpr(v, ctx)
-		if err != nil {
-			t.Fatalf("step %q env %s: %v", s.Name, k, err)
-		}
-		if r == nil {
-			r = ""
-		}
-		out[k] = fmt.Sprint(r)
+		out[k] = exprSegment.ReplaceAllStringFunc(v, func(m string) string {
+			r, err := evalExpr(m, ctx)
+			if err != nil {
+				t.Fatalf("step %q env %s: %v", s.Name, k, err)
+			}
+			if r == nil {
+				return ""
+			}
+			return fmt.Sprint(r)
+		})
 	}
 	return out
 }
+
+// exprSegment is one ${{ }} inside a value.
+var exprSegment = regexp.MustCompile(`\$\{\{.*?\}\}`)
 
 var secretRef = regexp.MustCompile(`secrets\.([A-Za-z0-9_]+)`)
 
@@ -394,7 +397,7 @@ func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 			"rekey": {"Secrets present", "Rekey"},
 		},
 		adoptFile: {
-			"export-plan": {"Secrets present", "Plan"},
+			"export-plan": {"Secrets present", "Plan", "Plan the organization"},
 		},
 	}
 	for _, f := range engineWorkflows(t) {
@@ -527,11 +530,13 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 				"GHYAML_STATE_REPO", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
 			reqSecrets: []string{"GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT"},
 		},
+		// v0.5.0: kind org relaxes the read PAT to optional; each job's
+		// Secrets present still requires it for kind user. No write secret.
 		adoptFile: {
-			inputs:     []string{"repos", "runner", "scope"},
+			inputs:     []string{"kind", "repos", "runner", "scope"},
 			required:   []string{"repos", "runner", "scope"},
-			secrets:    []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
-			reqSecrets: []string{"GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
+			secrets:    []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN", "GHYAML_STATE_KEY"},
+			reqSecrets: []string{"GHYAML_STATE_KEY"},
 		},
 	}
 	keys := func(m map[string]any, onlyRequired bool) []string {
@@ -587,6 +592,17 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 			r, _ := in["repos"].(map[string]any)
 			if r["type"] != "string" {
 				t.Errorf("repos input = %v, want a string", r)
+			}
+			// A caller without kind is kind user; plan-apply's declaration,
+			// word for word.
+			k, _ := in["kind"].(map[string]any)
+			if k["type"] != "string" || k["default"] != "user" || k["required"] != false {
+				t.Errorf("adopt kind input = %v, want optional string default \"user\"", k)
+			}
+			pwc, _ := engineWorkflow(t, planApplyFile).w.On["workflow_call"].(map[string]any)
+			pin, _ := pwc["inputs"].(map[string]any)
+			if fmt.Sprint(k) != fmt.Sprint(pin["kind"]) {
+				t.Errorf("adopt kind input = %v, want plan-apply's %v", k, pin["kind"])
 			}
 		}
 		if f.name == planApplyFile {
@@ -2677,6 +2693,30 @@ func TestEngine_RotateValidatesKind(t *testing.T) {
 // adoptRefusal is the design §6.1.3 message for a public-scope adopt.
 const adoptRefusal = "CI adoption is not available for public scope yet; use `task adopt-repo`"
 
+// adoptOrgPublicRefusal refuses kind org with scope public: organization CI
+// keeps its state on this repository's state branch.
+const adoptOrgPublicRefusal = "::error::organization CI adoption is private or all scope only"
+
+// withInputDefaults is inputs with each workflow_call input that has a
+// default and is missing from inputs set to that default, as GitHub does
+// for a caller that does not pass it.
+func withInputDefaults(t *testing.T, w workflow, inputs map[string]any) map[string]any {
+	t.Helper()
+	wc, _ := w.On["workflow_call"].(map[string]any)
+	decl, _ := wc["inputs"].(map[string]any)
+	out := map[string]any{}
+	for k, v := range decl {
+		spec, _ := v.(map[string]any)
+		if d, ok := spec["default"]; ok {
+			out[k] = d
+		}
+	}
+	for k, v := range inputs {
+		out[k] = v
+	}
+	return out
+}
+
 // adoptChecks are the adopt preflight's check steps: every step before its
 // first uses: step (checkout).
 func adoptChecks(t *testing.T, w workflow) []wfStep {
@@ -2716,21 +2756,32 @@ func TestEngine_AdoptPreflight(t *testing.T) {
 		t.Error("the adopt actor check script differs from the plan-apply one")
 	}
 	main := "refs/heads/main"
+	// kind "" is a caller that does not pass kind (GitHub fills the default
+	// user); the checks before checkout hold no secret, so the org rows show
+	// that an org dispatch is refused only by the ref here, its owners being
+	// checked after the Read App token (TestEngine_AdoptOrgPreflight).
 	for _, tc := range []struct {
-		name, event, ref, actor, triggering string
-		pass                                bool
+		name, event, ref, actor, triggering, kind string
+		pass                                      bool
 	}{
-		{"owner dispatch on main", "workflow_dispatch", main, testOwner, testOwner, true},
-		{"owner dispatch on main, other case", "workflow_dispatch", main, "Example-User", "EXAMPLE-USER", true},
-		{"owner dispatch on a feature branch", "workflow_dispatch", "refs/heads/feature", testOwner, testOwner, false},
-		{"push to main", "push", main, testOwner, testOwner, false},
-		{"schedule on main", "schedule", main, testOwner, testOwner, false},
-		{"pull request", "pull_request", "refs/pull/1/merge", testOwner, testOwner, false},
-		{"dispatch by another actor", "workflow_dispatch", main, "friend-user", "friend-user", false},
-		{"re-run by another actor", "workflow_dispatch", main, testOwner, "friend-user", false},
-		{"dispatch by another actor, re-run by the owner", "workflow_dispatch", main, "friend-user", testOwner, false},
+		{"org dispatch on main", "workflow_dispatch", main, "boss", "boss", "org", true},
+		{"org dispatch on a feature branch", "workflow_dispatch", "refs/heads/feature", "boss", "boss", "org", false},
+		{"org push to main", "push", main, "boss", "boss", "org", false},
+		{"owner dispatch on main", "workflow_dispatch", main, testOwner, testOwner, "", true},
+		{"owner dispatch on main, other case", "workflow_dispatch", main, "Example-User", "EXAMPLE-USER", "", true},
+		{"owner dispatch on a feature branch", "workflow_dispatch", "refs/heads/feature", testOwner, testOwner, "", false},
+		{"push to main", "push", main, testOwner, testOwner, "", false},
+		{"schedule on main", "schedule", main, testOwner, testOwner, "", false},
+		{"pull request", "pull_request", "refs/pull/1/merge", testOwner, testOwner, "", false},
+		{"dispatch by another actor", "workflow_dispatch", main, "friend-user", "friend-user", "", false},
+		{"re-run by another actor", "workflow_dispatch", main, testOwner, "friend-user", "", false},
+		{"dispatch by another actor, re-run by the owner", "workflow_dispatch", main, "friend-user", testOwner, "", false},
 	} {
-		ctx := callCtx(t, f.w, tc.event, tc.ref, tc.actor, "private", map[string]any{"runner": testRunner, "scope": "private", "repos": "web"}, nil)
+		in := map[string]any{"runner": testRunner, "scope": "private", "repos": "web"}
+		if tc.kind != "" {
+			in["kind"] = tc.kind
+		}
+		ctx := callCtx(t, f.w, tc.event, tc.ref, tc.actor, "private", withInputDefaults(t, f.w, in), nil)
 		ctx["github"].(map[string]any)["triggering_actor"] = tc.triggering
 		pass := runsIn(t, pre.If, ctx)
 		var outs []string
@@ -2762,28 +2813,453 @@ func TestEngine_AdoptPublicScopeRefused(t *testing.T) {
 	if first.If != "" {
 		t.Errorf("the first adopt step has if %q, want none", first.If)
 	}
-	if first.Env["SCOPE"] != "${{ inputs.scope }}" || first.Env["VIS"] != "${{ github.event.repository.visibility }}" {
+	if first.Env["SCOPE"] != "${{ inputs.scope }}" || first.Env["VIS"] != "${{ github.event.repository.visibility }}" || first.Env["KIND"] != "${{ inputs.kind }}" {
 		t.Errorf("the first adopt step env = %v", first.Env)
 	}
+	// kind "" leaves KIND unset (the rows from before v0.5.0); kind org is
+	// private or all scope only.
 	for _, tc := range []struct {
-		scope, vis string
-		code       int
-		msg        string
+		kind, scope, vis string
+		code             int
+		msg              string
 	}{
-		{"public", "public", 1, adoptRefusal},
-		{"public", "private", 1, adoptRefusal},
-		{"private", "public", 1, "::error::"},
-		{"all", "public", 1, "::error::"},
-		{"private", "private", 0, ""},
-		{"all", "private", 0, ""},
+		{"", "public", "public", 1, adoptRefusal},
+		{"", "public", "private", 1, adoptRefusal},
+		{"", "private", "public", 1, "::error::"},
+		{"", "all", "public", 1, "::error::"},
+		{"", "private", "private", 0, ""},
+		{"", "all", "private", 0, ""},
+		{"org", "private", "private", 0, ""},
+		{"org", "all", "private", 0, ""},
+		{"org", "public", "private", 1, adoptOrgPublicRefusal},
+		{"org", "private", "public", 1, "::error::"},
 	} {
-		out, code := runStepScript(t, first, "", map[string]string{"SCOPE": tc.scope, "VIS": tc.vis}, nil)
+		env := map[string]string{"SCOPE": tc.scope, "VIS": tc.vis}
+		if tc.kind != "" {
+			env["KIND"] = tc.kind
+		}
+		out, code := runStepScript(t, first, "", env, nil)
 		if code != tc.code {
-			t.Errorf("scope %s live %s: exit %d, want %d\n%s", tc.scope, tc.vis, code, tc.code, out)
+			t.Errorf("kind %q scope %s live %s: exit %d, want %d\n%s", tc.kind, tc.scope, tc.vis, code, tc.code, out)
 		}
 		if tc.msg != "" && !strings.Contains(out, tc.msg) {
-			t.Errorf("scope %s live %s: output lacks %q:\n%s", tc.scope, tc.vis, tc.msg, out)
+			t.Errorf("kind %q scope %s live %s: output lacks %q:\n%s", tc.kind, tc.scope, tc.vis, tc.msg, out)
 		}
+	}
+}
+
+// The CLI's token in adopt's export-plan: for kind org the read App token
+// minted right before that step (never the PAT, an empty string when
+// there is none); the read PAT for kind user.
+const (
+	adoptExportTokenExpr  = "${{ inputs.kind == 'org' && steps.read_app_export.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	adoptPlanTokenExpr    = "${{ inputs.kind == 'org' && steps.read_app_plan.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	adoptOrgPlanTokenExpr = "${{ inputs.kind == 'org' && steps.read_app_org.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}"
+	adoptOrgPlanStep      = "Plan the organization"
+	adoptOrgPlanIf        = "inputs.kind == 'org' && steps.export.outputs.names != ''"
+)
+
+// adoptInputs are an adopt caller's with: values for kind (user or org).
+func adoptInputs(kind string) map[string]any {
+	return map[string]any{"runner": testRunner, "scope": "private", "repos": "web", "kind": kind}
+}
+
+// adoptCtx is a dispatch of adopt on main by the owner of a private config
+// repo of kind kind, whose Export left the name web.
+func adoptCtx(t *testing.T, w workflow, kind string) map[string]any {
+	t.Helper()
+	ctx := callCtx(t, w, "workflow_dispatch", "refs/heads/main", testOwner, "private", adoptInputs(kind), nil)
+	ctx["steps"].(map[string]any)["export"] = map[string]any{"outputs": map[string]any{"names": "web"}}
+	return ctx
+}
+
+// stagedTree is every file under dir with its content, by relative path.
+func stagedTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() {
+			r, _ := filepath.Rel(dir, p)
+			b, rerr := os.ReadFile(p)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			out[r] = string(b)
+		}
+		return nil
+	})
+	return out
+}
+
+// For kind org the adopt preflight mints a read App token and runs the
+// organization owner checks of ghyaml-plan-apply.yml, word for word; the
+// kind user checks (the owner's dispatch, no other collaborator) do not
+// run. Kind user, and a caller without kind, is the reverse.
+func TestEngine_AdoptOrgPreflight(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	pa := engineWorkflow(t, planApplyFile)
+	pre := f.w.Jobs["preflight"]
+	ifs := map[string]string{
+		"Read App token":                     "inputs.kind == 'org'",
+		orgOwnerStep:                         "inputs.kind == 'org'",
+		"Only organization owners can write": "inputs.kind == 'org'",
+		"Dispatched by the owner":            "inputs.kind != 'org'",
+		"No collaborators besides the owner": "inputs.kind != 'org'",
+	}
+	for n, want := range ifs {
+		if got := stepByName(t, f.w, "preflight", n).If; got != want {
+			t.Errorf("preflight %q if %q, want %q", n, got, want)
+		}
+	}
+	org := map[string]bool{"Read App token": true, orgOwnerStep: true, "Only organization owners can write": true}
+	for _, kind := range []string{"", "user", "org"} {
+		in := adoptInputs(kind)
+		if kind == "" {
+			delete(in, "kind")
+		}
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", withInputDefaults(t, f.w, in), nil)
+		for n := range ifs {
+			if got, want := runsIn(t, stepByName(t, f.w, "preflight", n).If, ctx), org[n] == (kind == "org"); got != want {
+				t.Errorf("kind %q: %q runs = %v, want %v", kind, n, got, want)
+			}
+		}
+	}
+	// R3: CI adoption scope stays step 0, Kind input is step 1.
+	if len(pre.Steps) < 2 || pre.Steps[0].Name != "CI adoption scope" || pre.Steps[1].Name != "Kind input" {
+		t.Fatalf("preflight steps 0 and 1 are not CI adoption scope, Kind input")
+	}
+	// The org checks come after Secrets present (which checks the read App
+	// pair), the read token first, and no engine code runs among them.
+	sp, r := stepIndex(pre, "Secrets present"), stepIndex(pre, "Read App token")
+	c, w := stepIndex(pre, orgOwnerStep), stepIndex(pre, "Only organization owners can write")
+	if sp < 0 || r < sp || c < r || w < r {
+		t.Fatalf("preflight: Secrets present %d, Read App token %d, %s %d, Only organization owners can write %d", sp, r, orgOwnerStep, c, w)
+	}
+	for _, s := range pre.Steps[r+1 : max(c, w)+1] {
+		if s.Uses != "" || strings.Contains(s.Run, "go ") {
+			t.Errorf("preflight step %q runs code between the Read App token and the org checks", s.Name)
+		}
+	}
+	// plan-apply's checks, word for word.
+	for _, n := range []string{"Kind input", orgOwnerStep, "Only organization owners can write"} {
+		got, want := stepByName(t, f.w, "preflight", n), stepByName(t, pa.w, "preflight", n)
+		if got.Run != want.Run || fmt.Sprint(got.Env) != fmt.Sprint(want.Env) {
+			t.Errorf("preflight %q differs from plan-apply's (run or env)", n)
+		}
+	}
+	got, want := stepByName(t, f.w, "preflight", "Read App token"), stepByName(t, pa.w, "preflight", "Read App token")
+	if got.Uses != want.Uses || got.ID != want.ID || fmt.Sprint(got.With) != fmt.Sprint(want.With) {
+		t.Errorf("preflight Read App token = %v %v %v, want plan-apply's %v %v %v", got.ID, got.Uses, got.With, want.ID, want.Uses, want.With)
+	}
+}
+
+// "Re-run this job" reruns export-plan alone and keeps the preflight's
+// result, so export-plan checks the actors again with a read App token
+// before the first token that reaches engine code. The token steps after
+// it carry no status function, so a failed check (implicit success())
+// stops them.
+func TestEngine_AdoptExportPlanRechecksOrgOwner(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	pa := engineWorkflow(t, planApplyFile)
+	j := f.w.Jobs["export-plan"]
+	i := stepIndex(j, "Read App token")
+	c := stepIndex(j, orgOwnerStep)
+	if i < 0 || c != i+1 || stepIndex(j, "Read App token for Export") != i+2 || stepIndex(j, "Export") != i+3 {
+		t.Fatalf("export-plan: Read App token %d, %s %d, Read App token for Export %d, Export %d; want consecutive",
+			i, orgOwnerStep, c, stepIndex(j, "Read App token for Export"), stepIndex(j, "Export"))
+	}
+	ifs := map[string]string{
+		"Read App token":                           "inputs.kind == 'org'",
+		orgOwnerStep:                               "inputs.kind == 'org'",
+		"Read App token for Export":                "inputs.kind == 'org'",
+		"Read App token for Plan":                  adoptOrgPlanIf,
+		"Read App token for the organization plan": adoptOrgPlanIf,
+		adoptOrgPlanStep:                           adoptOrgPlanIf,
+		"Export":                                   "",
+		"Plan":                                     "steps.export.outputs.names != ''",
+	}
+	for n, want := range ifs {
+		if got := strings.TrimSpace(stepByName(t, f.w, "export-plan", n).If); got != want {
+			t.Errorf("export-plan %q if %q, want %q", n, got, want)
+		}
+	}
+	for _, s := range j.Steps[c+1:] {
+		for _, fn := range []string{"always()", "failure()", "cancelled()", "success()"} {
+			if strings.Contains(s.If, fn) {
+				t.Errorf("export-plan step %q if %q runs past a failed %s", s.Name, s.If, orgOwnerStep)
+			}
+		}
+	}
+	// Before the check no step gets a secret but Secrets present and the
+	// Read App token itself.
+	for _, s := range j.Steps[:c] {
+		if s.Name == "Secrets present" || s.Name == "Read App token" {
+			continue
+		}
+		if len(stepSecrets(s)) > 0 {
+			t.Errorf("export-plan step %q gets %v before %s", s.Name, stepSecrets(s), orgOwnerStep)
+		}
+	}
+	s := stepByName(t, f.w, "export-plan", orgOwnerStep)
+	want := stepByName(t, pa.w, "preflight", orgOwnerStep)
+	if s.Run != want.Run || fmt.Sprint(s.Env) != fmt.Sprint(want.Env) {
+		t.Errorf("export-plan %q differs from plan-apply's preflight (run or env)", orgOwnerStep)
+	}
+	for _, tc := range []struct {
+		kind, names string
+		runs        bool
+	}{{"org", "web", true}, {"org", "", false}, {"user", "web", false}, {"user", "", false}} {
+		ctx := adoptCtx(t, f.w, tc.kind)
+		ctx["steps"].(map[string]any)["export"] = map[string]any{"outputs": map[string]any{"names": tc.names}}
+		for _, n := range []string{"Read App token for Plan", "Read App token for the organization plan", adoptOrgPlanStep} {
+			if got := runsIn(t, stepByName(t, f.w, "export-plan", n).If, ctx); got != tc.runs {
+				t.Errorf("kind %s names %q: %q runs = %v, want %v", tc.kind, tc.names, n, got, tc.runs)
+			}
+		}
+		for _, n := range []string{"Read App token", orgOwnerStep, "Read App token for Export"} {
+			if got := runsIn(t, stepByName(t, f.w, "export-plan", n).If, ctx); got != (tc.kind == "org") {
+				t.Errorf("kind %s: %q runs = %v", tc.kind, n, got)
+			}
+		}
+	}
+	// A re-run of export-plan by someone who is not an owner fails, with the
+	// read App token.
+	const gh = `for a in "$@"; do
+  case $a in
+    orgs/acme-org/memberships/boss) echo "active admin"; exit 0 ;;
+    orgs/acme-org/memberships/member) echo "active member"; exit 0 ;;
+    orgs/*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  esac
+done
+exit 2`
+	for _, tc := range []struct {
+		triggering string
+		code       int
+	}{{"boss", 0}, {"member", 1}, {"ghyaml-read[bot]", 1}, {"", 1}} {
+		ctx := callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", "boss", "private", adoptInputs("org"), nil)
+		ghc := ctx["github"].(map[string]any)
+		ghc["triggering_actor"], ghc["repository_owner"] = tc.triggering, "acme-org"
+		env := envIn(t, s, ctx)
+		if env["GITHUB_TOKEN"] != "rtok" {
+			t.Errorf("export-plan %s GITHUB_TOKEN = %q, want the read App token", orgOwnerStep, env["GITHUB_TOKEN"])
+		}
+		out, code := runStepScript(t, s, "", env, map[string]string{"gh": gh})
+		if code != tc.code {
+			t.Errorf("re-run by %q: exit %d, want %d\n%s", tc.triggering, code, tc.code, out)
+		}
+		if tc.code != 0 && !strings.Contains(out, orgOwnerError) {
+			t.Errorf("re-run by %q: output lacks %q:\n%s", tc.triggering, orgOwnerError, out)
+		}
+	}
+}
+
+// The engine variables of adopt's engine steps, per kind: each read App
+// token is that step's own, and the plans get the read App key for the
+// provider, as plan-apply's Plan.
+func TestEngine_AdoptOrgStepEnv(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	plan, orgPlan := stepByName(t, f.w, "export-plan", "Plan"), stepByName(t, f.w, "export-plan", adoptOrgPlanStep)
+	for _, tc := range []struct {
+		s    wfStep
+		want map[string]string
+	}{
+		{plan, map[string]string{"GITHUB_TOKEN": adoptPlanTokenExpr, "GITHUB_APP_INSTALLATION_ID": "${{ steps.read_app_plan.outputs.installation-id }}"}},
+		{orgPlan, map[string]string{"GITHUB_TOKEN": adoptOrgPlanTokenExpr, "GITHUB_APP_INSTALLATION_ID": "${{ steps.read_app_org.outputs.installation-id }}"}},
+	} {
+		for k, v := range map[string]string{
+			"GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}", "GITHUB_APP_ID": "${{ secrets.GHYAML_READ_APP_CLIENT_ID }}",
+			"GITHUB_APP_PEM_FILE": "${{ secrets.GHYAML_READ_APP_KEY }}", "TF_VAR_billing_email": "${{ secrets.GHYAML_BILLING_EMAIL }}",
+			"OUT": "${{ runner.temp }}/adopt",
+		} {
+			tc.want[k] = v
+		}
+		for k, v := range tc.want {
+			if tc.s.Env[k] != v {
+				t.Errorf("%s env %s = %q, want %q", tc.s.Name, k, tc.s.Env[k], v)
+			}
+		}
+	}
+	org := adoptCtx(t, f.w, "org")
+	if got := envIn(t, stepByName(t, f.w, "export-plan", "Export"), org)["GITHUB_TOKEN"]; got != "rtok" {
+		t.Errorf("org Export GITHUB_TOKEN = %q, want rtok", got)
+	}
+	for _, s := range []wfStep{plan, orgPlan} {
+		env := envIn(t, s, org)
+		for k, want := range map[string]string{
+			"GITHUB_TOKEN": "rtok", "GITHUB_APP_ID": "read-client-id", "GITHUB_APP_INSTALLATION_ID": "41",
+			"GITHUB_APP_PEM_FILE": "read-app-key", "TF_VAR_billing_email": "billing", "GITHUB_YAML_STATE_KEY": "k:p",
+		} {
+			if env[k] != want {
+				t.Errorf("org %s %s = %q, want %q", s.Name, k, env[k], want)
+			}
+		}
+	}
+	user := adoptCtx(t, f.w, "user")
+	for _, n := range []string{"Export", "Plan", adoptOrgPlanStep} {
+		if got := envIn(t, stepByName(t, f.w, "export-plan", n), user)["GITHUB_TOKEN"]; got != "read" {
+			t.Errorf("user %s GITHUB_TOKEN = %q, want read", n, got)
+		}
+	}
+}
+
+// fakeOrgPlanGo is a go for Plan the organization: it logs its arguments
+// to ARGS_LOG, writes FAKE_SUMMARY (printf %b) to .plans/summary.txt when
+// set, and exits FAKE_RC.
+const fakeOrgPlanGo = `echo "$*" >> "$ARGS_LOG"
+if [ -n "$FAKE_SUMMARY" ]; then mkdir -p .plans && printf '%b' "$FAKE_SUMMARY" > .plans/summary.txt; fi
+exit "${FAKE_RC:-0}"`
+
+// A single plan rewrites .plans/summary.txt (the org: line, no digest
+// trailer), so Plan the organization runs after Plan has staged
+// summary.txt, never touches $OUT, and only its org: line reaches the
+// step summary. The artifact keeps plan-all's summary.
+func TestEngine_AdoptOrgPlanAfterArtifactCopy(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	j := f.w.Jobs["export-plan"]
+	p, o := stepIndex(j, "Plan"), stepIndex(j, adoptOrgPlanStep)
+	u := slices.IndexFunc(j.Steps, func(s wfStep) bool { return strings.Contains(s.Uses, "upload-artifact") })
+	if p < 0 || o <= p || u <= o {
+		t.Fatalf("export-plan: Plan %d, %s %d, upload %d; want that order", p, adoptOrgPlanStep, o, u)
+	}
+	dir, stage := t.TempDir(), filepath.Join(t.TempDir(), "adopt")
+	plant(t, dir, map[string]string{"repos/web.yaml": "name: web\n", ".sum": "", ".sum2": ""})
+	first := "repos/web: 1 to import.\n# digest: sha256:" + digestA + "\n"
+	planGo := `mkdir -p .plans && printf 'repos/web: 1 to import.\n# digest: sha256:%s\n' "` + digestA + `" > .plans/summary.txt`
+	if out, code := runStepScript(t, stepByName(t, f.w, "export-plan", "Plan"), dir, map[string]string{"NAMES": "web", "OUT": stage,
+		"GITHUB_STEP_SUMMARY": filepath.Join(dir, ".sum")}, map[string]string{"go": planGo}); code != 0 {
+		t.Fatalf("Plan failed (%d):\n%s", code, out)
+	}
+	before := stagedTree(t, stage)
+	if before["summary.txt"] != first {
+		t.Fatalf("Plan staged summary.txt %q, want %q", before["summary.txt"], first)
+	}
+	gsum := filepath.Join(dir, ".sum2")
+	out, code := runStepScript(t, stepByName(t, f.w, "export-plan", adoptOrgPlanStep), dir, map[string]string{"OUT": stage,
+		"GITHUB_STEP_SUMMARY": gsum, "ARGS_LOG": filepath.Join(dir, ".args"), "FAKE_SUMMARY": `repos/web: 1 to import.\norg: no changes\n`},
+		map[string]string{"go": fakeOrgPlanGo})
+	if code != 0 {
+		t.Fatalf("%s failed (%d):\n%s", adoptOrgPlanStep, code, out)
+	}
+	if after := stagedTree(t, stage); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("%s changed $OUT: %v, was %v", adoptOrgPlanStep, after, before)
+	}
+	sum, _ := os.ReadFile(gsum)
+	if !strings.Contains(string(sum), "### Organization plan") || !strings.Contains(string(sum), "org: no changes") {
+		t.Errorf("step summary lacks the organization plan:\n%s", sum)
+	}
+	if strings.Contains(string(sum), "repos/web") {
+		t.Errorf("step summary carries more than the org: line:\n%s", sum)
+	}
+}
+
+// An organization plan with changes (or a failed one) fails the job before
+// the upload, with the task adopt-repo fallback, and leaves $OUT as Plan
+// staged it.
+func TestEngine_AdoptOrgPlanRefusal(t *testing.T) {
+	s := stepByName(t, engineWorkflow(t, adoptFile).w, "export-plan", adoptOrgPlanStep)
+	for _, tc := range []struct {
+		name, summary, rc string
+		code              int
+	}{
+		{"no changes", `org: No changes.\n`, "0", 0},
+		{"changes", `org: 1 to change.\n`, "1", 1},
+		{"failed before a summary", "", "2", 1},
+	} {
+		dir, stage := t.TempDir(), filepath.Join(t.TempDir(), "adopt")
+		plant(t, stage, map[string]string{"repos/web.yaml": "name: web\n", "summary.txt": "repos/web: 1 to import.\n"})
+		plant(t, dir, map[string]string{".sum": ""})
+		before := stagedTree(t, stage)
+		gsum := filepath.Join(dir, ".sum")
+		out, code := runStepScript(t, s, dir, map[string]string{"OUT": stage, "GITHUB_STEP_SUMMARY": gsum,
+			"ARGS_LOG": filepath.Join(dir, ".args"), "FAKE_SUMMARY": tc.summary, "FAKE_RC": tc.rc}, map[string]string{"go": fakeOrgPlanGo})
+		if code != tc.code {
+			t.Errorf("%s: exit %d, want %d\n%s", tc.name, code, tc.code, out)
+		}
+		sum, _ := os.ReadFile(gsum)
+		if tc.code != 0 {
+			if want := "::error::the organization plan is not no-changes (exit " + tc.rc + "); no pull request"; !strings.Contains(out, want) {
+				t.Errorf("%s: output lacks %q:\n%s", tc.name, want, out)
+			}
+			if !strings.Contains(string(sum), "This adoption changes the organization stack") || !strings.Contains(string(sum), "task adopt-repo") {
+				t.Errorf("%s: step summary lacks the fallback:\n%s", tc.name, sum)
+			}
+		} else if strings.Contains(string(sum), "task adopt-repo") {
+			t.Errorf("%s: step summary offers the fallback:\n%s", tc.name, sum)
+		}
+		if after := stagedTree(t, stage); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Errorf("%s: $OUT changed: %v, was %v", tc.name, after, before)
+		}
+	}
+}
+
+// Plan the organization plans the org stack alone, gated no-changes, with
+// the summary log of CI.
+func TestEngine_AdoptOrgPlanCommand(t *testing.T) {
+	s := stepByName(t, engineWorkflow(t, adoptFile).w, "export-plan", adoptOrgPlanStep)
+	dir := t.TempDir()
+	plant(t, dir, map[string]string{".sum": ""})
+	args := filepath.Join(dir, ".args")
+	if out, code := runStepScript(t, s, dir, map[string]string{"OUT": filepath.Join(dir, "out"), "GITHUB_STEP_SUMMARY": filepath.Join(dir, ".sum"),
+		"ARGS_LOG": args, "FAKE_SUMMARY": `org: No changes.\n`}, map[string]string{"go": fakeOrgPlanGo}); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if log, _ := os.ReadFile(args); string(log) != "tool github-yaml plan --org --require no-changes --secrets env --log summary\n" {
+		t.Errorf("go called as %q", log)
+	}
+}
+
+// Adopt holds no write credential of either kind: the contract declares no
+// GHYAML_WRITE_* secret, no step references one (not even as a presence
+// boolean) and none carries WRITE_SECRET_OUTSIDE_APPLY.
+func TestEngine_AdoptHoldsNoWriteSecret(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	wc, _ := f.w.On["workflow_call"].(map[string]any)
+	sec, _ := wc["secrets"].(map[string]any)
+	for n := range sec {
+		if strings.HasPrefix(n, "GHYAML_WRITE_") {
+			t.Errorf("adopt declares the secret %s", n)
+		}
+	}
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			vals := []string{s.If, s.Run}
+			for k, v := range s.Env {
+				if k == "WRITE_SECRET_OUTSIDE_APPLY" {
+					t.Errorf("job %s step %q carries WRITE_SECRET_OUTSIDE_APPLY", jn, s.Name)
+				}
+				vals = append(vals, v)
+			}
+			for _, v := range s.With {
+				vals = append(vals, fmt.Sprint(v))
+			}
+			for _, v := range vals {
+				if strings.Contains(v, "secrets.GHYAML_WRITE_") {
+					t.Errorf("job %s step %q references a write secret: %q", jn, s.Name, v)
+				}
+			}
+			if strings.Contains(s.Env["NEED"], "GHYAML_WRITE_") {
+				t.Errorf("job %s step %q NEED names a write secret", jn, s.Name)
+			}
+		}
+	}
+	if strings.Contains(string(f.raw), "secrets.GHYAML_WRITE_") {
+		t.Error("ghyaml-adopt.yml names a write secret")
+	}
+}
+
+// Validate binds the kind input to github-yaml.yaml, before any token.
+func TestEngine_AdoptValidatesKind(t *testing.T) {
+	f := engineWorkflow(t, adoptFile)
+	j := f.w.Jobs["export-plan"]
+	s := stepByName(t, f.w, "export-plan", "Validate")
+	if s.Env["KIND"] != "${{ inputs.kind }}" || s.Env["SCOPE"] != "${{ inputs.scope }}" || !strings.Contains(s.Run, `--ci-scope "$SCOPE" --ci-kind "$KIND"`) {
+		t.Errorf("Validate env %v run %q, want --ci-scope \"$SCOPE\" --ci-kind \"$KIND\"", s.Env, s.Run)
+	}
+	if s.If != "" || len(stepSecrets(s)) > 0 {
+		t.Errorf("Validate if %q secrets %v, want neither", s.If, stepSecrets(s))
+	}
+	if v, r := stepIndex(j, "Validate"), stepIndex(j, "Read App token"); v < 0 || v > r {
+		t.Errorf("export-plan: Validate %d, Read App token %d; want Validate first", v, r)
 	}
 }
 
@@ -2921,8 +3397,13 @@ esac`
 func TestEngine_AdoptExportStep(t *testing.T) {
 	f := engineWorkflow(t, adoptFile)
 	s := stepByName(t, f.w, "export-plan", "Export")
-	if s.ID != "export" || s.Env["REPOS"] != "${{ inputs.repos }}" || s.Env["GITHUB_TOKEN"] != "${{ secrets.GHYAML_READ_TOKEN }}" {
+	if s.ID != "export" || s.Env["REPOS"] != "${{ inputs.repos }}" || s.Env["GITHUB_TOKEN"] != adoptExportTokenExpr {
 		t.Errorf("Export step id %q env %v", s.ID, s.Env)
+	}
+	for kind, want := range map[string]string{"user": "read", "org": "rtok"} {
+		if got := envIn(t, s, adoptCtx(t, f.w, kind))["GITHUB_TOKEN"]; got != want {
+			t.Errorf("kind %s: Export GITHUB_TOKEN = %q, want %q", kind, got, want)
+		}
 	}
 	if slices.Contains(stepSecrets(s), "GHYAML_STATE_KEY") {
 		t.Error("Export holds the state key")
@@ -3005,10 +3486,15 @@ func TestEngine_AdoptPlanStep(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"NAMES": "${{ steps.export.outputs.names }}", "OUT": "${{ runner.temp }}/adopt",
-		"GITHUB_TOKEN": "${{ secrets.GHYAML_READ_TOKEN }}", "GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}",
+		"GITHUB_TOKEN": adoptPlanTokenExpr, "GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}",
 	} {
 		if s.Env[k] != want {
 			t.Errorf("Plan env %s = %q, want %q", k, s.Env[k], want)
+		}
+	}
+	for kind, want := range map[string]string{"user": "read", "org": "rtok"} {
+		if got := envIn(t, s, adoptCtx(t, f.w, kind))["GITHUB_TOKEN"]; got != want {
+			t.Errorf("kind %s: Plan GITHUB_TOKEN = %q, want %q", kind, got, want)
 		}
 	}
 	for _, rc := range []string{"0", "1"} {
@@ -3478,6 +3964,35 @@ var orgSpecs = map[string]orgSpec{
 		writeOutsideJob: "preflight",
 		writeOutside:    "${{ secrets.GHYAML_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}",
 		writeSecrets:    []string{"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"},
+		secretsJobs:     2,
+	},
+	// Adopt holds no write credential (TestEngine_AdoptHoldsNoWriteSecret):
+	// no write mint and no WRITE_SECRET_OUTSIDE_APPLY.
+	adoptFile: {
+		tokenIDs: map[string]string{
+			"Read App token": "read_app", "Read App token for Export": "read_app_export",
+			"Read App token for Plan": "read_app_plan", "Read App token for the organization plan": "read_app_org",
+		},
+		writeMintJob: "",
+		mints:        5,
+		nextUse: map[string][][2]string{
+			"preflight": {{"Read App token", orgOwnerStep}},
+			"export-plan": {
+				{"Read App token", orgOwnerStep},
+				{"Read App token for Export", "Export"},
+				{"Read App token for Plan", "Plan"},
+				{"Read App token for the organization plan", "Plan the organization"},
+			},
+		},
+		credAllowed: map[string]map[string][]string{
+			"GHYAML_READ_APP_": {
+				"preflight": {"Secrets present", "Read App token"},
+				"export-plan": {"Secrets present", "Read App token", "Read App token for Export", "Read App token for Plan", "Plan",
+					"Read App token for the organization plan", "Plan the organization"},
+			},
+			"GHYAML_BILLING_EMAIL": {"export-plan": {"Secrets present", "Plan", "Plan the organization"}},
+		},
+		writeOutsideJob: "",
 		secretsJobs:     2,
 	},
 }

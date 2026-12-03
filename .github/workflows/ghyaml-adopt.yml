@@ -7,21 +7,49 @@
 # data: the runner, the scope, the names and the secrets come from the caller.
 #
 # preflight checks who dispatched it and where. export-plan exports each
-# name with the read PAT and plans the new stacks adopt-clean; it uploads
-# the files only when that plan passes. open-pr holds no PAT, only the
-# write GITHUB_TOKEN the caller grants, and commits only the allow-listed
-# files of that artifact to adopt/<run id>-<run attempt>, then opens a pull
-# request. The pull request's own plan, after the owner approves its run, is
-# the review; the merge applies through the normal gating.
+# name with the read credential and plans the new stacks adopt-clean (kind
+# org also plans the organization stack, which must have no changes); it
+# uploads the files only when those plans pass. open-pr holds no PAT and no
+# App token, only the write GITHUB_TOKEN the caller grants, and commits
+# only the allow-listed files of that artifact to adopt/<run id>-<run
+# attempt>, then opens a pull request. The pull request's own plan, after
+# the owner (for kind org, an organization owner) approves its run, is the
+# review; the merge applies through the normal gating.
 #
 # Rules (design §6.1): every job declares its permissions and runs on
 # inputs.runner; inputs.* and github.event.* reach a script only through env;
 # the state secrets reach only step env; never pull_request_target, never
 # secrets: inherit, never GH_TOKEN (the engine would prefer it).
 #
-# Secrets, mapped onto the variables the engine reads:
-#   GHYAML_READ_TOKEN  read PAT (preflight, adopt-check, export, plan)
+# Adopt runs only from a workflow_dispatch on main, for both kinds. It takes
+# no write secret of either kind.
+#
+# Secrets, mapped onto the variables the engine reads. Both kinds:
 #   GHYAML_STATE_KEY   the state key, <key-id>:<passphrase> (plan)
+# Kind user:
+#   GHYAML_READ_TOKEN  read PAT (preflight, adopt-check, export, plan)
+# Kind org (inputs.kind org; scope private or all, so the state stays on
+# this repository's state branch); each App token is minted by
+# create-github-app-token right before the step that uses it, and is the
+# GITHUB_TOKEN of that step. A kind org step never falls back to the read
+# PAT:
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY  read App (repository
+#                      secrets): the organization owner checks, adopt-check,
+#                      export and both plans; the plans also get the key as
+#                      the provider's GITHUB_APP_PEM_FILE
+#   GHYAML_BILLING_EMAIL  the organization's billing email (both plans)
+#
+# Kind org threat model: the read App has Contents write on every
+# repository it is installed on, and its tokens are minted for the whole
+# organization, so each read App token here, and the key the plans get, can
+# push to any repository of the organization. What guards them: the run is
+# a workflow_dispatch on main (main's go.mod is the engine code that holds
+# them); preflight checks that both actors (actor and triggering_actor) are
+# active organization owners, and export-plan checks again before its first
+# token reaches engine code ("Re-run this job" reruns export-plan alone and
+# keeps preflight's result); and every user with write access to this
+# repository is an organization owner. plan-apply's plan job already gives
+# the same key to a pull request's branch code.
 name: ghyaml-adopt
 
 on:
@@ -39,11 +67,23 @@ on:
         description: Space-separated repository names, or missing
         type: string
         required: true
+      kind:
+        description: user or org; must equal kind in github-yaml.yaml
+        type: string
+        required: false
+        default: user
+    # Each job's Secrets present step checks the names of the caller's kind.
     secrets:
       GHYAML_READ_TOKEN:
-        required: true
+        required: false
       GHYAML_STATE_KEY:
         required: true
+      GHYAML_READ_APP_CLIENT_ID:
+        required: false
+      GHYAML_READ_APP_KEY:
+        required: false
+      GHYAML_BILLING_EMAIL:
+        required: false
 
 # The go.mod version of the engine, minus any prerelease suffix, must equal
 # this (Engine version step). A release never carries a suffix here.
@@ -63,12 +103,19 @@ jobs:
     steps:
       # The artifact holds repository YAML and the logs list repository
       # names: never in a public config repository, whatever the scope.
+      # Kind org keeps its state on this repository's state branch, so its
+      # CI is private or all scope only.
       - name: CI adoption scope
         env:
           SCOPE: ${{ inputs.scope }}
           VIS: ${{ github.event.repository.visibility }}
+          KIND: ${{ inputs.kind }}
         run: |
           set -euo pipefail
+          if [ "${KIND:-}" = org ] && [ "$SCOPE" = public ]; then
+            echo "::error::organization CI adoption is private or all scope only"
+            exit 1
+          fi
           if [ "$SCOPE" = public ]; then
             echo "::error::CI adoption is not available for public scope yet; use \`task adopt-repo\`"
             exit 1
@@ -77,6 +124,16 @@ jobs:
             echo "::error::this config repository is public; CI adoption would publish the adopted files. Use \`task adopt-repo\`"
             exit 1
           fi
+      - name: Kind input
+        env:
+          KIND: ${{ inputs.kind }}
+        run: |
+          case $KIND in
+            user|org) ;;
+            *)
+              echo "::error::the kind input must be user or org"
+              exit 1 ;;
+          esac
       - name: Dispatched on main
         env:
           EVENT: ${{ github.event_name }}
@@ -88,7 +145,9 @@ jobs:
             exit 1
           fi
       # A re-run keeps the first run's actor; triggering_actor is who re-ran.
+      # An organization's dispatch is checked below, with the read App.
       - name: Dispatched by the owner
+        if: inputs.kind != 'org'
         env:
           ACTOR: ${{ github.actor }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -118,9 +177,12 @@ jobs:
           fi
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN
+          NEED: GHYAML_READ_TOKEN GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY
           SCOPE: ${{ inputs.scope }}
+          KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
         run: |
           set -euo pipefail
           missing=0
@@ -149,10 +211,59 @@ jobs:
             missing=1
           fi
           exit "$missing"
+      # Kind org: an installation token of the read App for the whole
+      # organization; it lasts one hour.
+      - name: Read App token
+        id: read_app
+        if: inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      # In an organization the owner is the org: both actors of the dispatch
+      # (a re-run keeps the first run's actor; triggering_actor is who
+      # re-ran) must be active organization owners. ghyaml-plan-apply.yml's
+      # script, whose adopt pull request exemption cannot fire here: the
+      # event is always workflow_dispatch.
+      - name: Started by an organization owner
+        if: inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          bot=false
+          if [ "$EVENT" = pull_request ] && [ "$ACTOR" = 'github-actions[bot]' ] &&
+            [ -n "$REPO" ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            case $HEAD_REF in adopt/?*) bot=true ;; esac
+          fi
+          if [ "$bot" = true ]; then
+            check=("$TRIGGERING_ACTOR")
+          else
+            check=("$ACTOR" "$TRIGGERING_ACTOR")
+          fi
+          for a in "${check[@]}"; do
+            r=''
+            if [ -n "$a" ]; then
+              r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
+            fi
+            if [ "$r" != "active admin" ]; then
+              echo "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
+              exit 1
+            fi
+          done
       # The workflow's own token, not the read PAT: "List repository
       # collaborators" needs only Metadata read from an installation
       # access token, so the read PAT need not select this repository.
       - name: No collaborators besides the owner
+        if: inputs.kind != 'org'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -165,8 +276,41 @@ jobs:
             echo "::error::this repository has $others collaborator(s) besides its owner; CI runs only while the owner is the one write principal"
             exit 1
           fi
+      # Kind org: every user with write on this repository must be an
+      # organization owner, and the repository private or internal. The
+      # same check as ghyaml-plan-apply.yml.
+      - name: Only organization owners can write
+        if: inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          vis=$(gh api "repos/$REPO" --jq .visibility) || vis=''
+          case $vis in
+            private|internal) ;;
+            *)
+              echo "::error::an organization config repository must be private or internal (visibility: ${vis:-unknown})"
+              exit 1 ;;
+          esac
+          admins=$(gh api --paginate "orgs/$OWNER/members?role=admin" | jq -s -c '[.[][] | .login | ascii_downcase]')
+          # The organization owners always appear, so an empty list is an
+          # error; an entry without permissions.push counts as a writer.
+          collabs=$(gh api --paginate "repos/$REPO/collaborators?affiliation=all" | jq -s -c '[.[][]]')
+          if [ "$(printf '%s' "$collabs" | jq length)" = 0 ]; then
+            echo "::error::the collaborator list of this repository is empty; the read App cannot see who has write access"
+            exit 1
+          fi
+          n=$(printf '%s' "$collabs" |
+            jq --argjson admins "$admins" '[.[] | select(.permissions.push != false) | (.login | ascii_downcase) as $l | select(($admins | index($l)) == null)] | length')
+          if [ "$n" != 0 ]; then
+            echo "::error::this repository has $n user(s) with write access who are not organization owners; CI runs only while organization owners are the only write principals"
+            exit 1
+          fi
 
-  # Read PAT and state key, contents: read; no write token of any kind.
+  # The read credential of the kind and the state key, contents: read; no
+  # write secret of either kind.
   export-plan:
     needs: preflight
     runs-on: ${{ inputs.runner }}
@@ -193,16 +337,22 @@ jobs:
             echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
             exit 1
           fi
+      # A caller whose kind is not github-yaml.yaml's exits 1 here.
       - name: Validate
         env:
           SCOPE: ${{ inputs.scope }}
-        run: go tool github-yaml validate --ci-scope "$SCOPE"
+          KIND: ${{ inputs.kind }}
+        run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND"
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
           SCOPE: ${{ inputs.scope }}
+          KIND: ${{ inputs.kind }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+          GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
         run: |
           set -euo pipefail
           missing=0
@@ -241,14 +391,71 @@ jobs:
         with:
           tofu_version: ${{ steps.tofu.outputs.version }}
           tofu_wrapper: false
+      - name: Read App token
+        id: read_app
+        if: inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      # "Re-run this job" reruns export-plan alone and keeps the preflight's
+      # result: check again, before the first token that reaches engine
+      # code, that both actors (triggering_actor is who re-ran) are
+      # organization owners. A failed call fails the step, and the steps
+      # below have no status function, so none of them runs.
+      - name: Started by an organization owner
+        if: inputs.kind == 'org'
+        env:
+          GITHUB_TOKEN: ${{ steps.read_app.outputs.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          bot=false
+          if [ "$EVENT" = pull_request ] && [ "$ACTOR" = 'github-actions[bot]' ] &&
+            [ -n "$REPO" ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            case $HEAD_REF in adopt/?*) bot=true ;; esac
+          fi
+          if [ "$bot" = true ]; then
+            check=("$TRIGGERING_ACTOR")
+          else
+            check=("$ACTOR" "$TRIGGERING_ACTOR")
+          fi
+          for a in "${check[@]}"; do
+            r=''
+            if [ -n "$a" ]; then
+              r=$(gh api "orgs/$OWNER/memberships/$a" --jq '.state + " " + .role') || r=''
+            fi
+            if [ "$r" != "active admin" ]; then
+              echo "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
+              exit 1
+            fi
+          done
+      # Each kind org token below is minted right before the one step that
+      # uses it, so its hour starts with that step.
+      - name: Read App token for Export
+        id: read_app_export
+        if: inputs.kind == 'org'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # adopt-check refuses an invalid, existing, foreign or 21st name, and
       # resolves missing; only its output is exported. An empty repository
       # (export exits 1 with the export.EmptyRepository text) is skipped;
-      # any other export failure fails the job.
+      # any other export failure fails the job. For kind org adopt-check
+      # sees only the repositories the read App is installed on.
       - name: Export
         id: export
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app_export.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           REPOS: ${{ inputs.repos }}
         run: |
           set -euo pipefail
@@ -281,14 +488,27 @@ jobs:
           if [ -z "$exported" ]; then
             echo "::notice::nothing left to adopt; no pull request"
           fi
+      - name: Read App token for Plan
+        id: read_app_plan
+        if: inputs.kind == 'org' && steps.export.outputs.names != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # Only the new stacks are planned, so stacks with pending changes do
-      # not block the adoption.
+      # not block the adoption. The App variables are empty for kind user;
+      # the engine drops GITHUB_APP_* for user stacks.
       - name: Plan
         id: plan
         if: steps.export.outputs.names != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app_plan.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app_plan.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
+          TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
           NAMES: ${{ steps.export.outputs.names }}
           OUT: ${{ runner.temp }}/adopt
         run: |
@@ -313,6 +533,46 @@ jobs:
           for n in $NAMES; do cp -- "repos/$n.yaml" "$OUT/repos/$n.yaml"; done
           if [ -f unsupported.txt ]; then cp -- unsupported.txt "$OUT/unsupported.txt"; fi
           cp -- .plans/summary.txt "$OUT/summary.txt"
+      - name: Read App token for the organization plan
+        id: read_app_org
+        if: inputs.kind == 'org' && steps.export.outputs.names != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      # Kind org: an adopted repository's runner group or archived flag lives
+      # in the organization stack, so the adoption must leave it with no
+      # changes. A single plan rewrites .plans/summary.txt (its org: line,
+      # no digest trailer), so this runs after Plan staged summary.txt and
+      # never writes to $OUT; only the org: line reaches the step summary. A
+      # failure fails the job, so nothing is uploaded.
+      - name: Plan the organization
+        if: inputs.kind == 'org' && steps.export.outputs.names != ''
+        env:
+          GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app_org.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
+          GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+          GITHUB_APP_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app_org.outputs.installation-id }}
+          GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
+          TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
+          OUT: ${{ runner.temp }}/adopt
+        run: |
+          set -euo pipefail
+          rc=0
+          go tool github-yaml plan --org --require no-changes --secrets env --log summary || rc=$?
+          {
+            echo '### Organization plan'
+            echo
+            echo '```'
+            if [ -f .plans/summary.txt ]; then grep '^org: ' .plans/summary.txt || true; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -ne 0 ]; then
+            echo "This adoption changes the organization stack (runner_group or archived), or its plan failed: no pull request. Adopt these repositories locally with \`task adopt-repo\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::the organization plan is not no-changes (exit $rc); no pull request"
+            exit 1
+          fi
       # Private repository YAML: never where the scope or the live visibility
       # is public (artifacts of a public repository are public).
       # The staged files by name, never the directory. A repository name may
