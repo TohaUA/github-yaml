@@ -127,7 +127,7 @@ func checkUntaint(owner, repo string, refuse func(string, ...any) error) (int64,
 	err = c.Get(context.Background(), "/repos/"+full, &r)
 	var ae *ghapi.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		return 0, refuse("GitHub does not show %s (404; a token that cannot see a private repository also gets 404): untaint is only for a repository GitHub has; if it is gone, use forget", full)
+		return 0, refuse("GitHub does not show %s (404; a token that cannot see a private repository also gets 404): if GitHub has it, add it to this token's selection (a fine-grained PAT limited to selected repositories) and run untaint again; use forget --tainted-no-id only if the owner sees it gone on GitHub", full)
 	}
 	if err != nil {
 		return 0, refuse("GET /repos/%s failed: %v", full, err)

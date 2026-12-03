@@ -71,7 +71,9 @@ func TestUntaint_Refuses(t *testing.T) {
 		"data only":   {state: stateDataOnly, want: []string{"untaint: repos/demo: the state holds no github_repository.this"}, noGitHub: true},
 		"not tainted": {state: stateWithRepo, route: liveDemo, want: []string{"untaint: repos/demo: github_repository.this is not tainted; nothing to do"}, noGitHub: true},
 		"live 404": {state: stateTaintedNoID, want: []string{"untaint: repos/demo: GitHub does not show acme-org/demo (404",
-			"a token that cannot see a private repository also gets 404"}},
+			"a token that cannot see a private repository also gets 404",
+			"if GitHub has it, add it to this token's selection (a fine-grained PAT limited to selected repositories) and run untaint again; " +
+				"use forget --tainted-no-id only if the owner sees it gone on GitHub"}},
 		"live 403":      {state: stateTaintedNoID, fail: 403, want: []string{"untaint: repos/demo: GET /repos/acme-org/demo failed", "403"}},
 		"another owner": {state: stateTaintedNoID, route: `{"id":4242,"name":"demo","full_name":"other-org/demo","owner":{"login":"other-org"}}`, want: []string{"untaint: repos/demo: acme-org/demo resolves to other-org/demo"}},
 		"a former name": {state: stateTaintedNoID, route: `{"id":4242,"name":"site","full_name":"acme-org/site","owner":{"login":"acme-org"}}`, want: []string{"untaint: repos/demo: acme-org/demo is a former name; GitHub calls it acme-org/site"}},

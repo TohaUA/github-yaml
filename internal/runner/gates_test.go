@@ -685,9 +685,9 @@ func TestRepositoryDestroyed(t *testing.T) {
 			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_because_tainted"),
 			[]string{"the plan would replace repository jdoe/demo (delete, then create) because the state marks it tainted (a create that failed part-way, or a manual taint);",
 				"with archive_on_destroy the delete archives jdoe/demo and the create then fails on the taken name; " +
-					"if GitHub has the repository (a create that failed part-way), make sure both tokens can write to it " +
-					"(a fine-grained PAT limited to selected repositories needs it added to its selection), then run github-yaml untaint --repo demo; " +
-					"if it does not, run github-yaml forget --repo demo --reason other --tainted-no-id"}},
+					"if GitHub has the repository (a create that failed part-way; check as the owner, since a token outside its selection gets 404), " +
+					"add it to the selection of every fine-grained PAT that reads or writes it, then run github-yaml untaint --repo demo; " +
+					"if GitHub does not have it, run github-yaml forget --repo demo --reason other --tainted-no-id"}},
 		{"replace with no forcing attribute",
 			repoChange(`["delete","create"]`, repoBefore, repoBefore, ``, "replace_by_request"),
 			[]string{"the plan would replace repository jdoe/demo (delete, then create); the plan names no forcing attribute (action_reason replace_by_request);", tail}},
