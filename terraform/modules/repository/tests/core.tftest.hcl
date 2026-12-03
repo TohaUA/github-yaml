@@ -364,6 +364,19 @@ run "legacy_pages_needs_source_branch" {
   expect_failures = [var.config]
 }
 
+# github_repository_pages refuses a source block for a workflow build (its
+# CustomizeDiff), and workflow is the module default, so the module names it
+# first.
+run "workflow_pages_refuses_source_branch" {
+  command = plan
+
+  variables {
+    config = { pages = { source_branch = "gh-pages" } }
+  }
+
+  expect_failures = [var.config]
+}
+
 # Forks (design §4): fork = "true" with its source is sent only when config
 # sets fork, and a fork gets no auto_init (its content comes from the parent).
 run "fork_sets_source_on_create" {

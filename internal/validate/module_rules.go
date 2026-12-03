@@ -42,8 +42,17 @@ func moduleRuleProblems(dir, repo, file, ownerKind string) []Problem {
 		add("/actions/selected", "actions.selected is only allowed with actions.allowed: selected.")
 	}
 
-	if p := obj(m["pages"]); p != nil && orDefault(p["build_type"], "workflow") == "legacy" && p["source_branch"] == nil {
-		add("/pages/source_branch", "pages.source_branch is required when pages.build_type is legacy.")
+	if p := obj(m["pages"]); p != nil {
+		switch orDefault(p["build_type"], "workflow") {
+		case "legacy":
+			if p["source_branch"] == nil {
+				add("/pages/source_branch", "pages.source_branch is required when pages.build_type is legacy.")
+			}
+		case "workflow":
+			if p["source_branch"] != nil {
+				add("/pages/source_branch", "pages.source_branch is only allowed when pages.build_type is legacy.")
+			}
+		}
 	}
 
 	if ownerKind == "user" {

@@ -314,6 +314,7 @@
       "additionalProperties": false,
       "properties": {
         "vulnerability_alerts": {
+          "description": "Dependabot alerts: github_repository_vulnerability_alerts. Ignored for an archived repository (validate warns).",
           "type": "boolean"
         },
         "dependabot_security_updates": {
@@ -391,7 +392,7 @@
       ]
     },
     "pages": {
-      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null (the provider reads pages back only once they are in state, so an imported site would plan + pages). The module sets the github_repository pages block, which provider 6.13.0 deprecates in favour of github_repository_pages; a non-null value prints a deprecation warning.",
+      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null and reports a live site as unsupported. A non-null value is one github_repository_pages, imported on the next plan when the site exists. Removing it from the YAML (or setting it to null) forgets the resource and leaves the site. source_branch only with build_type: legacy (the default build_type is workflow).",
       "type": [
         "object",
         "null"

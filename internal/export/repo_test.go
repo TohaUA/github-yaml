@@ -177,14 +177,19 @@ func TestExportRepo_Labels(t *testing.T) {
 }
 
 func TestExportRepo_ArchivedOmitsUnread(t *testing.T) {
-	doc, _, _ := exportRepo(t, "archived_children", orgRepo)
-	for _, p := range [][]string{{"merge"}, {"features", "downloads"}, {"allow_forking"}, {"merge", "web_commit_signoff_required"}} {
+	doc, _, fake := exportRepo(t, "archived_children", orgRepo)
+	for _, p := range [][]string{{"merge"}, {"features", "downloads"}, {"allow_forking"}, {"merge", "web_commit_signoff_required"}, {"security", "vulnerability_alerts"}} {
 		if has(doc, p...) {
 			t.Errorf("archived repo writes %v", p)
 		}
 	}
 	if strings.Contains(mustYAML(t, doc), "web_commit_signoff_required") {
 		t.Error("archived repo writes web_commit_signoff_required")
+	}
+	// No github_repository_vulnerability_alerts exists for an archived
+	// repository, so export does not read its alerts either.
+	if req := fake.Requested("/repos/acme-org/demo/vulnerability-alerts"); len(req) != 0 {
+		t.Errorf("archived repo read %q", req)
 	}
 	if sub(t, doc, "deploy_keys", "gitops-bot", "key") != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake" {
 		t.Errorf("deploy key not exported: %v", doc["deploy_keys"])
