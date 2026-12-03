@@ -546,3 +546,41 @@ func TestStackRoot_AlertsOrderingCut(t *testing.T) {
 		}
 	}
 }
+
+// A repository archived on GitHub while its state still holds the Dependabot
+// alerts resource cannot be planned: the provider's Read of that resource
+// fails on an archived repository, before any removed block forgets it.
+// Plan refuses before tofu plan runs, with the recovery, whether or not the
+// YAML already says archived.
+func TestPlan_ArchivedOnGitHubWithAlertsInStateRefuses(t *testing.T) {
+	for _, yaml := range []string{"@repo description: d\n", "@repo archived: true\n"} {
+		t.Run(strings.TrimSpace(strings.TrimPrefix(yaml, "@repo ")), func(t *testing.T) {
+			e := setup(t)
+			liveRepo(e, "jdoe", "a")
+			e.gh.routes["/repos/jdoe/a"] = `{"name":"a","full_name":"jdoe/a","owner":{"login":"jdoe"},"archived":true}`
+			e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_vulnerability_alerts", "0", `{"id":"a","repository":"a"}`))
+			cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": yaml})
+			_, err := Plan(cfg, RepoStack("a"), DefaultOptions())
+			want := "repos/a: jdoe/a is archived on GitHub, but the state still holds its Dependabot alerts resource, which the provider cannot read on an archived repository; unarchive it on GitHub, set archived: true in repos/a.yaml, then plan and apply: the apply archives it and forgets the alerts resource; nothing was planned"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v\nwant it to contain %q", err, want)
+			}
+			if got := chdirs(t, e, "plan"); len(got) != 0 {
+				t.Fatalf("tofu plan ran in %q", got)
+			}
+		})
+	}
+}
+
+// Archived on GitHub with no alerts resource in state (archived before
+// v0.5.0, or already forgotten): nothing to refuse.
+func TestPlan_ArchivedOnGitHubWithoutAlertsInStatePlans(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.gh.routes["/repos/jdoe/a"] = `{"name":"a","full_name":"jdoe/a","owner":{"login":"jdoe"},"archived":true}`
+	e.seed(t, "github/jdoe/repos/a.tfstate", stateWith("github_repository_deploy_key", "bot", `{"id":"a:5","title":"bot"}`))
+	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo archived: true\n"})
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+}

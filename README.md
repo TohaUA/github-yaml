@@ -563,6 +563,16 @@ refreshes the repository instead of replacing it. If GitHub does not have
 the repository, retire the state with `forget --reason other
 --tainted-no-id` instead (see [State moves](#state-moves)).
 
+**A repository archived on GitHub first.** Archive a managed repository
+by setting `archived: true` in its YAML: the apply archives it and forgets
+its Dependabot alerts resource in one step. Archived on GitHub while the
+stack's state still holds that resource, the repository cannot be planned:
+the provider's Read of the resource fails on an archived repository. `plan`
+refuses such a stack before OpenTofu runs (`<owner>/R is archived on
+GitHub, but the state still holds its Dependabot alerts resource, ...;
+nothing was planned`). Unarchive it on GitHub, set `archived: true` in
+`repos/R.yaml`, then plan and apply.
+
 ### Gates (`--require`)
 
 The summary line gains ` CREATES REPOSITORY` when the plan creates the
@@ -615,15 +625,16 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`.
-- A state that holds `github_repository_pages` or
+- A state that holds `github_repository_pages`,
   `github_repository_vulnerability_alerts` (every repository that is not
-  archived) is renamed on GitHub first. Both resources' `repository` is
-  ForceNew in provider 6.13.0 and never refreshed, so `rename` rewrites it
+  archived) or `github_repository_dependabot_security_updates` is renamed
+  on GitHub first. Their `repository` is ForceNew in provider 6.13.0 and
+  never refreshed, so `rename` rewrites it
   to the new name, and the next plan reads them by that name. `rename`
   therefore first checks that `GET /repos/<owner>/<to>` answers under the
   owner with the repository ID in state, and refuses, changing nothing,
   when it does not (a 404 means: rename on GitHub, then run `rename`). A
-  state without either resource may still be moved first and renamed on
+  state without any of them may still be moved first and renamed on
   GitHub by the next plan.
 - With `state.mode: git` on a case-insensitive disk (macOS by default), a
   case-only rename (`--from demo --to Demo`) is refused before any state is
