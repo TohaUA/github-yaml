@@ -45,6 +45,16 @@ func TestHelp_PlanListsItsFlags(t *testing.T) {
 	}
 }
 
+// forget -h lists forget's own flags, --tainted-no-id among them.
+func TestHelp_ForgetListsItsFlags(t *testing.T) {
+	code, out, _ := do("forget", "-h")
+	for _, f := range []string{"-repo", "-reason", "-new-location", "-tainted-no-id"} {
+		if code != 0 || !strings.Contains(out, f) {
+			t.Errorf("forget -h: code %d, stdout lacks %s:\n%s", code, f, out)
+		}
+	}
+}
+
 // state -h (without push) is help too.
 func TestHelp_StateWithoutPush(t *testing.T) {
 	for _, h := range []string{"-h", "--help"} {

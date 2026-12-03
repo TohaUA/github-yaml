@@ -28,8 +28,11 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // longer resolves under this owner (404, or a redirect to another owner);
 // otherwise it fails and touches nothing. The repository ID recorded in the
 // state must also be gone (GET /repositories/<id> 404 or another owner);
-// a state without an ID is refused. Then, all through OpenTofu from a
-// backend-only root, it copies the state to the forgotten key
+// a state without an ID is refused. A tainted instance without an ID
+// (GitHub created the repository, but the apply failed before Read
+// recorded repo_id) is refused too unless taintedNoID is set: then the
+// name check is the only one (not for reason moved). Then, all through
+// OpenTofu from a backend-only root, it copies the state to the forgotten key
 // (forgottenKey: forgotten/<repo>-<date>.tfstate, under backend.key_prefix
 // in s3 mode and under the state path in git mode), verified by reading it
 // back, and replaces the original with an empty state (emptyState); the
@@ -47,7 +50,7 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // the ID in state must be the live ID. In scope public a moved forget
 // writes no tombstone and no forgotten/ state copy: it only empties the
 // state, commits it, and removes the repo file.
-func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
+func Forget(cfg config.Config, repo, reason, newLocation string, taintedNoID bool) (err error) {
 	if err := config.ValidRepoName(repo); err != nil {
 		return fmt.Errorf("forget: %w", err)
 	}
@@ -57,6 +60,9 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	moved := reason == "moved"
 	if moved && cfg.Scope() == config.ScopeAll {
 		return errors.New("forget: --reason moved needs repos.visibility public or private; a config repo of scope all manages every visibility, so nothing moved out of it")
+	}
+	if moved && taintedNoID {
+		return errors.New("forget: --tainted-no-id is not for --reason moved: a moved repository is live, and its ID in state must be the live ID")
 	}
 	// A public config repo keeps no record of a repository that left it.
 	record := !moved || cfg.Scope() != config.ScopePublic
@@ -104,11 +110,24 @@ func Forget(cfg config.Config, repo, reason, newLocation string) (err error) {
 	if src != nil {
 		// A 404 by name is not proof: a token that cannot see a private
 		// repository gets 404 too. The ID from state must be gone as well.
+		// A tainted instance without repo_id is a create GitHub carried
+		// out whose apply failed before Read recorded the ID (provider
+		// v6.13.0 sets the resource ID to the name right after the create
+		// call, and repo_id only in Read). There is no ID to check, so it
+		// is refused unless the operator accepts the name's 404 as the
+		// only check (--tainted-no-id). A moved forget never gets here
+		// with the flag.
 		id := src.repoID()
-		if id == 0 {
+		tainted := id == 0 && src.taintedWithoutID()
+		switch {
+		case id == 0 && tainted && !moved && !taintedNoID:
+			return fmt.Errorf("forget: %s holds a tainted repository with no repository ID in state: GitHub created the repository, but the apply failed before its ID was recorded, so only the name can be checked, and a token that cannot see a private repository also gets 404 for it; refusing to empty it. If %s/%s is really gone, rerun with --tainted-no-id", from, cfg.Owner, repo)
+		case id == 0 && !(tainted && taintedNoID):
 			return fmt.Errorf("forget: %s has no repository ID in state; refusing to empty it", from)
 		}
-		if moved {
+		if id == 0 {
+			logf("forget: %s holds only a tainted repository without an ID; --tainted-no-id: the name's 404 is the only check", from)
+		} else if moved {
 			if id != liveID {
 				return fmt.Errorf("forget: repository ID %d in state is not the live %s/%s (%d); refusing to forget it", id, cfg.Owner, repo, liveID)
 			}

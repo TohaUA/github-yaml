@@ -879,6 +879,7 @@ type tfState struct {
 		Module    string `json:"module"`
 		Instances []struct {
 			IndexKey   any            `json:"index_key"`
+			Status     string         `json:"status"`
 			Attributes map[string]any `json:"attributes"`
 		} `json:"instances"`
 	} `json:"resources"`
@@ -899,6 +900,30 @@ func (st *tfState) repoID() int64 {
 		}
 	}
 	return 0
+}
+
+// taintedWithoutID reports whether module.repository's
+// github_repository.this is in the state and every instance of it is
+// tainted with no repo_id: a create GitHub carried out whose apply failed
+// before Read recorded repo_id (provider v6.13.0 sets the resource ID to the
+// repository name right after the create call; repo_id is set only in Read).
+func (st *tfState) taintedWithoutID() bool {
+	found := false
+	for _, r := range st.Resources {
+		if r.Mode != "managed" || r.Type != "github_repository" || r.Name != "this" || r.Module != "module.repository" {
+			continue
+		}
+		for _, in := range r.Instances {
+			if in.Status != "tainted" {
+				return false
+			}
+			if f, ok := in.Attributes["repo_id"].(float64); ok && f > 0 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // pullState returns the state at the initialised backend, nil when none.

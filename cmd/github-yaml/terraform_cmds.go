@@ -483,6 +483,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", "", "repository that left this owner or this config repo's visibility scope")
 	reason := fl.String("reason", "", "transferred | other | moved (visibility flipped out of repos.visibility)")
 	loc := fl.String("new-location", "", "owner/repo it moved to")
+	taintedNoID := fl.Bool("tainted-no-id", false, "accept a state whose repository is tainted with no repository ID (GitHub created it, but the apply failed before its ID was recorded): only the name's 404 is checked, and a token that cannot see a private repository also gets 404; not for --reason moved")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -499,7 +500,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	if err := runner.Forget(cfg, *repo, *reason, *loc); err != nil {
+	if err := runner.Forget(cfg, *repo, *reason, *loc, *taintedNoID); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
