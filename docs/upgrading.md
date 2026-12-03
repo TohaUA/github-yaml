@@ -98,7 +98,16 @@ which turned three v0.2.x warnings into errors, `compat/v0.2.0` quotes
 private repository), so it validates against v0.3.0; its `expected.json`
 did not change. Each minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
-the commit diff; patch releases add none. The test skips when `tofu` is
+the commit diff; patch releases add none. One patch release regenerates
+existing ones, an owner-approved exception: v0.4.3 removes
+`archived/module.repository.github_repository_dependabot_security_updates.this[0]`
+(`enabled: false`) from the `expected.json` of `compat/v0.1.0`, `v0.2.0`,
+`v0.3.0` and `v0.4.0`. `TestCompat` plans with an empty import map, so every
+fixture repository is one the plan creates, and since v0.4.3 a new
+repository with `security.vulnerability_alerts` and
+`security.dependabot_security_updates` both false gets no such resource. A
+repository GitHub already has (a live import entry) still plans it, so an
+existing config plans no change. The test skips when `tofu` is
 not on `PATH`; CI has it.
 
 ## Version checks

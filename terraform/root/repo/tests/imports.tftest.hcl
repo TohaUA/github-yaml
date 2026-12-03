@@ -163,3 +163,55 @@ run "labels_not_imported_when_unmanaged" {
     error_message = "labels must not be imported while labels: null"
   }
 }
+
+# A repository GitHub does not have yet ({} imports) is new: the module then
+# leaves Dependabot security updates unmanaged while vulnerability alerts and
+# security updates are both off (terraform/modules/repository/security.tf).
+# A live repository is never new, whatever its config says.
+run "no_live_repository_is_new" {
+  command = plan
+
+  variables {
+    repo         = "demo"
+    config_dir   = "tests/fixtures/no_imports"
+    imports_file = "tests/fixtures/empty_imports.json"
+  }
+
+  assert {
+    condition     = local.new_repository == true
+    error_message = "a repository without a live import entry must be new"
+  }
+  # demo.yaml leaves security unset: vulnerability alerts and security
+  # updates both default to false. Fails unless main.tf passes
+  # new_repository to the module (its default is false).
+  assert {
+    condition     = module.repository.dependabot_security_updates_managed == false
+    error_message = "a new repository with alerts and security updates off must not plan github_repository_dependabot_security_updates"
+  }
+}
+
+run "live_repository_is_not_new" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/hand_written"
+    imports_file = "tests/fixtures/hand_written/imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = local.new_repository == false
+    error_message = "a repository with a live import entry must not be new"
+  }
+  assert {
+    condition     = module.repository.dependabot_security_updates_managed == true
+    error_message = "a live repository keeps github_repository_dependabot_security_updates whatever its alerts say"
+  }
+}

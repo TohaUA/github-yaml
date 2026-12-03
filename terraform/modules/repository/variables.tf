@@ -30,6 +30,18 @@ variable "org_forbids_private_forking" {
   nullable    = false
 }
 
+# The repository does not exist on GitHub yet: this plan creates it. The
+# root sets it when the live import map has no repository entry. With
+# security.vulnerability_alerts and security.dependabot_security_updates both
+# off, a new repository gets no github_repository_dependabot_security_updates
+# (see security.tf).
+variable "new_repository" {
+  description = "The repository does not exist on GitHub yet; this plan creates it."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 # The effective repo object (module defaults <- defaults.yaml <- repo file),
 # shaped like repos/<repo>.yaml. Defaults here are GitHub's defaults for a new
 # repository, except visibility; see README.md for the table and its sources.

@@ -20,7 +20,7 @@ module "repository" {
 | `github_repository_ruleset.this["<name>"]` | `rulesets` |
 | `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
 | `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
-| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates` |
+| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates`; absent on a repository the plan creates (`new_repository`, set by the repo root) while `security.vulnerability_alerts` and `security.dependabot_security_updates` are both false: turning security updates off there was reported to fail with 422; the next plan imports it |
 | `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed`, `actions.selected` |
 | `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
 | `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |
@@ -29,7 +29,8 @@ module "repository" {
 | `github_repository_environment_deployment_policy.this["<env>/<pattern>"]` | `environment_branch_patterns` |
 | `github_issue_labels.this[0]` | `labels` (authoritative); absent when `labels` is null |
 
-Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
+Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool),
+`dependabot_security_updates_managed` (bool).
 
 `community` (fork-PR approval, private vulnerability reporting, pull request
 creation, code scanning default setup) has no provider 6.13.0 resource and is

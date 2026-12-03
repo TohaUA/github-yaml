@@ -41,6 +41,9 @@ locals {
     },
   )
 
+  # GitHub does not have the repository: this plan creates it.
+  new_repository = !contains(keys(local.import_keys), "repository")
+
   # 0/1 maps for the singular targets.
   import_one = { for k in concat(local.import_single, ["collaborators", "labels"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 
