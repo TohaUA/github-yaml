@@ -1,6 +1,6 @@
 # OpenTofu spike findings
 
-Spike for the OpenTofu port (plan Task 1; design section 7, items 1–6). Run
+Spike for the OpenTofu port, run before the port started. Run
 on 2026-11-28 on darwin_arm64 against an unchanged copy of this repository
 and throwaway roots under `$SCRATCH/spike/` (not committed). Later tasks cite
 the sections below as `S<n>`.
@@ -43,8 +43,8 @@ Conventions in the commands below:
   ```
 
   The version field is **`terraform_version`**, the same field
-  `CheckTerraformVersion` parses today. Task 2 keeps that JSON key.
-- The `required_version` floor for Task 2: `>= 1.13`.
+  `CheckTerraformVersion` parses today. The port keeps that JSON key.
+- The `required_version` floor for the port: `>= 1.13`.
 
 ## S6: provider from the OpenTofu registry
 
@@ -92,7 +92,7 @@ after):
   byte-identical to the one a plain `init` writes. A later
   `init -lockfile=readonly` exits 0.
 
-Consequence (Task 2): regenerate both roots' `.terraform.lock.hcl` with
+Consequence (for the port): regenerate both roots' `.terraform.lock.hcl` with
 `init` followed by `providers lock -platform=darwin_arm64 -platform=linux_amd64`,
 in one `TF_DATA_DIR`. Module lock files stay git-ignored.
 
@@ -171,13 +171,13 @@ That copy no longer exercises the import blocks themselves. Under Terraform
 1.17.2, mock providers execute them (see the header of
 `terraform/root/repo/tests/load.tftest.hcl`).
 
-Consequence: **Task 2 Step 4 ("Run the full check with `tofu`: all pass")
-cannot pass on 1.13.9 as written, and the plan has no fallback for this.**
-The owner must choose before Task 2 starts. Options seen, none chosen here:
+Consequence: **the port's full check with `tofu` ("all pass") cannot pass
+on 1.13.9 as written, and the port had no fallback for this.**
+The owner must choose before the port starts. Options seen, none chosen here:
 1. Keep running the root suites under Terraform 1.17.2 (the roots stay
    HCL-compatible) and the module suites under `tofu`, until #4776 ships.
-2. Make the engine generate the `import` blocks into the temp root (as H9
-   already does for `backend.tf`). The embedded roots then hold none, the
+2. Make the engine generate the `import` blocks into the temp root (as the
+   engine already does for `backend.tf`). The embedded roots then hold none, the
    root suites run under `tofu`, and import generation is tested in Go.
 3. Wait for an OpenTofu release that fixes #4776.
 
@@ -207,8 +207,7 @@ No changes. Your infrastructure matches the configuration.
 plan exit=0
 ```
 
-Same as Terraform 1.17.2 (production plan, "What the import-skip experiment
-showed").
+Same as Terraform 1.17.2 (the earlier import-skip experiment).
 
 ## S2: `removed` block for a resource the root omits
 
@@ -267,10 +266,10 @@ change:
   destroy, 1 to forget.`).
 - Apply reports `N forgotten`.
 
-Consequence (Task 12): labels use variant (b). The labels resource is
+Consequence (for labels): labels use variant (b). The labels resource is
 absent from the root copy and `removed.tf` is added in the form above.
 Gates or tests that count Terraform's "will no longer be managed" phrase
-(production plan's release-test gate) need the OpenTofu wording.
+(a release-test gate) need the OpenTofu wording.
 
 ## S3: `check` blocks, and other suite differences
 
@@ -356,7 +355,7 @@ The suites need two edits besides S1. Both are in
    A failing suite keeps the file, to read what it left behind.
    `TestEmbedHasNoTerraformDirs` is unchanged. The engine has no Taskfile.
 
-Full-check note: the plan's loop uses a separate `TF_DATA_DIR=$(mktemp -d)`
+Full-check note: the port's planned loop uses a separate `TF_DATA_DIR=$(mktemp -d)`
 for `init` and for `test`. That fails under both binaries: `test` finds no
 installed provider or modules.
 - `tofu`: `there is no package for registry.opentofu.org/integrations/github 6.13.0 cached in …/providers`.
@@ -410,7 +409,7 @@ In short:
   `-force` push of identical content kept the serial.
 - No `.backup` file was written by `state push`.
 
-Consequence (Task 6): S4 = yes, so `copyTo`/`emptyState` stay, with every
+Consequence (for the state copy): S4 = yes, so `copyTo`/`emptyState` stay, with every
 temp file in a `0700` dir. `state push -` from stdin also works, which lets
 the engine skip the plaintext temp file altogether.
 
@@ -443,13 +442,13 @@ No mechanism left the file on `k1`.
   credentials and reads GitHub.
 - (b), (c) and (d) are state commands and do not refresh.
 
-Consequence (Task 7): rekey can ship. Use (c), pull → serial+1 → `push -`,
+Consequence (for rekey): rekey can ship. Use (c), pull → serial+1 → `push -`,
 piped through memory so no plaintext file is written. It needs no
 credentials and no `-force`, and the serial check still guards against a
 concurrent write. It works on `forgotten/*.tfstate` as well, since it needs
 no resources in config.
 
-## TF_ENCRYPTION in JSON (for Task 5)
+## TF_ENCRYPTION in JSON
 
 `TF_ENCRYPTION` accepts the JSON syntax. References to key providers and
 methods must be bare traversal strings (`"keys": "key_provider.pbkdf2.k1"`,
@@ -468,10 +467,9 @@ expressions, etc are allowed here.
 ```
 
 The name in each file's `.meta` is `key_provider.<type>.<name>`. A
-provider named after the key-id therefore puts the key-id in every file
-(design C4).
+provider named after the key-id therefore puts the key-id in every file.
 
-## Error-marker wording (for Task 2)
+## Error-marker wording
 
 The runner's retry markers that quote CLI text exist verbatim in OpenTofu
 v1.13.9 source:

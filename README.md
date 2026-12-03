@@ -63,14 +63,17 @@ For a GitHub user account whose repositories already exist:
 ```sh
 go run github.com/TohaUA/github-yaml/cmd/github-yaml@latest init \
   --owner <login> --kind user --dir my-github-config
-cd my-github-config && git init
+cd my-github-config
 task validate
 ```
 
-Then fill in `op.env` (`op://` references only), and follow the runbook in
-the `README.md` that `init` wrote: `task adopt` exports every repository
-into `repos/<repo>.yaml` and plans each one with `--require adopt-clean`, so
-every plan only imports; `task apply-all` then takes them under management.
+Then follow the runbook in the `README.md` that `init` wrote. Fill in
+`op.env` (`op://` references only). State mode git finds the config
+repository through its `origin` remote, so commit on `main`, create the
+repository on GitHub and push it (`init` prints this step too). `task adopt`
+then exports every repository into `repos/<repo>.yaml` and plans each one
+with `--require adopt-clean`, so every plan only imports; `task apply-all`
+then takes them under management.
 For an organization use `--kind org` (add `--runner <label>` for CI, see [CI](#ci));
 to keep the state in S3, see [Export, init and upgrade](#export-init-and-upgrade).
 
@@ -876,7 +879,9 @@ token is the exception: GitHub answers 200 without the merge settings.
 - A daily run plans with `--require no-changes` and never applies; with
   `ci.watch` it also runs `watch-workflows` and fails when a watched
   workflow is disabled (a public repository's scheduled workflows stop
-  after 60 days without activity; re-enable it in the Actions tab).
+  after 60 days without activity, see
+  [docs/ci.md](docs/ci.md#drift-and-disabled-schedules); re-enable it in the
+  Actions tab).
 - `adopt.yml`, dispatched from `main` by the owner (for an organization, an
   organization owner) with repository names or `missing`, checks the names
   (`adopt-check`), exports them with the read token, plans them with
@@ -1049,7 +1054,8 @@ In git mode, `state not pushed` means GitHub was changed and the
 state commit is kept in `.state/`: run `state push` before anything else.
 
 go-task reports 201 for any failing command: read the stderr line, or run
-`task -x …` to get the CLI's own exit code.
+`task -x …` to get the CLI's own exit code
+([go-task exit codes](https://taskfile.dev/docs/reference/cli#exit-codes)).
 
 ### 1Password
 
@@ -1093,8 +1099,8 @@ change and how to update.
 ## No owner-specific data here
 
 This repository holds no owner names, endpoints, logins or secrets. Test
-fixtures use synthetic values only (`acme-org`, `jdoe`,
-`https://s3.example.test`, `op://Vault/item/field`).
+fixtures use synthetic values only; the list is in
+[CONTRIBUTING.md](CONTRIBUTING.md#no-owner-specific-data).
 `scripts/check-no-owner-data.sh` enforces this in CI, over the working tree
 and every commit. The terms it looks for are the Actions secret
 `OWNER_DATA_PATTERN` (an extended regular expression, matched
