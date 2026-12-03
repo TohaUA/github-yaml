@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.2/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.3/schema/repo.schema.json
 # Smallest useful file: everything else comes from defaults.yaml.
 # If notes does not exist on GitHub, the plan creates it (public).
 # If it exists, the plan imports it and shows only real differences.
