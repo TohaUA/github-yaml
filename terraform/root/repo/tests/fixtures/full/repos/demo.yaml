@@ -28,7 +28,7 @@ actions:
   default_token: read
   can_approve_prs: false
   selected: {github_owned_allowed: true, verified_allowed: false, patterns_allowed: ["acme-org/*"]}
-pages: {build_type: workflow, source_branch: null, source_path: null, cname: null}
+pages: {build_type: legacy, source_branch: gh-pages, cname: docs.example.test}
 rulesets:
   main:
     target: branch

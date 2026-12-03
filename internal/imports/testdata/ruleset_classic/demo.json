@@ -10,5 +10,6 @@
   "rulesets": {
     "main": "demo:101"
   },
+  "vulnerability_alerts": "demo",
   "workflow_permissions": "demo"
 }

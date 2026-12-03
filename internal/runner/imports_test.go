@@ -33,9 +33,11 @@ func liveRepo(e *env, owner, repo string) {
 
 // singletons is the import map of an existing repository with no keyed
 // objects.
+// singletons is the import map of a live repository liveRepo serves: not
+// archived (so vulnerability_alerts is imported) and without a Pages site.
 func singletons(repo string) imports.Map {
 	m := imports.Map{}
-	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions"} {
+	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions", "vulnerability_alerts"} {
 		m[k] = repo
 	}
 	return m

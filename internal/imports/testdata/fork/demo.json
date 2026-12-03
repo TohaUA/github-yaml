@@ -4,5 +4,6 @@
   "collaborators": "demo",
   "dependabot_security_updates": "demo",
   "repository": "demo",
+  "vulnerability_alerts": "demo",
   "workflow_permissions": "demo"
 }

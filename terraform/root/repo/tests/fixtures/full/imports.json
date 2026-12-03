@@ -5,6 +5,8 @@
  "dependabot_security_updates": "demo",
  "actions_permissions": "demo",
  "workflow_permissions": "demo",
+ "pages": "demo",
+ "vulnerability_alerts": "demo",
  "deploy_keys": {"gitops-bot": "demo:202"},
  "variables": {"SOME_NAME": "demo:SOME_NAME"},
  "environments": {"production": "demo:production", "staging": "demo:staging"},

@@ -364,6 +364,19 @@ func TestExportRepo_Full(t *testing.T) {
 	}
 }
 
+// TestExportRepo_Pages: a live Pages site is reported, never exported, so
+// the root drops the pages import (internal/imports maps it) and the site
+// stays unmanaged until the YAML sets pages.
+func TestExportRepo_Pages(t *testing.T) {
+	doc, uns, _ := exportRepo(t, "pages", orgRepo)
+	if sub(t, doc, "pages") != nil {
+		t.Errorf("pages = %v, want null (not managed) for a live site", doc["pages"])
+	}
+	if !contains(uns, "pages: not managed (adopt via github_repository_pages later)") {
+		t.Errorf("unsupported %q lacks the pages line", uns)
+	}
+}
+
 // TestExportRepo_WildcardProtection: classic protection is exported by rule
 // pattern (GraphQL), so a wildcard rule is one entry imported as
 // <repo>:<pattern>; rules span two GraphQL pages.
