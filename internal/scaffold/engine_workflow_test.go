@@ -5001,12 +5001,32 @@ func orgOwnerCopies(t *testing.T, f engineFile) ([]string, []wfStep) {
 // run alone (pull_request, actor exactly github-actions[bot], head repo this
 // repository, head ref adopt/ and more) only the triggering actor is checked,
 // and it must still be an active organization owner. Every other run keeps
-// the rule that both actors are. Run against every copy of the step.
+// the rule that both actors are. Run against every copy of the step in
+// every engine workflow (two per file, six in all).
 func TestEngine_OrgOwnerCheckAcceptsApprovedAdoptPR(t *testing.T) {
-	f := engineWorkflow(t, planApplyFile)
-	jobs, steps := orgOwnerCopies(t, f)
-	if !slices.Equal(jobs, []string{"apply", "preflight"}) {
-		t.Fatalf("%s: %q in jobs %v, want apply and preflight", planApplyFile, orgOwnerStep, jobs)
+	wantJobs := map[string][]string{
+		planApplyFile: {"apply", "preflight"},
+		adoptFile:     {"export-plan", "preflight"},
+		rotateFile:    {"preflight", "rekey"},
+	}
+	var jobs []string
+	var steps []wfStep
+	for _, f := range engineWorkflows(t) {
+		want, ok := wantJobs[f.name]
+		if !ok {
+			t.Fatalf("%s: no expected %q jobs listed for this engine workflow", f.name, orgOwnerStep)
+		}
+		fj, fs := orgOwnerCopies(t, f)
+		if !slices.Equal(fj, want) {
+			t.Fatalf("%s: %q in jobs %v, want %v", f.name, orgOwnerStep, fj, want)
+		}
+		for _, j := range fj {
+			jobs = append(jobs, f.name+" "+j)
+		}
+		steps = append(steps, fs...)
+	}
+	if len(steps) != 6 {
+		t.Fatalf("%d copies of %q, want 6", len(steps), orgOwnerStep)
 	}
 	const this = "example-user/github-config"
 	const bot = "github-actions[bot]"
@@ -5129,6 +5149,101 @@ func TestEngine_OrgOwnerCheckEnvBinding(t *testing.T) {
 		} {
 			if got, ok := env[k]; !ok || got != want {
 				t.Errorf("%s push: %s = %q (set %v), want %q", jobs[i], k, got, ok, want)
+			}
+		}
+	}
+}
+
+// Every engine workflow serves both kinds: it declares the kind input as
+// plan-apply does (optional string, default user, so a caller that passes
+// no kind is kind user) and has an orgSpecs row, which the cross-file org
+// tests read.
+func TestEngine_EveryWorkflowHasOrgSpec(t *testing.T) {
+	pwc, _ := engineWorkflow(t, planApplyFile).w.On["workflow_call"].(map[string]any)
+	pin, _ := pwc["inputs"].(map[string]any)
+	pk, _ := pin["kind"].(map[string]any)
+	if pk["type"] != "string" || pk["default"] != "user" || pk["required"] != false {
+		t.Fatalf("%s kind input = %v, want optional string default \"user\"", planApplyFile, pk)
+	}
+	for _, f := range engineWorkflows(t) {
+		wc, _ := f.w.On["workflow_call"].(map[string]any)
+		in, _ := wc["inputs"].(map[string]any)
+		k, ok := in["kind"].(map[string]any)
+		if !ok {
+			t.Errorf("%s: no kind input", f.name)
+		} else if k["type"] != "string" || k["default"] != "user" || k["required"] != false || fmt.Sprint(k) != fmt.Sprint(pk) {
+			t.Errorf("%s kind input = %v, want plan-apply's %v", f.name, k, pk)
+		}
+		if _, ok := orgSpecs[f.name]; !ok {
+			t.Errorf("%s: no orgSpecs row", f.name)
+		}
+	}
+	// And no row names a file that is not there.
+	orgFiles(t)
+}
+
+// sharedSteps are the steps whose script is plan-apply preflight's in every
+// engine workflow (Global Constraints: shared scripts are byte-identical).
+var sharedSteps = []string{"Kind input", "Secrets present", "Dispatched by the owner", orgOwnerStep, "Only organization owners can write"}
+
+// tokenRef is a GITHUB_TOKEN that names a token step's output.
+var tokenRef = regexp.MustCompile(`^\$\{\{ steps\.([a-z_]+)\.outputs\.token \}\}$`)
+
+// One owner check across all engine workflows: every copy of a shared step,
+// in every job of every file, runs plan-apply preflight's script. The two
+// organization owner steps also take plan-apply's env, key for key; only
+// GITHUB_TOKEN may name another of the file's App token steps.
+func TestEngine_OrgOwnerScriptsIdentical(t *testing.T) {
+	canon := map[string]wfStep{}
+	for _, n := range sharedSteps {
+		s := stepByName(t, engineWorkflow(t, planApplyFile).w, "preflight", n)
+		if strings.TrimSpace(s.Run) == "" {
+			t.Fatalf("%s preflight %q has no script", planApplyFile, n)
+		}
+		canon[n] = s
+	}
+	owner := map[string]bool{orgOwnerStep: true, "Only organization owners can write": true}
+	for _, f := range engineWorkflows(t) {
+		var jobs []string
+		for jn := range f.w.Jobs {
+			jobs = append(jobs, jn)
+		}
+		sort.Strings(jobs)
+		seen := map[string]int{}
+		for _, jn := range jobs {
+			for _, s := range f.w.Jobs[jn].Steps {
+				c, ok := canon[s.Name]
+				if !ok {
+					continue
+				}
+				seen[s.Name]++
+				if s.Run != c.Run {
+					t.Errorf("%s %s %q: script differs from %s preflight's", f.name, jn, s.Name, planApplyFile)
+				}
+				if !owner[s.Name] {
+					continue
+				}
+				if !slices.Equal(slices.Sorted(maps.Keys(s.Env)), slices.Sorted(maps.Keys(c.Env))) {
+					t.Errorf("%s %s %q: env keys %v, want %v", f.name, jn, s.Name, slices.Sorted(maps.Keys(s.Env)), slices.Sorted(maps.Keys(c.Env)))
+				}
+				for k, want := range c.Env {
+					got := s.Env[k]
+					if k != "GITHUB_TOKEN" {
+						if got != want {
+							t.Errorf("%s %s %q: env %s = %q, want %q", f.name, jn, s.Name, k, got, want)
+						}
+						continue
+					}
+					m := tokenRef.FindStringSubmatch(got)
+					if m == nil || !slices.Contains(slices.Collect(maps.Values(orgSpecs[f.name].tokenIDs)), m[1]) {
+						t.Errorf("%s %s %q: GITHUB_TOKEN %q, want the output of one of the file's App token steps", f.name, jn, s.Name, got)
+					}
+				}
+			}
+		}
+		for _, n := range sharedSteps {
+			if seen[n] == 0 {
+				t.Errorf("%s: no step %q", f.name, n)
 			}
 		}
 	}
