@@ -57,11 +57,20 @@ locals {
   # 0/1 maps for the singular targets.
   import_one = { for k in concat(local.import_single, ["collaborators", "labels", "pages", "vulnerability_alerts"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 
+  # GitHub creates the environment github-pages, with a deployment branch
+  # policy per Pages source branch, whenever Pages is on. Undeclared, it is
+  # GitHub's, not drift; declared, it is managed like any environment.
+  pages_env_declared = contains(local.import_instance_keys.environments, "github-pages")
+
   # Live objects of the keyed sections that the YAML does not declare.
   unmanaged = sort(flatten([
     for k in keys(local.import_instance_keys) : [
       for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
-      if !contains(keys(lookup(local.import_keys, k, {})), name)
+      if !contains(keys(lookup(local.import_keys, k, {})), name) && (
+        local.pages_env_declared ||
+        !(k == "environments" && name == "github-pages") &&
+        !(k == "deployment_policies" && startswith(name, "github-pages/"))
+      )
     ]
   ]))
 }
