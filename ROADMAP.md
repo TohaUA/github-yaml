@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.4.3. **Next** is in shipping
+What is planned for github-yaml after v0.5.0. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -32,24 +32,17 @@ versions.
   a tainted create that has no repository ID (refused without the flag); and
   a new repository with vulnerability alerts off no longer hits the reported
   422 from turning automated security fixes off.
+- **v0.5.0:** organization adoption and state key rotation in CI
+  (`ghyaml-adopt.yml` and `ghyaml-rotate.yml` with `kind: org`; an adopt
+  pull request opened by the workflow runs its CI once an organization owner
+  approves the run); public-scope adoption in CI, with `unsupported.txt` in
+  the state repository only and counts, not values, in public logs; `init`
+  and `upgrade` render both callers. `pages` and `vulnerability_alerts` move
+  to their own resources (imported by the first plan, no change on GitHub);
+  `has_downloads` is no longer managed and `upgrade` removes
+  `features.downloads`.
 
 ## Next
-
-### v0.5.0: organizations and public scope without a local run; provider deprecations
-
-Merged to `main`; tagged after its canaries pass.
-
-- `ghyaml-adopt.yml` and `ghyaml-rotate.yml` gain `kind: org`. An adopt pull
-  request opened by the workflow runs its CI once an organization owner
-  approves the run.
-- Public scope: adoption runs in CI. `unsupported.txt` goes to the state
-  repository only, and public logs show counts, not attribute values.
-- `init` and `upgrade` render the callers for both.
-- `pages` and `vulnerability_alerts` move from `github_repository` to their
-  own resources, which the first v0.5.0 plan imports without changing
-  anything on GitHub. Removing either new resource is classified unsafe.
-  `has_downloads` is no longer managed: `features.downloads` is removed, and
-  `upgrade` deletes it from config files.
 
 ### After v0.5.0, in this order
 
