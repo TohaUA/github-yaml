@@ -79,7 +79,7 @@ func TestPlanAll_GitMode_AfterForgetAndRename(t *testing.T) {
 	git(t, cfg.Dir, "init", "-q")
 	git(t, cfg.Dir, "add", "-A")
 	r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo, "repos/old.tfstate": stateWithRepo})
-	if err := Forget(cfg, "demo", "transferred", ""); err != nil {
+	if err := Forget(cfg, "demo", "transferred", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := Rename(cfg, "old", "new"); err != nil {

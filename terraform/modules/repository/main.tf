@@ -25,8 +25,19 @@ locals {
     merge_commit_title          = local.archived ? null : local.c.merge.merge_title
     merge_commit_message        = local.archived ? null : local.c.merge.merge_message
     web_commit_signoff_required = local.archived ? null : local.c.merge.web_commit_signoff_required
-    allow_forking               = local.archived ? null : local.c.allow_forking
+    allow_forking               = local.archived || local.forking_forbidden_false ? null : local.c.allow_forking
   }
+
+  # allow_forking: false on a non-public repository of an organization that
+  # forbids private forking is not sent: it was reported to fail with 422 (on
+  # create, after the repository exists, which would leave it tainted), and
+  # the org policy governs forking there. Optional+Computed, so null keeps the
+  # state's value and an existing repository plans no change. true is still
+  # sent and shown.
+  forking_forbidden_false = (
+    var.owner_kind == "org" && var.org_forbids_private_forking &&
+    local.c.visibility != "public" && local.c.allow_forking == false
+  )
 
   security_and_analysis = (
     local.c.security.secret_scanning == null && local.c.security.secret_scanning_push_protection == null

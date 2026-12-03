@@ -148,7 +148,7 @@ engine, so it needs no network.
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
-| `forget --repo R --reason transferred\|other\|moved [--new-location O/R]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
@@ -597,7 +597,17 @@ is pushed over it.
 - `forget` first needs GitHub to show the repository gone: `GET
   /repos/<owner>/<repo>` and `GET /repositories/<id>` (the ID from the state)
   must each be 404 or resolve to another owner; a state without a repository
-  ID is refused. It then copies the state to
+  ID is refused. One case has no ID to check: a create that GitHub carried
+  out, but whose apply failed before the repository was read back, leaves
+  it tainted in state with no repository ID (in provider 6.13.0 the
+  resource ID is set to the name right after the create call, and
+  `repo_id` only when the repository is read back). Such a state is
+  refused by default, because only the name can be checked and a token
+  that cannot see a private repository also gets 404 for it.
+  `--tainted-no-id` accepts it when every instance of the repository in
+  state is tainted and has no ID: the name must still be 404 or resolve to
+  another owner. The flag does not apply to a state that is not tainted,
+  and `--reason moved` refuses it. It then copies the state to
   `<prefix>/forgotten/<repo>-<date>.tfstate` and empties the original. The
   tombstone `forgotten/<repo>.yaml` records `forgotten_on`, `reason`,
   `new_location`, `state_key` (the copy) and `original_key` (the emptied

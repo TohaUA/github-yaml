@@ -429,6 +429,37 @@ func TestOpen_StrayUntrackedFileIsNotDirtyState(t *testing.T) {
 	}
 }
 
+// A url.<base>.insteadOf rewrite of the state server in the user's global git
+// config (https://github.com/<org>/ to SSH, say) changes what `git remote
+// get-url` prints but not the clone's configured origin: a later Open must
+// reuse the clone, and a clone of another location must still be refused.
+func TestOpen_ReusesCloneUnderInsteadOfRewrite(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	base := strings.TrimPrefix(GitHubURL, "file://")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	gitT(t, t.TempDir(), "config", "--file", global, "url."+base+"/.insteadOf", GitHubURL+"/")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	cfgDir := t.TempDir()
+	mustOpen(t, r.loc, cfgDir)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a2"})
+	s, err := Open(context.Background(), r.loc, cfgDir, nil)
+	if err != nil {
+		t.Fatalf("reopen under an insteadOf rewrite: %v", err)
+	}
+	if got := string(mustRead(t, s.File("repos/a.tfstate"))); got != "a2" {
+		t.Fatalf("after reopen repos/a.tfstate = %q, want a2", got)
+	}
+
+	other := r.loc
+	other.Repo = "acme-org/other-state"
+	want := "state: .state/ is a clone of another state location; push or remove it"
+	if _, err := Open(context.Background(), other, cfgDir, nil); err == nil || err.Error() != want {
+		t.Fatalf("Open of another location = %v; want the error %q", err, want)
+	}
+}
+
 func TestAttach_RefusesMissingClone(t *testing.T) {
 	r := newRemote(t)
 	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})

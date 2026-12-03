@@ -41,6 +41,15 @@ locals {
     },
   )
 
+  # github_repository_dependabot_security_updates has an import entry: the
+  # repository is live and the stack's state holds the resource or holds no
+  # repository (adoption). The engine leaves the entry out when the state
+  # holds the repository but not this resource (created while alerts and
+  # security updates were both off), and GitHub has none for a new
+  # repository. Without it the module leaves the resource unmanaged while
+  # both are off (modules/repository/security.tf).
+  keep_security_updates = contains(keys(local.import_keys), "dependabot_security_updates")
+
   # 0/1 maps for the singular targets.
   import_one = { for k in concat(local.import_single, ["collaborators", "labels"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 

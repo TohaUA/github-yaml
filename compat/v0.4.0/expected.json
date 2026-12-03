@@ -77,11 +77,6 @@
     "team": [],
     "user": []
   },
-  "archived/module.repository.github_repository_dependabot_security_updates.this[0]": {
-    "enabled": false,
-    "id": "z2uIND3Z",
-    "repository": "archived"
-  },
   "archived/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
     "default_workflow_permissions": "read",

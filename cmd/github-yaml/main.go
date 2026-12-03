@@ -85,7 +85,7 @@ const usage = "usage: github-yaml version | validate [--ci-scope private|public|
 	"  apply --repo R|--org | refresh --repo R|--org |\n" +
 	"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] [--only repos/A,repos/B|org] |\n" +
 	"  apply-all |\n" +
-	"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] |\n" +
+	"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] [--tainted-no-id] |\n" +
 	"  label-rename --repo R --from A --to B | state push | rekey |\n" +
 	"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n" +
 	"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n" +
