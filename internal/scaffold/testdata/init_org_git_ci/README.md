@@ -14,7 +14,7 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
-| `.github/workflows/` | `github-as-code.yml` (plan and apply): the caller of the engine's reusable workflow, rendered by `upgrade` (see "CI") |
+| `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml` and `adopt.yml`: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
 editors complete and check keys from the published schema; `task validate`
@@ -634,9 +634,17 @@ commits the remote lacks; run `task -x state-push` first.
 
 1. The owner creates the next key, `<new-key-id>:<passphrase>` with a new
    id, in 1Password.
-2. Uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env` with its reference,
-   then (owner go) `task -x rekey`. It prints only `rekeyed=<n> failed=<n>`
-   and fails when any file failed.
+2. In CI (owner go): set it as `GHYAML_STATE_KEY_NEXT`, then run the
+   rotation from `main`:
+
+   ```sh
+   gh secret set GHYAML_STATE_KEY_NEXT
+   gh workflow run rotate-state-key.yml
+   ```
+
+   It prints only `rekeyed=<n> failed=<n>` and fails when any file failed.
+   Locally instead: uncomment `GITHUB_YAML_STATE_KEY_NEXT` in `op.env`, then
+   `task -x rekey`.
 
    If `failed` is not 0, or it fails for another reason, do not swap the
    keys (step 3): the files that did rekey are already pushed, the others
@@ -646,7 +654,8 @@ commits the remote lacks; run `task -x state-push` first.
 3. Finish: `GITHUB_YAML_STATE_KEY` becomes the next value (the id moves
    with the key), in 1Password for `op.env`; comment out
    `GITHUB_YAML_STATE_KEY_NEXT` again; and for CI, `gh secret
-   set GHYAML_STATE_KEY` with the next value. Keep the retired key.
+   set GHYAML_STATE_KEY` with the next value and `gh secret delete
+   GHYAML_STATE_KEY_NEXT`. Keep the retired key.
 4. `rekey` has already reopened every state file, `forgotten/` included,
    with the new key alone; `task verify` now confirms the stacks plan with
    it.
@@ -659,17 +668,40 @@ the state branch history with one commit of the current files, so old
 commits encrypted with the leaked key are gone from the branch. The owner's
 explicit go is needed each time.
 
-Organization config repos have no rotation workflow yet (see "CI"); the
-purge is not built for them.
+In step 2 of "Rotate the state key", run the rotation with the purge:
+
+```sh
+# owner go: the one force push in this runbook, on the state branch only
+gh workflow run rotate-state-key.yml -f purge_history=true
+```
+
+After the rekey, its step `FORCE PUSH tfstate` pushes one commit of the
+state files, `README.md` and `.gitignore` over the
+state branch. It is leased on the commit the rekey pushed: when another run
+pushed state since, it fails and purges nothing; run it again. Then finish
+the rotation (step 3).
+
+After the purge, delete `.state/` in every local checkout of this config
+repo: it holds the old history, encrypted with the leaked key, and the next
+command would try to rebase it onto the new branch and fail with `state
+moved: … changed on the remote too`. It holds nothing unpushed unless a
+`task state-push` was pending; check first:
+
+```sh
+git -C .state status --short
+git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."   # both empty: nothing unpushed
+rm -rf .state
+```
 
 ### CI
 
-`.github/workflows/github-as-code.yml` is a thin caller that `upgrade`
-renders and owns (do not edit it: change `ci:` in `github-yaml.yaml` and
-run `go tool github-yaml upgrade`). The jobs run in the engine's reusable
-workflow, pinned to the commit of the engine release in `go.mod`, on the
-runner in `ci.runner`; the runner needs `bash`, `git`, `gh`, `jq` and
-`openssl`. The full reference (the Apps' permissions, the gating table,
+The workflows in `.github/workflows/` (`github-as-code.yml`, `adopt.yml`
+and `rotate-state-key.yml`) are thin callers that `upgrade` renders and
+owns (do not edit them: change `ci:` in `github-yaml.yaml` and run `go tool
+github-yaml upgrade`). The jobs run in the engine's reusable workflows,
+pinned to the commit of the engine release in `go.mod`, on the runner in
+`ci.runner`; the runner needs `bash`, `git`, `gh`, `jq` and `openssl`. The
+full reference (the Apps' permissions, the gating table, the adopt flow,
 the digest) is
 [docs/ci.md](https://github.com/TohaUA/github-yaml/blob/v0.1.0/docs/ci.md).
 
@@ -684,10 +716,11 @@ request, with no bypass.
 
 | Secret | Holds | Where |
 |---|---|---|
-| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift | repository secret |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App: preflight, plan, drift, adopt, and rotate's owner checks | repository secret |
 | `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret |
+| `GHYAML_STATE_KEY_NEXT` | the next state key, only while rotating ("Rotate the state key") | repository secret |
 | `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret |
-| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply, and the state push | secret of environment `apply` |
+| `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App: apply, the state push, and rotate's rekey | secret of environment `apply` |
 
 A `*_APP_CLIENT_ID` secret holds the App's client ID (`Iv23…`), shown as
 Client ID on the App's settings page, not its numeric App ID; a `*_APP_KEY`
@@ -708,8 +741,16 @@ secret holds a private key generated on that page.
   them: one with write access can still push a branch, and a pull request
   it opens or pushes to fails the preflight, since its plan would run the
   branch's code (`go.mod` can replace the engine) with the read App key.
-  Open and update pull requests as an organization owner. Dependabot runs
-  get no Actions secrets, so they only validate.
+  Open and update pull requests as an organization owner. One exception:
+  the pull request `adopt.yml` opens as `github-actions[bot]` from an
+  `adopt/` branch of this repository. Its CI runs only once an
+  organization owner selects "Approve workflows to run", and for that pull
+  request alone the preflight accepts `github-actions[bot]` as the actor
+  and requires the run's triggering actor to be an organization owner.
+  Approve it only when its diff touches nothing but `repos/*.yaml` and
+  `unsupported.txt`: its plan runs the branch's code with the read App
+  key. Dependabot runs get no Actions secrets, so they only
+  validate.
 - **Plan** (read App): `validate`, then `plan-all --classify` against the
   state branch, with the same log, class and digest as described in
   docs/ci.md.
@@ -740,16 +781,26 @@ secret holds a private key generated on that page.
   its own; see "After exit 75" (`state not pushed`) when that step fails.
 - **Drift**: a daily run plans with `--require no-changes` and never
   applies; any change fails it.
+- **Adopt**: `adopt.yml`, dispatched from `main` by an organization owner
+  with repository names (or `missing`), runs the same owner checks, checks
+  again before its first token, exports the repositories with the read App,
+  plans them adopt-clean, and plans the organization stack, which must have
+  no changes (an adoption that changes a runner group or `archived` there
+  is refused: adopt it locally with `task adopt-repo`). It then opens a
+  pull request as `github-actions[bot]` with the files and the plan
+  summary; approve its CI as above. No write App secret reaches it, but
+  the read App has Contents write wherever it is installed, so its tokens
+  could push: only an organization owner starts it, from `main`.
+- **Rotate**: `rotate-state-key.yml`, dispatched from `main` by an
+  organization owner, runs the same owner checks, then rekeys in
+  environment `apply` with the write App after checking the owners again
+  (see "Rotate the state key").
 - **Tokens**: each App installation token lasts 1 hour and is minted right
   before the step that uses it. A plan or an apply that runs longer fails
   with GitHub's 401 from then on; read its log before running it again.
 - **Queueing**: runs on the same ref wait for each other, and the apply
   jobs wait for each other; a local apply pushes to the same state branch,
   which takes one push at a time (see "State in git", Locking).
-
-There is no rotation or adoption workflow for an organization: rotate the
-state key locally ("Rotate the state key"), and adopt with `task adopt` or
-`task adopt-repo` and a pull request.
 
 The organization owners set up, once (owner go): the read App (installed on
 all repositories; it needs Contents read and write, because GitHub shows
@@ -758,7 +809,10 @@ and the write App (Contents read and write on this repository too, for the
 state push); the repository secrets above; and the environment `apply`,
 deployable from `main` only, with the two write App secrets (only there:
 the plan fails while either is also a repository or organization secret,
-which every run, pull requests included, would get). An organization on
+which every run, pull requests included, would get). For `adopt.yml`,
+Settings, Actions, "Allow GitHub Actions to create and approve pull
+requests" (without it, the run prints a compare link instead of opening the
+pull request). An organization on
 GitHub Free cannot configure environments on a private repository
 (<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is

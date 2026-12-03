@@ -1,0 +1,45 @@
+# Managed by github-yaml v0.1.0 (render sha256:13eefc2fa1bcb4d0ce8a3ca9b24a04cf1830e118adaba6fe5ffadad3b31b39cc). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Adopt existing repositories in CI (github-yaml; README "CI"): export each
+# named repository, plan it adopt-clean and open a pull request with the new
+# files. The jobs run in the engine's reusable workflow, pinned below to a
+# tagged commit; go.mod must pin the same engine release.
+#
+# Secrets: GHYAML_READ_TOKEN (read PAT) and GHYAML_STATE_KEY. The pull
+# request is opened with this workflow's GITHUB_TOKEN, which holds no PAT;
+# the called jobs narrow the grant below.
+# GHYAML_STATE_REPO names the private state repository: the unsupported
+# baseline (unsupported.txt) stays there, never in this repository, and the
+# read PAT pushes it there once the adoption plan is adopt-clean.
+name: adopt
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        type: string
+        required: true
+        description: "space-separated names, or `missing`"
+
+permissions: {}
+
+# Two adopt runs never export into overlapping pull requests at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  adopt:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: TohaUA/github-yaml/.github/workflows/ghyaml-adopt.yml@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+    with:
+      runner: ubuntu-latest
+      scope: public
+      repos: ${{ inputs.repos }}
+    secrets:
+      GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}

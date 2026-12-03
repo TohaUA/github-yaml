@@ -186,17 +186,16 @@ func TestInitScaffold_Org(t *testing.T) {
 	}
 }
 
-// Kind org with state git and a runner: the plan-apply caller only (no
-// rotate or adopt callers, spec non-goals), a managed dependabot.yml, and
+// Kind org with state git and a runner: all three callers (adopt and rotate
+// since v0.5.0), each with the managed header, a managed dependabot.yml, and
 // ci.runner in github-yaml.yaml.
 func TestInitScaffold_OrgCI(t *testing.T) {
 	got := checkInitWith(t, orgGitOpts(testRunner), "init_org_git_ci")
-	if _, ok := got[ciWorkflow]; !ok {
-		t.Errorf("no %s", ciWorkflow)
-	}
-	for _, p := range []string{rotateWorkflow, adoptWorkflow} {
-		if _, ok := got[p]; ok {
-			t.Errorf("org CI repo has %s", p)
+	for _, p := range []string{ciWorkflow, rotateWorkflow, adoptWorkflow} {
+		if _, ok := got[p]; !ok {
+			t.Errorf("org CI repo lacks %s", p)
+		} else if m, ok := checkHeader(got[p]); !m || !ok {
+			t.Errorf("%s: checkHeader = (%v, %v), want managed and intact", p, m, ok)
 		}
 	}
 	if m, ok := checkHeader(got[".github/dependabot.yml"]); !m || !ok {

@@ -13,7 +13,7 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `.state/<GITHUB_YAML_STATE_PATH>/unsupported.txt` (default `.state/unsupported.txt`) | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub. It names Actions secrets and webhooks, so it lives in the private state repository, never here |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 | `.state/` | the clone of the state branch (git-ignored; see "State in git") |
-| `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml`: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
+| `.github/workflows/` | `github-as-code.yml` (plan and apply), `rotate-state-key.yml` and `adopt.yml`: callers of the engine's reusable workflows, rendered by `upgrade` (see "CI") |
 
 Every YAML file starts with a `# yaml-language-server: $schema=...` line, so
 editors complete and check keys from the published schema; `task validate`
@@ -458,7 +458,7 @@ personal access tokens" for git push (Contents write):
 | Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
 | Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
 | Actions | read | read | environments and their deployment branch policies |
-| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings, the state branch (the write PAT pushes it), `.github/dependabot.yml` |
+| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings, the state branch (the write PAT pushes it; the read PAT pushes the unsupported baseline `adopt.yml` exports), `.github/dependabot.yml` |
 | Issues (or Pull requests) | read | read and write | labels |
 | Variables | read | read and write | Actions variables |
 
@@ -726,6 +726,20 @@ table, the adopt flow, the digest) is
   state"). With `ci.watch`, it also reports a watched workflow that GitHub
   disabled (a public repository's schedule stops after 60 days without
   activity).
+- **Adopt**: `adopt.yml`, started by hand by the owner with repository names
+  (or `missing`), exports them with the read PAT, plans them adopt-clean and
+  opens a pull request with the files and the plan summary. GitHub holds that
+  pull request's CI until the owner selects "Approve workflows to run".
+
+  In scope public its logs, step summary and artifact may be public: the
+  logs and the summary carry repository names and counts, the artifact the
+  adopted `repos/*.yaml` and the plan summary. The unsupported baseline
+  stays as `unsupported.txt` in the state repository (`GHYAML_STATE_REPO`),
+  never in this repository, the artifact or the pull request: `export`
+  commits it there without pushing, and once the plan is adopt-clean,
+  `state push --baseline-only` pushes it with the read PAT. A run that is
+  not adopt-clean pushes nothing. So the read PAT needs Contents read and
+  write on the state repository.
 - **Queueing**: runs on the same ref wait for each other, and the apply and
   rekey jobs wait for each other; a pending run or job can be cancelled by a
   newer one, so check that a merge's run applied (see "State in git",
@@ -748,7 +762,9 @@ cannot be read (`cannot read the environment apply-review with
 GHYAML_READ_TOKEN`): an unsafe plan and a state key rotation run there, and
 the reviewer is their only review. GitHub Free configures environments only for
 public repositories, so CI from a private config repo needs GitHub Pro
-(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>).
+(<https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments>). For `adopt.yml`, Settings,
+Actions, "Allow GitHub Actions to create and approve pull requests" (without
+it, the run prints a compare link instead of opening the pull request).
 GitHub refuses secret names that start with `GITHUB_`, so each secret is
 mapped onto the variable the engine reads (`GITHUB_TOKEN`,
 `GITHUB_YAML_STATE_KEY`, `GITHUB_YAML_STATE_KEY_NEXT`,
@@ -756,7 +772,8 @@ mapped onto the variable the engine reads (`GITHUB_TOKEN`,
 collaborators with the workflow's own `GITHUB_TOKEN`, not the read PAT, and
 fails closed when it cannot. The read PAT needs this repository in
 its selection only while `repos/` manages it or `ci.watch` names one of its
-workflows. Whenever
+workflows, and the state repository, with Contents read and write, for
+`adopt.yml`'s baseline push. Whenever
 the owner checks collaborators, they also check the GitHub App
 installations (Settings, GitHub Apps) of this repository and the state
 repository: none may have Contents or Workflows write.

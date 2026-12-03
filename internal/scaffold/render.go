@@ -14,8 +14,9 @@ const headerPrefix = "# Managed by github-yaml "
 // managedFiles are the config-repo files upgrade re-renders: the caller
 // workflows and dependabot.yml. A config repo has them only where it has
 // callers (InitOptions.Workflows: kind user with state git, kind org with
-// state git and ci.runner); adopt.yml only outside scope public, and
-// rotate-state-key.yml and adopt.yml only for kind user.
+// state git, ci.runner and a scope other than public), and then all of
+// them: since v0.5.0 rotate-state-key.yml and adopt.yml exist for both
+// kinds, and adopt.yml in scope public too.
 var managedFiles = []string{
 	".github/workflows/github-as-code.yml",
 	".github/workflows/rotate-state-key.yml",
