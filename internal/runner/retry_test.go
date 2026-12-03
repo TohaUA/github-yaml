@@ -964,3 +964,29 @@ func TestLockErrorGitModeRun(t *testing.T) {
 		t.Errorf("plan: err %v", err)
 	}
 }
+
+// PublicCI is a public-scope config repo under CI=true, nothing else.
+func TestPublicCI(t *testing.T) {
+	public := config.Config{Repos: config.Repos{Visibility: config.ScopePublic}}
+	private := config.Config{Repos: config.Repos{Visibility: config.ScopePrivate}}
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+		ci   string // "" = unset
+		want bool
+	}{
+		{"public CI", public, "true", true},
+		{"public local", public, "", false},
+		{"private CI", private, "true", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CI", tc.ci) // restored after the subtest
+			if tc.ci == "" {
+				os.Unsetenv("CI")
+			}
+			if got := PublicCI(tc.cfg); got != tc.want {
+				t.Fatalf("PublicCI = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

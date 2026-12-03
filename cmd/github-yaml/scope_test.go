@@ -262,23 +262,30 @@ func publicGitTree(t *testing.T, files map[string]string) (dir, bare string) {
 // recorded request keys.
 func publicDemo(t *testing.T, extra map[string]string) func() []string {
 	t.Helper()
-	routes := fixtureRoutes(t, "user_base", "")
+	return publicRepo(t, "demo", extra)
+}
+
+// publicRepo is publicDemo for the public repository jdoe/<name>.
+func publicRepo(t *testing.T, name string, extra map[string]string) func() []string {
+	t.Helper()
+	routes := fixtureRoutes(t, "user_base", name)
+	repo := "/repos/jdoe/" + name
 	var v any
-	if err := json.Unmarshal(routes["/repos/jdoe/demo"], &v); err != nil {
+	if err := json.Unmarshal(routes[repo], &v); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(v) // compact, so the replacements below match
-	demo := strings.NewReplacer(`"private":true`, `"private":false`, `"visibility":"private"`, `"visibility":"public"`,
+	live := strings.NewReplacer(`"private":true`, `"private":false`, `"visibility":"private"`, `"visibility":"public"`,
 		`"archived":false`, `"archived":false,"pull_request_creation_policy":"collaborators_only"`).
 		Replace(string(b))
-	if !strings.Contains(demo, `"visibility":"public"`) || !strings.Contains(demo, `"pull_request_creation_policy"`) {
-		t.Fatalf("fixture not made public: %s", demo)
+	if !strings.Contains(live, `"visibility":"public"`) || !strings.Contains(live, `"pull_request_creation_policy"`) {
+		t.Fatalf("fixture not made public: %s", live)
 	}
-	routes["/repos/jdoe/demo"] = json.RawMessage(demo)
-	routes["/repos/jdoe/demo/hooks"] = json.RawMessage(`[{"id":1}]`)
+	routes[repo] = json.RawMessage(live)
+	routes[repo+"/hooks"] = json.RawMessage(`[{"id":1}]`)
 	// A public repository's community settings (export reads all four).
-	routes["/repos/jdoe/demo/actions/permissions/fork-pr-contributor-approval"] = json.RawMessage(`{"approval_policy":"first_time_contributors"}`)
-	routes["/repos/jdoe/demo/private-vulnerability-reporting"] = json.RawMessage(`{"enabled":false}`)
+	routes[repo+"/actions/permissions/fork-pr-contributor-approval"] = json.RawMessage(`{"approval_policy":"first_time_contributors"}`)
+	routes[repo+"/private-vulnerability-reporting"] = json.RawMessage(`{"enabled":false}`)
 	routes["/repos/jdoe/state"] = json.RawMessage(`{"full_name":"jdoe/state","visibility":"private","private":true}`)
 	for k, v := range extra {
 		routes[k] = json.RawMessage(v)

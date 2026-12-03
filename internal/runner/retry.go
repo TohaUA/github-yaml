@@ -43,12 +43,19 @@ const (
 	LogSummary = "summary"
 )
 
+// PublicCI reports a run whose log is public: a public-scope config repo
+// under CI=true. There LogMode is always summary, and export prints counts
+// instead of unsupported items (v0.5.0 design, decision 2).
+func PublicCI(cfg config.Config) bool {
+	return cfg.Scope() == config.ScopePublic && os.Getenv("CI") == "true"
+}
+
 // LogMode is the --log mode of a run: LogSummary when flag asks for it, and
-// always in a public-scope config repo under CI=true, whatever flag says
-// (design "Decisions after plan drafting" 5); otherwise flag, LogFull when
-// empty. The caller checks flag's value first (CheckLogFlag).
+// always in public CI (PublicCI), whatever flag says (design "Decisions
+// after plan drafting" 5); otherwise flag, LogFull when empty. The caller
+// checks flag's value first (CheckLogFlag).
 func LogMode(cfg config.Config, flag string) string {
-	if flag == LogSummary || (cfg.Scope() == config.ScopePublic && os.Getenv("CI") == "true") {
+	if flag == LogSummary || PublicCI(cfg) {
 		return LogSummary
 	}
 	if flag == "" {

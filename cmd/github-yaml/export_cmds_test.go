@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/statestore"
 )
 
 // fixtureServer serves internal/export/testdata/<base>.json (route key = path
@@ -828,6 +830,88 @@ func TestExportCheckUnsupported_UpdateRewritesBaselineOnly(t *testing.T) {
 	}
 	if code, out, _ := do("export", "--check-unsupported", "--dir", dir); code != 0 {
 		t.Fatalf("after --update: code %d out %q", code, out)
+	}
+}
+
+// serveWeb serves a public-scope config repo's GitHub (publicRepo) with
+// jdoe/web public: hooks is its webhooks body, and it has secrets actions
+// secrets.
+func serveWeb(t *testing.T, hooks string, secrets int) {
+	t.Helper()
+	publicRepo(t, "web", map[string]string{
+		"/repos/jdoe/web/hooks":           hooks,
+		"/repos/jdoe/web/actions/secrets": fmt.Sprintf(`{"total_count":%d}`, secrets),
+	})
+}
+
+// In public CI (runner.PublicCI) export prints one count per stack instead
+// of its unsupported items, and nothing for a stack without any; the
+// baseline in the state clone still lists every item.
+func TestExport_PublicCIRedactsUnsupported(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	serveWeb(t, `[{"id":1},{"id":2}]`, 1)
+	t.Setenv("CI", "true")
+	code, out, errs := do("export", "--repo", "web", "--dir", dir)
+	if code != 0 || !strings.Contains(out, "unsupported: repos/web: 2 item(s) (listed in the state repository's unsupported.txt)\n") ||
+		strings.Contains(out+errs, "webhooks:") || strings.Contains(out+errs, "secrets:") {
+		t.Fatalf("code %d stdout %q stderr %q", code, out, errs)
+	}
+	const want = "repos/web: actions secrets: 1 (values are never read; not managed)\nrepos/web: webhooks: 2 (not managed)\n"
+	if got := readFile(t, filepath.Join(dir, statestore.Dir, "unsupported.txt")); got != want {
+		t.Fatalf(".state/unsupported.txt = %q, want %q", got, want)
+	}
+
+	serveWeb(t, `[]`, 0)
+	if out := mustExport(t, "--repo", "web", "--dir", dir); strings.Contains(out, "unsupported:") {
+		t.Fatalf("no items: stdout %q", out)
+	}
+}
+
+// Outside CI a public-scope export prints the unsupported items as before.
+func TestExport_LocalPublicPrintsItems(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	serveWeb(t, `[{"id":1},{"id":2}]`, 1)
+	t.Setenv("CI", "")
+	out := mustExport(t, "--repo", "web", "--dir", dir)
+	for _, want := range []string{
+		"unsupported: web: actions secrets: 1 (values are never read; not managed)\n",
+		"unsupported: web: webhooks: 2 (not managed)\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout %q lacks %q", out, want)
+		}
+	}
+	if strings.Contains(out, "item(s)") {
+		t.Errorf("stdout %q has a count line", out)
+	}
+}
+
+// In public CI --check-unsupported prints counts, never baseline lines: one
+// line for the difference (same exit code) and one for the keys it could
+// not compare. Locally the same check prints the line, so it can fail.
+func TestExportCheckUnsupported_PublicCIPrintsCounts(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	dir, _ := publicGitTree(t, map[string]string{})
+	serveWeb(t, `[]`, 1)
+	t.Setenv("CI", "")
+	mustExport(t, "--repo", "web", "--dir", dir)
+	serveWeb(t, hooksOne, 1)
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 1 || out != "+ repos/web: webhooks: 1 (not managed)\n" {
+		t.Fatalf("local: code %d stdout %q stderr %q (the test cannot fail)", code, out, errs)
+	}
+
+	t.Setenv("CI", "true")
+	code, out, errs := do("export", "--check-unsupported", "--dir", dir)
+	if code != 1 || out != "unsupported: 1 added, 0 removed\n" || strings.Contains(errs, "webhooks") {
+		t.Fatalf("public CI: code %d stdout %q stderr %q", code, out, errs)
+	}
+
+	serveWeb(t, `{"$status":403}`, 1)
+	code, out, errs = do("export", "--check-unsupported", "--dir", dir)
+	if code != 0 || out != "" || errs != "export: 1 unsupported item(s) not readable, not compared\n" {
+		t.Fatalf("public CI, unreadable: code %d stdout %q stderr %q", code, out, errs)
 	}
 }
 
