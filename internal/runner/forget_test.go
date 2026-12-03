@@ -83,7 +83,7 @@ func TestForgetWritesTombstone(t *testing.T) {
 			orig, forgotten := "github/acme-org/repos/demo.tfstate", "github/acme-org/forgotten/demo-2026-11-28.tfstate"
 			e.seed(t, orig, stateWithRepo)
 			cfg := loadCfg(t, dir)
-			if err := Forget(cfg, "demo", "transferred", "other-org/demo"); err != nil {
+			if err := Forget(cfg, "demo", "transferred", "other-org/demo", false); err != nil {
 				t.Fatal(err)
 			}
 			want := []string{
@@ -156,7 +156,7 @@ func TestForgetChecksRepositoryID(t *testing.T) {
 			s3, dir, keys := forgetTree(t, e)
 			orig := "github/acme-org/repos/demo.tfstate"
 			e.seed(t, orig, c.state)
-			err := Forget(loadCfg(t, dir), "demo", "transferred", "")
+			err := Forget(loadCfg(t, dir), "demo", "transferred", "", false)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err %v", err)
 			}
@@ -180,12 +180,124 @@ func TestForgetChecksRepositoryID(t *testing.T) {
 	}
 }
 
+// assertForgetUntouched checks that a refused forget wrote nothing: no
+// state push, the original state as seeded, no S3 call, repos/demo.yaml
+// kept and no tombstone.
+func assertForgetUntouched(t *testing.T, e *env, s3 *s3Fake, dir string, keys func() []string, orig, state string) {
+	t.Helper()
+	for _, k := range keys() {
+		if k == "state push" {
+			t.Error("state pushed")
+		}
+	}
+	if got := string(mustRead(t, e.object(orig))); got != state || len(s3.reqs) != 0 {
+		t.Error("original state touched")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "repos", "demo.yaml")); err != nil {
+		t.Errorf("repos/demo.yaml: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "forgotten")); !os.IsNotExist(err) {
+		t.Error("tombstone written")
+	}
+}
+
+// A tainted instance without repo_id is a create GitHub carried out whose
+// apply failed before Read recorded the ID. Only the name can be checked,
+// and a token that cannot see a private repository gets 404 for it too, so
+// forget refuses by default and names the risk and the flag.
+func TestForgetTaintedWithoutIDRefusedByDefault(t *testing.T) {
+	e := setup(t)
+	s3, dir, keys := forgetTree(t, e)
+	orig := "github/acme-org/repos/demo.tfstate"
+	e.seed(t, orig, stateTaintedNoID)
+	err := Forget(loadCfg(t, dir), "demo", "other", "", false)
+	if err == nil {
+		t.Fatal("forget accepted a tainted state without an ID")
+	}
+	for _, want := range []string{
+		"tainted", "no repository ID", "GitHub created the repository",
+		"only the name can be checked", "cannot see a private repository also gets 404",
+		"--tainted-no-id",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err %q lacks %q", err, want)
+		}
+	}
+	assertForgetUntouched(t, e, s3, dir, keys, orig, stateTaintedNoID)
+}
+
+// With --tainted-no-id the name's 404 is the only check: the state is
+// copied and emptied as for any forget.
+func TestForgetTaintedWithoutIDWithFlag(t *testing.T) {
+	e := setup(t)
+	fixNow(t, "2026-11-28T10:00:00Z")
+	s3, dir, keys := forgetTree(t, e)
+	orig, forgotten := "github/acme-org/repos/demo.tfstate", "github/acme-org/forgotten/demo-2026-11-28.tfstate"
+	e.seed(t, orig, stateTaintedNoID)
+	if err := Forget(loadCfg(t, dir), "demo", "other", "", true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"init " + orig, "state pull",
+		"init " + forgotten, "state pull", "state push", "state pull",
+		"state pull", "state push", "state pull",
+	}
+	if seq := keys(); !slices.Equal(seq, want) {
+		t.Fatalf("sequence %q\nwant %q", seq, want)
+	}
+	if hits := e.gh.hitsCopy(); !slices.Contains(hits, "/repos/acme-org/demo") {
+		t.Fatalf("name not checked: %q", hits)
+	}
+	if len(s3.reqs) != 0 {
+		t.Fatalf("S3 HTTP calls %q", s3.reqs)
+	}
+	if got := string(mustRead(t, e.object(forgotten))); got != stateTaintedNoID {
+		t.Fatalf("forgotten copy %s", got)
+	}
+	assertEmptied(t, mustRead(t, e.object(orig)))
+	if _, err := os.Stat(filepath.Join(dir, "repos", "demo.yaml")); !os.IsNotExist(err) {
+		t.Error("repos/demo.yaml still there")
+	}
+}
+
+// The flag does not skip the name check: a name that still resolves under
+// the owner is refused first and nothing is touched.
+func TestForgetTaintedFlagRefusesWhileRepoResolves(t *testing.T) {
+	e := setup(t)
+	e.gh.routes["/repos/acme-org/demo"] = `{"name":"demo","full_name":"acme-org/demo","owner":{"login":"acme-org"}}`
+	s3, dir, keys := forgetTree(t, e)
+	orig := "github/acme-org/repos/demo.tfstate"
+	e.seed(t, orig, stateTaintedNoID)
+	err := Forget(loadCfg(t, dir), "demo", "other", "", true)
+	if err == nil || !strings.Contains(err.Error(), "still resolves") {
+		t.Fatalf("err %v", err)
+	}
+	assertForgetUntouched(t, e, s3, dir, keys, orig, stateTaintedNoID)
+}
+
+// The flag is for tainted instances only: a state whose instance is not
+// tainted and has no ID is still refused.
+func TestForgetTaintedFlagNeedsTaintedState(t *testing.T) {
+	e := setup(t)
+	s3, dir, keys := forgetTree(t, e)
+	orig := "github/acme-org/repos/demo.tfstate"
+	e.seed(t, orig, stateNoRepoID)
+	err := Forget(loadCfg(t, dir), "demo", "other", "", true)
+	if err == nil || !strings.Contains(err.Error(), "no repository ID") {
+		t.Fatalf("err %v", err)
+	}
+	if strings.Contains(err.Error(), "--tainted-no-id") {
+		t.Errorf("err %q suggests the flag for a state that is not tainted", err)
+	}
+	assertForgetUntouched(t, e, s3, dir, keys, orig, stateNoRepoID)
+}
+
 func TestForgetRefusesWhileRepoResolves(t *testing.T) {
 	e := setup(t)
 	e.gh.routes["/repos/acme-org/demo"] = `{"name":"demo","full_name":"acme-org/demo","owner":{"login":"ACME-org"}}`
 	s3, dir, _ := forgetTree(t, e)
 	cfg := loadCfg(t, dir)
-	err := Forget(cfg, "demo", "other", "")
+	err := Forget(cfg, "demo", "other", "", false)
 	if err == nil || !strings.Contains(err.Error(), "still resolves") {
 		t.Fatalf("err %v", err)
 	}
@@ -211,7 +323,7 @@ func TestForgetArgs(t *testing.T) {
 		{"demo", "transferred", "not-a-full-name"},
 		{"missing", "other", ""},
 	} {
-		if err := Forget(cfg, c[0], c[1], c[2]); err == nil {
+		if err := Forget(cfg, c[0], c[1], c[2], false); err == nil {
 			t.Errorf("%q accepted", c)
 		}
 	}
@@ -221,7 +333,7 @@ func TestForgetWithoutState(t *testing.T) {
 	e := setup(t)
 	fixNow(t, "2026-11-28T10:00:00Z")
 	s3, dir, keys := forgetTree(t, e)
-	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+	if err := Forget(loadCfg(t, dir), "demo", "other", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if seq := keys(); !slices.Equal(seq, []string{"init github/acme-org/repos/demo.tfstate", "state pull"}) {
@@ -243,7 +355,7 @@ func TestForget_RemovesUnsupportedLines(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "unsupported.txt"), []byte("repos/demo: x\nrepos/c: y\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+	if err := Forget(loadCfg(t, dir), "demo", "other", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := string(mustRead(t, filepath.Join(dir, "unsupported.txt"))); got != "repos/c: y\n" {
@@ -254,7 +366,7 @@ func TestForget_RemovesUnsupportedLines(t *testing.T) {
 	e = setup(t)
 	fixNow(t, "2026-11-28T10:00:00Z")
 	_, dir, _ = forgetTree(t, e)
-	if err := Forget(loadCfg(t, dir), "demo", "other", ""); err != nil {
+	if err := Forget(loadCfg(t, dir), "demo", "other", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "unsupported.txt")); !os.IsNotExist(err) {
@@ -272,7 +384,7 @@ func TestForget_GitMode_CommitsCopyAndEmptied(t *testing.T) {
 	r := gitMode(t, e, &cfg)
 	t.Setenv(statestore.EnvStatePath, "states/cfg")
 	r.push(t, map[string]string{"states/cfg/repos/demo.tfstate": stateWithRepo})
-	if err := Forget(cfg, "demo", "transferred", "other-org/demo"); err != nil {
+	if err := Forget(cfg, "demo", "transferred", "other-org/demo", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.show(t, "states/cfg/forgotten/demo-2026-11-28.tfstate"); got != stateWithRepo {
@@ -319,7 +431,7 @@ func TestStateMovesPushFromStdin(t *testing.T) {
 			cfg := userTree(t, "demo")
 			r := gitMode(t, e, &cfg)
 			r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
-			if err := Forget(cfg, "demo", "other", ""); err != nil {
+			if err := Forget(cfg, "demo", "other", "", false); err != nil {
 				t.Fatal(err)
 			}
 			if got := r.show(t, "forgotten/demo-2026-11-28.tfstate"); got != stateWithRepo {
@@ -372,7 +484,7 @@ func TestStateTempDirsAre0700AndRemoved(t *testing.T) {
 			cfg := userTree(t, "demo")
 			r := gitMode(t, e, &cfg)
 			r.push(t, map[string]string{"repos/demo.tfstate": stateWithRepo})
-			if err := Forget(cfg, "demo", "other", ""); err != nil {
+			if err := Forget(cfg, "demo", "other", "", false); err != nil {
 				t.Fatal(err)
 			}
 		},

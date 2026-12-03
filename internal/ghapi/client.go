@@ -39,6 +39,7 @@ type Client struct {
 	maxWait time.Duration
 	log     Logger
 	gate    *Gate
+	short   bool // WithShortPaths
 
 	mu     sync.Mutex
 	expiry time.Time
@@ -64,6 +65,13 @@ func WithClock(now func() time.Time, sleep func(context.Context, time.Duration) 
 // WithLogger sets where wait and retry lines go (default: one line to
 // os.Stderr, prefixed "github-yaml: ").
 func WithLogger(l Logger) Option { return func(c *Client) { c.log = l } }
+
+// WithShortPaths makes wait and retry lines, and the error of a request that
+// failed on the network, name a request by its method and the path cut after
+// its owner and repository (/repos/o/r/[...]), its org or user
+// (/orgs/o/[...]), else its first segment: the rest of a path can name an
+// environment, a branch or a hook, which a public run log must not show.
+func WithShortPaths() Option { return func(c *Client) { c.short = true } }
 
 // WithGate makes the client wait on, and charge, a gate shared with other
 // clients or goroutines.

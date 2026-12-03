@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -18,7 +19,7 @@ import (
 // `github-yaml export` writes them) is planned by the real root with a mock
 // provider and, as var.imports_file, the import map internal/imports
 // resolves from the same API fixture; the root's output.import_keys must
-// equal that map. An entry the root drops (key mismatch, case, filtering)
+// equal that map, less pages for a repo (seamWant). An entry the root drops (key mismatch, case, filtering)
 // or a golden the root cannot load fails here.
 
 // Every import target of each root, overridden so the mock provider accepts
@@ -63,6 +64,12 @@ var seamOverrides = map[string]string{
   }
   override_resource {
     target = module.repository.github_issue_labels.this
+  }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
   }
   override_data {
     target = data.github_repository.live
@@ -166,6 +173,10 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 			}
 		}
 		vars := fmt.Sprintf("    config_dir   = %q\n    imports_file = %q\n", cfg, imports)
+		want := imports
+		if rootKind == "repo" {
+			want = seamWant(t, imports, filepath.Join(work, "want", name+".json"))
+		}
 		if rootKind == "repo" {
 			owner, kind := "acme-org", "org"
 			if name == "user" {
@@ -193,7 +204,7 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
     error_message = "%s: output.import_keys is not %s: ${jsonencode(output.import_keys)}"
   }
 }
-`, name, vars, overrides, imports, name, filepath.Base(imports)))
+`, name, vars, overrides, want, name, filepath.Base(imports)+seamWantNote(want != imports)))
 		cases = append(cases, rootKind+"/"+name)
 	}
 	slices.Sort(cases)
@@ -238,6 +249,40 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 			run("test", "-no-color")
 		})
 	}
+}
+
+// seamWant is the import map a repo root must keep for an exported config:
+// the golden without pages. Export always writes pages: null (a live site
+// is reported, not managed), so the root drops the pages entry by design.
+// Every other key must survive. It writes the map to out and returns out.
+func seamWant(t *testing.T, golden, out string) string {
+	t.Helper()
+	b, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%s: %v", golden, err)
+	}
+	delete(m, "pages")
+	if b, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func seamWantNote(derived bool) string {
+	if derived {
+		return " without pages"
+	}
+	return ""
 }
 
 func exists(p string) bool {

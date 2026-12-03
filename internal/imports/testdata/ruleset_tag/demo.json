@@ -7,5 +7,6 @@
   "rulesets": {
     "release-tags": "demo:201"
   },
+  "vulnerability_alerts": "demo",
   "workflow_permissions": "demo"
 }

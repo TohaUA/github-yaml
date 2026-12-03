@@ -163,3 +163,212 @@ run "labels_not_imported_when_unmanaged" {
     error_message = "labels must not be imported while labels: null"
   }
 }
+
+# github_repository_dependabot_security_updates follows its import entry
+# while vulnerability alerts and security updates are both off
+# (terraform/modules/repository/security.tf). The engine writes the entry for
+# every live repository except one whose stack state holds the repository
+# but not this resource: a repository created while both were off. With no
+# entry the module leaves it unmanaged, so the plan after the create is
+# "No changes." instead of an import.
+
+# A repository GitHub does not have yet ({} imports): created without it.
+run "new_repository_without_security_updates" {
+  command = plan
+
+  variables {
+    repo         = "demo"
+    config_dir   = "tests/fixtures/no_imports"
+    imports_file = "tests/fixtures/empty_imports.json"
+  }
+
+  assert {
+    condition     = local.keep_security_updates == false
+    error_message = "a repository without a live import entry has no security updates to keep"
+  }
+  # demo.yaml leaves security unset: vulnerability alerts and security
+  # updates both default to false. Fails unless main.tf passes
+  # keep_security_updates to the module (its default is true).
+  assert {
+    condition     = module.repository.dependabot_security_updates_managed == false
+    error_message = "a new repository with alerts and security updates off must not plan github_repository_dependabot_security_updates"
+  }
+}
+
+# A live repository created by the engine with both off: its state holds no
+# security updates resource, so the engine leaves the entry out
+# (hand_written/imports.json has none). Nothing is imported or created.
+run "live_repository_created_with_both_off_stays_unmanaged" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/hand_written"
+    imports_file = "tests/fixtures/hand_written/imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = module.repository.dependabot_security_updates_managed == false
+    error_message = "a live repository whose state lacks the resource must not import it while alerts and security updates are off"
+  }
+}
+
+# A live repository whose state holds the resource (every repository applied
+# before v0.4.3), or one being adopted (no state): the entry is written, so
+# the resource is kept or imported whatever the alerts say.
+run "live_repository_with_entry_keeps_security_updates" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/hand_written"
+    imports_file = "tests/fixtures/security_updates_imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = local.keep_security_updates == true
+    error_message = "an import entry for dependabot_security_updates must keep the resource"
+  }
+  assert {
+    condition     = module.repository.dependabot_security_updates_managed == true
+    error_message = "a live repository with an import entry keeps github_repository_dependabot_security_updates whatever its alerts say"
+  }
+}
+
+# Pages (import ID: the repository name) are imported only while the
+# effective config sets pages: with pages null the target does not exist.
+run "pages_import_when_configured" {
+  command = plan
+
+  variables {
+    repo         = "on"
+    config_dir   = "tests/fixtures/pages"
+    imports_file = "tests/fixtures/pages/imports_on.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = output.import_keys.pages == "on"
+    error_message = "the live Pages site must be imported with the repository name: ${jsonencode(output.import_keys)}"
+  }
+}
+
+run "pages_not_imported_when_null" {
+  command = plan
+
+  variables {
+    repo         = "off"
+    config_dir   = "tests/fixtures/pages"
+    imports_file = "tests/fixtures/pages/imports_off.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "pages")
+    error_message = "Pages must not be imported while pages is null: ${jsonencode(output.import_keys)}"
+  }
+}
+
+# Dependabot alerts (import ID: the repository name) are imported for every
+# repository that is not archived; an archived one has no alerts resource.
+run "vulnerability_alerts_import_when_active" {
+  command = plan
+
+  variables {
+    repo         = "on"
+    config_dir   = "tests/fixtures/pages"
+    imports_file = "tests/fixtures/pages/imports_on.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = output.import_keys.vulnerability_alerts == "on"
+    error_message = "the live alerts setting must be imported with the repository name: ${jsonencode(output.import_keys)}"
+  }
+}
+
+run "vulnerability_alerts_not_imported_when_archived" {
+  command = plan
+
+  variables {
+    repo         = "old"
+    config_dir   = "tests/fixtures/pages"
+    imports_file = "tests/fixtures/pages/imports_old.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "vulnerability_alerts")
+    error_message = "an archived repository's alerts must not be imported: ${jsonencode(output.import_keys)}"
+  }
+  assert {
+    condition     = output.import_keys.repository == "old"
+    error_message = "the archived repository itself must still be imported"
+  }
+}

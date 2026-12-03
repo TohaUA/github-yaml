@@ -619,14 +619,18 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err != nil {
 			return res, err
 		}
-		// Leaving label management: plan in the stack root (stackRoot),
-		// initialised like the shared one, and record it for apply.
-		unmanage, err := e.unmanageLabels(s, st)
+		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
+			return res, err
+		}
+		// Leaving a part (labels, Pages, alerts): plan in the stack root
+		// (stackRoot), initialised like the shared one, and record the
+		// parts for apply.
+		parts, err := e.unmanagedParts(s, st)
 		if err != nil {
 			return res, err
 		}
-		if unmanage {
-			if chdir, err = e.stackRoot(s, true); err != nil {
+		if len(parts) > 0 {
+			if chdir, err = e.stackRoot(s, parts); err != nil {
 				return res, err
 			}
 			if err := e.retryStack(s, "init", func() (string, error) {
@@ -634,10 +638,10 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			}); err != nil {
 				return res, err
 			}
-			if err := os.WriteFile(e.unmanageLabelsFile(s), nil, 0o644); err != nil {
+			if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
 				return res, err
 			}
-			logf("stack %s: labels no longer managed; planned in a stack root that forgets them", name)
+			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
 	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
@@ -879,6 +883,7 @@ type tfState struct {
 		Module    string `json:"module"`
 		Instances []struct {
 			IndexKey   any            `json:"index_key"`
+			Status     string         `json:"status"`
 			Attributes map[string]any `json:"attributes"`
 		} `json:"instances"`
 	} `json:"resources"`
@@ -899,6 +904,51 @@ func (st *tfState) repoID() int64 {
 		}
 	}
 	return 0
+}
+
+// taintedWithoutID reports whether module.repository's
+// github_repository.this is in the state and every instance of it is
+// tainted with no repo_id: a create GitHub carried out whose apply failed
+// before Read recorded repo_id (provider v6.13.0 sets the resource ID to the
+// repository name right after the create call; repo_id is set only in Read).
+func (st *tfState) taintedWithoutID() bool {
+	found := false
+	for _, r := range st.Resources {
+		if r.Mode != "managed" || r.Type != "github_repository" || r.Name != "this" || r.Module != "module.repository" {
+			continue
+		}
+		for _, in := range r.Instances {
+			if in.Status != "tainted" {
+				return false
+			}
+			if f, ok := in.Attributes["repo_id"].(float64); ok && f > 0 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+// dropUnheldSecurityUpdates rewrites a repo stack's import map without its
+// dependabot_security_updates entry when the stack's state holds the
+// repository but not github_repository_dependabot_security_updates: the
+// repository was created while vulnerability alerts and security updates
+// were both off, so the module did not create the resource
+// (terraform/modules/repository/security.tf). Without the entry the root
+// leaves it unmanaged while both stay off, so the plan after such a create
+// is "No changes." instead of an import. A state that holds the resource
+// (every repository applied before v0.4.3), and an adoption (no state, or
+// none of module.repository), keep the entry.
+func (e *engine) dropUnheldSecurityUpdates(s Stack, ids imports.Map, st *tfState) error {
+	if st == nil || !st.has("github_repository") || st.has("github_repository_dependabot_security_updates") {
+		return nil
+	}
+	if _, ok := ids["dependabot_security_updates"]; !ok {
+		return nil
+	}
+	delete(ids, "dependabot_security_updates")
+	return imports.Write(e.importsFile(s), ids)
 }
 
 // pullState returns the state at the initialised backend, nil when none.

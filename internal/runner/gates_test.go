@@ -127,6 +127,22 @@ func TestCheckRequire(t *testing.T) {
 	}
 }
 
+// The first v0.5.0 plan of an existing repository imports the Pages and
+// alerts resources and changes nothing: adopt-clean, but not no-changes.
+func TestCheckRequire_ImportsOnlyPlan(t *testing.T) {
+	clean, offending := Classify(importsOnlyPlan(), StateOnly)
+	res := Result{AdoptClean: clean, Offending: offending, Changes: planChanges(importsOnlyPlan())}
+	if want := []string{pagesAddress + " (import)", alertsAddress + " (import)"}; !slices.Equal(res.Changes, want) {
+		t.Fatalf("changes %q, want %q", res.Changes, want)
+	}
+	if ok, reason := CheckRequire(RequireNoChanges, res); ok || reason != "2 resource changes" {
+		t.Errorf("no-changes = %v %q, want false %q", ok, reason, "2 resource changes")
+	}
+	if ok, reason := CheckRequire(RequireAdoptClean, res); !ok || reason != "" {
+		t.Errorf("adopt-clean = %v %q, want true", ok, reason)
+	}
+}
+
 func optRequire(req string) Options {
 	o := DefaultOptions()
 	o.Require = req

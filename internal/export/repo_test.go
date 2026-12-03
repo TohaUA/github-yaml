@@ -100,10 +100,13 @@ func TestExportRepo_Plain(t *testing.T) {
 	if !has(doc, "community", "code_scanning_default_setup") {
 		t.Errorf("community.code_scanning_default_setup not written: %v", doc["community"])
 	}
-	for _, k := range []string{"issues", "wiki", "projects", "discussions", "downloads"} {
+	for _, k := range []string{"issues", "wiki", "projects", "discussions"} {
 		if !has(doc, "features", k) {
 			t.Errorf("features.%s not written", k)
 		}
+	}
+	if has(doc, "features", "downloads") {
+		t.Errorf("features.downloads written; it was removed in v0.5.0: %v", doc["features"])
 	}
 	for _, k := range []string{"merge_commit", "squash", "rebase", "auto_merge", "delete_branch_on_merge", "update_branch",
 		"squash_title", "squash_message", "merge_title", "merge_message", "web_commit_signoff_required"} {
@@ -177,14 +180,19 @@ func TestExportRepo_Labels(t *testing.T) {
 }
 
 func TestExportRepo_ArchivedOmitsUnread(t *testing.T) {
-	doc, _, _ := exportRepo(t, "archived_children", orgRepo)
-	for _, p := range [][]string{{"merge"}, {"features", "downloads"}, {"allow_forking"}, {"merge", "web_commit_signoff_required"}} {
+	doc, _, fake := exportRepo(t, "archived_children", orgRepo)
+	for _, p := range [][]string{{"merge"}, {"features", "downloads"}, {"allow_forking"}, {"merge", "web_commit_signoff_required"}, {"security", "vulnerability_alerts"}} {
 		if has(doc, p...) {
 			t.Errorf("archived repo writes %v", p)
 		}
 	}
 	if strings.Contains(mustYAML(t, doc), "web_commit_signoff_required") {
 		t.Error("archived repo writes web_commit_signoff_required")
+	}
+	// No github_repository_vulnerability_alerts exists for an archived
+	// repository, so export does not read its alerts either.
+	if req := fake.Requested("/repos/acme-org/demo/vulnerability-alerts"); len(req) != 0 {
+		t.Errorf("archived repo read %q", req)
 	}
 	if sub(t, doc, "deploy_keys", "gitops-bot", "key") != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake" {
 		t.Errorf("deploy key not exported: %v", doc["deploy_keys"])
@@ -356,6 +364,19 @@ func TestExportRepo_Full(t *testing.T) {
 		if !contains(uns, w) {
 			t.Errorf("unsupported %q lacks %q", uns, w)
 		}
+	}
+}
+
+// TestExportRepo_Pages: a live Pages site is reported, never exported, so
+// the root drops the pages import (internal/imports maps it) and the site
+// stays unmanaged until the YAML sets pages.
+func TestExportRepo_Pages(t *testing.T) {
+	doc, uns, _ := exportRepo(t, "pages", orgRepo)
+	if sub(t, doc, "pages") != nil {
+		t.Errorf("pages = %v, want null (not managed) for a live site", doc["pages"])
+	}
+	if !contains(uns, "pages: not managed (adopt via github_repository_pages later)") {
+		t.Errorf("unsupported %q lacks the pages line", uns)
 	}
 }
 

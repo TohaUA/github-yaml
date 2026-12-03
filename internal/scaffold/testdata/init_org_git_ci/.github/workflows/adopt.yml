@@ -1,0 +1,52 @@
+# Managed by github-yaml v0.1.0 (render sha256:44adb01fa7ebeedd4f4cca8d5a3875dbcad010ccb4085a0bcdadb29b8896261d). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Adopt existing repositories in CI (github-yaml; README "CI"): export each
+# named repository, plan it adopt-clean and open a pull request with the new
+# files. The jobs run in the engine's reusable workflow, pinned below to a
+# tagged commit; go.mod must pin the same engine release.
+#
+# Secrets (repository secrets; README "CI" lists the Apps):
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY  read App (the organization
+#                                                   owner checks, export and
+#                                                   the plans)
+#   GHYAML_STATE_KEY                                the state key
+#   GHYAML_BILLING_EMAIL                            the organization's billing
+#                                                   email (the plans)
+# No write App secret reaches adopt. The pull request is opened with this
+# workflow's GITHUB_TOKEN, as github-actions[bot], which holds no App token;
+# the called jobs narrow the grant below. An organization owner starts the
+# pull request's CI with "Approve workflows to run".
+name: adopt
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        type: string
+        required: true
+        description: "space-separated names, or `missing`"
+
+permissions: {}
+
+# Two adopt runs never export into overlapping pull requests at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  adopt:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: TohaUA/github-yaml/.github/workflows/ghyaml-adopt.yml@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+    with:
+      runner: example-runner-set
+      scope: all
+      repos: ${{ inputs.repos }}
+      kind: org
+    secrets:
+      GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+      GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}

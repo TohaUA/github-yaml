@@ -379,12 +379,13 @@ func TestClassify_ReasonOrder(t *testing.T) {
 	}
 	parts = append(parts,
 		`{"address":"module.repository.github_branch_protection.this[\"main\"]","mode":"managed","type":"github_branch_protection","name":"this","change":{"actions":["update"],"before":{"enforce_admins":true},"after":{"enforce_admins":false}}}`,
-		`{"address":"module.organization.github_membership.this[\"u\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["update"],"before":{"role":"member"},"after":{"role":"admin"}}}`)
+		`{"address":"module.organization.github_membership.this[\"u\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["update"],"before":{"role":"member"},"after":{"role":"admin"}}}`,
+		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
 	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
 	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "protection-weakened", "archive",
-		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "self")
+		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "self")
 }
 
 func TestClassify_UnparseableIsUnsafe(t *testing.T) {
@@ -517,5 +518,122 @@ func TestPlan_ClassifySelfFromEnv(t *testing.T) {
 				t.Fatalf("summary %q, want %q", res.Summary, want)
 			}
 		})
+	}
+}
+
+// Addresses of the resources that v0.5.0 moved off github_repository.
+const (
+	pagesAddress  = "module.repository.github_repository_pages.this[0]"
+	alertsAddress = "module.repository.github_repository_vulnerability_alerts.this[0]"
+)
+
+// resourceChangeJSON is one resource change of the plan JSON; importing is
+// the raw importing value or "" for none.
+func resourceChangeJSON(address, typ, actions, before, after, afterUnknown, importing string) string {
+	js := `{"address":"` + address + `","mode":"managed","type":"` + typ + `","name":"this","change":{"actions":` +
+		actions + `,"before":` + before + `,"after":` + after + `,"after_unknown":` + afterUnknown
+	if importing != "" {
+		js += `,"importing":` + importing
+	}
+	return js + `}}`
+}
+
+func planOf(changes ...string) []byte {
+	return []byte(`{"resource_changes":[` + strings.Join(changes, ",") + `]}`)
+}
+
+// movedResources are the Pages and alerts resources, each with a plausible
+// object of provider 6.13.0.
+var movedResources = []struct{ address, typ, object string }{
+	{pagesAddress, "github_repository_pages", `{"repository":"demo","build_type":"legacy","cname":null,"source":[{"branch":"gh-pages","path":"/"}]}`},
+	{alertsAddress, "github_repository_vulnerability_alerts", `{"repository":"demo","enabled":true}`},
+}
+
+func TestClassify_NewResourceDeleteIsUnsafe(t *testing.T) {
+	for _, m := range movedResources {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(m.address, m.typ, `["delete"]`, m.object, `null`, `{}`, "")), noAPI("demo"), nil)
+		t.Run(m.typ, func(t *testing.T) { assertClass(t, safe, r, "delete") })
+	}
+}
+
+func TestClassify_NewResourceReplaceIsUnsafe(t *testing.T) {
+	for _, m := range movedResources {
+		for _, acts := range []string{`["delete","create"]`, `["create","delete"]`} {
+			safe, r := ClassifyStack(planOf(resourceChangeJSON(m.address, m.typ, acts, m.object, m.object, `{}`, "")), noAPI("demo"), nil)
+			t.Run(m.typ+acts, func(t *testing.T) { assertClass(t, safe, r, "replace") })
+		}
+	}
+}
+
+func TestClassify_NewResourceForgetIsUnsafe(t *testing.T) {
+	for _, m := range movedResources {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(m.address, m.typ, `["forget"]`, m.object, `null`, `{}`, "")), noAPI("demo"), nil)
+		t.Run(m.typ, func(t *testing.T) { assertClass(t, safe, r, "forget") })
+	}
+}
+
+// importsOnlyPlan is the first v0.5.0 plan of an existing repository whose
+// YAML matches GitHub: a no-op import of both moved resources.
+func importsOnlyPlan() []byte {
+	var parts []string
+	for _, m := range movedResources {
+		parts = append(parts, resourceChangeJSON(m.address, m.typ, `["no-op"]`, m.object, m.object, `{}`, `{"id":"demo"}`))
+	}
+	return planOf(parts...)
+}
+
+func TestClassify_NewResourceImportsAreSafe(t *testing.T) {
+	safe, r := ClassifyStack(importsOnlyPlan(), noAPI("demo"), nil)
+	assertClass(t, safe, r)
+	// An import is a change: on a self repository it is held.
+	safe, r = ClassifyStack(importsOnlyPlan(), noAPI("demo"), []string{"demo"})
+	assertClass(t, safe, r, "self")
+}
+
+// A new repository has no alerts to turn off: the create of its alerts
+// resource is safe whatever enabled holds, with the repository's own create
+// in the same plan.
+func TestClassify_AlertsCreateWithNewRepository(t *testing.T) {
+	repo := resourceChangeJSON(repositoryAddress, "github_repository", `["create"]`, `null`, `{"name":"demo","archived":false,"visibility":"public"}`, `{}`, "")
+	for _, after := range []string{`{"repository":"demo","enabled":false}`, `{"repository":"demo"}`} {
+		safe, r := ClassifyStack(planOf(repo, resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["create"]`, `null`, after, `{"enabled":true}`, "")), noAPI("demo"), nil)
+		assertClass(t, safe, r)
+	}
+	// Unarchiving updates the repository; the create of alerts off is held.
+	unarchive := resourceChangeJSON(repositoryAddress, "github_repository", `["update"]`, `{"name":"demo","archived":true,"visibility":"public"}`, `{"name":"demo","archived":false,"visibility":"public"}`, `{}`, "")
+	safe, r := ClassifyStack(planOf(unarchive, resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["create"]`, `null`, `{"repository":"demo","enabled":false}`, `{}`, "")), noAPI("demo"), nil)
+	assertClass(t, safe, r, "alerts-disabled")
+}
+
+// Turning alerts off has the effect of destroying the resource, so it is
+// never applied unreviewed, not even as hidden drift in an import.
+func TestClassify_AlertsDisabled(t *testing.T) {
+	on, off := `{"repository":"demo","enabled":true}`, `{"repository":"demo","enabled":false}`
+	for _, c := range []struct {
+		name, actions, before, after, unknown, importing string
+		want                                             []string
+	}{
+		{"true to false", `["update"]`, on, off, `{}`, "", []string{"alerts-disabled"}},
+		{"false to true", `["update"]`, off, on, `{}`, "", nil},
+		{"false stays", `["update"]`, off, `{"repository":"demo","enabled":false,"repository_id":1}`, `{}`, "", nil},
+		{"import with hidden drift", `["update"]`, on, off, `{}`, `{"id":"demo"}`, []string{"alerts-disabled"}},
+		{"import without drift", `["no-op"]`, on, on, `{}`, `{"id":"demo"}`, nil},
+		{"unknown after", `["update"]`, on, `{"repository":"demo"}`, `{"enabled":true}`, "", []string{"alerts-disabled"}},
+		{"unknown after from off", `["update"]`, off, `{"repository":"demo"}`, `{"enabled":true}`, "", []string{"alerts-disabled"}},
+		// A create turns alerts off on a repository whose alerts may be on
+		// (unarchiving one whose resource was forgotten; a repo archived on
+		// GitHub that the YAML never archived). Create calls
+		// DisableVulnerabilityAlerts when enabled is false.
+		{"create off", `["create"]`, `null`, off, `{}`, "", []string{"alerts-disabled"}},
+		{"create unknown", `["create"]`, `null`, `{"repository":"demo"}`, `{"enabled":true}`, "", []string{"alerts-disabled"}},
+		{"create on", `["create"]`, `null`, on, `{}`, "", nil},
+		{"replace", `["delete","create"]`, on, off, `{}`, "", []string{"replace", "alerts-disabled"}},
+		{"delete", `["delete"]`, on, `null`, `{}`, "", []string{"delete"}},
+		{"forget", `["forget"]`, on, `null`, `{}`, "", []string{"forget"}},
+	} {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", c.actions, c.before, c.after, c.unknown, c.importing)), noAPI("demo"), nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
 	}
 }

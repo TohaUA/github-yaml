@@ -600,8 +600,8 @@ func TestUpgrade_RunsOnQuotedOrCommented(t *testing.T) {
 }
 
 // toPublic upgrades a v0.2.6 private config repo (which gains a managed
-// adopt.yml) and then narrows it to scope public, where adopt.yml is not
-// rendered.
+// adopt.yml) and then narrows it to scope public, where adopt.yml is
+// rendered too since v0.5.0 (with GHYAML_STATE_REPO).
 func toPublic(t *testing.T) string {
 	t.Helper()
 	dir := seedV026(t, "private")
@@ -613,16 +613,158 @@ func toPublic(t *testing.T) string {
 	return dir
 }
 
-// repos.visibility moved from private to public: the managed adopt.yml,
-// which scope public does not render, is removed and reported.
-func TestUpgrade_ScopeChangeRemovesManagedAdopt(t *testing.T) {
+// publicAdopt is the adopt.yml a fresh scope public Init writes at
+// upgradeVersion; it passes GHYAML_STATE_REPO.
+func publicAdopt(t *testing.T) []byte {
+	t.Helper()
+	want := freshRender(t, "public", "")[adoptWorkflow]
+	if !strings.Contains(string(want), "GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}") {
+		t.Fatalf("the public adopt render does not pass GHYAML_STATE_REPO:\n%s", want)
+	}
+	return want
+}
+
+// A public config repo as v0.4.2 left it (its callers current, no
+// adopt.yml, since v0.4.2 rendered none in scope public) gets the public
+// adopt caller, and nothing else; a second run writes nothing.
+func TestUpgrade_PublicAddsAdopt(t *testing.T) {
+	useFakeGo(t)
+	dir := filepath.Join(t.TempDir(), "github-config")
+	o := gitOpts("public")
+	o.EngineVersion = upgradeVersion
+	if err := Init(dir, o); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, filepath.FromSlash(adoptWorkflow))); err != nil {
+		t.Fatal(err)
+	}
+	r := runUpgrade(t, dir)
+	if !slices.Equal(r.Written, []string{adoptWorkflow}) || len(r.Conflicts) != 0 || len(r.Stale) != 0 || len(r.Removed) != 0 || r.ReadmePatch != nil {
+		t.Fatalf("report = %+v, want adopt.yml written and nothing else", r)
+	}
+	if got := readFile(t, dir, adoptWorkflow); string(got) != string(publicAdopt(t)) {
+		t.Errorf("adopt.yml differs from the public render:\n%s", got)
+	}
+	assertManagedMatch(t, dir, freshRender(t, "public", ""))
+	if n := newFiles(t, dir); len(n) != 0 {
+		t.Errorf(".new files %v", n)
+	}
+	before := tree(t, dir)
+	if r := runUpgrade(t, dir); len(r.Written) != 0 || len(r.Removed) != 0 || len(r.Conflicts) != 0 || len(r.Stale) != 0 {
+		t.Errorf("second run: %+v", r)
+	}
+	sameTree(t, dir, before)
+}
+
+// repos.visibility moved from private to public: the managed adopt.yml is
+// rewritten into the public caller, not removed.
+func TestUpgrade_ScopeChangeRewritesManagedAdopt(t *testing.T) {
 	dir := toPublic(t)
 	r := runUpgrade(t, dir)
-	if !slices.Equal(r.Removed, []string{adoptWorkflow}) || len(r.Conflicts) != 0 || len(r.Stale) != 0 {
-		t.Fatalf("Removed %v Conflicts %v Stale %v, want adopt.yml removed and no conflict", r.Removed, r.Conflicts, r.Stale)
+	if len(r.Removed) != 0 || len(r.Conflicts) != 0 || len(r.Stale) != 0 || !slices.Contains(r.Written, adoptWorkflow) {
+		t.Fatalf("Removed %v Conflicts %v Stale %v Written %v, want adopt.yml written and nothing removed", r.Removed, r.Conflicts, r.Stale, r.Written)
 	}
-	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(adoptWorkflow))); !os.IsNotExist(err) {
-		t.Errorf("adopt.yml is still there (stat: %v)", err)
+	if got := readFile(t, dir, adoptWorkflow); string(got) != string(publicAdopt(t)) {
+		t.Errorf("adopt.yml differs from the public render:\n%s", got)
+	}
+	assertManagedMatch(t, dir, freshRender(t, "public", ""))
+	if n := newFiles(t, dir); len(n) != 0 {
+		t.Errorf(".new files %v", n)
+	}
+	if r := runUpgrade(t, dir); len(r.Removed) != 0 || len(r.Written) != 0 || len(r.Stale) != 0 || len(r.Conflicts) != 0 {
+		t.Errorf("second run: Removed %v Written %v Stale %v Conflicts %v", r.Removed, r.Written, r.Stale, r.Conflicts)
+	}
+}
+
+// A hand-edited adopt.yml is a conflict like any managed file the scope
+// renders: upgrade leaves it, writes adopt.yml.new (the public render) and
+// reports it, on every run; nothing is removed or stale.
+func TestUpgrade_ScopeChangeHandEditedAdoptConflicts(t *testing.T) {
+	dir := toPublic(t)
+	edited := strings.Replace(string(readFile(t, dir, adoptWorkflow)), "name: adopt", "name: adopT", 1)
+	writeFile(t, dir, adoptWorkflow, []byte(edited))
+	if managed, intact := checkHeader([]byte(edited)); !managed || intact {
+		t.Fatal("the edit did not break the render hash")
+	}
+	want := publicAdopt(t)
+	for i := range 2 {
+		r := runUpgrade(t, dir)
+		if !slices.Equal(r.Conflicts, []string{adoptWorkflow}) || len(r.Removed) != 0 || len(r.Stale) != 0 {
+			t.Fatalf("run %d: Conflicts %v Removed %v Stale %v, want adopt.yml a conflict only", i+1, r.Conflicts, r.Removed, r.Stale)
+		}
+		if got := readFile(t, dir, adoptWorkflow); string(got) != edited {
+			t.Errorf("run %d: the hand-edited adopt.yml was changed", i+1)
+		}
+		if n := newFiles(t, dir); !slices.Equal(n, []string{adoptWorkflow + ".new"}) {
+			t.Errorf("run %d: .new files %v, want adopt.yml.new only", i+1, n)
+		}
+		if got := readFile(t, dir, adoptWorkflow+".new"); string(got) != string(want) {
+			t.Errorf("run %d: adopt.yml.new differs from the public render:\n%s", i+1, got)
+		}
+	}
+}
+
+// A file at that path that upgrade never wrote (no managed header) is the
+// owner's: in scope public, which now renders adopt.yml, it is a conflict.
+// It is never changed; the render goes to adopt.yml.new.
+func TestUpgrade_ScopePublicOwnAdoptFileConflicts(t *testing.T) {
+	dir := seedV026(t, "public")
+	own := []byte("name: adopt\non: workflow_dispatch\njobs: {}\n")
+	writeFile(t, dir, adoptWorkflow, own)
+	want := publicAdopt(t)
+	for i := range 2 {
+		r := runUpgrade(t, dir)
+		if !slices.Equal(r.Conflicts, []string{adoptWorkflow}) || len(r.Removed) != 0 || len(r.Stale) != 0 {
+			t.Fatalf("run %d: Conflicts %v Removed %v Stale %v, want adopt.yml a conflict only", i+1, r.Conflicts, r.Removed, r.Stale)
+		}
+		if got := readFile(t, dir, adoptWorkflow); string(got) != string(own) {
+			t.Errorf("run %d: the owner's own adopt.yml was changed", i+1)
+		}
+		if n := newFiles(t, dir); !slices.Equal(n, []string{adoptWorkflow + ".new"}) {
+			t.Errorf("run %d: .new files %v, want adopt.yml.new only", i+1, n)
+		}
+		if got := readFile(t, dir, adoptWorkflow+".new"); string(got) != string(want) {
+			t.Errorf("run %d: adopt.yml.new differs from the public render:\n%s", i+1, got)
+		}
+	}
+}
+
+// scopedWorkflow is a test-only managed workflow that scope public does not
+// render (ruling R6): no shipped file is scope-gated since v0.5.0, but
+// upgrade keeps its removal path, and these tests keep it honest.
+const scopedWorkflow = ".github/workflows/scoped.yml"
+
+// withScopedWorkflow adds scopedWorkflow to files and managedFiles for the
+// test and restores both after it.
+func withScopedWorkflow(t *testing.T) {
+	t.Helper()
+	savedFiles, savedManaged := files, managedFiles
+	files = append(slices.Clip(files), file{tmpl: "workflow-adopt.yml.tmpl", path: scopedWorkflow, kind: "user", notPublic: true})
+	managedFiles = append(slices.Clip(managedFiles), scopedWorkflow)
+	t.Cleanup(func() { files, managedFiles = savedFiles, savedManaged })
+}
+
+// toPublicScoped is toPublic with scopedWorkflow: the private upgrade
+// leaves it managed, and the scope then narrows to public.
+func toPublicScoped(t *testing.T) string {
+	t.Helper()
+	withScopedWorkflow(t)
+	dir := toPublic(t)
+	if managed, intact := checkHeader(readFile(t, dir, scopedWorkflow)); !managed || !intact {
+		t.Fatal("the private upgrade did not leave a managed scoped.yml")
+	}
+	return dir
+}
+
+// A managed file the new scope does not render is removed and reported.
+func TestUpgrade_RemovesManagedFileTheScopeNoLongerRenders(t *testing.T) {
+	dir := toPublicScoped(t)
+	r := runUpgrade(t, dir)
+	if !slices.Equal(r.Removed, []string{scopedWorkflow}) || len(r.Conflicts) != 0 || len(r.Stale) != 0 {
+		t.Fatalf("Removed %v Conflicts %v Stale %v, want scoped.yml removed and no conflict", r.Removed, r.Conflicts, r.Stale)
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(scopedWorkflow))); !os.IsNotExist(err) {
+		t.Errorf("scoped.yml is still there (stat: %v)", err)
 	}
 	assertManagedMatch(t, dir, freshRender(t, "public", ""))
 	if n := newFiles(t, dir); len(n) != 0 {
@@ -633,41 +775,27 @@ func TestUpgrade_ScopeChangeRemovesManagedAdopt(t *testing.T) {
 	}
 }
 
-// A hand-edited adopt.yml is the owner's work: upgrade leaves it, writes no
-// .new (there is no render to merge) and reports it, on every run.
-func TestUpgrade_ScopeChangeKeepsHandEditedAdopt(t *testing.T) {
-	dir := toPublic(t)
-	edited := strings.Replace(string(readFile(t, dir, adoptWorkflow)), "name: adopt", "name: adopT", 1)
-	writeFile(t, dir, adoptWorkflow, []byte(edited))
+// A hand-edited file the new scope does not render is the owner's work:
+// upgrade leaves it, writes no .new (there is no render to merge) and
+// reports it as stale, on every run.
+func TestUpgrade_KeepsHandEditedFileTheScopeNoLongerRenders(t *testing.T) {
+	dir := toPublicScoped(t)
+	edited := strings.Replace(string(readFile(t, dir, scopedWorkflow)), "name: adopt", "name: adopT", 1)
+	writeFile(t, dir, scopedWorkflow, []byte(edited))
 	if managed, intact := checkHeader([]byte(edited)); !managed || intact {
 		t.Fatal("the edit did not break the render hash")
 	}
-	for range 2 {
+	for i := range 2 {
 		r := runUpgrade(t, dir)
-		if !slices.Equal(r.Stale, []string{adoptWorkflow}) || len(r.Removed) != 0 || len(r.Conflicts) != 0 {
-			t.Fatalf("Stale %v Removed %v Conflicts %v, want adopt.yml stale only", r.Stale, r.Removed, r.Conflicts)
+		if !slices.Equal(r.Stale, []string{scopedWorkflow}) || len(r.Removed) != 0 || len(r.Conflicts) != 0 {
+			t.Fatalf("run %d: Stale %v Removed %v Conflicts %v, want scoped.yml stale only", i+1, r.Stale, r.Removed, r.Conflicts)
 		}
-		if got := readFile(t, dir, adoptWorkflow); string(got) != edited {
-			t.Error("the hand-edited adopt.yml was changed")
+		if got := readFile(t, dir, scopedWorkflow); string(got) != edited {
+			t.Errorf("run %d: the hand-edited scoped.yml was changed", i+1)
 		}
 		if n := newFiles(t, dir); len(n) != 0 {
-			t.Errorf(".new files %v", n)
+			t.Errorf("run %d: .new files %v", i+1, n)
 		}
-	}
-}
-
-// A file at that path that upgrade never wrote (no managed header) is not
-// upgrade's to remove or to report.
-func TestUpgrade_ScopePublicLeavesOwnAdoptFile(t *testing.T) {
-	dir := seedV026(t, "public")
-	own := []byte("name: adopt\non: workflow_dispatch\njobs: {}\n")
-	writeFile(t, dir, adoptWorkflow, own)
-	r := runUpgrade(t, dir)
-	if len(r.Removed) != 0 || len(r.Stale) != 0 || len(r.Conflicts) != 0 {
-		t.Errorf("Removed %v Stale %v Conflicts %v, want none", r.Removed, r.Stale, r.Conflicts)
-	}
-	if got := readFile(t, dir, adoptWorkflow); string(got) != string(own) {
-		t.Error("the owner's own adopt.yml was changed")
 	}
 }
 
@@ -747,9 +875,10 @@ func initOrgGit(t *testing.T) string {
 	return dir
 }
 
-// An org config repo that sets ci.runner gets the caller and a managed
-// dependabot.yml from upgrade: the headerless dependabot.yml init wrote is
-// taken over, with no .new file and no README patch.
+// An org config repo that sets ci.runner gets the three callers (adopt and
+// rotate since v0.5.0) and a managed dependabot.yml from upgrade: the
+// headerless dependabot.yml init wrote is taken over, with no .new file and
+// no README patch.
 func TestUpgrade_OrgAddsCallers(t *testing.T) {
 	dir := initOrgGit(t)
 	if err := setCIRunner(dir, testRunner); err != nil {
@@ -759,7 +888,7 @@ func TestUpgrade_OrgAddsCallers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
-	for _, p := range []string{ciWorkflow, ".github/dependabot.yml"} {
+	for _, p := range []string{ciWorkflow, rotateWorkflow, adoptWorkflow, ".github/dependabot.yml"} {
 		if !slices.Contains(rep.Written, p) {
 			t.Errorf("Written = %v, want %s", rep.Written, p)
 		}

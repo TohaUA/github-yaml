@@ -20,7 +20,7 @@ module "repository" {
 | `github_repository_ruleset.this["<name>"]` | `rulesets` |
 | `github_branch_protection.this["<pattern>"]` | `branch_protections` (classic; adoption only) |
 | `github_repository_collaborators.this[0]` | `access`; absent when `access` is null |
-| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates` |
+| `github_repository_dependabot_security_updates.this[0]` | `security.dependabot_security_updates`; absent while `keep_security_updates` is false and `security.vulnerability_alerts` and `security.dependabot_security_updates` are both false. The repo root sets `keep_security_updates` false for a repository the plan creates and for a live one whose state holds the repository but not this resource (created that way), so it stays unmanaged with no follow-up import: creating it with `enabled = false` sends `DELETE .../automated-security-fixes`, reported to fail with 422 while alerts are off. Turning both off on an existing repository still updates it to `enabled = false`, which sends the same `DELETE` (only the create path is covered) |
 | `github_actions_repository_permissions.this[0]` | `actions.enabled`, `actions.allowed`, `actions.selected` |
 | `github_workflow_repository_permissions.this[0]` | `actions.default_token`, `actions.can_approve_prs` |
 | `github_repository_deploy_key.this["<title>"]` | `deploy_keys` |
@@ -28,16 +28,19 @@ module "repository" {
 | `github_repository_environment.this["<name>"]` | `environments` |
 | `github_repository_environment_deployment_policy.this["<env>/<pattern>"]` | `environment_branch_patterns` |
 | `github_issue_labels.this[0]` | `labels` (authoritative); absent when `labels` is null |
+| `github_repository_vulnerability_alerts.this[0]` | `security.vulnerability_alerts`; absent when `archived` |
+| `github_repository_pages.this[0]` | `pages`; absent when `pages` is null |
 
-Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool).
+Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool),
+`dependabot_security_updates_managed` (bool).
 
 `community` (fork-PR approval, private vulnerability reporting, pull request
 creation, code scanning default setup) has no provider 6.13.0 resource and is
 not part of `var.config`: the engine's API step (`internal/apistep`) sets it
 through the REST API after the apply.
 
-Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
-The engine's CI workflows install OpenTofu `1.13.9`, the version in
+Provider `integrations/github ~> 6.13`; OpenTofu `>= 1.13` (`versions.tf`).
+The engine's CI workflows install OpenTofu `1.13.11`, the version in
 `.opentofu-version`. The module has no lock file: the roots pin the provider.
 
 ## Defaults
@@ -58,12 +61,11 @@ locked version, where only `web_commit_signoff_required` differs.
 | `is_template` | `is_template` | `false` | REST `default: false` |
 | `topics` | `topics` | `[]` | REST: none on create |
 | `default_branch` | `github_branch_default.branch` | `main` | GitHub's default branch name for new repos (an owner setting can change it); provider `github_repository` create rejects any other `default_branch` |
-| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos |
+| `allow_forking` | `allow_forking` | null (not managed) | REST `PATCH` `default: false`, but the effective value depends on owner policy and visibility, and the provider sends it only for non-public repos. `false` is not sent for a non-public repo when `org_forbids_private_forking` is true (the repo root sets it from `org/org.yaml` `settings.members_can_fork_private_repositories: false`): sending it there was reported to fail with 422 |
 | `features.issues` | `has_issues` | `true` | REST `default: true` |
 | `features.wiki` | `has_wiki` | `true` | REST `default: true` |
 | `features.projects` | `has_projects` | `true` | REST `default: true` |
 | `features.discussions` | `has_discussions` | `false` | REST (`POST /user/repos`) `default: false` |
-| `features.downloads` | `has_downloads` | `true` | REST `default: true` (attribute deprecated in the provider) |
 | `merge.merge_commit` | `allow_merge_commit` | `true` | REST `default: true`; provider `Default: true` |
 | `merge.squash` | `allow_squash_merge` | `true` | REST `default: true`; provider `Default: true` |
 | `merge.rebase` | `allow_rebase_merge` | `true` | REST `default: true`; provider `Default: true` |
@@ -75,7 +77,7 @@ locked version, where only `web_commit_signoff_required` differs.
 | `merge.merge_title` | `merge_commit_title` | `MERGE_MESSAGE` | provider `Default`; REST lists the enum without a default |
 | `merge.merge_message` | `merge_commit_message` | `PR_TITLE` | provider `Default`; REST lists the enum without a default |
 | `merge.web_commit_signoff_required` | `web_commit_signoff_required` | `false` | REST (`PATCH`) `default: false`; provider `Default: false` in 6.11.1, Optional+Computed without Default in 6.13.0 |
-| `security.vulnerability_alerts` | `vulnerability_alerts` | `false` | GitHub docs: Dependabot alerts are on for new repos only when the owner opts in ("Automatically enable for new repositories") |
+| `security.vulnerability_alerts` | `github_repository_vulnerability_alerts.enabled` | `false` | GitHub docs: Dependabot alerts are on for new repos only when the owner opts in ("Automatically enable for new repositories") |
 | `security.dependabot_security_updates` | `github_repository_dependabot_security_updates.enabled` | `false` | same opt-in as above |
 | `security.secret_scanning` | `security_and_analysis.secret_scanning` | null (not managed) | depends on visibility and licence |
 | `security.secret_scanning_push_protection` | `security_and_analysis.secret_scanning_push_protection` | null (not managed) | same |
@@ -84,8 +86,8 @@ locked version, where only `web_commit_signoff_required` differs.
 | `actions.selected` | `github_actions_repository_permissions.allowed_actions_config` | null (no allow-list sent) | only with `allowed: selected`; GitHub has no allow-list until one is set |
 | `actions.default_token` | `github_workflow_repository_permissions.default_workflow_permissions` | `read` | GitHub docs: new personal-account repos give `GITHUB_TOKEN` read access; org repos inherit the org setting |
 | `actions.can_approve_prs` | `github_workflow_repository_permissions.can_approve_pull_request_reviews` | `false` | GitHub docs: new personal-account repos do not let workflows create or approve PRs; org repos inherit |
-| `pages` | `pages` | null (not managed) | Pages is off until enabled. null sends no `pages` block, so a live site is left alone; the provider reads `pages` back only when it is already in state (v6.13.0 Read: `repo.GetHasPages() && isPagesConfigured`), so `export` writes null and reports a live site as unsupported (adopt later via `github_repository_pages`). The `pages` block is deprecated in v6.13.0 in favour of `github_repository_pages`; setting `pages` produces a provider deprecation warning |
-| `pages.build_type` | `pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
+| `pages` | `github_repository_pages` | null (not managed) | Pages is off until enabled. null creates no `github_repository_pages`, so a live site is left alone; `export` writes null and reports a live site as unsupported |
+| `pages.build_type` | `github_repository_pages.build_type` | `workflow` | REST has no default (enum `legacy`, `workflow`); provider `Default: legacy`. `workflow` is chosen because `legacy` needs `source_branch` |
 | `template.include_all_branches` | `template.include_all_branches` | `false` | provider `Default: false` |
 | `fork` | `fork = "true"`, `source_owner`, `source_repo` | null (not a fork) | provider: Optional+Computed strings; Read sets `fork = "false"` and empty sources for a non-fork |
 | `fork.sync` | (none) | `off` | stored and validated; nothing reads it until the fork-sync command exists |
@@ -178,17 +180,34 @@ Mapping from YAML to the provider (v6.13.0 schema):
   `removed { lifecycle { destroy = false } }` block
   (`internal/runner/stackroot.go`), because deleting the resource deletes
   every label it holds.
-- **Dependabot alerts** stay on `github_repository.vulnerability_alerts`. It is
-  deprecated in v6.13.0 in favour of `github_repository_vulnerability_alerts`;
-  not switched yet.
-- **Pages** stay on the `github_repository.pages` block, deprecated in v6.13.0
-  in favour of `github_repository_pages`; not switched yet.
+- **Dependabot alerts** are one `github_repository_vulnerability_alerts` per
+  repository that is not archived (`vulnerability_alerts.tf`). The
+  `github_repository.vulnerability_alerts` argument it replaces is deprecated
+  in v6.13.0 and Optional+Computed, so the module simply stops setting it. An
+  archived repository has no alerts resource: v6.13.0 Create refuses one and
+  Read errors on one whose alerts are off. The module alone plans a delete
+  (which disables alerts) when a repo is archived; the engine plans that
+  archive in a root copy that forgets the resource instead
+  (`internal/runner/stackroot.go`), so alerts stay as they are.
+- **Pages** are one `github_repository_pages` when `pages` is set
+  (`pages.tf`): `build_type`, `cname`, and the `source` block only when
+  `source_branch` is set. `source_branch` is refused unless `build_type` is
+  `legacy`: v6.13.0 refuses a `source` block for a workflow build, and
+  `workflow` is the default. The deprecated `github_repository.pages` block is no
+  longer set and is in `ignore_changes`: it is Optional and not Computed, so
+  dropping it from a state that holds it would otherwise make Update call
+  `DisablePages`. `has_downloads` (deprecated, Optional, not Computed) is in
+  `ignore_changes` for the same reason, so a state's value is kept and never
+  planned to null. Pages are not gated on `archived`. A `pages` that turns
+  null on a managed site is forgotten by the engine, not disabled
+  (`internal/runner/stackroot.go`).
 - `runner_group` is not used by this module.
 
 Import IDs (provider docs, v6.13.0): repository and default branch `<repo>`;
 ruleset `<repo>:<ruleset_id>`; classic
 protection `<repo>:<pattern>`; collaborators, Dependabot security updates,
-Actions permissions, workflow permissions and issue labels `<repo>`; deploy key
+Actions permissions, workflow permissions, issue labels, Dependabot alerts and
+Pages `<repo>`; deploy key
 `<repo>:<key_id>`; variable `<repo>:<name>`; environment `<repo>:<env>`;
 deployment policy `<repo>:<env>:<policy_id>` (a `:` in an environment name is
 escaped as `??`).
@@ -209,11 +228,14 @@ What the provider does, verified in v6.11.1 `github/resource_github_repository.g
   `merge_commit_message`, `merge_commit_title`, `squash_merge_commit_message`,
   `squash_merge_commit_title`.
 
-For `archived: true` the module **passes null** for all of those
-(`local.unread` in `main.tf`). All other attributes (features other than
-downloads, topics, description and so on) are still read and stay managed.
-Child resources are not gated on `archived`: gating them would plan their
-destruction when a repo is archived.
+For `archived: true` the module **passes null** for all of those it sets
+(`local.unread` in `main.tf`, 12 attributes); `has_downloads` is never set.
+All other attributes (features, topics, description and so on) are still
+read and stay managed. Dependabot alerts are not managed on an archived
+repository (no `github_repository_vulnerability_alerts`); the engine forgets
+that resource when a repo is archived, it never disables alerts.
+The other child resources, Pages included, are not gated on `archived`:
+gating them would plan their destruction when a repo is archived.
 
 Passing null does **not** make the plan show null. The provider has an SDK
 `Default` for nine of those attributes, and it plans that default for a null
@@ -246,8 +268,7 @@ Whether that update also sends them to GitHub has not been verified.
 
 The other attributes behave differently:
 
-- `has_downloads` and `allow_update_branch` have no Default, so a null plans as
-  null.
+- `allow_update_branch` has no Default, so a null plans as null.
 - `allow_forking` is Optional+Computed, so a null keeps the prior state value.
 - `web_commit_signoff_required` is Optional+Computed in v6.13.0 and has
   `Default: false` in v6.11.1 (line 290).

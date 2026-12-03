@@ -128,8 +128,14 @@ func TestInit_PublicScopeWorkflowHasNoStateRepoName(t *testing.T) {
 		}
 	}
 	// The state repository reaches the called workflow only as a secret.
-	for _, p := range []string{ciWorkflow, rotateWorkflow} {
+	for _, p := range []string{ciWorkflow, rotateWorkflow, adoptWorkflow} {
+		if _, ok := got[p]; !ok {
+			t.Fatalf("no %s in a public-scope user git-state config repo", p)
+		}
 		w := parseWorkflow(t, got[p])
+		if len(w.Jobs) == 0 {
+			t.Errorf("%s has no job", p)
+		}
 		for name, job := range w.Jobs {
 			sec, _ := job.Secrets.(map[string]any)
 			if v := sec["GHYAML_STATE_REPO"]; v != "${{ secrets.GHYAML_STATE_REPO }}" {
@@ -241,8 +247,8 @@ func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 // pinnedUses is a step uses: pinned by commit SHA with its release tag.
 var pinnedUses = regexp.MustCompile(`^uses: [^@\s]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$`)
 
-// callerFiles are the caller workflows of a private or all scope config
-// repo (public scope has no adopt.yml).
+// callerFiles are the caller workflows of a user config repo in state git
+// (every scope since v0.5.0) and of an org config repo with callers.
 var callerFiles = []string{ciWorkflow, rotateWorkflow, adoptWorkflow}
 
 // callee maps each caller to the engine workflow it calls.
@@ -281,6 +287,11 @@ func TestCallers_ContractSubset(t *testing.T) {
 	}
 	sets["org"], _ = orgCallers(t)
 	for vis, ws := range sets {
+		// Every caller is checked: the org adopt and rotate callers and the
+		// public adopt caller included (v0.5.0).
+		if got := keysOf(ws); !slices.Equal(got, slices.Sorted(slices.Values(callerFiles))) {
+			t.Errorf("%s: callers %v, want %v", vis, got, callerFiles)
+		}
 		for p, w := range ws {
 			if len(w.Jobs) != 1 {
 				t.Errorf("%s (%s): %d jobs, want one calling job", p, vis, len(w.Jobs))
@@ -364,8 +375,8 @@ func TestCallers_UsesPinnedTaggedSHA(t *testing.T) {
 
 // The callers hold no job logic (docs/ci.md#architecture): one calling job
 // each with its own permissions, the runner and scope as inputs, the cron
-// only in github-as-code.yml, adopt.yml only where CI adoption exists, and
-// the state repository secret only in scope public.
+// only in github-as-code.yml, adopt.yml in every scope (scope public since
+// v0.5.0), and the state repository secret, by name, only in scope public.
 func TestCallers_Shape(t *testing.T) {
 	for _, vis := range []string{"public", "private", "all"} {
 		for _, runner := range []string{"", testRunner} {
@@ -377,10 +388,10 @@ func TestCallers_Shape(t *testing.T) {
 			if want == "" {
 				want = "ubuntu-latest"
 			}
-			if _, ok := ws[adoptWorkflow]; ok != (vis != "public") {
-				t.Errorf("%s: adopt.yml written = %v", vis, ok)
+			if _, ok := ws[adoptWorkflow]; !ok {
+				t.Errorf("%s: adopt.yml not written", vis)
 			}
-			if len(ws) != 2+map[bool]int{true: 1}[vis != "public"] {
+			if len(ws) != 3 {
 				t.Errorf("%s: workflows %v", vis, keysOf(ws))
 			}
 			for p, w := range ws {
@@ -413,6 +424,9 @@ func TestCallers_Shape(t *testing.T) {
 					sec, _ := job.Secrets.(map[string]any)
 					if _, ok := sec["GHYAML_STATE_REPO"]; ok != (vis == "public") {
 						t.Errorf("%s (%s) passes GHYAML_STATE_REPO = %v", p, vis, ok)
+					}
+					if v, ok := sec["GHYAML_STATE_REPO"]; ok && v != "${{ secrets.GHYAML_STATE_REPO }}" {
+						t.Errorf("%s (%s) passes GHYAML_STATE_REPO as %v, want the secret by name", p, vis, v)
 					}
 				}
 				if strings.Contains(string(raw[p]), "GHYAML_STATE_REPO") != (vis == "public") {
@@ -664,27 +678,32 @@ func orgGitOpts(runner string) InitOptions {
 	return InitOptions{Owner: "acme-org", Kind: "org", State: "git", EngineVersion: "v0.1.0", Runner: runner, ResolveSHA: fakeResolveSHA}
 }
 
-// Workflows are written for kind user with state git, and for kind org with
-// state git when --runner names a runner (only the plan-apply caller). An
-// org in state git without a runner is told how to add the callers; an org
-// in state s3 that it runs locally only.
+// Workflows are written for kind user with state git (all three callers in
+// every scope since v0.5.0), and for kind org with state git when --runner
+// names a runner (all three callers since v0.5.0). An org in state git
+// without a runner is told how to add the callers; an org in state s3 that
+// it runs locally only.
 func TestInit_WorkflowsWhere(t *testing.T) {
 	orgPublic := orgGitOpts("")
 	orgPublic.Visibility = "public"
+	orgPrivate := orgGitOpts(testRunner)
+	orgPrivate.Visibility = "private"
 	for name, tc := range map[string]struct {
-		o          InitOptions
-		ci, rotate bool
-		wantNote   string
+		o                 InitOptions
+		ci, rotate, adopt bool
+		wantNote          string
 	}{
-		"user git":       {o: gitOpts("all"), ci: true, rotate: true},
-		"user s3":        {o: opts("user")},
-		"org s3":         {o: opts("org"), wantNote: "runs locally only"},
-		"org git":        {o: orgGitOpts(""), wantNote: "set ci.runner"},
-		"org git runner": {o: orgGitOpts(testRunner), ci: true},
-		"org git public": {o: orgPublic, wantNote: "private or all"},
+		"user git":               {o: gitOpts("all"), ci: true, rotate: true, adopt: true},
+		"user git public":        {o: gitOpts("public"), ci: true, rotate: true, adopt: true},
+		"user s3":                {o: opts("user")},
+		"org s3":                 {o: opts("org"), wantNote: "runs locally only"},
+		"org git":                {o: orgGitOpts(""), wantNote: "set ci.runner"},
+		"org git runner":         {o: orgGitOpts(testRunner), ci: true, rotate: true, adopt: true},
+		"org git runner private": {o: orgPrivate, ci: true, rotate: true, adopt: true},
+		"org git public":         {o: orgPublic, wantNote: "private or all"},
 	} {
 		got := scaffoldedWith(t, tc.o)
-		for p, want := range map[string]bool{ciWorkflow: tc.ci, rotateWorkflow: tc.rotate} {
+		for p, want := range map[string]bool{ciWorkflow: tc.ci, rotateWorkflow: tc.rotate, adoptWorkflow: tc.adopt} {
 			if _, ok := got[p]; ok != want {
 				t.Errorf("%s: %s written = %v, want %v", name, p, ok, want)
 			}
@@ -739,45 +758,77 @@ func orgCallers(t *testing.T) (map[string]workflow, map[string][]byte) {
 	return ws, raw
 }
 
-// The org caller: kind org, the org secrets and the state key, none of the
-// user tokens.
+// The org callers (v0.5.0: all three): kind org, the org secrets and the
+// state keys each callee needs, none of the user tokens and no state
+// repository.
 func TestCallers_OrgShape(t *testing.T) {
 	ws, raw := orgCallers(t)
-	if len(ws) != 1 {
-		t.Fatalf("org workflows %v, want only %s", keysOf(ws), ciWorkflow)
+	if got := keysOf(ws); !slices.Equal(got, []string{adoptWorkflow, ciWorkflow, rotateWorkflow}) {
+		t.Fatalf("org workflows %v, want %s, %s and %s", got, ciWorkflow, adoptWorkflow, rotateWorkflow)
 	}
-	w, ok := ws[ciWorkflow]
-	if !ok || len(w.Jobs) != 1 {
-		t.Fatalf("org %s: %d jobs", ciWorkflow, len(w.Jobs))
-	}
-	for jn, job := range w.Jobs {
-		want := map[string]any{"runner": testRunner, "scope": "all", "kind": "org", "approve_digest": "${{ inputs.approve_digest || '' }}"}
-		if fmt.Sprint(job.With) != fmt.Sprint(want) {
-			t.Errorf("org job %s with = %v, want %v", jn, job.With, want)
+	for _, tc := range []struct {
+		path    string
+		with    map[string]any
+		secrets []string
+		perm    map[string]any
+	}{
+		{
+			path: ciWorkflow,
+			with: map[string]any{"runner": testRunner, "scope": "all", "kind": "org", "approve_digest": "${{ inputs.approve_digest || '' }}"},
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY",
+				"GHYAML_STATE_KEY", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"},
+			perm: map[string]any{"contents": "read"},
+		},
+		{
+			path:    adoptWorkflow,
+			with:    map[string]any{"runner": testRunner, "scope": "all", "repos": "${{ inputs.repos }}", "kind": "org"},
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_STATE_KEY"},
+			perm:    map[string]any{"contents": "write", "pull-requests": "write"},
+		},
+		{
+			path: rotateWorkflow,
+			with: map[string]any{"runner": testRunner, "scope": "all", "purge_history": "${{ inputs.purge_history }}", "kind": "org"},
+			secrets: []string{"GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY", "GHYAML_STATE_KEY", "GHYAML_STATE_KEY_NEXT",
+				"GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"},
+			perm: map[string]any{"contents": "read"},
+		},
+	} {
+		w := ws[tc.path]
+		if len(w.Jobs) != 1 {
+			t.Errorf("org %s: %d jobs, want one", tc.path, len(w.Jobs))
 		}
-		sec, _ := job.Secrets.(map[string]any)
-		wantSec := []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_KEY",
-			"GHYAML_STATE_KEY", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_KEY"}
-		if got := slices.Sorted(maps.Keys(sec)); !slices.Equal(got, wantSec) {
-			t.Errorf("org job %s secrets = %v, want %v", jn, got, wantSec)
+		for jn, job := range w.Jobs {
+			if fmt.Sprint(job.With) != fmt.Sprint(tc.with) {
+				t.Errorf("org %s job %s with = %v, want %v", tc.path, jn, job.With, tc.with)
+			}
+			sec, _ := job.Secrets.(map[string]any)
+			if got := slices.Sorted(maps.Keys(sec)); !slices.Equal(got, tc.secrets) {
+				t.Errorf("org %s job %s secrets = %v, want %v", tc.path, jn, got, tc.secrets)
+			}
+			for k, v := range sec {
+				if v != "${{ secrets."+k+" }}" {
+					t.Errorf("org %s job %s passes %s as %v, want the repository secret of that name", tc.path, jn, k, v)
+				}
+			}
+			perm, _ := job.Permissions.(map[string]any)
+			if fmt.Sprint(perm) != fmt.Sprint(tc.perm) {
+				t.Errorf("org %s job %s permissions = %v, want %v", tc.path, jn, job.Permissions, tc.perm)
+			}
 		}
-		perm, _ := job.Permissions.(map[string]any)
-		if fmt.Sprint(perm) != fmt.Sprint(map[string]any{"contents": "read"}) {
-			t.Errorf("org job %s permissions = %v", jn, job.Permissions)
+		// No user token, no state repository, no S3, and not the v0.4.0
+		// App ID names (nor in the comments): the engine reads the App's
+		// client ID.
+		for _, n := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN", "GHYAML_STATE_REPO", "GHYAML_S3_", "AWS_", "_APP_ID"} {
+			if strings.Contains(string(raw[tc.path]), n) {
+				t.Errorf("org %s names %s", tc.path, n)
+			}
 		}
-	}
-	// The v0.4.0 App ID names are not passed (nor named in the comments):
-	// the engine reads the App's client ID.
-	for _, n := range []string{"GHYAML_READ_TOKEN", "GHYAML_WRITE_TOKEN", "GHYAML_STATE_REPO", "GHYAML_S3_", "AWS_", "_APP_ID"} {
-		if strings.Contains(string(raw[ciWorkflow]), n) {
-			t.Errorf("org caller names %s", n)
+		if first, _, _ := strings.Cut(string(raw[tc.path]), "\n"); !strings.HasPrefix(first, headerPrefix+"v0.1.0 (render sha256:") {
+			t.Errorf("org %s line 1 = %q, want the managed header", tc.path, first)
 		}
-	}
-	if first, _, _ := strings.Cut(string(raw[ciWorkflow]), "\n"); !strings.HasPrefix(first, headerPrefix+"v0.1.0 (render sha256:") {
-		t.Errorf("org caller line 1 = %q, want the managed header", first)
-	}
-	if m, ok := checkHeader(raw[ciWorkflow]); !m || !ok {
-		t.Errorf("org caller: checkHeader = (%v, %v)", m, ok)
+		if m, ok := checkHeader(raw[tc.path]); !m || !ok {
+			t.Errorf("org %s: checkHeader = (%v, %v)", tc.path, m, ok)
+		}
 	}
 }
 
@@ -799,9 +850,17 @@ func TestReadme_OrgCISection(t *testing.T) {
 			t.Errorf("org CI section lacks %q:\n%s", w, ci)
 		}
 	}
-	for _, w := range []string{"GHYAML_S3_", "AWS_", "S3", "not built yet", "GHYAML_READ_APP_ID", "GHYAML_WRITE_APP_ID"} {
+	for _, w := range []string{"GHYAML_S3_", "AWS_", "S3", "not built yet", "GHYAML_READ_APP_ID", "GHYAML_WRITE_APP_ID",
+		"no rotation or adoption workflow", "There is no rotation"} {
 		if strings.Contains(ci, w) {
 			t.Errorf("org CI section names %q:\n%s", w, ci)
+		}
+	}
+	// v0.5.0: the adopt and rotate callers, and how an organization owner
+	// starts the CI of the pull request adopt opens as github-actions[bot].
+	for _, w := range []string{"`adopt.yml`", "`rotate-state-key.yml`", "Approve workflows to run", "`github-actions[bot]`"} {
+		if !strings.Contains(ci, w) {
+			t.Errorf("org CI section lacks %q:\n%s", w, ci)
 		}
 	}
 	plain, ok := section(string(scaffoldedWith(t, orgGitOpts(""))["README.md"]), "CI")
@@ -824,6 +883,45 @@ func TestReadme_OrgCISection(t *testing.T) {
 	s3 = strings.Join(strings.Fields(s3), " ")
 	if !strings.Contains(s3, "runs locally") || !strings.Contains(s3, "`state.mode: git`") || strings.Contains(s3, "not built yet") {
 		t.Errorf("org s3 CI section:\n%s", s3)
+	}
+}
+
+// v0.5.0: a public-scope user config repo adopts in CI too. Its README
+// names adopt.yml in the file table and the CI section, says the unsupported
+// baseline stays in the state repository GHYAML_STATE_REPO names, and that
+// the read PAT pushes it there, so its selection needs the state repository
+// with Contents read and write.
+func TestReadme_PublicCIAdoption(t *testing.T) {
+	readme := string(scaffoldedWith(t, gitOpts("public"))["README.md"])
+	flat := strings.Join(strings.Fields(readme), " ")
+	if !strings.Contains(flat, "`github-as-code.yml` (plan and apply), `rotate-state-key.yml` and `adopt.yml`: callers") {
+		t.Errorf("public README file table does not list adopt.yml:\n%s", readme)
+	}
+	ci, ok := section(readme, "CI")
+	if !ok {
+		t.Fatal("public README: no ### CI")
+	}
+	ci = strings.Join(strings.Fields(ci), " ")
+	for _, w := range []string{
+		"- **Adopt**: `adopt.yml`",
+		"`GHYAML_STATE_REPO`",
+		"`unsupported.txt` in the state repository",
+		"`state push --baseline-only`",
+		"Contents read and write on the state repository",
+		"Approve workflows to run",
+		"Allow GitHub Actions to create and approve pull requests",
+	} {
+		if !strings.Contains(ci, w) {
+			t.Errorf("public CI section lacks %q:\n%s", w, ci)
+		}
+	}
+	// The private README keeps its own adopt text, with no state repository.
+	priv, _ := section(string(scaffoldedWith(t, gitOpts("private"))["README.md"]), "CI")
+	priv = strings.Join(strings.Fields(priv), " ")
+	for _, w := range []string{"state push --baseline-only", "GHYAML_STATE_REPO", "on the state repository"} {
+		if strings.Contains(priv, w) {
+			t.Errorf("private CI section names %q:\n%s", w, priv)
+		}
 	}
 }
 
@@ -951,6 +1049,12 @@ func TestReadme_GitStateSections(t *testing.T) {
 // repo starts from, as a golden tree (go test -update rewrites it).
 func TestInitScaffold_UserGitPublic(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("public"))
+	// v0.5.0: CI adoption in scope public.
+	for _, p := range callerFiles {
+		if _, ok := got[p]; !ok {
+			t.Errorf("public user git repo lacks %s", p)
+		}
+	}
 	compareTree(t, got, filepath.Join("testdata", "init_user_git_public"))
 }
 

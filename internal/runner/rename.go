@@ -2,14 +2,18 @@ package runner
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
 // tempDirHook, when set (tests), sees every dir tempDir0700 creates.
@@ -111,8 +115,19 @@ func (e *engine) pushState(root, dataDir string, state []byte) error {
 // the state object to the new key, empties the old object (emptyState; it is
 // not deleted), `git mv`s repos/<from>.yaml, and writes and stages the
 // marker renamed/<from>.yaml ({to, renamed_on}) that `changed` needs to
-// accept the move. The repo's unsupported.txt lines are renamed with it. The
-// next plan of <to> renames the repository on GitHub in place.
+// accept the move. The repo's unsupported.txt lines are renamed with it.
+//
+// Two flows exist. A state without Pages or alerts instances (an archived
+// repository without a managed site) may be moved before GitHub knows the
+// new name: the next plan of <to> renames the repository on GitHub in place.
+// A state with them (every repository that is not archived) needs the
+// repository renamed on GitHub first. Their repository attribute is
+// ForceNew and never refreshed, so Rename rewrites it to <to>
+// (renameRepositoryAttr), and the next plan reads them by that name; were
+// <to> not on GitHub yet, that read would fail (provider v6.13.0: alerts
+// Read errors on a missing repository). So Rename checks, before it writes
+// anything, that GET /repos/<owner>/<to> answers under the owner with the
+// state's repository ID (checkRenamed).
 //
 // In state mode git both keys live in the state clone: the copy and the
 // emptied old key are committed and pushed in one commit, in a defer that
@@ -160,7 +175,18 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		return fmt.Errorf("rename: %w", err)
 	}
 	if src != nil {
-		if err := e.copyTo(root, src, oldKey, newKey); err != nil {
+		// The copy names the new repository in the resources that never
+		// refresh it, so the next plan does not replace them.
+		moved := *src
+		if moved.raw, err = renameRepositoryAttr(src.raw, from, to); err != nil {
+			return fmt.Errorf("rename: %w", err)
+		}
+		if !bytes.Equal(moved.raw, src.raw) {
+			if err := checkRenamed(cfg.Owner, from, to, src.repoID()); err != nil {
+				return err
+			}
+		}
+		if err := e.copyTo(root, &moved, oldKey, newKey); err != nil {
 			return fmt.Errorf("rename: %w", err)
 		}
 		// Empty the old key so a revived repos/<from>.yaml cannot make two
@@ -221,4 +247,92 @@ var sameStateFile = func(a, b string) bool {
 	}
 	bi, err := os.Stat(b)
 	return err == nil && os.SameFile(ai, bi)
+}
+
+// forceNewRepositoryTypes are module.repository's resource types whose
+// repository attribute is ForceNew and never refreshed by Read (provider
+// v6.13.0): after a rename their state still names the old repository, and
+// the next plan would replace them (Pages: the site is disabled and
+// re-enabled, its settings lost).
+var forceNewRepositoryTypes = map[string]bool{
+	"github_repository_pages":                true,
+	"github_repository_vulnerability_alerts": true,
+}
+
+// renameRepositoryAttr sets attributes.repository to to on every managed
+// instance of forceNewRepositoryTypes in module.repository whose value is
+// from. The state is decoded generically (numbers kept as written), so
+// everything else survives; raw comes back unchanged when nothing matched.
+func renameRepositoryAttr(raw []byte, from, to string) ([]byte, error) {
+	var st map[string]any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&st); err != nil {
+		return nil, fmt.Errorf("runner: state is not JSON: %w", err)
+	}
+	changed := false
+	resources, _ := st["resources"].([]any)
+	for _, r := range resources {
+		res, _ := r.(map[string]any)
+		if res["mode"] != "managed" || res["module"] != "module.repository" {
+			continue
+		}
+		if typ, _ := res["type"].(string); !forceNewRepositoryTypes[typ] {
+			continue
+		}
+		instances, _ := res["instances"].([]any)
+		for _, in := range instances {
+			attrs, _ := in.(map[string]any)["attributes"].(map[string]any)
+			if attrs != nil && attrs["repository"] == from {
+				attrs["repository"] = to
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	return json.Marshal(st)
+}
+
+// checkRenamed fails unless GitHub answers GET /repos/<owner>/<to> under
+// owner with the repository ID id from state: the rename was made on GitHub,
+// so the rewritten Pages and alerts instances can be read by the new name.
+func checkRenamed(owner, from, to string, id int64) error {
+	if id == 0 {
+		return fmt.Errorf("rename: the state of %s has no repository ID; refusing to rewrite its Pages and alerts resources", from)
+	}
+	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	var r struct {
+		ID       int64  `json:"id"`
+		Name     string `json:"name"`
+		FullName string `json:"full_name"`
+		Owner    struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	}
+	full := owner + "/" + to
+	err = c.Get(context.Background(), "/repos/"+full, &r)
+	var ae *ghapi.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return fmt.Errorf("rename: %s is not on GitHub (404); rename it on GitHub first, then run rename: the state's Pages and alerts resources are read by the new name, so the next plan would fail; nothing was changed", full)
+	}
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	if !strings.EqualFold(r.Owner.Login, owner) {
+		return fmt.Errorf("rename: %s resolves to %s; nothing was changed", full, r.FullName)
+	}
+	if r.ID != id {
+		return fmt.Errorf("rename: %s is repository ID %d, but the state of %s holds %d; nothing was changed", full, r.ID, from, id)
+	}
+	// GitHub redirects a repository's former names: the same ID under
+	// another name means it was not renamed to `to` yet.
+	if r.Name != to {
+		return fmt.Errorf("rename: %s is a former name; GitHub still calls it %s: rename it on GitHub first, then run rename; nothing was changed", full, r.FullName)
+	}
+	return nil
 }

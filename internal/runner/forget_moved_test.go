@@ -72,7 +72,7 @@ func assertUntouched(t *testing.T, e *env, cfg config.Config, r stateRemote) {
 func TestForgetMoved_RefusesInScopeAll(t *testing.T) {
 	e := setup(t)
 	cfg, r := movedTree(t, e, config.ScopeAll, livePublic)
-	err := Forget(cfg, "demo", "moved", "")
+	err := Forget(cfg, "demo", "moved", "", false)
 	if err == nil || !strings.Contains(err.Error(), "repos.visibility") {
 		t.Fatalf("err %v", err)
 	}
@@ -99,13 +99,28 @@ func TestForgetMoved_RefusesWhenStillInScope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
 			cfg, r := movedTree(t, e, c.scope, c.live)
-			err := Forget(cfg, "demo", "moved", "")
+			err := Forget(cfg, "demo", "moved", "", false)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err %v, want %q", err, c.want)
 			}
 			assertUntouched(t, e, cfg, r)
 		})
 	}
+}
+
+// --tainted-no-id is not for reason moved: a moved repository is live, so
+// its ID must be checked. GitHub is not even asked.
+func TestForgetMoved_RefusesTaintedFlag(t *testing.T) {
+	e := setup(t)
+	cfg, r := movedTree(t, e, config.ScopePrivate, livePublic)
+	err := Forget(cfg, "demo", "moved", "", true)
+	if err == nil || !strings.Contains(err.Error(), "--tainted-no-id") || !strings.Contains(err.Error(), "moved") {
+		t.Fatalf("err %v", err)
+	}
+	if hits := e.gh.hitsCopy(); len(hits) != 0 {
+		t.Errorf("GitHub asked: %q", hits)
+	}
+	assertUntouched(t, e, cfg, r)
 }
 
 // The repository ID in state must be the live one: same name, another
@@ -115,6 +130,7 @@ func TestForgetMoved_RefusesIDMismatch(t *testing.T) {
 	for name, c := range map[string]struct{ state, live, want string }{
 		"other id": {stateWithRepo, strings.Replace(livePublic, `"id":4242`, `"id":9999`, 1), "repository ID 4242 in state is not the live jdoe/demo (9999)"},
 		"no id":    {stateNoRepoID, livePublic, "no repository ID"},
+		"tainted":  {stateTaintedNoID, livePublic, "no repository ID"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t)
@@ -122,9 +138,12 @@ func TestForgetMoved_RefusesIDMismatch(t *testing.T) {
 			if c.state != stateWithRepo {
 				r.push(t, map[string]string{"repos/demo.tfstate": c.state})
 			}
-			err := Forget(cfg, "demo", "moved", "")
+			err := Forget(cfg, "demo", "moved", "", false)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err %v, want %q", err, c.want)
+			}
+			if strings.Contains(err.Error(), "--tainted-no-id") {
+				t.Errorf("err %q suggests a flag reason moved refuses", err)
 			}
 			if got := r.show(t, "repos/demo.tfstate"); got != c.state {
 				t.Errorf("remote state changed: %q", got)
@@ -150,7 +169,7 @@ func TestForgetMoved_RefusesIDMismatch(t *testing.T) {
 func TestForgetMoved_PublicScopeWritesNoTombstone(t *testing.T) {
 	e := setup(t)
 	cfg, r := movedTree(t, e, config.ScopePublic, livePrivate)
-	if err := Forget(cfg, "demo", "moved", ""); err != nil {
+	if err := Forget(cfg, "demo", "moved", "", false); err != nil {
 		t.Fatal(err)
 	}
 	assertEmptied(t, []byte(r.show(t, "repos/demo.tfstate")))
@@ -179,7 +198,7 @@ func TestForgetMoved_PublicScopeWritesNoTombstone(t *testing.T) {
 func TestForgetMoved_PrivateScopeWritesTombstone(t *testing.T) {
 	e := setup(t)
 	cfg, r := movedTree(t, e, config.ScopePrivate, livePublic)
-	if err := Forget(cfg, "demo", "moved", ""); err != nil {
+	if err := Forget(cfg, "demo", "moved", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.show(t, "forgotten/demo-2026-11-28.tfstate"); got != stateWithRepo {

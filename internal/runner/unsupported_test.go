@@ -115,3 +115,31 @@ func TestMergeUnsupported(t *testing.T) {
 		}
 	}
 }
+
+// OrphanedUnsupported is the baseline lines whose stack the config repo no
+// longer has (an adopt PR closed unmerged), sorted; an `org:` line is kept
+// when the stacks hold org.
+func TestOrphanedUnsupported(t *testing.T) {
+	const (
+		goneB = "repos/gone: webhooks: 1 (not managed)"
+		goneA = "repos/gone: actions secrets: 2 (values are never read; not managed)"
+		other = "repos/other: webhooks: 3 (not managed)"
+		org   = "org: webhooks: 1 (not managed)"
+	)
+	for _, c := range []struct {
+		name         string
+		base, stacks []string
+		want         []string
+	}{
+		{"none", []string{hooksKnown, secretsKnown}, []string{"repos/x"}, nil},
+		{"orphans among kept lines", []string{hooksKnown, goneB, other, goneA}, []string{"repos/x", "repos/other"}, []string{goneA, goneB}},
+		{"org line kept for org stacks", []string{org, hooksKnown}, []string{"org", "repos/x"}, nil},
+		{"org line orphaned without org", []string{org, hooksKnown}, []string{"repos/x"}, []string{org}},
+		{"every line orphaned without stacks", []string{hooksKnown}, nil, []string{hooksKnown}},
+		{"empty base", nil, []string{"repos/x"}, nil},
+	} {
+		if got := OrphanedUnsupported(c.base, c.stacks); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}

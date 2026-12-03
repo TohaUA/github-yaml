@@ -77,11 +77,6 @@
     "team": [],
     "user": []
   },
-  "archived/module.repository.github_repository_dependabot_security_updates.this[0]": {
-    "enabled": false,
-    "id": "z2uIND3Z",
-    "repository": "archived"
-  },
   "archived/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
     "default_workflow_permissions": "read",
@@ -165,7 +160,7 @@
     "git_clone_url": "B8diw",
     "gitignore_template": null,
     "has_discussions": false,
-    "has_downloads": true,
+    "has_downloads": null,
     "has_issues": true,
     "has_projects": false,
     "has_wiki": false,
@@ -196,7 +191,7 @@
       "app"
     ],
     "visibility": "private",
-    "vulnerability_alerts": true,
+    "vulnerability_alerts": false,
     "web_commit_signoff_required": false
   },
   "envs/module.repository.github_repository_dependabot_security_updates.this[0]": {
@@ -253,6 +248,12 @@
     "repository": "envs",
     "repository_id": 0,
     "tag_pattern": null
+  },
+  "envs/module.repository.github_repository_vulnerability_alerts.this[0]": {
+    "enabled": true,
+    "id": "z0eOZo8tG",
+    "repository": "envs",
+    "repository_id": 0
   },
   "envs/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
@@ -319,7 +320,7 @@
     "git_clone_url": "ceP1D5HTGQ",
     "gitignore_template": null,
     "has_discussions": false,
-    "has_downloads": true,
+    "has_downloads": null,
     "has_issues": true,
     "has_projects": false,
     "has_wiki": false,
@@ -350,13 +351,19 @@
       "fork"
     ],
     "visibility": "public",
-    "vulnerability_alerts": true,
+    "vulnerability_alerts": false,
     "web_commit_signoff_required": false
   },
   "forked/module.repository.github_repository_dependabot_security_updates.this[0]": {
     "enabled": true,
     "id": "z2uIND3Z",
     "repository": "forked"
+  },
+  "forked/module.repository.github_repository_vulnerability_alerts.this[0]": {
+    "enabled": true,
+    "id": "z0eOZo8tG",
+    "repository": "forked",
+    "repository_id": 0
   },
   "forked/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": false,
@@ -616,7 +623,7 @@
     "git_clone_url": "B8diw",
     "gitignore_template": null,
     "has_discussions": false,
-    "has_downloads": true,
+    "has_downloads": null,
     "has_issues": true,
     "has_projects": false,
     "has_wiki": false,
@@ -648,7 +655,7 @@
       "service"
     ],
     "visibility": "private",
-    "vulnerability_alerts": true,
+    "vulnerability_alerts": false,
     "web_commit_signoff_required": false
   },
   "protected/module.repository.github_repository_collaborators.this[0]": {
@@ -760,6 +767,12 @@
     ],
     "ruleset_id": 0,
     "target": "branch"
+  },
+  "protected/module.repository.github_repository_vulnerability_alerts.this[0]": {
+    "enabled": true,
+    "id": "z0eOZo8tG",
+    "repository": "protected",
+    "repository_id": 0
   },
   "protected/module.repository.github_workflow_repository_permissions.this[0]": {
     "can_approve_pull_request_reviews": true,

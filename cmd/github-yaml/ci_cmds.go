@@ -104,6 +104,9 @@ func adoptNames(ctx context.Context, c *ghapi.Client, cfg config.Config, dir, ar
 func adoptMissing(ctx context.Context, c *ghapi.Client, cfg config.Config, existing []string, warn io.Writer) ([]string, error) {
 	infos, err := listRepoInfo(ctx, c, cfg)
 	if err != nil {
+		if cfg.Scope() == config.ScopePublic {
+			return nil, publicAskError("repository listing", err)
+		}
 		return nil, adoptRuntimeError{err}
 	}
 	var listed []string
@@ -118,6 +121,9 @@ func adoptMissing(ctx context.Context, c *ghapi.Client, cfg config.Config, exist
 		if s := size[m]; s != nil && *s == 0 {
 			isEmpty, err := export.Empty(c, cfg.Owner, m)
 			if err != nil {
+				if cfg.Scope() == config.ScopePublic {
+					return nil, publicAskError(m, err)
+				}
 				return nil, adoptRuntimeError{fmt.Errorf("%s: %w", m, err)}
 			}
 			if isEmpty {
@@ -157,11 +163,26 @@ func foldMatch(names []string, n string) (string, bool) {
 
 // checkAdoptLive checks n on GitHub: it exists, cfg.Owner owns it, GitHub spells
 // it n (a rename or transfer redirects to another name), and its visibility
-// is in the config's scope.
+// is in the config's scope. In scope public every refusal is the same
+// `<n>: not a public repository of this owner`, and a failure to ask is
+// publicAskError: the log of a public config repo must not tell a private
+// repository from a missing one, nor show another owner or name.
 func checkAdoptLive(ctx context.Context, c *ghapi.Client, cfg config.Config, n string) error {
+	public := cfg.Scope() == config.ScopePublic
 	var r repoInfo
 	err := c.Get(ctx, "/repos/"+cfg.Owner+"/"+n, &r)
 	var ae *ghapi.APIError
+	switch {
+	case public && errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return fmt.Errorf("%s: not a public repository of this owner", n)
+	case public && err != nil:
+		return publicAskError(n, err)
+	case public && (!strings.EqualFold(r.Owner.Login, cfg.Owner) || r.Name != n ||
+		!validate.InScope(config.ScopePublic, validate.LiveVisibility(r.Visibility, r.Private))):
+		return fmt.Errorf("%s: not a public repository of this owner", n)
+	case public:
+		return nil
+	}
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
 		return fmt.Errorf("%s: not found on GitHub", n)
 	}
@@ -184,10 +205,33 @@ func checkAdoptLive(ctx context.Context, c *ghapi.Client, cfg config.Config, n s
 	return nil
 }
 
+// publicAskError is, in scope public, a failure to ask GitHub about what:
+// `<what>: cannot check it on GitHub (HTTP <status>)`, without the status
+// when there is none (a network error). It carries neither GitHub's message
+// nor the request URL, and does not wrap err, so neither can reach a public
+// log.
+func publicAskError(what string, err error) error {
+	status := 0
+	var ae *ghapi.APIError
+	var ge *ghapi.GraphQLError
+	switch {
+	case errors.As(err, &ae):
+		status = ae.Status
+	case errors.As(err, &ge):
+		status = ge.Status
+	}
+	if status == 0 {
+		return adoptRuntimeError{fmt.Errorf("%s: cannot check it on GitHub", what)}
+	}
+	return adoptRuntimeError{fmt.Errorf("%s: cannot check it on GitHub (HTTP %d)", what, status)}
+}
+
 // cmdAdoptCheck is `adopt-check --repos "<names|missing>"`, the adopt
 // workflow's gate on its repos input: it prints one resolved name per line
 // (exit 0), or one `adopt-check: <reason>` line per refusal (exit 1). A
-// usage error, a public-scope config or a failure to ask GitHub exits 2.
+// usage error or a failure to ask GitHub exits 2. In scope public the
+// refusals and failures say no more than checkAdoptLive and publicAskError
+// allow, and ghapi's retry lines use short paths.
 // The token is GH_TOKEN or GITHUB_TOKEN, as for export.
 func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("adopt-check", stderr)
@@ -206,10 +250,11 @@ func cmdAdoptCheck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usage(err.Error())
 	}
+	var opts []ghapi.Option
 	if cfg.Scope() == config.ScopePublic {
-		return usage("CI adoption is not available for public scope yet; use task adopt-repo")
+		opts = append(opts, ghapi.WithShortPaths())
 	}
-	client, err := ghapi.NewFromEnv()
+	client, err := ghapi.NewFromEnv(opts...)
 	if err != nil {
 		return usage(err.Error())
 	}

@@ -222,6 +222,89 @@ func TestCommitAndPush_OnlyGivenPathspec(t *testing.T) {
 	}
 }
 
+// Commit is the commit half of CommitAndPush: one commit of the given path
+// alone, and the remote branch never moves. (That CommitAndPush still
+// pushes is TestCommitAndPush_OnlyGivenPathspec.)
+func TestCommit_DoesNotPush(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	s, _ := open(t, r, nil)
+	remoteBefore := gitT(t, r.bare, "rev-parse", r.loc.Branch)
+	headBefore := gitT(t, s.dir, "rev-parse", "HEAD")
+	writeFile(t, s.File("unsupported.txt"), "repos/a: x\n")
+	writeFile(t, s.File("repos/a.tfstate"), "a2") // not in paths
+	if err := s.Commit(context.Background(), "state: unsupported", []string{"unsupported.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := gitT(t, r.bare, "rev-parse", r.loc.Branch); after != remoteBefore {
+		t.Errorf("Commit moved the remote branch")
+	}
+	if got := gitT(t, s.dir, "rev-parse", "HEAD~1"); got != headBefore {
+		t.Errorf("HEAD~1 = %s, want the clone's previous HEAD %s", got, headBefore)
+	}
+	if got := gitT(t, s.dir, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"); got != "unsupported.txt" {
+		t.Errorf("commit holds %q, want only unsupported.txt", got)
+	}
+	if ahead, err := s.Unpushed(context.Background()); err != nil || !ahead {
+		t.Errorf("Unpushed = %v, %v; want true", ahead, err)
+	}
+}
+
+// UnpushedPaths lists what a push would carry beyond the remote, and what
+// is waiting in the working tree: paths of commits ahead, tracked changes,
+// and untracked state files; never other untracked files.
+func TestUnpushedPaths_AheadDirtyAndUntrackedState(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"p/a.tfstate": "a1"})
+	s, _ := open(t, r, nil)
+	writeFile(t, s.File("p/unsupported.txt"), "baseline\n")
+	if err := s.Commit(context.Background(), "state: unsupported", []string{"p/unsupported.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.File("p/a.tfstate"), "a2")
+	writeFile(t, s.File("p/b.tfstate"), "b1")
+	writeFile(t, s.File("notes.txt"), "stray")
+	got, err := s.UnpushedPaths(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"p/a.tfstate", "p/b.tfstate", "p/unsupported.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("UnpushedPaths = %q, want %q", got, want)
+	}
+}
+
+// A state branch the remote does not have yet (a first push of a new
+// config repo): there is no remote-tracking ref, so every file of HEAD is
+// unpushed, the bootstrap commit's files included, and a committed state
+// file must show up too.
+func TestUnpushedPaths_NeverPushedBranchListsAllOfHead(t *testing.T) {
+	r := newRemote(t)
+	s, _ := open(t, r, nil)
+	ctx := context.Background()
+	writeFile(t, s.File("unsupported.txt"), "baseline\n")
+	if err := s.Commit(ctx, "state: unsupported", []string{"unsupported.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.UnpushedPaths(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".gitignore", "README.md", "unsupported.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("UnpushedPaths = %q, want %q", got, want)
+	}
+	writeFile(t, s.File("repos/a.tfstate"), "a1")
+	if err := s.Commit(ctx, "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.UnpushedPaths(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".gitignore", "README.md", "repos/a.tfstate", "unsupported.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("after a state commit UnpushedPaths = %q, want %q", got, want)
+	}
+}
+
 func TestCommitAndPush_RebasesDisjointChange(t *testing.T) {
 	r := newRemote(t)
 	r.seed(t, map[string]string{"repos/a.tfstate": "a1", "repos/b.tfstate": "b1"})
@@ -426,6 +509,37 @@ func TestOpen_StrayUntrackedFileIsNotDirtyState(t *testing.T) {
 	writeFile(t, filepath.Join(s.dir, "notes.txt"), "stray")
 	if _, err := Open(context.Background(), r.loc, cfgDir, nil); err != nil {
 		t.Fatalf("Open with only a stray notes.txt: %v", err)
+	}
+}
+
+// A url.<base>.insteadOf rewrite of the state server in the user's global git
+// config (https://github.com/<org>/ to SSH, say) changes what `git remote
+// get-url` prints but not the clone's configured origin: a later Open must
+// reuse the clone, and a clone of another location must still be refused.
+func TestOpen_ReusesCloneUnderInsteadOfRewrite(t *testing.T) {
+	r := newRemote(t)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a1"})
+	base := strings.TrimPrefix(GitHubURL, "file://")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	gitT(t, t.TempDir(), "config", "--file", global, "url."+base+"/.insteadOf", GitHubURL+"/")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	cfgDir := t.TempDir()
+	mustOpen(t, r.loc, cfgDir)
+	r.seed(t, map[string]string{"repos/a.tfstate": "a2"})
+	s, err := Open(context.Background(), r.loc, cfgDir, nil)
+	if err != nil {
+		t.Fatalf("reopen under an insteadOf rewrite: %v", err)
+	}
+	if got := string(mustRead(t, s.File("repos/a.tfstate"))); got != "a2" {
+		t.Fatalf("after reopen repos/a.tfstate = %q, want a2", got)
+	}
+
+	other := r.loc
+	other.Repo = "acme-org/other-state"
+	want := "state: .state/ is a clone of another state location; push or remove it"
+	if _, err := Open(context.Background(), other, cfgDir, nil); err == nil || err.Error() != want {
+		t.Fatalf("Open of another location = %v; want the error %q", err, want)
 	}
 }
 

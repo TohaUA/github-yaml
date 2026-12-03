@@ -54,7 +54,7 @@ Each managed file carries the hash of its render in its first line:
 | unchanged since its render | rewrites it when the render differs |
 | missing (deleted) | writes it again |
 | edited by hand | leaves it, writes `<file>.new`, exits 1 |
-| `adopt.yml` after `repos.visibility` became `public` | removes it; a hand-edited one is left and reported (exit 1) until it is deleted |
+| `adopt.yml` after `repos.visibility` became `public` | rewrites it with the public-scope render (since v0.5.0; before, `upgrade` removed it); a hand-edited one gets `adopt.yml.new`, exit 1 |
 
 After a conflict, replace the file with the render (`mv <file>.new <file>`)
 and run `upgrade` again. A managed file cannot keep a hand edit; what a
@@ -96,15 +96,218 @@ which turned three v0.2.x warnings into errors, `compat/v0.2.0` quotes
 `fork.sync: "off"` in `repos/forked.yaml` and sets
 `community.private_vulnerability_reporting: null` in `repos/envs.yaml` (a
 private repository), so it validates against v0.3.0; its `expected.json`
-did not change. Each minor release adds its own `compat/<v>/`, generated
+did not change. For v0.5.0, which removed `features.downloads`, the
+`compat/v0.1.0` to `compat/v0.4.0` fixtures lose the line
+`downloads: true` in `repos/protected.yaml`, so they validate before the
+migration. Removing the line changes no planned value by itself, but
+v0.5.0 regenerated all four `expected.json` files, because the module
+plans differently: on every repository that is not archived,
+`github_repository.this` shows `has_downloads` null (no longer managed)
+and `vulnerability_alerts` false. That false is the mock provider's value
+for an Optional+Computed attribute the module no longer sets, not a
+planned change on GitHub. A new
+`module.repository.github_repository_vulnerability_alerts.this[0]` carries
+the YAML's `enabled` (true in these fixtures). Nothing else moved. Each
+minor release adds its own `compat/<v>/`, generated
 once with `go test ./internal -run TestCompat -update` and reviewed as data in
-the commit diff; patch releases add none. The test skips when `tofu` is
+the commit diff; patch releases add none. One patch release regenerates
+existing ones, an owner-approved exception: v0.4.3 removes
+`archived/module.repository.github_repository_dependabot_security_updates.this[0]`
+(`enabled: false`) from the `expected.json` of `compat/v0.1.0`, `v0.2.0`,
+`v0.3.0` and `v0.4.0`. `TestCompat` plans with an empty import map, so every
+fixture repository is one the plan creates, and since v0.4.3 a new
+repository with `security.vulnerability_alerts` and
+`security.dependabot_security_updates` both false gets no such resource. A
+repository whose state holds it, or one being adopted, still plans it, so an
+existing config plans no change. The test skips when `tofu` is
 not on `PATH`; CI has it.
 
 ## Version checks
 
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
+
+## v0.4.3 to v0.5.0
+
+v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).
+`go tool github-yaml upgrade` deletes `features.downloads`, which v0.5.0
+removes ([Pages, Dependabot alerts and downloads](#pages-dependabot-alerts-and-downloads));
+every other v0.4.3 file stays valid. Every change to the reusable
+workflows' inputs and secrets is optional or a relaxation, so a v0.4.x
+caller keeps working until `upgrade` rewrites it to the new pin.
+
+### Adopt and rotate in CI: organizations and public scope
+
+1. **Rotate runs only from `main`.** For both kinds, `ghyaml-rotate.yml`
+   now fails in preflight with `rotate runs only from a workflow_dispatch
+   on main (got <event> on <ref>)` unless it was dispatched on `main`.
+   Dispatch it with `gh workflow run rotate-state-key.yml --ref main`, or
+   from the Actions tab with branch `main`.
+2. **Organization config repository** (state mode git, `ci.runner` set,
+   scope `private` or `all`). `upgrade` adds `.github/workflows/adopt.yml`
+   and `.github/workflows/rotate-state-key.yml`. The existing secrets
+   suffice: the read App pair and `GHYAML_BILLING_EMAIL` as repository
+   secrets, the write App pair in environment `apply` (rotate's preflight
+   fails when a write App secret is a repository or organization secret),
+   and `GHYAML_STATE_KEY_NEXT` only during a rotation. For adopt to open
+   its pull request, turn on "Allow GitHub Actions to create and approve
+   pull requests" (Settings, Actions, General); without it the run prints
+   a compare link. The pull request is opened by `github-actions[bot]`
+   from an `adopt/` branch: an organization owner selects "Approve
+   workflows to run" on it, after checking that its diff touches nothing
+   but `repos/*.yaml` and `unsupported.txt` (docs/ci.md, "The adopt pull
+   request").
+3. **Public-scope user config repository.** `upgrade` adds
+   `.github/workflows/adopt.yml`, which passes `GHYAML_STATE_REPO` (already
+   set for plan-apply). The read PAT now pushes the unsupported baseline
+   to the state repository (`export --no-push`, then `state push
+   --baseline-only` after an adopt-clean plan), so add the state
+   repository to the read PAT's selection with Contents read and write
+   before the first adopt run; otherwise Push the baseline fails and
+   nothing is adopted. A hand-written `adopt.yml` (or a hand-edited one) is
+   not overwritten: `upgrade` writes `adopt.yml.new` beside it and exits 1;
+   replace it with the render (`mv .github/workflows/adopt.yml.new
+   .github/workflows/adopt.yml`) and run `upgrade` again.
+4. **Output.** In a public-scope CI run `export` prints counts, never item
+   text (`--log summary` is forced there; locally it stays full unless
+   `--log summary`). `export --check-unsupported` reports a baseline line
+   whose stack has no `repos/<r>.yaml` (an adoption pull request closed
+   unmerged) as `orphaned`, exit 1; `task export -- --check-unsupported
+   --update` drops it.
+
+### Pages, Dependabot alerts and downloads
+
+Provider 6.13.0 deprecates the `pages`, `vulnerability_alerts` and
+`has_downloads` arguments of `github_repository`. v0.5.0 manages a site
+with `github_repository_pages` and Dependabot alerts with
+`github_repository_vulnerability_alerts`, and no longer manages downloads.
+
+1. **What `upgrade` does.** `go tool github-yaml upgrade` deletes
+   `features.downloads` from `defaults.yaml` and every `repos/*.yaml`, and
+   deletes `features` too when that leaves it empty. A file without the
+   key is left as it was, apart from its `$schema` header. Validate refuses
+   the key afterwards:
+   `features.downloads was removed in v0.5.0 (the provider deprecates has_downloads); delete it, or run github-yaml upgrade`.
+2. **The first v0.5.0 plan shows imports only.** It imports
+   `module.repository.github_repository_vulnerability_alerts.this[0]` for
+   every repository that is not archived, and
+   `module.repository.github_repository_pages.this[0]` where the YAML sets
+   `pages` and the site exists. It shows no add, change or destroy, and
+   `class=safe`. `github_repository` itself plans nothing: it ignores
+   `pages` and `has_downloads`, so neither the site nor the downloads
+   setting is touched.
+3. **Two exceptions**, each because GitHub already differs from the YAML in
+   a way v0.4 could not see:
+   - an update of `enabled` on the alerts resource: the live alerts differ
+     from `security.vulnerability_alerts`. v0.4 refreshed alerts only when
+     GitHub returned `security_and_analysis`, which it leaves out for a
+     private repository without Advanced Security. A plan that turns
+     alerts off is `unsafe(alerts-disabled)`; one that turns them on is
+     safe;
+   - `1 to add` for `github_repository_pages`: the YAML sets `pages`, and
+     the site is gone. The apply creates it again.
+
+   Check before upgrading (read only, with a token that has Administration
+   read, as `GHYAML_READ_TOKEN` does): GitHub answers 204 when a
+   repository's alerts are on and 404 when they are off. Compare each
+   answer with the repository's effective `security.vulnerability_alerts`
+   (its file, else `defaults.yaml`). The script skips repositories that
+   are archived on GitHub, whose alerts v0.5.0 does not manage, and stops
+   with the error on any answer other than 204 or 404 (a missing
+   permission, a wrong owner, a rate limit), so an error is never read as
+   "off". Whether a missing permission can itself answer 404 has not been
+   verified:
+
+   ```sh
+   (for f in repos/*.yaml; do r=$(basename "$f" .yaml)
+     archived=$(gh api "repos/<owner>/$r" --jq .archived) || exit 1
+     if [ "$archived" = true ]; then echo "$r archived, skipped"; continue; fi
+     if err=$(gh api --silent "repos/<owner>/$r/vulnerability-alerts" 2>&1); then echo "$r on"
+     else case $err in
+       *"(HTTP 404)"*) echo "$r off" ;;
+       *) echo "$r: $err" >&2; exit 1 ;;
+     esac; fi
+   done)
+   ```
+
+4. **Held imports.** If `repos/` manages the config repository, its state
+   repository or a `repos.self` name, the imports of that repository are
+   `unsafe(self)`. Under `ci.unsafe: hold` nothing applies until the owner
+   dispatches `approve_digest` ([docs/ci.md](ci.md#gating)); a public
+   config repository applies in `apply-review`. Until the imports are
+   applied, the daily drift run fails, because `--require no-changes`
+   counts imports, and it fails on every run, not once. Locally:
+   `task plan-all`, read it, `task apply-all`, then `task verify`.
+5. **Tokens.** A config that manages `pages` needs Pages: read on
+   `GHYAML_READ_TOKEN` and Pages: read and write on `GHYAML_WRITE_TOKEN`
+   (the Pages row of the README's token table); `github_repository_pages`
+   reads `GET /repos/{owner}/{repo}/pages` on every plan. A config without
+   `pages` needs nothing new. The organization Apps already have both
+   ([docs/ci.md](ci.md#organizations)).
+6. **Behaviour changes:**
+   - archiving a repository forgets its alerts resource (`forget` in the
+     plan, next to `archive`) and leaves alerts as they are. Validate warns
+     on an archived repository file that sets
+     `security.vulnerability_alerts`, and export no longer writes it for
+     an archived repository;
+   - `pages: null` (or no `pages`) on a managed site forgets
+     `github_repository_pages` and leaves the site. v0.4 disabled the site;
+   - `pages.source_branch` needs `build_type: legacy`. Validate refuses it
+     with a `workflow` build (`build_type` defaults to `workflow`):
+     `pages.source_branch is only allowed when pages.build_type is legacy.`;
+   - `rename` keeps Pages and alerts in place: it rewrites the repository
+     name both resources hold in state, so the next plan does not replace
+     them. Both resources are read by that name, so for a repository that
+     holds either (every repository that is not archived) rename it on
+     GitHub first: `rename` now checks that GitHub answers to the new name
+     with the repository ID in state, and otherwise refuses and changes
+     nothing. Letting the next plan rename the repository on GitHub still
+     works for a state without either resource;
+   - unarchiving a repository (or planning one archived on GitHub only)
+     creates its alerts resource. A create with `enabled` not true is
+     classified `alerts-disabled`, because it turns alerts off on GitHub;
+     the create in a plan that also creates the repository stays safe;
+   - new repositories are created with downloads off;
+   - export no longer writes `features.downloads`.
+
+## v0.4.2 to v0.4.3
+
+v0.4.3 is a patch release ([docs/releases/v0.4.3.md](releases/v0.4.3.md)):
+every v0.4.2 file stays valid, and `go tool
+github-yaml upgrade` moves the pins and the `$schema` headers as usual. It
+adds no CI failure, and an existing config still plans `No changes.`. Two
+fixes avoid a 422 that was reported from the field and not verified here:
+
+- `allow_forking: false` is no longer sent for a non-public repository of
+  an organization whose `org/org.yaml` sets
+  `settings.members_can_fork_private_repositories: false`; the org policy
+  governs forking there, and an existing repository keeps the state's value.
+  Repo stacks now read `org/org.yaml`, so in an organization config a change
+  to it plans every repo stack as well as the org stack.
+- A repository the plan creates, with `security.vulnerability_alerts` and
+  `security.dependabot_security_updates` both false, gets no
+  `github_repository_dependabot_security_updates`, and later plans leave it
+  unmanaged while both stay false: the engine writes no import entry for it
+  when the stack's state holds the repository but not the resource. The plan
+  after the create is `No changes.`; no second apply is needed. Turning
+  alerts or security updates on later creates it. A repository whose state
+  holds it (every one applied before v0.4.3) keeps it, and adoption still
+  imports it. Only the create path is covered: turning both off on an
+  existing repository still sends the `DELETE` reported to fail with 422.
+  `compat/v0.1.0` to `compat/v0.4.0` were regenerated for this, an
+  owner-approved exception ([Proof before release](#proof-before-release)).
+
+In git mode a `.state/` clone is now compared by its configured
+`remote.origin.url`, so a `url.*.insteadOf` rewrite of the state server no
+longer makes a run refuse its own clone.
+
+`forget` refuses a state whose repository is tainted with no repository ID
+(a create GitHub carried out, whose apply failed before the repository was
+read back) with a message naming the risk. Only the name can be checked
+there, and a token that cannot see a private repository also gets 404 for
+it, so confirm the repository is gone before rerunning with
+`--tainted-no-id`; the name must still be 404 or resolve to another owner,
+and `--reason moved` refuses the flag.
 
 ## v0.4.1 to v0.4.2
 

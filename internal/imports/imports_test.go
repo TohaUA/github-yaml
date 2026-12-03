@@ -107,6 +107,7 @@ var repoCases = map[string][3]string{
 	"fork_private":        {"acme-org", "org", "repo_base"},
 	"full":                {"acme-org", "org", "repo_base"},
 	"labels":              {"acme-org", "org", "repo_base"},
+	"pages":               {"acme-org", "org", "repo_base"},
 	"plain":               {"acme-org", "org", "repo_base"},
 	"ruleset_classic":     {"acme-org", "org", "repo_base"},
 	"ruleset_tag":         {"acme-org", "org", "repo_base"},
@@ -137,14 +138,14 @@ func TestRepo_Goldens(t *testing.T) {
 	}
 	want := []string{"actions_permissions", "branch_default", "branch_protections", "collaborators",
 		"dependabot_security_updates", "deploy_keys", "deployment_policies", "environments",
-		"labels", "repository", "rulesets", "variables", "workflow_permissions"}
+		"labels", "pages", "repository", "rulesets", "variables", "vulnerability_alerts", "workflow_permissions"}
 	var got []string
 	for k := range union {
 		got = append(got, k)
 	}
 	sort.Strings(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("top-level keys across the goldens = %v, want the 13 Import-map keys %v", got, want)
+		t.Errorf("top-level keys across the goldens = %v, want the 15 Import-map keys %v", got, want)
 	}
 }
 
@@ -172,8 +173,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 22 {
-		t.Errorf("%d golden cases, want 22", len(got))
+	if len(got) != 23 {
+		t.Errorf("%d golden cases, want 23", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {
@@ -261,6 +262,55 @@ func TestImportsRepo_Labels(t *testing.T) {
 	}
 	if _, ok := ids["labels"]; ok || len(f.Requested("/repos/o/demo/labels")) != 0 {
 		t.Errorf("archived: labels = %v, requests %v; want neither", ids["labels"], f.Requested("/repos/o/demo/labels"))
+	}
+}
+
+// TestRepo_ArchivedHasNoAlertsImport: an archived repository's Dependabot
+// alerts are never managed (the module has no instance), so the map has no
+// vulnerability_alerts key; the repository itself is still imported.
+func TestRepo_ArchivedHasNoAlertsImport(t *testing.T) {
+	rc := repoCases["archived"]
+	_, c := newFake(t, exportRoutes(t, rc[2], "archived"))
+	ids, found, err := Repo(context.Background(), c, rc[0], rc[1], "demo")
+	if err != nil || !found {
+		t.Fatalf("Repo: found=%v err=%v", found, err)
+	}
+	if _, ok := ids["vulnerability_alerts"]; ok {
+		t.Errorf("archived: vulnerability_alerts = %v, want absent", ids["vulnerability_alerts"])
+	}
+	if ids["repository"] != "demo" {
+		t.Errorf("archived: repository = %v, want demo", ids["repository"])
+	}
+}
+
+// TestRepo_AlertsAndPagesSingletons: vulnerability_alerts maps to the
+// repository name for a repository that is not archived, and pages only
+// when GET /repos reports has_pages: true. Neither costs an API call.
+func TestRepo_AlertsAndPagesSingletons(t *testing.T) {
+	routes := minimal("o", "demo")
+	f, c := newFake(t, routes)
+	ids, _, err := Repo(context.Background(), c, "o", "user", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids["vulnerability_alerts"] != "demo" {
+		t.Errorf("vulnerability_alerts = %v, want the repository name", ids["vulnerability_alerts"])
+	}
+	if _, ok := ids["pages"]; ok {
+		t.Errorf("pages = %v without has_pages, want absent", ids["pages"])
+	}
+	for _, p := range []string{"/repos/o/demo/vulnerability-alerts", "/repos/o/demo/pages"} {
+		if n := len(f.Requested(p)); n != 0 {
+			t.Errorf("GET %s requested %d times, want none", p, n)
+		}
+	}
+	routes["/repos/o/demo"] = json.RawMessage(`{"name":"demo","full_name":"o/demo","owner":{"login":"o"},"has_pages":true}`)
+	_, c = newFake(t, routes)
+	if ids, _, err = Repo(context.Background(), c, "o", "user", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if ids["pages"] != "demo" {
+		t.Errorf("pages = %v with has_pages, want the repository name", ids["pages"])
 	}
 }
 

@@ -339,6 +339,252 @@ func TestStatePush_RefusesPublicStateRepo(t *testing.T) {
 	}
 }
 
+// baselineTree is a git-mode user tree (owner jdoe) in scope, with
+// repos/a.tfstate on the state branch and a clone of it in .state/. In
+// scope public the state lives in the private jdoe/state, as a public
+// config repo requires; otherwise on the config repo itself (gitMode).
+func baselineTree(t *testing.T, e *env, scope string) (config.Config, stateRemote, *statestore.Store) {
+	t.Helper()
+	return baselineTreeOn(t, e, scope, true)
+}
+
+// baselineTreeOn is baselineTree; with seeded false the remote has no state
+// branch yet and Open bootstraps one in the clone.
+func baselineTreeOn(t *testing.T, e *env, scope string, seeded bool) (config.Config, stateRemote, *statestore.Store) {
+	t.Helper()
+	cfg := userTree(t, "a")
+	r := gitMode(t, e, &cfg)
+	cfg.Repos.Visibility = scope
+	loc := statestore.Location{Repo: "jdoe/cfg", Branch: "tfstate", Path: "."}
+	if scope == config.ScopePublic {
+		t.Setenv(statestore.EnvStateRepo, "jdoe/state")
+		e.gh.routes["/repos/jdoe/state"] = `{"full_name":"jdoe/state","visibility":"private","private":true}`
+		r.bare = filepath.Join(e.tmp, "remote", "jdoe", "state.git")
+		if err := os.MkdirAll(r.bare, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitQ(t, r.bare, "init", "--quiet", "--bare", "--initial-branch=main")
+		loc.Repo = "jdoe/state"
+	}
+	if seeded {
+		r.push(t, map[string]string{"repos/a.tfstate": "before"})
+	}
+	st, err := statestore.Open(context.Background(), loc, cfg.Dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg, r, st
+}
+
+// writeBaseline writes body as the unsupported baseline in st.
+func writeBaseline(t *testing.T, st *statestore.Store, body string) {
+	t.Helper()
+	if err := os.WriteFile(st.File(UnsupportedFile), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// head is the state branch's commit on the remote.
+func (r stateRemote) head(t *testing.T) string {
+	t.Helper()
+	return gitQ(t, r.bare, "rev-parse", r.branch)
+}
+
+// CommitBaseline commits the public baseline in the clone and leaves the
+// push to a later state push --baseline-only.
+func TestCommitBaseline_CommitsWithoutPush(t *testing.T) {
+	e := setup(t)
+	cfg, r, st := baselineTree(t, e, config.ScopePublic)
+	before := r.head(t)
+	writeBaseline(t, st, "repos/a: x\n")
+	if err := CommitBaseline(cfg, st); err != nil {
+		t.Fatal(err)
+	}
+	if r.head(t) != before {
+		t.Error("CommitBaseline pushed")
+	}
+	if ahead, err := st.Unpushed(context.Background()); err != nil || !ahead {
+		t.Errorf("Unpushed = %v, %v; want true", ahead, err)
+	}
+	if got := gitQ(t, filepath.Join(cfg.Dir, statestore.Dir), "log", "-1", "--format=%s"); got != "state: unsupported (jdoe/cfg@0123abc)" {
+		t.Errorf("commit message %q", got)
+	}
+}
+
+// Outside scope public the baseline lives in the config repo, which its
+// owner commits: CommitBaseline does nothing.
+func TestCommitBaseline_NoopOutsidePublic(t *testing.T) {
+	e := setup(t)
+	cfg, _, st := baselineTree(t, e, config.ScopePrivate)
+	clone := filepath.Join(cfg.Dir, statestore.Dir)
+	before := gitQ(t, clone, "rev-parse", "HEAD")
+	writeBaseline(t, st, "repos/a: x\n")
+	if err := CommitBaseline(cfg, st); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitQ(t, clone, "rev-parse", "HEAD"); got != before {
+		t.Error("CommitBaseline committed outside scope public")
+	}
+	if err := CommitBaseline(cfg, nil); err != nil {
+		t.Errorf("nil store: %v", err)
+	}
+}
+
+// state push --baseline-only pushes the baseline commits CommitBaseline
+// left, and nothing else.
+func TestStatePushBaseline_PushesOnlyBaseline(t *testing.T) {
+	e := setup(t)
+	cfg, r, st := baselineTree(t, e, config.ScopePublic)
+	treeBefore := gitQ(t, r.bare, "ls-tree", "-r", "--name-only", r.branch)
+	before := r.head(t)
+	for _, body := range []string{"repos/a: x\n", "repos/a: x\nrepos/a: y\n"} {
+		writeBaseline(t, st, body)
+		if err := CommitBaseline(cfg, st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := StatePushBaseline(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.show(t, UnsupportedFile); got != "repos/a: x\nrepos/a: y\n" {
+		t.Errorf("remote baseline = %q", got)
+	}
+	if got := r.show(t, "repos/a.tfstate"); got != "before" {
+		t.Errorf("remote repos/a.tfstate = %q", got)
+	}
+	if got, want := gitQ(t, r.bare, "ls-tree", "-r", "--name-only", r.branch), treeBefore+"\n"+UnsupportedFile; got != want {
+		t.Errorf("remote tree %q, want %q", got, want)
+	}
+	if got := gitQ(t, r.bare, "rev-list", "--count", before+".."+r.branch); got != "2" {
+		t.Errorf("remote gained %s commits, want 2", got)
+	}
+	if got := gitQ(t, r.bare, "log", "--format=%s", "-2", r.branch); got != "state: unsupported (jdoe/cfg@0123abc)\nstate: unsupported (jdoe/cfg@0123abc)" {
+		t.Errorf("remote's last two commits %q", got)
+	}
+}
+
+// Any other change in the clone, committed or not, stops state push
+// --baseline-only before it pushes anything, and the error names no stack.
+func TestStatePushBaseline_RefusesOtherChanges(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, st *statestore.Store){
+		"committed": func(t *testing.T, st *statestore.Store) {
+			if err := os.WriteFile(st.File("repos/a.tfstate"), []byte("after"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.Commit(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"uncommitted": func(t *testing.T, st *statestore.Store) {
+			if err := os.WriteFile(st.File("repos/a.tfstate"), []byte("after"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			cfg, r, st := baselineTree(t, e, config.ScopePublic)
+			writeBaseline(t, st, "repos/a: x\n")
+			if err := CommitBaseline(cfg, st); err != nil {
+				t.Fatal(err)
+			}
+			change(t, st)
+			before := r.head(t)
+			err := StatePushBaseline(cfg)
+			if err == nil || err.Error() != "state push --baseline-only: the state clone holds changes other than the unsupported baseline; nothing pushed" {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), "repos/a") {
+				t.Errorf("err names a stack: %v", err)
+			}
+			if r.head(t) != before {
+				t.Error("the remote moved")
+			}
+		})
+	}
+}
+
+// The first state push --baseline-only of a new public config repo: the
+// remote has no state branch, so the bootstrap commit goes with the
+// baseline; a state file committed in that never-pushed clone stops it.
+func TestStatePushBaseline_FreshStateBranch(t *testing.T) {
+	t.Run("pushes bootstrap and baseline", func(t *testing.T) {
+		e := setup(t)
+		cfg, r, st := baselineTreeOn(t, e, config.ScopePublic, false)
+		writeBaseline(t, st, "repos/a: x\n")
+		if err := CommitBaseline(cfg, st); err != nil {
+			t.Fatal(err)
+		}
+		if err := StatePushBaseline(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := gitQ(t, r.bare, "ls-tree", "-r", "--name-only", r.branch), ".gitignore\nREADME.md\n"+UnsupportedFile; got != want {
+			t.Errorf("remote tree %q, want %q", got, want)
+		}
+		if got := r.show(t, UnsupportedFile); got != "repos/a: x\n" {
+			t.Errorf("remote baseline = %q", got)
+		}
+	})
+	t.Run("refuses a committed state file", func(t *testing.T) {
+		e := setup(t)
+		cfg, r, st := baselineTreeOn(t, e, config.ScopePublic, false)
+		writeBaseline(t, st, "repos/a: x\n")
+		if err := CommitBaseline(cfg, st); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(st.File("repos/a.tfstate")), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(st.File("repos/a.tfstate"), []byte("after"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Commit(context.Background(), "state: repos/a", []string{"repos/a.tfstate"}); err != nil {
+			t.Fatal(err)
+		}
+		err := StatePushBaseline(cfg)
+		if err == nil || err.Error() != "state push --baseline-only: the state clone holds changes other than the unsupported baseline; nothing pushed" {
+			t.Fatalf("err = %v", err)
+		}
+		if got := gitQ(t, r.bare, "for-each-ref", "refs/heads/"+r.branch); got != "" {
+			t.Errorf("the remote gained the state branch: %q", got)
+		}
+	})
+}
+
+func TestStatePushBaseline_RefusesOutsidePublic(t *testing.T) {
+	e := setup(t)
+	cfg, r, st := baselineTree(t, e, config.ScopePrivate)
+	before := r.head(t)
+	writeBaseline(t, st, "repos/a: x\n")
+	err := StatePushBaseline(cfg)
+	if err == nil || err.Error() != "state push --baseline-only: only for repos.visibility public" {
+		t.Fatalf("err = %v", err)
+	}
+	if r.head(t) != before {
+		t.Error("the remote moved")
+	}
+}
+
+// state push --baseline-only checks the state repository like every other
+// push: one that became public since the clone was made gets nothing.
+func TestStatePushBaseline_RefusesPublicStateRepo(t *testing.T) {
+	e := setup(t)
+	cfg, r, st := baselineTree(t, e, config.ScopePublic)
+	writeBaseline(t, st, "repos/a: x\n")
+	if err := CommitBaseline(cfg, st); err != nil {
+		t.Fatal(err)
+	}
+	before := r.head(t)
+	e.gh.routes["/repos/jdoe/state"] = `{"full_name":"jdoe/state","visibility":"public","private":false}`
+	err := StatePushBaseline(cfg)
+	if !errors.Is(err, errStateRepo) {
+		t.Fatalf("err = %v, want errStateRepo", err)
+	}
+	if r.head(t) != before {
+		t.Error("the remote moved")
+	}
+}
+
 // removeStalePlans also removes the plan-time state blobs.
 func TestRemoveStalePlans_RemovesStateBlobs(t *testing.T) {
 	dir := t.TempDir()

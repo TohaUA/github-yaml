@@ -59,6 +59,8 @@ var moduleResources = []moduleResource{
 	{file: "repository/protection.tf", typ: "github_branch_protection"},
 	{file: "repository/rulesets.tf", typ: "github_repository_ruleset"},
 	{file: "repository/security.tf", typ: "github_repository_dependabot_security_updates"},
+	{file: "repository/vulnerability_alerts.tf", typ: "github_repository_vulnerability_alerts"},
+	{file: "repository/pages.tf", typ: "github_repository_pages"},
 	{file: "repository/variables_env.tf", typ: "github_actions_variable"},
 	{file: "repository/variables_env.tf", typ: "github_repository_environment"},
 	{file: "repository/variables_env.tf", typ: "github_repository_environment_deployment_policy", left: map[string]string{

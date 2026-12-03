@@ -8,6 +8,7 @@ package docfacts
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -829,5 +830,256 @@ func TestEngineApplyReviewReviewerDocs(t *testing.T) {
 	// say it is.
 	if strings.Contains(templateREADME(t, "init_user_git_private"), "has no required reviewer") {
 		t.Error("init_user_git_private README: describes the apply-review reviewer check")
+	}
+}
+
+// engineCallSecrets returns the names under on.workflow_call.secrets of the
+// engine workflow rel, sorted.
+func engineCallSecrets(t *testing.T, rel string) []string {
+	t.Helper()
+	var wf struct {
+		On struct {
+			WorkflowCall struct {
+				Secrets map[string]any `yaml:"secrets"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(engineRead(t, rel)), &wf); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for n := range wf.On.WorkflowCall.Secrets {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestEngineAdoptRotateOrgDocs: since v0.5.0 ghyaml-adopt.yml and
+// ghyaml-rotate.yml serve kind org too. docs/ci.md names every secret they
+// declare, no longer calls them kind user only or says an organization has
+// no such caller, and describes the approved adopt pull request (the owner
+// check, docs/ci.md#adopt), rotate's dispatch-on-main rule and the
+// public-scope baseline push, each backed by the workflow that does it.
+func TestEngineAdoptRotateOrgDocs(t *testing.T) {
+	adopt := engineRead(t, ".github/workflows/ghyaml-adopt.yml")
+	rotate := engineRead(t, ".github/workflows/ghyaml-rotate.yml")
+	plan := engineRead(t, ".github/workflows/ghyaml-plan-apply.yml")
+	for _, c := range []struct{ name, src, want string }{
+		{"ghyaml-rotate.yml", rotate, "::error::rotate runs only from a workflow_dispatch on main"},
+		{"ghyaml-adopt.yml", adopt, "go tool github-yaml state push --baseline-only"},
+		{"ghyaml-adopt.yml", adopt, "Approve workflows to run"},
+		{"ghyaml-adopt.yml", adopt, "Approve it only if its diff touches nothing but repos/*.yaml (and, outside scope public, unsupported.txt)."},
+		{"ghyaml-plan-apply.yml", plan, `[ "$ACTOR" = 'github-actions[bot]' ]`},
+		{"ghyaml-plan-apply.yml", plan, "case $HEAD_REF in adopt/?*) bot=true ;; esac"},
+	} {
+		if !strings.Contains(c.src, c.want) {
+			t.Fatalf("%s: no longer contains %q; update the docs and this test", c.name, c.want)
+		}
+	}
+	ci := engineDoc(t, "docs/ci.md")
+	for _, rel := range []string{".github/workflows/ghyaml-adopt.yml", ".github/workflows/ghyaml-rotate.yml"} {
+		names := engineCallSecrets(t, rel)
+		if len(names) < 6 {
+			t.Fatalf("%s: found %d workflow_call secrets, want at least 6: %v", rel, len(names), names)
+		}
+		for _, n := range names {
+			if !strings.Contains(ci, "`"+n+"`") {
+				t.Errorf("docs/ci.md: secret %s of %s not named", n, rel)
+			}
+		}
+	}
+	for _, stale := range []string{"kind user only", "There is no `rotate-state-key.yml` or `adopt.yml` for an"} {
+		if strings.Contains(ci, stale) {
+			t.Errorf("docs/ci.md: still says %q", stale)
+		}
+	}
+	for _, want := range []string{
+		"Approve workflows to run",
+		"github-actions[bot]",
+		"adopt/",
+		"rotate runs only from a workflow_dispatch on main",
+		"state push --baseline-only",
+	} {
+		if !strings.Contains(ci, want) {
+			t.Errorf("docs/ci.md: missing %q", want)
+		}
+	}
+}
+
+// TestEngineAdoptPublicDocs: in scope public adopt.yml commits the
+// unsupported baseline in the state clone (export --no-push) and pushes it
+// with the read PAT (Push the baseline), so docs/ci.md and README.md say
+// that the read PAT needs Contents read and write on the state repository
+// there, and name export --no-push.
+func TestEngineAdoptPublicDocs(t *testing.T) {
+	adopt := engineRead(t, ".github/workflows/ghyaml-adopt.yml")
+	push := engineBetween(t, "ghyaml-adopt.yml", adopt, "- name: Push the baseline", "- name: Upload the adopted files")
+	if !strings.Contains(adopt, `go tool github-yaml export --repo "$n" --no-push`) ||
+		!strings.Contains(push, "secrets.GHYAML_READ_TOKEN") {
+		t.Fatal("ghyaml-adopt.yml: export no longer passes --no-push, or Push the baseline no longer uses the read PAT; update the docs and this test")
+	}
+	const want = "the read PAT's selection must include the state repository with Contents read and write"
+	for _, rel := range []string{"docs/ci.md", "README.md"} {
+		doc := engineDoc(t, rel)
+		for _, w := range []string{want, "`export --no-push`"} {
+			if !strings.Contains(doc, w) {
+				t.Errorf("%s: missing %q", rel, w)
+			}
+		}
+	}
+}
+
+// TestEngineReleaseNotesV050: the v0.5.0 notes say what this release adds
+// for organizations and public scope, its new flags and its behaviour
+// changes; docs/upgrading.md has the v0.4.3 to v0.5.0 section.
+func TestEngineReleaseNotesV050(t *testing.T) {
+	notes := engineDoc(t, "docs/releases/v0.5.0.md")
+	for _, want := range []string{
+		"kind: org", "adopt.yml", "rotate-state-key.yml", "--no-push",
+		"--baseline-only", "--log", "workflow_dispatch on main", "Approve workflows to run",
+		// docs/ci.md#adopt: which adopt diff to approve, as the PR body says.
+		"whose diff touches nothing but `repos/*.yaml` (and, outside scope `public`, `unsupported.txt`)",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.5.0.md: missing %q", want)
+		}
+	}
+	if !strings.Contains(engineRead(t, "docs/upgrading.md"), "\n## v0.4.3 to v0.5.0\n") {
+		t.Error("docs/upgrading.md: no v0.4.3 to v0.5.0 section")
+	}
+}
+
+// TestEngineUpgradingV050ProviderDeprecations: v0.5.0 moves Dependabot
+// alerts and Pages to their own resources and removes features.downloads.
+// The upgrade note says what upgrade deletes, that the first plan imports
+// only (naming both new addresses), that the imports of a self repository
+// are held and fail the drift run, and that Pages needs a token permission;
+// the README and scaffold token tables carry the Pages row, and the README
+// lists the classify reason alerts-disabled.
+func TestEngineUpgradingV050ProviderDeprecations(t *testing.T) {
+	up := engineSection(t, "docs/upgrading.md", "## v0.4.3 to v0.5.0")
+	for _, want := range []string{
+		"`features.downloads`",
+		"imports only",
+		"`module.repository.github_repository_vulnerability_alerts.this[0]`",
+		"`module.repository.github_repository_pages.this[0]`",
+		"`unsafe(self)`",
+		"`--require no-changes`",
+		"`unsafe(alerts-disabled)`",
+	} {
+		if !strings.Contains(up, want) {
+			t.Errorf("docs/upgrading.md v0.4.3 to v0.5.0: missing %s", want)
+		}
+	}
+	if !regexp.MustCompile(`Pages[^.]{0,80}GHYAML_READ_TOKEN`).MatchString(up) {
+		t.Error("docs/upgrading.md v0.4.3 to v0.5.0: does not name the Pages permission of GHYAML_READ_TOKEN")
+	}
+	if !strings.Contains(engineSection(t, "docs/upgrading.md", "## Proof before release"), "`features.downloads`") {
+		t.Error("docs/upgrading.md Proof before release: no v0.5.0 fixture exception for features.downloads")
+	}
+	const row = "| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |"
+	docs := map[string]string{
+		"README.md":                    engineRead(t, "README.md"),
+		"init_user_git_private README": templateREADME(t, "init_user_git_private"),
+		"init_user_git_public README":  templateREADME(t, "init_user_git_public"),
+	}
+	for name, doc := range docs {
+		if !strings.Contains(doc, "\n"+row+"\n") {
+			t.Errorf("%s: the token table has no row %q", name, row)
+		}
+		if !strings.Contains(doc, "alerts-disabled") {
+			t.Errorf("%s: the classify reasons omit alerts-disabled", name)
+		}
+	}
+	if strings.Contains(engineBetween(t, "README.md", engineDoc(t, "README.md"), "Archived repositories omit", "which the provider"), "features.downloads") {
+		t.Error("README.md: archived repositories still omit features.downloads, which no longer exists")
+	}
+}
+
+// TestEngineUpgradingV050CompatNote: v0.5.0 regenerated every compat
+// fixture's expected.json, so the Proof note says what changed in them
+// rather than that they did not change.
+func TestEngineUpgradingV050CompatNote(t *testing.T) {
+	proof := engineSection(t, "docs/upgrading.md", "## Proof before release")
+	if strings.Contains(proof, "`expected.json` did not change for it") {
+		t.Error("docs/upgrading.md Proof before release: says the v0.5.0 compat expected.json did not change")
+	}
+	for _, v := range []string{"v0.1.0", "v0.2.0", "v0.3.0", "v0.4.0"} {
+		if !strings.Contains(engineRead(t, "compat/"+v+"/expected.json"), "module.repository.github_repository_vulnerability_alerts.this[0]") {
+			t.Fatalf("compat/%s/expected.json: no alerts resource; this test's premise is stale", v)
+		}
+	}
+	for _, want := range []string{"`has_downloads` null", "`vulnerability_alerts` false", "the mock provider's value",
+		"`module.repository.github_repository_vulnerability_alerts.this[0]`"} {
+		if !strings.Contains(proof, want) {
+			t.Errorf("docs/upgrading.md Proof before release: the v0.5.0 compat note lacks %s", want)
+		}
+	}
+}
+
+// TestEngineUpgradingV050AlertsCheckScript runs the pre-upgrade alerts
+// check of docs/upgrading.md against a fake gh: 204 is on, 404 is off, an
+// archived repository is skipped, and any other error stops the script
+// with the error instead of reading as off.
+func TestEngineUpgradingV050AlertsCheckScript(t *testing.T) {
+	up := engineRead(t, "docs/upgrading.md")
+	_, rest, ok := strings.Cut(up, "\n## v0.4.3 to v0.5.0\n")
+	if !ok {
+		t.Fatal("docs/upgrading.md: no v0.4.3 to v0.5.0 section")
+	}
+	_, rest, ok = strings.Cut(rest, "Check before upgrading")
+	if !ok {
+		t.Fatal("docs/upgrading.md v0.4.3 to v0.5.0: no alerts check")
+	}
+	_, rest, ok = strings.Cut(rest, "```sh\n")
+	block, _, ok2 := strings.Cut(rest, "```")
+	if !ok || !ok2 {
+		t.Fatal("docs/upgrading.md v0.4.3 to v0.5.0: the alerts check has no sh block")
+	}
+	script := strings.ReplaceAll(block, "<owner>", "o")
+	bin := t.TempDir()
+	fake := `#!/bin/sh
+for a; do case $a in repos/*) p=$a ;; esac; done
+case $p in
+  repos/o/*/vulnerability-alerts)
+    r=${p#repos/o/}; r=${r%/vulnerability-alerts}
+    case $r in
+      on) exit 0 ;;
+      off) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1 ;;
+    esac ;;
+  repos/o/arch) echo true ;;
+  repos/o/*) echo false ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := func(repos ...string) (string, string, error) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "repos"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range repos {
+			if err := os.WriteFile(filepath.Join(dir, "repos", r+".yaml"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		return out.String(), errb.String(), err
+	}
+	out, stderr, err := run("arch", "off", "on")
+	if err != nil || out != "arch archived, skipped\noff off\non on\n" {
+		t.Errorf("on/off/archived: err %v, stdout %q, stderr %q", err, out, stderr)
+	}
+	out, stderr, err = run("denied")
+	if err == nil || strings.Contains(out, "off") || !strings.Contains(stderr, "HTTP 403") {
+		t.Errorf("a 403 must stop the script with the error, not read as off: err %v, stdout %q, stderr %q", err, out, stderr)
 	}
 }

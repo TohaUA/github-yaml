@@ -20,6 +20,29 @@ variable "owner_kind" {
   }
 }
 
+# org/org.yaml settings.members_can_fork_private_repositories == false. When
+# true, allow_forking: false is not sent for a non-public repository (see
+# local.forking_forbidden_false in main.tf). Ignored for a user owner.
+variable "org_forbids_private_forking" {
+  description = "The owning organization forbids forking of private repositories."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+# Keep (or import) github_repository_dependabot_security_updates whatever
+# the alerts say. The repo root sets it from the live import map: false for a
+# repository the plan creates, and for a live one whose stack state holds the
+# repository but not this resource (created while both were off). With
+# security.vulnerability_alerts and security.dependabot_security_updates both
+# off and this false, the resource is not managed (see security.tf).
+variable "keep_security_updates" {
+  description = "Keep or import github_repository_dependabot_security_updates whatever the alerts say (false: a repository created, or being created, with alerts and security updates off)."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 # The effective repo object (module defaults <- defaults.yaml <- repo file),
 # shaped like repos/<repo>.yaml. Defaults here are GitHub's defaults for a new
 # repository, except visibility; see README.md for the table and its sources.
@@ -58,7 +81,6 @@ variable "config" {
       wiki        = optional(bool, true)
       projects    = optional(bool, true)
       discussions = optional(bool, false)
-      downloads   = optional(bool, true)
     }), {})
 
     merge = optional(object({
@@ -242,6 +264,13 @@ variable "config" {
   validation {
     condition     = var.config.pages == null ? true : (var.config.pages.build_type != "legacy" || var.config.pages.source_branch != null)
     error_message = "pages.source_branch is required when pages.build_type is legacy."
+  }
+
+  # github_repository_pages refuses a source block for a workflow build
+  # (CustomizeDiff), and workflow is the default: name it before the plan.
+  validation {
+    condition     = var.config.pages == null ? true : (var.config.pages.build_type != "workflow" || var.config.pages.source_branch == null)
+    error_message = "pages.source_branch is only allowed when pages.build_type is legacy."
   }
 
   # --- Task 3 (child resources) ---

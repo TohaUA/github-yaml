@@ -22,7 +22,8 @@ func secretsFlag(fl *flag.FlagSet) *string {
 // `op run`, or, when credentials come from the environment (secrets, see
 // runner.SecretsFromEnv), that they are there. done is true when this
 // process only re-executed itself (code is then the child's exit code) or
-// failed.
+// failed. name is also the command whose credentials the environment must
+// hold (runner.EnsureInOpFor).
 func inOp(name, dir, secrets string, stderr io.Writer) (cfg config.Config, done bool, code int) {
 	cfg, err := config.Load(dir)
 	if err != nil {
@@ -35,7 +36,7 @@ func inOp(name, dir, secrets string, stderr io.Writer) (cfg config.Config, done 
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 		return cfg, true, exitError
 	}
-	re, err := runner.EnsureInOp(cfg, fromEnv)
+	re, err := runner.EnsureInOpFor(cfg, fromEnv, name)
 	if re {
 		return cfg, true, opExit(name, err, stderr)
 	}
@@ -59,13 +60,14 @@ func opExit(name string, err error, stderr io.Writer) int {
 
 // Seams: the CLI tests replace them to drive the real command functions.
 var (
-	runApply     = runner.Apply
-	runApplyAll  = runner.ApplyAll
-	runRefresh   = runner.Refresh
-	runPlanAll   = runner.PlanAll
-	runPlan      = runner.Plan
-	runStatePush = runner.StatePush
-	runRekey     = runner.Rekey
+	runApply             = runner.Apply
+	runApplyAll          = runner.ApplyAll
+	runRefresh           = runner.Refresh
+	runPlanAll           = runner.PlanAll
+	runPlan              = runner.Plan
+	runStatePush         = runner.StatePush
+	runRekey             = runner.Rekey
+	runStatePushBaseline = runner.StatePushBaseline
 )
 
 // retryFlags adds --retry-budget, --max-attempts and --lock-timeout and
@@ -483,6 +485,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 	repo := fl.String("repo", "", "repository that left this owner or this config repo's visibility scope")
 	reason := fl.String("reason", "", "transferred | other | moved (visibility flipped out of repos.visibility)")
 	loc := fl.String("new-location", "", "owner/repo it moved to")
+	taintedNoID := fl.Bool("tainted-no-id", false, "accept a state whose repository is tainted with no repository ID (GitHub created it, but the apply failed before its ID was recorded): only the name's 404 is checked, and a token that cannot see a private repository also gets 404; not for --reason moved")
 	if code, stop := parseFlags(fl, args, stdout); stop {
 		return code
 	}
@@ -499,7 +502,7 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	if err := runner.Forget(cfg, *repo, *reason, *loc); err != nil {
+	if err := runner.Forget(cfg, *repo, *reason, *loc, *taintedNoID); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
@@ -507,9 +510,11 @@ func cmdForget(args []string, stdout, stderr io.Writer) int {
 }
 
 // cmdState is `state push`: commit and push what a failed run left in the
-// git state clone (.state/), without planning or applying.
+// git state clone (.state/), without planning or applying. With
+// --baseline-only it pushes only the unsupported baseline commits a public
+// config repo's run left (runner.StatePushBaseline).
 func cmdState(args []string, stdout, stderr io.Writer) int {
-	const stateUsage = "usage: github-yaml state push [--dir D] [--secrets op|env]"
+	const stateUsage = "usage: github-yaml state push [--baseline-only] [--dir D] [--secrets op|env]"
 	if len(args) == 1 && isHelpArg(args[0]) {
 		fmt.Fprintln(stdout, stateUsage)
 		return 0
@@ -520,6 +525,7 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 	}
 	fl, dir := newFlags("state push", stderr)
 	secrets := secretsFlag(fl)
+	baselineOnly := fl.Bool("baseline-only", false, "push only the unsupported baseline (repos.visibility public); refuse when the state clone holds anything else")
 	if code, stop := parseFlags(fl, args[1:], stdout); stop {
 		return code
 	}
@@ -528,7 +534,11 @@ func cmdState(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	runner.Stdout, runner.Stderr = stdout, stderr
-	if err := runStatePush(cfg); err != nil {
+	push := runStatePush
+	if *baselineOnly {
+		push = runStatePushBaseline
+	}
+	if err := push(cfg); err != nil {
 		fmt.Fprintln(stderr, "state push:", err)
 		return exitError
 	}

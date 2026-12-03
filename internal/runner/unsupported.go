@@ -211,3 +211,19 @@ func MergeUnsupported(base, live []string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// OrphanedUnsupported is the lines of base whose stack (UnsupportedStack)
+// is not in stacks, sorted: baseline lines for a stack the config repo has
+// no file for, such as those an adopt pull request closed unmerged left
+// behind. export --check-unsupported reports them as their own verdict;
+// --update drops them (MergeUnsupported keeps only what live reports).
+func OrphanedUnsupported(base []string, stacks []string) []string {
+	var out []string
+	for _, l := range base {
+		if !slices.Contains(stacks, UnsupportedStack(l)) {
+			out = append(out, l)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

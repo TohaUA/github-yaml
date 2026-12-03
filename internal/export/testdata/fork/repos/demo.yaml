@@ -17,7 +17,6 @@ features:
   wiki: true
   projects: true
   discussions: false
-  downloads: true
 merge:
   merge_commit: true
   squash: true

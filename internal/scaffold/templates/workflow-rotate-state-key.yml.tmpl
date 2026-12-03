@@ -9,7 +9,20 @@
 # prints counts only. Then set GHYAML_STATE_KEY to the next value and delete
 # GHYAML_STATE_KEY_NEXT. purge_history (after a suspected key leak only)
 # replaces the state branch with one commit of the current files.
-{%- if eq .Visibility "public"%}
+{%- if eq .Kind "org"%}
+# Secrets (repository secrets unless noted; README "CI" lists the Apps):
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY    read App (the
+#                                                     organization owner
+#                                                     checks)
+#   GHYAML_WRITE_APP_CLIENT_ID, GHYAML_WRITE_APP_KEY  write App, secrets of
+#                                                     the apply environment
+#                                                     only (rekey and the
+#                                                     purge push the state
+#                                                     branch)
+#   GHYAML_STATE_KEY, GHYAML_STATE_KEY_NEXT           the current and the
+#                                                     next state key
+# An organization owner dispatches it from main.
+{%- else if eq .Visibility "public"%}
 # GHYAML_STATE_REPO names the private state repository.
 {%- end%}
 name: rotate-state-key
@@ -40,6 +53,16 @@ jobs:
       runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       purge_history: ${{ inputs.purge_history }}
+{%- if eq .Kind "org"%}
+      kind: org
+    secrets:
+      GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+      GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+      GHYAML_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
+      GHYAML_WRITE_APP_KEY: ${{ secrets.GHYAML_WRITE_APP_KEY }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
+{%- else%}
     secrets:
       GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
       GHYAML_WRITE_TOKEN: ${{ secrets.GHYAML_WRITE_TOKEN }}
@@ -47,4 +70,5 @@ jobs:
       GHYAML_STATE_KEY_NEXT: ${{ secrets.GHYAML_STATE_KEY_NEXT }}
 {%- if eq .Visibility "public"%}
       GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
 {%- end%}

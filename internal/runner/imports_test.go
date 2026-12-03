@@ -33,9 +33,11 @@ func liveRepo(e *env, owner, repo string) {
 
 // singletons is the import map of an existing repository with no keyed
 // objects.
+// singletons is the import map of a live repository liveRepo serves: not
+// archived (so vulnerability_alerts is imported) and without a Pages site.
 func singletons(repo string) imports.Map {
 	m := imports.Map{}
-	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions"} {
+	for _, k := range []string{"repository", "branch_default", "collaborators", "dependabot_security_updates", "actions_permissions", "workflow_permissions", "vulnerability_alerts"} {
 		m[k] = repo
 	}
 	return m
@@ -389,6 +391,56 @@ func TestPlan_SameIDsPass(t *testing.T) {
 	}
 	if countSub(t, e, "plan") != 1 {
 		t.Error("plan did not run")
+	}
+}
+
+// repoState is a repo stack state holding module.repository's
+// github_repository.this and, when withUpdates, its
+// github_repository_dependabot_security_updates.this[0].
+func repoState(withUpdates bool) string {
+	res := `{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]}`
+	if withUpdates {
+		res += `,{"mode":"managed","type":"github_repository_dependabot_security_updates","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a","enabled":false}}]}`
+	}
+	return `{"version":4,"terraform_version":"1.13.9","serial":3,"lineage":"lin-r","outputs":{},"resources":[` + res + `]}`
+}
+
+// A repository created while vulnerability alerts and security updates
+// were both off has no github_repository_dependabot_security_updates in its
+// state (terraform/modules/repository/security.tf). The plan after the
+// create must not import it: the import map written for the plan leaves it
+// out, so the module keeps it unmanaged and the plan stays "No changes.".
+func TestPlan_SecurityUpdatesNotInStateNotImported(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.seed(t, "github/jdoe/repos/a.tfstate", repoState(false))
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	want := singletons("a")
+	delete(want, "dependabot_security_updates")
+	if got, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(RepoStack("a")))), writtenMap(t, want); string(got) != string(w) {
+		t.Errorf("imports file\n%s\nwant\n%s", got, w)
+	}
+	if n := countSub(t, e, "plan"); n != 1 {
+		t.Errorf("plan calls %d, want 1", n)
+	}
+}
+
+// A state that holds the resource (every repository applied before v0.4.3,
+// or one with alerts or security updates on) keeps its import entry, so the
+// module keeps the resource: no destroy, no change.
+func TestPlan_SecurityUpdatesInStateKeepImport(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "jdoe", "a")
+	e.seed(t, "github/jdoe/repos/a.tfstate", repoState(true))
+	cfg := userTree(t, "a")
+	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if got, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(RepoStack("a")))), writtenMap(t, singletons("a")); string(got) != string(w) {
+		t.Errorf("imports file\n%s\nwant\n%s", got, w)
 	}
 }
 

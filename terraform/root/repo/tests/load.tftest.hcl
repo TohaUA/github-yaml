@@ -152,6 +152,18 @@ run "unknown_nested_key_fails" {
   expect_failures = [terraform_data.schema]
 }
 
+# features.downloads was removed in v0.5.0: the schema refuses it like any
+# unknown key (validate names it and upgrade deletes it).
+run "features_downloads_is_unknown_key" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/downloads_removed"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
 run "unknown_ruleset_rule_fails" {
   command = plan
 
@@ -369,6 +381,12 @@ run "full_contract_org_imports_every_target" {
   override_resource {
     target = module.repository.github_repository_environment_deployment_policy.this
   }
+  override_resource {
+    target = module.repository.github_repository_vulnerability_alerts.this
+  }
+  override_resource {
+    target = module.repository.github_repository_pages.this
+  }
   override_data {
     target = data.github_repository.live
     values = { visibility = "private" }
@@ -379,6 +397,7 @@ run "full_contract_org_imports_every_target" {
       "repository", "branch_default", "rulesets", "branch_protections", "collaborators",
       "dependabot_security_updates", "actions_permissions", "workflow_permissions",
       "deploy_keys", "variables", "environments", "deployment_policies",
+      "pages", "vulnerability_alerts",
     ])
     error_message = "every import key of the contract must be kept"
   }
@@ -510,5 +529,79 @@ run "labels_absent_unmanaged" {
   assert {
     condition     = !contains(keys(local.effective), "labels")
     error_message = "no labels key in either file must leave labels unmanaged"
+  }
+}
+
+# org/org.yaml settings.members_can_fork_private_repositories: false reaches
+# the module, which then does not send allow_forking: false (reported to fail
+# with 422; see modules/repository/tests/forking.tftest.hcl).
+run "org_forbidding_private_forking_reaches_module" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_forbidden"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == true
+    error_message = "members_can_fork_private_repositories: false must reach the module"
+  }
+}
+
+run "org_allowing_private_forking" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_allowed"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "members_can_fork_private_repositories: true must not forbid"
+  }
+}
+
+run "org_settings_without_forking_key" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config_dir = "tests/fixtures/forking_unset"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "an org.yaml without the setting must not forbid"
+  }
+}
+
+run "org_without_org_yaml" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    repo       = "empty"
+    config_dir = "tests/fixtures/empty"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "a config without org/org.yaml must not forbid"
+  }
+}
+
+run "user_owner_ignores_org_yaml" {
+  command = plan
+
+  variables {
+    owner_kind = "user"
+    config_dir = "tests/fixtures/forking_forbidden"
+  }
+
+  assert {
+    condition     = local.org_forbids_private_forking == false
+    error_message = "a user owner has no org policy"
   }
 }

@@ -21,7 +21,8 @@ import (
 //	                                           allow_forking, topics, default_branch, features.*, merge.*,
 //	                                           fork (parent.owner.login, parent.name; public, non-archived repos only),
 //	                                           security.secret_scanning[_push_protection] (security_and_analysis)
-//	GET .../vulnerability-alerts               security.vulnerability_alerts (204 = true, 404 = false)
+//	GET .../vulnerability-alerts               security.vulnerability_alerts (204 = true, 404 = false;
+//	                                           not for an archived repo)
 //	GET .../automated-security-fixes           security.dependabot_security_updates (enabled; 404 = false)
 //	GET .../actions/permissions                actions.enabled, actions.allowed
 //	GET .../actions/permissions/selected-actions  actions.selected (only with allowed: selected)
@@ -48,8 +49,9 @@ import (
 //	                                           403/404 fails the export)
 //
 // Archived repos omit what the provider never reads back for them:
-// merge.*, features.downloads, allow_forking (and so
-// merge.web_commit_signoff_required).
+// merge.*, allow_forking (and so merge.web_commit_signoff_required), and
+// security.vulnerability_alerts, which has no resource on an archived
+// repository.
 //
 // The repository lookup and its identity check, and the endpoint walk of
 // the keyed sections (rulesets, branch protections, deploy keys, variables,
@@ -205,10 +207,7 @@ func (e *repoExport) build() (obj, error) {
 	doc.set("default_branch", db)
 
 	features := obj{}
-	for _, k := range [][2]string{{"issues", "has_issues"}, {"wiki", "has_wiki"}, {"projects", "has_projects"}, {"discussions", "has_discussions"}, {"downloads", "has_downloads"}} {
-		if archived && k[0] == "downloads" {
-			continue
-		}
+	for _, k := range [][2]string{{"issues", "has_issues"}, {"wiki", "has_wiki"}, {"projects", "has_projects"}, {"discussions", "has_discussions"}} {
 		e.boolField(&features, "features", k[0], r, k[1])
 	}
 	doc.set("features", features)
@@ -236,7 +235,7 @@ func (e *repoExport) build() (obj, error) {
 		doc.set("merge", merge)
 	}
 
-	sec, err := e.security(r)
+	sec, err := e.security(r, archived)
 	if err != nil {
 		return nil, err
 	}
@@ -338,16 +337,21 @@ func stringList(v any) []string {
 	return out
 }
 
-func (e *repoExport) security(r map[string]any) (obj, error) {
+// security reads the security section. An archived repository has no
+// github_repository_vulnerability_alerts (provider v6.13.0 refuses to create
+// one), so its alerts are neither read nor written.
+func (e *repoExport) security(r map[string]any, archived bool) (obj, error) {
 	sec := obj{}
-	err := e.f.c.Get(e.f.ctx, e.base+"/vulnerability-alerts", nil)
-	switch {
-	case err == nil:
-		sec.set("vulnerability_alerts", true)
-	case status(err, http.StatusNotFound):
-		sec.set("vulnerability_alerts", false)
-	default:
-		return nil, err
+	if !archived {
+		err := e.f.c.Get(e.f.ctx, e.base+"/vulnerability-alerts", nil)
+		switch {
+		case err == nil:
+			sec.set("vulnerability_alerts", true)
+		case status(err, http.StatusNotFound):
+			sec.set("vulnerability_alerts", false)
+		default:
+			return nil, err
+		}
 	}
 	var asf struct {
 		Enabled bool `json:"enabled"`

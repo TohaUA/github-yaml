@@ -5,9 +5,28 @@
 # files. The jobs run in the engine's reusable workflow, pinned below to a
 # tagged commit; go.mod must pin the same engine release.
 #
+{%- if eq .Kind "org"%}
+# Secrets (repository secrets; README "CI" lists the Apps):
+#   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY  read App (the organization
+#                                                   owner checks, export and
+#                                                   the plans)
+#   GHYAML_STATE_KEY                                the state key
+#   GHYAML_BILLING_EMAIL                            the organization's billing
+#                                                   email (the plans)
+# No write App secret reaches adopt. The pull request is opened with this
+# workflow's GITHUB_TOKEN, as github-actions[bot], which holds no App token;
+# the called jobs narrow the grant below. An organization owner starts the
+# pull request's CI with "Approve workflows to run".
+{%- else%}
 # Secrets: GHYAML_READ_TOKEN (read PAT) and GHYAML_STATE_KEY. The pull
 # request is opened with this workflow's GITHUB_TOKEN, which holds no PAT;
 # the called jobs narrow the grant below.
+{%- if eq .Visibility "public"%}
+# GHYAML_STATE_REPO names the private state repository: the unsupported
+# baseline (unsupported.txt) stays there, never in this repository, and the
+# read PAT pushes it there once the adoption plan is adopt-clean.
+{%- end%}
+{%- end%}
 name: adopt
 
 on:
@@ -35,6 +54,18 @@ jobs:
       runner: {%.RunnerYAML%}
       scope: {%.Visibility%}
       repos: ${{ inputs.repos }}
+{%- if eq .Kind "org"%}
+      kind: org
+    secrets:
+      GHYAML_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
+      GHYAML_READ_APP_KEY: ${{ secrets.GHYAML_READ_APP_KEY }}
+      GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+      GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
+{%- else%}
     secrets:
       GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
       GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
+{%- if eq .Visibility "public"%}
+      GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
+{%- end%}
+{%- end%}

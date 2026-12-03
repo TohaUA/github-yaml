@@ -140,12 +140,24 @@ func (s stdWriter) Write(p []byte) (int, error) {
 	return Stdout.Write(p)
 }
 
+// clientOpts are the options of an invocation's GitHub client: the clock
+// seams, logf and extra; in summary also ghapi.WithShortPaths, so a wait or
+// retry line names a request only by method and owner/repository (the rest
+// of a path can name an environment, and a summary log can be public).
+func (o Options) clientOpts(extra ...ghapi.Option) []ghapi.Option {
+	opts := append([]ghapi.Option{ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf)}, extra...)
+	if o.summary() {
+		opts = append(opts, ghapi.WithShortPaths())
+	}
+	return opts
+}
+
 // invocationClient builds the one budget, GitHub gate and client of a Plan,
 // PlanAll or Refresh invocation.
 func invocationClient(opt Options) (*ghapi.Client, *ghapi.Budget, error) {
 	budget := ghapi.NewBudget(opt.RetryBudget)
 	gate := ghapi.NewGate(budget, clockNow, clockSleep, logf)
-	gh, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithGate(gate), ghapi.WithLogger(logf))
+	gh, err := newClient(opt.clientOpts(ghapi.WithGate(gate))...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("preflight: %w (a read token is needed for the GitHub checks)", err)
 	}

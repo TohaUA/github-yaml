@@ -7,7 +7,10 @@
 // It owns the endpoint walk of the keyed sections (rulesets, classic branch
 // protections, deploy keys, variables, environments and their deployment
 // policies, labels; org members, teams, team members and runner groups) together
-// with the skip rules for objects the contract cannot model. export builds
+// with the skip rules for objects the contract cannot model. The singletons
+// (repository, branch_default, collaborators, dependabot_security_updates,
+// actions_permissions, workflow_permissions, vulnerability_alerts unless
+// archived, pages when the site exists) map to the repository name. export builds
 // YAML from the same walk, so the two never disagree on what exists. It
 // only reads (REST GET, read-only GraphQL).
 package imports
@@ -248,6 +251,17 @@ func Repo(ctx context.Context, c *ghapi.Client, owner, kind, repo string) (ids M
 	}
 	keyed("environments", m)
 	keyed("deployment_policies", pm)
+
+	// github_repository_vulnerability_alerts and github_repository_pages
+	// (provider v6.13.0, import ID: the repository name) cost no API call:
+	// an archived repository's alerts are never managed (the module has no
+	// instance), and Pages exist only when GET /repos reports has_pages.
+	if live["archived"] != true {
+		ids["vulnerability_alerts"] = repo
+	}
+	if live["has_pages"] == true {
+		ids["pages"] = repo
+	}
 
 	// github_issue_labels is one object per repository (import ID: the
 	// repository name), imported only when the repository has a label. An
