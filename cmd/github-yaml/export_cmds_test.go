@@ -1233,10 +1233,11 @@ func TestCmdUpgrade_DisagreeingRunsOnRefusedBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// repos.visibility moved from private to public after the upgrade: the next
-// upgrade removes the managed adopt.yml and says so; a hand-edited one
-// stays, as a conflict (exit 1).
-func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
+// repos.visibility moved from private to public: adopt.yml is rendered in
+// scope public too since v0.5.0, so upgrade rewrites a managed one (updated,
+// not removed) and treats a hand-edited one like any other managed file:
+// adopt.yml.new, a conflict, exit 1.
+func TestCmdUpgrade_ScopeChangeRewritesAdopt(t *testing.T) {
 	const adopt = ".github/workflows/adopt.yml"
 	dir := v026(t, "private")
 	if code, out, errs := do("upgrade", "--dir", dir); code != 0 {
@@ -1247,33 +1248,35 @@ func TestCmdUpgrade_ScopeChangeRemovesAdopt(t *testing.T) {
 	managed := readFile(t, full)
 	replaceIn(t, dir, "github-yaml.yaml", `visibility: private`, "visibility: public")
 
-	// Hand-edited first: left alone, exit 1.
+	// Hand-edited first: left alone, the public render beside it, exit 1.
 	edited := strings.Replace(managed, "name: adopt", "name: adopT", 1)
 	if err := os.WriteFile(full, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := do("upgrade", "--dir", dir)
-	want := "conflict: " + adopt + ": hand-edited, and repos.visibility public has no such workflow; delete it (upgrade will not remove your edits) and run upgrade again\n"
-	if code != 1 || !strings.Contains(errs, want) || strings.Contains(out, "removed") {
+	want := "conflict: " + adopt + ": hand-edited; wrote " + adopt + ".new. A managed file cannot keep a hand edit: replace it (mv " + adopt + ".new " + adopt + ") and run upgrade again\n"
+	if code != 1 || !strings.Contains(errs, want) || strings.Contains(errs, "has no such workflow") || strings.Contains(out, "removed") || strings.Contains(out, "updated "+adopt) {
 		t.Fatalf("hand-edited adopt.yml: code %d out %q err %q", code, out, errs)
 	}
 	if got := readFile(t, full); got != edited {
 		t.Error("the hand-edited adopt.yml was changed")
 	}
-	if _, err := os.Stat(full + ".new"); !os.IsNotExist(err) {
-		t.Error("a .new was written for a file this scope does not render")
+	next := readFile(t, full+".new")
+	if !strings.Contains(next, "GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}") {
+		t.Errorf("adopt.yml.new is not the public caller:\n%s", next)
 	}
+	os.Remove(full + ".new")
 
-	// Intact: removed and reported.
+	// Intact: rewritten into the public caller and reported as updated.
 	if err := os.WriteFile(full, []byte(managed), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs = do("upgrade", "--dir", dir)
-	if code != 0 || !strings.Contains(out, "removed "+adopt+"\n") || strings.Contains(out, "already at") {
+	if code != 0 || !strings.Contains(out, "updated "+adopt+"\n") || strings.Contains(out, "removed") || errs != "" {
 		t.Fatalf("managed adopt.yml: code %d out %q err %q", code, out, errs)
 	}
-	if _, err := os.Stat(full); !os.IsNotExist(err) {
-		t.Errorf("adopt.yml is still there (stat: %v)", err)
+	if got := readFile(t, full); got != next {
+		t.Errorf("adopt.yml is not the public caller upgrade offered as .new:\n%s", got)
 	}
 }
 
