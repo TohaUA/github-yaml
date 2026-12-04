@@ -156,6 +156,18 @@ usage: github-yaml plan-all [flags]
     	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
 ```
 
+## dependabot
+
+print the Dependabot file repos/R.yaml renders, without contacting GitHub.
+
+```text
+usage: github-yaml dependabot [flags]
+  -dir string
+    	config repository root (default ".")
+  -repo string
+    	repository whose Dependabot configuration to print
+```
+
 ## apply-all
 
 apply the saved plan files of every stack.
@@ -210,6 +222,20 @@ usage: github-yaml forget [flags]
     	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
   -tainted-no-id
     	accept a state whose repository is tainted with no repository ID (GitHub created it, but the apply failed before its ID was recorded): only the name's 404 is checked, and a token that cannot see a private repository also gets 404; not for --reason moved
+```
+
+## untaint
+
+clear the taint a create that failed part-way left in state, once GitHub shows the repository.
+
+```text
+usage: github-yaml untaint [flags]
+  -dir string
+    	config repository root (default ".")
+  -repo string
+    	repository whose github_repository.this is tainted after a create that failed part-way; GitHub must show it under this owner
+  -secrets string
+    	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
 ```
 
 ## label-rename
@@ -379,9 +405,11 @@ usage: github-yaml <command> [flags]
   apply            apply the saved plan file of one stack
   refresh          plan a refresh-only run of one stack into its plan file
   plan-all         plan every repository stack, then the org
+  dependabot       print the Dependabot file repos/R.yaml renders, without contacting GitHub
   apply-all        apply the saved plan files of every stack
   rename           move a repository's state and YAML to a new name
   forget           retire a repository that left this owner or this config repo's scope
+  untaint          clear the taint a create that failed part-way left in state, once GitHub shows the repository
   label-rename     rename a label on GitHub, then its key in repos/R.yaml
   state push       git mode: commit and push what a failed run left in .state/
   rekey            git mode: rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT

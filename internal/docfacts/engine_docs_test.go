@@ -950,6 +950,33 @@ func TestEngineReleaseNotesV050(t *testing.T) {
 	}
 }
 
+// TestEngineUntaintDocs: untaint is in the release notes, the upgrade
+// section (upgrade does not add the task to an existing Taskfile) and the
+// README, and the tainted-replace refusal in gates.go points to it.
+func TestEngineUntaintDocs(t *testing.T) {
+	if !strings.Contains(engineRead(t, "internal/runner/gates.go"), "then run github-yaml untaint --repo %s") {
+		t.Fatal("internal/runner/gates.go: the tainted-replace refusal no longer points to untaint; update the docs and this test")
+	}
+	notes := engineFlat(engineDoc(t, "docs/releases/v0.5.0.md"))
+	for _, want := range []string{"`untaint --repo R`", "fine-grained PAT limited to selected repositories", "clearing the taint is a manual owner action"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("docs/releases/v0.5.0.md: missing %q", want)
+		}
+	}
+	up := engineFlat(engineSection(t, "docs/upgrading.md", "## v0.4.3 to v0.5.0"))
+	for _, want := range []string{"`go tool github-yaml untaint --repo R`", "`upgrade` does not add"} {
+		if !strings.Contains(up, want) {
+			t.Errorf("docs/upgrading.md v0.4.3 to v0.5.0: missing %q", want)
+		}
+	}
+	readme := engineFlat(engineDoc(t, "README.md"))
+	for _, want := range []string{"| `untaint --repo R` |", "**A create that failed part-way.**", "`tofu untaint module.repository.github_repository.this`"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md: missing %q", want)
+		}
+	}
+}
+
 // TestEngineUpgradingV050ProviderDeprecations: v0.5.0 moves Dependabot
 // alerts and Pages to their own resources and removes features.downloads.
 // The upgrade note says what upgrade deletes, that the first plan imports

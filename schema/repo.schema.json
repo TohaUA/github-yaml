@@ -61,6 +61,15 @@
       "description": "Name of the default branch (github_branch_default). Absent = main.",
       "type": "string"
     },
+    "dependabot": {
+      "description": "Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["ecosystems"],
+      "properties": {
+        "ecosystems": {"description": "Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
     "features": {
       "description": "Repository features: issues, wiki, projects and discussions. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/features"
@@ -357,7 +366,7 @@
           "type": "boolean"
         },
         "dependabot_security_updates": {
-          "description": "Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off (or archived) gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it.",
+          "description": "Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it. Ignored for an archived repository (validate warns; GitHub turns them off on archive, and plans forget the resource).",
           "type": "boolean"
         },
         "secret_scanning": {

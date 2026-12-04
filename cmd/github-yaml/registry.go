@@ -41,9 +41,12 @@ func init() {
 		{Name: "refresh", Summary: "plan a refresh-only run of one stack into its plan file", Run: cmdRefresh},
 		{Name: "plan-all", Summary: "plan every repository stack, then the org",
 			Findings: "a --require gate failed", Run: cmdPlanAll},
+		{Name: "dependabot", Summary: "print the Dependabot file repos/R.yaml renders, without contacting GitHub",
+			Findings: "the repository's Dependabot file is unmanaged", Run: cmdDependabot},
 		{Name: "apply-all", Summary: "apply the saved plan files of every stack", Run: cmdApplyAll},
 		{Name: "rename", Summary: "move a repository's state and YAML to a new name", Run: cmdRename},
 		{Name: "forget", Summary: "retire a repository that left this owner or this config repo's scope", Run: cmdForget},
+		{Name: "untaint", Summary: "clear the taint a create that failed part-way left in state, once GitHub shows the repository", Run: cmdUntaint},
 		{Name: "label-rename", Summary: "rename a label on GitHub, then its key in repos/R.yaml", Run: cmdLabelRename},
 		{Name: "state push", Summary: "git mode: commit and push what a failed run left in .state/",
 			Run: func(args []string, stdout, stderr io.Writer) int {

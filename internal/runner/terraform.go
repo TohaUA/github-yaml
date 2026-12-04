@@ -622,6 +622,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
 			return res, err
 		}
+		if err := e.archivedOnGitHubWithAlerts(s, ids, st); err != nil {
+			return res, err
+		}
 		// Leaving a part (labels, Pages, alerts): plan in the stack root
 		// (stackRoot), initialised like the shared one, and record the
 		// parts for apply.
@@ -644,8 +647,12 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
 	}
+	planArgs, err := e.withDependabotLabels(s, e.planArgs(s))
+	if err != nil {
+		return res, err
+	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
-		return e.tfCall(name, chdir, dd, log, log, e.planArgs(s)...)
+		return e.tfCall(name, chdir, dd, log, log, planArgs...)
 	}); err != nil {
 		return res, err
 	}
@@ -951,6 +958,28 @@ func (e *engine) dropUnheldSecurityUpdates(s Stack, ids imports.Map, st *tfState
 	return imports.Write(e.importsFile(s), ids)
 }
 
+// archivedOnGitHubWithAlerts refuses a repo stack whose state holds
+// github_repository_vulnerability_alerts while GitHub shows the repository
+// archived (the import map has the repository but no vulnerability_alerts
+// entry: imports.Repo leaves it out for an archived repository). The
+// provider's Read of that resource fails on an archived repository, before
+// the removed block of the stack root (unmanagedParts) can forget it, so
+// the plan could only end in the provider's error. Archiving through the
+// YAML archives in the same apply that forgets the resource.
+func (e *engine) archivedOnGitHubWithAlerts(s Stack, ids imports.Map, st *tfState) error {
+	if st == nil || !st.has("github_repository_vulnerability_alerts") {
+		return nil
+	}
+	if _, live := ids["repository"]; !live {
+		return nil
+	}
+	if _, ok := ids["vulnerability_alerts"]; ok {
+		return nil
+	}
+	return fmt.Errorf("%s: %s/%s is archived on GitHub, but the state still holds its Dependabot alerts resource, which the provider cannot read on an archived repository; unarchive it on GitHub, set archived: true in repos/%s.yaml, then plan and apply: the apply archives it and forgets the alerts resource; nothing was planned",
+		StackName(s), e.cfg.Owner, s.Repo, s.Repo)
+}
+
 // pullState returns the state at the initialised backend, nil when none.
 func (e *engine) pullState(chdir, dataDir string, log io.Writer) (*tfState, error) {
 	out, err := e.tfOut(chdir, dataDir, log, "state", "pull")
@@ -1046,7 +1075,7 @@ func (e *engine) apply(s Stack) error {
 		if err := diff.Matches(pf); err != nil {
 			return stackErr(s, err)
 		}
-		if len(diff.Changes) > 0 {
+		if diff.HasChanges() {
 			if _, err := e.apiClient(); err != nil {
 				return stackErr(s, err)
 			}
@@ -1406,6 +1435,10 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, err
 	}
 	args := append([]string{"plan", "-refresh-only", "-input=false", "-out=" + pf, e.lockTimeoutArg()}, e.planVars(s)...)
+	args, err = e.withDependabotLabels(s, args)
+	if err != nil {
+		return res, err
+	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, args...)
 	}); err != nil {

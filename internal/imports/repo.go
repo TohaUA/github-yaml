@@ -8,9 +8,9 @@
 // protections, deploy keys, variables, environments and their deployment
 // policies, labels; org members, teams, team members and runner groups) together
 // with the skip rules for objects the contract cannot model. The singletons
-// (repository, branch_default, collaborators, dependabot_security_updates,
-// actions_permissions, workflow_permissions, vulnerability_alerts unless
-// archived, pages when the site exists) map to the repository name. export builds
+// (repository, branch_default, collaborators, actions_permissions,
+// workflow_permissions, dependabot_security_updates and vulnerability_alerts
+// unless archived, pages when the site exists) map to the repository name. export builds
 // YAML from the same walk, so the two never disagree on what exists. It
 // only reads (REST GET, read-only GraphQL).
 package imports
@@ -256,8 +256,12 @@ func Repo(ctx context.Context, c *ghapi.Client, owner, kind, repo string) (ids M
 	// (provider v6.13.0, import ID: the repository name) cost no API call:
 	// an archived repository's alerts are never managed (the module has no
 	// instance), and Pages exist only when GET /repos reports has_pages.
+	// Nor are an archived repository's security updates (GitHub turns them
+	// off on archive; the module has no instance, issue #41).
 	if live["archived"] != true {
 		ids["vulnerability_alerts"] = repo
+	} else {
+		delete(ids, "dependabot_security_updates")
 	}
 	if live["has_pages"] == true {
 		ids["pages"] = repo

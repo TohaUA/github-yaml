@@ -368,7 +368,51 @@ run "vulnerability_alerts_not_imported_when_archived" {
     error_message = "an archived repository's alerts must not be imported: ${jsonencode(output.import_keys)}"
   }
   assert {
+    condition     = !contains(keys(output.import_keys), "dependabot_security_updates")
+    error_message = "an archived repository's Dependabot security updates must not be imported (issue #41): ${jsonencode(output.import_keys)}"
+  }
+  assert {
     condition     = output.import_keys.repository == "old"
     error_message = "the archived repository itself must still be imported"
+  }
+}
+
+# GitHub creates the environment github-pages, with a deployment branch
+# policy per Pages source branch, whenever Pages is on. While the YAML does
+# not declare it, neither it nor its policies are unmanaged: a repository
+# whose Pages the engine turned on would otherwise fail --require
+# no-changes on every run. Any other undeclared environment still is.
+run "undeclared_github_pages_environment_is_not_unmanaged" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/pages_env"
+    imports_file = "tests/fixtures/pages_env/imports.json"
+  }
+
+  assert {
+    condition     = jsonencode(output.unmanaged) == jsonencode(["deployment_policies[other/main]", "environments[other]"])
+    error_message = "only the environment other and its policy may be unmanaged: ${jsonencode(output.unmanaged)}"
+  }
+}
+
+# Declared, github-pages is managed as any environment: imported, and a live
+# policy the YAML does not declare is unmanaged.
+run "declared_github_pages_environment_is_managed" {
+  command = plan
+
+  variables {
+    repo         = "y"
+    config_dir   = "tests/fixtures/pages_env"
+    imports_file = "tests/fixtures/pages_env/imports_y.json"
+  }
+
+  assert {
+    condition     = output.import_keys.environments["github-pages"] == "y:github-pages"
+    error_message = "a declared github-pages environment must be imported: ${jsonencode(output.import_keys)}"
+  }
+  assert {
+    condition     = jsonencode(output.unmanaged) == jsonencode(["deployment_policies[github-pages/gh-pages]"])
+    error_message = "the undeclared policy of a declared github-pages must be unmanaged: ${jsonencode(output.unmanaged)}"
   }
 }

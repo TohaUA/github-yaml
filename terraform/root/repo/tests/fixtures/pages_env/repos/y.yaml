@@ -1,0 +1,6 @@
+environments:
+  github-pages:
+    wait_timer: 0
+    branch_policy: custom
+environment_branch_patterns:
+  github-pages: [main]

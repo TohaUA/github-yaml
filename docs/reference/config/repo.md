@@ -72,6 +72,13 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 |---|---|---|---|
 | `default_branch` | string | `main` | Name of the default branch (github_branch_default). Absent = main. |
 
+## dependabot
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `dependabot` | object or null | not managed | Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged. |
+| `dependabot.ecosystems` | array of string | not managed | Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged. |
+
 ## features
 
 | Key | Type | Default | Description |
@@ -105,7 +112,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 |---|---|---|---|
 | `security` | object | `{}` | Dependabot alerts, Dependabot security updates and secret scanning. Merged one level deep with defaults.yaml; a key set in neither file takes the module default. |
 | `security.vulnerability_alerts` | boolean | `false` | Dependabot alerts on (github_repository_vulnerability_alerts). Absent = false. Ignored for an archived repository (validate warns). |
-| `security.dependabot_security_updates` | boolean | `false` | Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off (or archived) gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it. |
+| `security.dependabot_security_updates` | boolean | `false` | Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it. Ignored for an archived repository (validate warns; GitHub turns them off on archive, and plans forget the resource). |
 | `security.secret_scanning` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
 | `security.secret_scanning_push_protection` | one of `enabled`, `disabled`, `null` | `null` | null = not managed. |
 

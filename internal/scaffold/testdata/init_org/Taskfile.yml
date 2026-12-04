@@ -9,9 +9,10 @@ env:
 # use the operator's gh token, never a GITHUB_TOKEN from the environment; the line
 # fails when `gh auth token` fails, and GITHUB_TOKEN is removed for the
 # command, so nothing falls back to another token.
-# plan, plan-all, refresh and forget use the gh token too: op.env holds only the
-# GitHub App, which only OpenTofu uses, so the CLI's own GitHub reads
-# (preflight, import resolution, forget's checks) need the gh token.
+# plan, plan-all, refresh, forget and untaint use the gh token too: op.env
+# holds only the GitHub App, which only OpenTofu uses, so the CLI's own GitHub
+# reads (preflight, import resolution, forget's and untaint's checks) need the
+# gh token.
 # validate, apply, apply-all, rename, rekey, state-push and upgrade never
 # take it. The gh token is for local runs only: the CI workflows
 # (.github/workflows/, state.mode git) call go tool github-yaml with their own
@@ -46,6 +47,10 @@ tasks:
     desc: "Retire a repository that left this owner: task forget -- --repo R --reason transferred|other|moved [--new-location owner/repo]"
     cmds:
       - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml forget {{.CLI_ARGS}}
+  untaint:
+    desc: "Clear the taint a create that failed part-way left on a repository GitHub has: task untaint -- --repo R"
+    cmds:
+      - t=$(env -u GITHUB_TOKEN gh auth token) && GH_TOKEN=$t env -u GITHUB_TOKEN go tool github-yaml untaint {{.CLI_ARGS}}
   export:
     desc: "Write live GitHub state as YAML: task export [-- --repo R | --org [--protected-admins a,b] | --missing | --overwrite | --check | --check-unsupported [--update]]"
     cmds:

@@ -361,8 +361,8 @@ export --check-unsupported --update`, exit 1; `--update` drops them.
 Both tokens are fine-grained PATs of the owner. The read PAT needs read
 permissions plus Contents read and write (GitHub shows merge settings only to
 contents:write), and Actions read for `ci.watch`. The write PAT is an
-environment secret of the apply environments only. See the README, "CI", for
-the permission table.
+environment secret of the apply environments only. The permission table is
+in the engine README's [CI](../README.md#ci) section.
 
 In scope `public` the read PAT also pushes the state repository: adopt's
 `export --no-push` commits the unsupported baseline in the state clone, and
@@ -593,7 +593,8 @@ onto the remote and refuses a state file that changed since its plan
 ## Drift and disabled schedules
 
 The daily run plans with `--require no-changes`. GitHub disables a public
-repository's scheduled workflows after 60 days without activity, silently.
+repository's scheduled workflows after 60 days without activity, silently
+([GitHub docs, `schedule`](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)).
 With `ci.watch` listing such workflows (for example the public config
 repository's `github-as-code.yml`), the private config repository's drift run
 runs `watch-workflows --secrets env` and fails (exit 1, one `error:` line

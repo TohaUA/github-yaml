@@ -11,6 +11,8 @@ schemas are versioned together.
 Your configuration lives in a separate repository of YAML files (your config
 repo). That repo contains no `.tf` code; this engine owns all of it.
 
+Manage Dependabot configuration files and their issue labels through [per-repository ecosystem selections](docs/dependabot.md).
+
 ## Prerequisites
 
 - Go 1.27 or later (the engine's `go.mod` says `go 1.27`; `go tool` needs at
@@ -63,14 +65,17 @@ For a GitHub user account whose repositories already exist:
 ```sh
 go run github.com/TohaUA/github-yaml/cmd/github-yaml@latest init \
   --owner <login> --kind user --dir my-github-config
-cd my-github-config && git init
+cd my-github-config
 task validate
 ```
 
-Then fill in `op.env` (`op://` references only), and follow the runbook in
-the `README.md` that `init` wrote: `task adopt` exports every repository
-into `repos/<repo>.yaml` and plans each one with `--require adopt-clean`, so
-every plan only imports; `task apply-all` then takes them under management.
+Then follow the runbook in the `README.md` that `init` wrote. Fill in
+`op.env` (`op://` references only). State mode git finds the config
+repository through its `origin` remote, so commit on `main`, create the
+repository on GitHub and push it (`init` prints this step too). `task adopt`
+then exports every repository into `repos/<repo>.yaml` and plans each one
+with `--require adopt-clean`, so every plan only imports; `task apply-all`
+then takes them under management.
 For an organization use `--kind org` (add `--runner <label>` for CI, see [CI](#ci));
 to keep the state in S3, see [Export, init and upgrade](#export-init-and-upgrade).
 
@@ -153,6 +158,7 @@ Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
 | `rename --from A --to B` | move a repo's state and YAML to a new name |
 | `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `untaint --repo R` | clear the taint a create that failed part-way left on the repository in state, once GitHub shows it under this owner (see [Plan classification](#plan-classification-adopt-clean), "A create that failed part-way"); refuses, changing nothing, otherwise |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
@@ -201,8 +207,9 @@ reads a secret value.
 - Every value is the one the provider reads back, so an adoption plan is
   import-only. Archived repositories omit `merge` and `allow_forking`,
   which the provider does not read for them, and
-  `security.vulnerability_alerts`, which has no resource on an archived
-  repository; their child resources are still exported. Collaborators of a personal repository are
+  `security.vulnerability_alerts` and `security.dependabot_security_updates`,
+  which have no resource on an archived repository; their child resources
+  are still exported. Collaborators of a personal repository are
   written as `push` (the provider requires it) and the owner is left out.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
@@ -310,7 +317,7 @@ supported`; to go back, see "Rollback" in docs/upgrading.md).
 ## Running OpenTofu
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
+`untaint`, `state push`, `rekey` and `watch-workflows` (when `ci.watch` is not empty)
 run inside exactly one `op run --env-file=<env_file> --`
 (unless credentials come from the environment, see [1Password](#1password)): unless `GITHUB_YAML_IN_OP`
 is exactly `1`, the CLI re-executes itself with `GITHUB_YAML_IN_OP=1` (child process with inherited stdio, so it works
@@ -427,12 +434,12 @@ groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
 a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
-`plan-all`, `refresh` and `forget`; for an organization in state mode git it
-passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those four and to
-`apply`, `apply-all`, `rekey`, `state push` and `rename`, because git clones and
-pushes the state branch with `GITHUB_TOKEN` and the organization's `op.env`
-holds only the App. A user's `plan`, `plan-all`, `refresh`
-and `forget` keep the token from `op.env`, so the expiry warning checks the
+`plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
+mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
+and to `apply`, `apply-all`, `rekey`, `state push` and `rename`, because git
+clones and pushes the state branch with `GITHUB_TOKEN` and the organization's
+`op.env` holds only the App. A user's `plan`, `plan-all`, `refresh`, `forget`
+and `untaint` keep the token from `op.env`, so the expiry warning checks the
 token OpenTofu uses. For an organization the merge-settings check therefore
 reads with the operator's token (a classic token with `repo` sees merge
 settings; a fine-grained one needs Contents read and write), not the App:
@@ -543,12 +550,51 @@ manual owner action outside github-yaml. A replace is checked before the
 repo root always declares `github_repository.this`, so a plain delete
 means a stale engine tree or a bug.
 
+**A create that failed part-way.** GitHub can create a repository and the
+same apply then fail. With a fine-grained PAT limited to selected
+repositories this is what happens: GitHub does not add a repository the
+token creates to that token's selection, so the provider's next writes to
+it fail, and the state keeps `github_repository.this` tainted, usually
+without a repository ID. The next plan would replace it and is refused, as
+above. Add the repository to the selection of every fine-grained PAT that
+reads or writes it (in CI, `GHYAML_READ_TOKEN` and `GHYAML_WRITE_TOKEN`),
+then run `untaint --repo R` (`task untaint -- --repo R`). It checks that
+`GET /repos/<owner>/R` answers 200 under this owner by that name and, when
+the state holds a repository ID, with that ID; any other answer, a 404
+included (a token that cannot see a private repository gets 404 too), is
+refused and nothing is changed. It then runs `tofu untaint
+module.repository.github_repository.this` on the stack's state, and
+nothing else. The state is written as every state write is (encrypted with
+`GITHUB_YAML_STATE_KEY` when it is set, never with
+`GITHUB_YAML_STATE_KEY_NEXT`), and in state mode git it is committed and
+pushed like a `rename`. The next plan
+refreshes the repository instead of replacing it. If GitHub does not have
+the repository, retire the state with `forget --reason other
+--tainted-no-id` instead (see [State moves](#state-moves)).
+
+**A repository archived on GitHub first.** Archive a managed repository
+by setting `archived: true` in its YAML: the apply archives it and forgets
+its Dependabot alerts and security updates resources in one step (GitHub
+turns security updates off on archive; neither setting is managed on an
+archived repository, and `validate` warns when its YAML sets one). Archived on GitHub while the
+stack's state still holds that resource, the repository cannot be planned:
+the provider's Read of the resource fails on an archived repository. `plan`
+refuses such a stack before OpenTofu runs (`<owner>/R is archived on
+GitHub, but the state still holds its Dependabot alerts resource, ...;
+nothing was planned`). Unarchive it on GitHub, set `archived: true` in
+`repos/R.yaml`, then plan and apply.
+
 ### Gates (`--require`)
 
 The summary line gains ` CREATES REPOSITORY` when the plan creates the
 repository and ` live-not-in-yaml=<n>` when the root's `unmanaged` output
 lists live objects the YAML does not declare (each is printed as
-`  live, not in YAML: <section>[<key>]`). Gates read `resource_changes` of
+`  live, not in YAML: <section>[<key>]`). The environment `github-pages`
+and its deployment branch policies are not listed while the YAML does not
+declare `github-pages`: GitHub creates them whenever Pages is on. Declared,
+`github-pages` is managed like any environment, and `export` still writes
+it, so `export --check` reports it for a repository whose Pages the engine
+turned on. Gates read `resource_changes` of
 `tofu show -json`, never the summary text, and ignore output changes:
 
 - `adopt-clean` fails on a repository create, on live objects not in YAML,
@@ -590,15 +636,16 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`.
-- A state that holds `github_repository_pages` or
+- A state that holds `github_repository_pages`,
   `github_repository_vulnerability_alerts` (every repository that is not
-  archived) is renamed on GitHub first. Both resources' `repository` is
-  ForceNew in provider 6.13.0 and never refreshed, so `rename` rewrites it
+  archived) or `github_repository_dependabot_security_updates` is renamed
+  on GitHub first. Their `repository` is ForceNew in provider 6.13.0 and
+  never refreshed, so `rename` rewrites it
   to the new name, and the next plan reads them by that name. `rename`
   therefore first checks that `GET /repos/<owner>/<to>` answers under the
   owner with the repository ID in state, and refuses, changing nothing,
   when it does not (a 404 means: rename on GitHub, then run `rename`). A
-  state without either resource may still be moved first and renamed on
+  state without any of them may still be moved first and renamed on
   GitHub by the next plan.
 - With `state.mode: git` on a case-insensitive disk (macOS by default), a
   case-only rename (`--from demo --to Demo`) is refused before any state is
@@ -835,6 +882,17 @@ compared` for it). The scaffolded Taskfile runs
 `export` with the operator's gh token as `GH_TOKEN`, which the CLI prefers
 over `GITHUB_TOKEN`.
 
+A repository the plan creates is not in either PAT's selection when the
+PATs are limited to selected repositories: GitHub does not add a
+repository a fine-grained token creates to that token's selection. The
+apply that creates it then fails after the create, leaving the repository
+on GitHub without the rest of its settings and its state entry tainted;
+the next plan's preflight reports that the token cannot see its merge
+settings. Once the repository exists, add it to the selection of both
+PATs, then run `untaint --repo R` and plan again ("A create that failed
+part-way" under [Plan classification](#plan-classification-adopt-clean)).
+A PAT with access to all repositories needs no such step.
+
 A missing permission fails the call with 403, possibly after an apply has
 begun writing, and GitHub names the permission it wanted in the response
 header `X-Accepted-GitHub-Permissions`. A missing Contents write on the plan
@@ -882,7 +940,9 @@ token is the exception: GitHub answers 200 without the merge settings.
 - A daily run plans with `--require no-changes` and never applies; with
   `ci.watch` it also runs `watch-workflows` and fails when a watched
   workflow is disabled (a public repository's scheduled workflows stop
-  after 60 days without activity; re-enable it in the Actions tab).
+  after 60 days without activity, see
+  [docs/ci.md](docs/ci.md#drift-and-disabled-schedules); re-enable it in the
+  Actions tab).
 - `adopt.yml`, dispatched from `main` by the owner (for an organization, an
   organization owner) with repository names or `missing`, checks the names
   (`adopt-check`), exports them with the read token, plans them with
@@ -1012,7 +1072,7 @@ pushed`.
 - `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
+`untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
 [1Password](#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
@@ -1022,7 +1082,7 @@ value.
 
 ### Exit 75
 
-The CLI exits 0 on success; 1 on findings (`validate` problems,
+The CLI exits 0 on success; 1 on findings (`validate` problems, an unmanaged `dependabot` preview,
 repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a
@@ -1055,7 +1115,8 @@ In git mode, `state not pushed` means GitHub was changed and the
 state commit is kept in `.state/`: run `state push` before anything else.
 
 go-task reports 201 for any failing command: read the stderr line, or run
-`task -x …` to get the CLI's own exit code.
+`task -x …` to get the CLI's own exit code
+([go-task exit codes](https://taskfile.dev/docs/reference/cli#exit-codes)).
 
 ### 1Password
 
@@ -1099,8 +1160,8 @@ change and how to update.
 ## No owner-specific data here
 
 This repository holds no owner names, endpoints, logins or secrets. Test
-fixtures use synthetic values only (`acme-org`, `jdoe`,
-`https://s3.example.test`, `op://Vault/item/field`).
+fixtures use synthetic values only; the list is in
+[CONTRIBUTING.md](CONTRIBUTING.md#no-owner-specific-data).
 `scripts/check-no-owner-data.sh` enforces this in CI, over the working tree
 and every commit. The terms it looks for are the Actions secret
 `OWNER_DATA_PATTERN` (an extended regular expression, matched

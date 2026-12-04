@@ -13,7 +13,6 @@ features:
   projects: true
   discussions: false
 security:
-  dependabot_security_updates: false
   secret_scanning: null
   secret_scanning_push_protection: null
 actions:

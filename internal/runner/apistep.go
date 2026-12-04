@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/apistep"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
@@ -67,13 +69,30 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) 
 			return d, err
 		}
 	}
+	desired, err := repofile.Dependabot(e.dir, s.Repo)
+	if err != nil {
+		return d, err
+	}
+	if desired.Content != "" {
+		if e.gh == nil && !res.CreatesRepo {
+			return d, errors.New("no GitHub client to plan Dependabot changes")
+		}
+		_, labelsManaged, _, err := repofile.Labels(e.dir, s.Repo)
+		if err != nil {
+			return d, err
+		}
+		d.Dependabot, err = dependabot.Inspect(e.opt.ctx(), e.gh, e.cfg.Owner, s.Repo, desired, labelsManaged, res.CreatesRepo)
+		if err != nil {
+			return d, err
+		}
+	}
 	if d.PlanSHA256, err = apistep.FileSHA256(pf); err != nil {
 		return d, err
 	}
 	if err := apistep.Save(e.apiFile(s), d); err != nil {
 		return d, err
 	}
-	if len(d.Changes) == 0 {
+	if !d.HasChanges() {
 		return d, nil
 	}
 	var text strings.Builder
@@ -86,8 +105,18 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) 
 		}
 		fmt.Fprintf(&text, "  ~ community.%s: %s -> %v\n", ch.Key, live, ch.Want)
 	}
+	if d.Dependabot != nil {
+		if d.Dependabot.Content != "" {
+			res.APIChanges = append(res.APIChanges, "dependabot.file")
+			fmt.Fprintf(&text, "  ~ propose %s by pull request\n", d.Dependabot.Path)
+		}
+		for _, name := range sortedLabelNames(d.Dependabot.Labels) {
+			res.APIChanges = append(res.APIChanges, "dependabot.labels."+name)
+			fmt.Fprintf(&text, "  + label %s\n", name)
+		}
+	}
 	res.Text += text.String()
-	res.Summary += fmt.Sprintf(" api-changes=%d", len(d.Changes))
+	res.Summary += fmt.Sprintf(" api-changes=%d", len(res.APIChanges))
 	res.AdoptClean = false
 	return d, nil
 }
@@ -101,6 +130,20 @@ func (e *engine) loadAPIDiff(s Stack) (apistep.Diff, error) {
 	}
 	if err != nil {
 		return d, stackErr(s, err)
+	}
+	if p := d.Dependabot; p != nil {
+		desired, err := repofile.Dependabot(e.dir, s.Repo)
+		if err != nil {
+			return d, err
+		}
+		if desired.Content == "" || (p.Content != "" && p.Content != desired.Content) {
+			return d, fmt.Errorf("%s: Dependabot policy changed; run plan again", StackName(s))
+		}
+		for name, label := range p.Labels {
+			if def, ok := desired.Labels[name]; !ok || def != label {
+				return d, fmt.Errorf("%s: Dependabot label policy changed; run plan again", StackName(s))
+			}
+		}
 	}
 	if d.Repo != s.Repo {
 		return d, fmt.Errorf("%s: %s belongs to repos/%s; run plan again", StackName(s), APIFile(s), d.Repo)
@@ -138,7 +181,7 @@ func (e *engine) apiClient() (*ghapi.Client, error) {
 // *ApplyInterruptedError (exit 75); in full log mode the step's own error is
 // logged first. Any other failure is a stack error telling to plan again.
 func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
-	if len(d.Changes) == 0 {
+	if !d.HasChanges() {
 		return nil
 	}
 	c, err := e.apiClient()
@@ -146,8 +189,19 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 		return stackErr(s, err)
 	}
 	err = apistep.Apply(e.opt.ctx(), c, e.cfg.Owner, d, pf)
+	if err == nil && d.Dependabot != nil {
+		if err = dependabot.Apply(e.opt.ctx(), c, e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
+			if len(d.Changes) > 0 || errors.Is(err, dependabot.ErrPartial) {
+				if !e.opt.summary() {
+					logf("stack %s: Dependabot reconciliation: %v", StackName(s), err)
+				}
+				return &ApplyInterruptedError{Stack: s, Marker: "the Dependabot API step"}
+			}
+			return fmt.Errorf("%s: reconciling Dependabot after OpenTofu: %w; run plan again", StackName(s), err)
+		}
+	}
 	if err == nil {
-		logf("stack %s: API step applied %d change(s)", StackName(s), len(d.Changes))
+		logf("stack %s: API step applied", StackName(s))
 		return nil
 	}
 	if errors.Is(err, apistep.ErrPartial) {
@@ -157,4 +211,40 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 		return &ApplyInterruptedError{Stack: s, Marker: "the API step"}
 	}
 	return fmt.Errorf("%s: the OpenTofu apply finished, but the API step failed before writing: %w; run plan again, then apply", StackName(s), err)
+}
+
+// Authoritative label maps include every policy label. An existing declaration
+// wins, including its GitHub spelling. Without an authoritative map the API
+// step only creates missing labels.
+func (e *engine) withDependabotLabels(s Stack, args []string) ([]string, error) {
+	if s.Kind != "repo" {
+		return args, nil
+	}
+	desired, err := repofile.Dependabot(e.dir, s.Repo)
+	if err != nil || len(desired.Labels) == 0 {
+		return args, err
+	}
+	names, managed, _, err := repofile.Labels(e.dir, s.Repo)
+	if err != nil || !managed {
+		return args, err
+	}
+	for _, name := range names {
+		for key := range desired.Labels {
+			if strings.EqualFold(name, key) {
+				delete(desired.Labels, key)
+			}
+		}
+	}
+	raw, err := json.Marshal(desired.Labels)
+	if err != nil {
+		return nil, err
+	}
+	return append(args, "-var", "dependabot_labels_json="+string(raw)), nil
+}
+func sortedLabelNames(labels map[string]dependabot.Label) []string {
+	names := make([]string, 0, len(labels))
+	for name := range labels {
+		names = append(names, name)
+	}
+	return sorted(names)
 }

@@ -1,0 +1,1 @@
+{"environments": {"github-pages": "y:github-pages"}, "deployment_policies": {"github-pages/main": "y:github-pages:1", "github-pages/gh-pages": "y:github-pages:2"}}

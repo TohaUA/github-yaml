@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.4.3/schema/org.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/org.schema.json
 protected_admins: [admin-user]
 settings:
   advanced_security_enabled_for_new_repositories: false

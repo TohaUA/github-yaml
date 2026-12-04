@@ -62,6 +62,29 @@ run "archived_repo_ignores_alerts" {
   }
 }
 
+# GitHub turns Dependabot security updates off when a repository is
+# archived, and an archived repository refuses the change a managed
+# resource would plan (issue #41). So an archived repository has no
+# github_repository_dependabot_security_updates, whatever the YAML says and
+# whether or not the state held one (the stack root forgets that one).
+run "archived_repo_security_updates_not_managed" {
+  command = plan
+
+  variables {
+    keep_security_updates = true
+    config                = { archived = true, security = { vulnerability_alerts = true, dependabot_security_updates = true } }
+  }
+
+  assert {
+    condition     = length(github_repository_dependabot_security_updates.this) == 0
+    error_message = "an archived repository must not manage github_repository_dependabot_security_updates"
+  }
+  assert {
+    condition     = output.dependabot_security_updates_managed == false
+    error_message = "dependabot_security_updates_managed must be false for an archived repository"
+  }
+}
+
 run "new_repo_alerts_on_managed" {
   command = plan
 

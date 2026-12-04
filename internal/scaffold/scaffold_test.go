@@ -307,6 +307,7 @@ func wantTasks(kind string) map[string][]string {
 		"plan-all":     {o + cli + " plan-all " + args},
 		"apply-all":    {cli + " apply-all " + args},
 		"forget":       {o + cli + " forget " + args},
+		"untaint":      {o + cli + " untaint " + args},
 		"export":       {p + cli + " export " + args},
 		"unmanaged":    {p + cli + " unmanaged"},
 		"refresh":      {o + cli + " refresh " + args},
@@ -381,6 +382,28 @@ func TestTaskfileComposition(t *testing.T) {
 	}
 }
 
+// The README's task table has a row for untaint in each kind and state
+// mode, and in state mode git a row for every task the Taskfile defines (in
+// s3 mode it leaves out the git-only rekey and state-push).
+func TestReadmeTaskTableListsEveryTask(t *testing.T) {
+	for name, o := range map[string]InitOptions{"user": opts("user"), "org": opts("org"), "user git": gitOpts("private"), "org git": orgGitOpts("")} {
+		files := scaffoldedWith(t, o)
+		tf := parseTaskfile(t, files["Taskfile.yml"])
+		readme := string(files["README.md"])
+		for task := range tf.Tasks {
+			if o.State != "git" {
+				continue
+			}
+			if !strings.Contains(readme, "\n| `task "+task+"`") && !strings.Contains(readme, "\n| `task "+task+" ") {
+				t.Errorf("%s: README task table has no row for task %s", name, task)
+			}
+		}
+		if !strings.Contains(readme, "\n| `task untaint -- --repo R` | `untaint` | 1 |\n") {
+			t.Errorf("%s: README lacks the untaint row", name)
+		}
+	}
+}
+
 // An org's op.env has only the GitHub App, so the GitHub reads the CLI makes
 // itself (preflight, import resolution, forget's checks, export, unmanaged,
 // new) need the operator's gh token. A user's plan keeps the PAT from op.env,
@@ -399,7 +422,7 @@ func TestTaskfileTokens(t *testing.T) {
 					switch strings.Fields(sub)[0] {
 					case "export", "unmanaged", "new", "label-rename":
 						want = true
-					case "plan", "plan-all", "refresh", "forget":
+					case "plan", "plan-all", "refresh", "forget", "untaint":
 						want = kind == "org"
 						wantNo = kind == "user"
 					case "validate", "apply", "apply-all", "rename", "upgrade", "rekey", "state":

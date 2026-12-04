@@ -709,13 +709,14 @@ func TestRenameMovesFiles(t *testing.T) {
 	}
 }
 
-// stateWithForceNew is a state of repo a holding module.repository's Pages
-// and alerts (repository ForceNew), its labels, and an alerts instance
-// outside module.repository.
+// stateWithForceNew is a state of repo a holding module.repository's Pages,
+// alerts and Dependabot security updates (repository ForceNew), its labels,
+// and an alerts instance outside module.repository.
 const stateWithForceNew = `{"version":4,"terraform_version":"1.17.2","serial":3,"lineage":"lin-1","outputs":{},"resources":[` +
 	`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
 	`{"mode":"managed","type":"github_repository_pages","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"4242","repository":"a","build_type":"legacy"}}]},` +
 	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"4242","repository":"a","enabled":true}}]},` +
+	`{"mode":"managed","type":"github_repository_dependabot_security_updates","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","enabled":false,"repository":"a"}}]},` +
 	`{"mode":"managed","type":"github_issue_labels","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
 	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"other","module":"module.other","instances":[{"attributes":{"repository":"a"}}]}]}`
 
@@ -745,14 +746,16 @@ func TestRenameRepositoryAttr(t *testing.T) {
 		wantState   string   // when set, the whole result as JSON
 	}{
 		{
-			name:  "pages and alerts follow the rename; labels and other modules do not",
+			name:  "pages, alerts and security updates follow the rename; labels and other modules do not",
 			state: stateWithForceNew,
-			wantState: strings.Replace(strings.Replace(stateWithForceNew,
+			wantState: strings.Replace(strings.Replace(strings.Replace(stateWithForceNew,
 				`"repository":"a","build_type"`, `"repository":"b","build_type"`, 1),
 				`"repository":"a","enabled"`, `"repository":"b","enabled"`, 1),
+				`"enabled":false,"repository":"a"`, `"enabled":false,"repository":"b"`, 1),
 			want: []string{
 				"module.repository github_repository_pages.this=b",
 				"module.repository github_repository_vulnerability_alerts.this=b",
+				"module.repository github_repository_dependabot_security_updates.this=b",
 				"module.repository github_issue_labels.this=a",
 				"module.other github_repository_vulnerability_alerts.other=a",
 			},
@@ -768,6 +771,7 @@ func TestRenameRepositoryAttr(t *testing.T) {
 			want: []string{
 				"module.repository github_repository_pages.this=a",
 				"module.repository github_repository_vulnerability_alerts.this=b",
+				"module.repository github_repository_dependabot_security_updates.this=b",
 				"module.repository github_issue_labels.this=a",
 				"module.other github_repository_vulnerability_alerts.other=a",
 			},
@@ -823,7 +827,7 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(va, vb)
 }
 
-// A rename moves the state key, but GitHub's Pages and alerts resources
+// A rename moves the state key, but the Pages, alerts and security updates resources
 // read their repository from state and never refresh it (ForceNew): the
 // copy at the new key names the new repository, so the next plan updates
 // nothing there instead of replacing the site. The repository was renamed
@@ -844,6 +848,7 @@ func TestRename_RewritesForceNewRepositoryAttributes(t *testing.T) {
 	want := []string{
 		"module.repository github_repository_pages.this=b",
 		"module.repository github_repository_vulnerability_alerts.this=b",
+		"module.repository github_repository_dependabot_security_updates.this=b",
 		"module.repository github_issue_labels.this=a",
 		"module.other github_repository_vulnerability_alerts.other=a",
 	}

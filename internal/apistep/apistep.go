@@ -44,6 +44,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
@@ -85,10 +86,13 @@ type Change struct {
 // Diff is one repo stack's planned writes and the SHA-256 (hex) of the
 // .tfplan it was planned with.
 type Diff struct {
-	Repo       string   `json:"repo"`
-	PlanSHA256 string   `json:"plan_sha256"`
-	Changes    []Change `json:"changes"`
+	Repo       string           `json:"repo"`
+	PlanSHA256 string           `json:"plan_sha256"`
+	Changes    []Change         `json:"changes"`
+	Dependabot *dependabot.Plan `json:"dependabot,omitempty"`
 }
+
+func (d Diff) HasChanges() bool { return len(d.Changes) > 0 || d.Dependabot != nil }
 
 // setting is how one key is read and written.
 type setting struct {

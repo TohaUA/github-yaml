@@ -24,6 +24,7 @@ func TestTerraformCommandFlags(t *testing.T) {
 		{"apply", "--dir", dir},
 		{"rename", "--dir", dir, "--from", "demo"},
 		{"forget", "--dir", dir, "--repo", "demo"},
+		{"untaint", "--dir", dir},
 		{"plan-all", "--dir", dir, "--jobs", "0"},
 		{"refresh", "--dir", dir},
 		{"refresh", "--dir", dir, "--repo", "demo", "--org"},
@@ -51,6 +52,7 @@ func TestRepoNameFlagsRejected(t *testing.T) {
 			{"rename", "--dir", dir, "--from", bad, "--to", "x"},
 			{"rename", "--dir", dir, "--from", "demo", "--to", bad},
 			{"forget", "--dir", dir, "--repo", bad, "--reason", "other"},
+			{"untaint", "--dir", dir, "--repo", bad},
 			{"export", "--dir", dir, "--repo", bad},
 		} {
 			code, _, errs := do(args...)
@@ -459,6 +461,7 @@ func TestSecretsFlag_EveryOpCommand(t *testing.T) {
 		{"apply-all"},
 		{"rename", "--from", "x", "--to", "y"},
 		{"forget", "--repo", "x", "--reason", "other"},
+		{"untaint", "--repo", "x"},
 		{"state", "push"},
 		{"rekey"},
 	} {
@@ -939,5 +942,42 @@ func TestCmdPlanAll_PrintsDigest(t *testing.T) {
 	}
 	if code, out, _ := do("plan", "--dir", dir, "--repo", "x"); code != 0 || strings.Contains(out, "digest: ") {
 		t.Errorf("plan: code %d prints a digest line:\n%s", code, out)
+	}
+}
+
+// untaint without --repo is a usage error before op is reached; with it,
+// the command runs runner.Untaint in this process (inside op) and prints the
+// next step, or the refusal on stderr with exit 2, as forget reports one.
+func TestUntaintCommand(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	dir := userTree(t)
+	if code, out, errs := do("untaint", "--dir", dir); code != 2 || out != "" || errs != "untaint: --repo R is required\n" {
+		t.Errorf("no --repo: code %d stdout %q stderr %q", code, out, errs)
+	}
+	if ran() {
+		t.Fatal("op ran")
+	}
+	t.Setenv("GITHUB_YAML_IN_OP", "1")
+	old := runUntaint
+	t.Cleanup(func() { runUntaint = old })
+	var got []string
+	runUntaint = func(cfg config.Config, repo string) (int64, error) {
+		got = append(got, cfg.Owner+"/"+repo)
+		return 4242, nil
+	}
+	code, out, errs := do("untaint", "--dir", dir, "--repo", "x")
+	if code != 0 || errs != "" || out != "untaint: repos/x: github_repository.this is no longer tainted (GitHub repository 4242); run plan --repo x next\n" {
+		t.Errorf("success: code %d stdout %q stderr %q", code, out, errs)
+	}
+	if !slices.Equal(got, []string{"jdoe/x"}) {
+		t.Errorf("runner.Untaint called with %q", got)
+	}
+	runUntaint = func(config.Config, string) (int64, error) {
+		return 0, errors.New("untaint: repos/x: github_repository.this is not tainted; nothing to do; nothing was changed")
+	}
+	code, out, errs = do("untaint", "--dir", dir, "--repo", "x")
+	if code != exitError || out != "" || errs != "untaint: repos/x: github_repository.this is not tainted; nothing to do; nothing was changed\n" {
+		t.Errorf("refusal: code %d stdout %q stderr %q", code, out, errs)
 	}
 }

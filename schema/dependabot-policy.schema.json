@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/dependabot-policy.schema.json",
+  "title": "github-yaml dependabot-policy.yaml",
+  "description": "dependabot-policy.yaml at the root of a config repository: the Dependabot update blocks, registries, groups and labels that repos/R.yaml dependabot.ecosystems selects from. Read only when a repository selects an ecosystem; see docs/dependabot.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ecosystems": {
+      "$ref": "#/$defs/ecosystems",
+      "description": "Shared update blocks per ecosystem, used by every repository whose repos/R.yaml selects that ecosystem."
+    },
+    "registries": {
+      "$ref": "#/$defs/registries",
+      "description": "Shared Dependabot registries by name. Only the ones an update block references appear in a generated file."
+    },
+    "multi-ecosystem-groups": {
+      "$ref": "#/$defs/groups",
+      "description": "Shared Dependabot multi-ecosystem groups by name. Only the ones an update block references appear in a generated file."
+    },
+    "labels": {
+      "$ref": "#/$defs/labels",
+      "description": "Shared label definitions by name. An update block or group may list only defined labels."
+    },
+    "repositories": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/rules",
+        "description": "One repository's overrides. An ecosystem listed here replaces the shared list for that ecosystem; registries, groups and labels override shared entries of the same name."
+      },
+      "description": "Per-repository overrides, keyed by repository name."
+    }
+  },
+  "$defs": {
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ecosystems": {
+          "$ref": "#/$defs/ecosystems",
+          "description": "Update blocks per ecosystem for this repository; each replaces the shared list for its ecosystem."
+        },
+        "registries": {
+          "$ref": "#/$defs/registries",
+          "description": "Registries for this repository; each overrides the shared registry of the same name."
+        },
+        "multi-ecosystem-groups": {
+          "$ref": "#/$defs/groups",
+          "description": "Multi-ecosystem groups for this repository; each overrides the shared group of the same name."
+        },
+        "labels": {
+          "$ref": "#/$defs/labels",
+          "description": "Label definitions for this repository; each overrides the shared definition of the same name."
+        }
+      }
+    },
+    "ecosystems": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "properties": {
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Label names Dependabot puts on its pull requests. Each needs a definition under labels; the plan creates missing labels on the repository."
+            },
+            "registries": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                {
+                  "const": "*"
+                }
+              ],
+              "description": "Registry names this block uses, or \"*\" for every shared and repository registry. Each name must be defined."
+            },
+            "directory": {
+              "type": "string",
+              "description": "The manifest directory. Exactly one of directory and directories is required."
+            },
+            "directories": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              },
+              "description": "The manifest directories. Exactly one of directory and directories is required."
+            },
+            "schedule": {
+              "type": "object",
+              "required": [
+                "interval"
+              ],
+              "description": "The Dependabot schedule; interval is required. A block needs schedule or multi-ecosystem-group."
+            }
+          },
+          "not": {
+            "required": [
+              "package-ecosystem"
+            ]
+          },
+          "oneOf": [
+            {
+              "required": [
+                "directory"
+              ]
+            },
+            {
+              "required": [
+                "directories"
+              ]
+            }
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "schedule"
+              ]
+            },
+            {
+              "required": [
+                "multi-ecosystem-group"
+              ]
+            }
+          ]
+        },
+        "description": "The ordered Dependabot update blocks of one ecosystem. The engine supplies package-ecosystem from the selection; other Dependabot options (groups, ignore, target-branch, commit-message, ...) pass through."
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{6}$",
+            "description": "Six hex digits, without #."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Up to 100 characters."
+          }
+        },
+        "required": [
+          "color"
+        ],
+        "description": "One label: the plan creates it on the repository when Dependabot needs it. An existing declaration in repos/R.yaml labels wins."
+      }
+    },
+    "registries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "description": "One Dependabot registry, passed through as written. Reference credentials as Dependabot secrets (${{secrets.NAME}}), never as values."
+      }
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Label names for the group's pull requests. Each needs a definition under labels."
+          }
+        },
+        "description": "One Dependabot multi-ecosystem group, passed through as written except labels."
+      }
+    }
+  }
+}

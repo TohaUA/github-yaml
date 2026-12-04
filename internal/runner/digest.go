@@ -69,6 +69,13 @@ func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, err
 		}
 		out = append(out, fmt.Sprintf("%s %s %s after=%s", stack, rc.Address, act, afterHash(rc)))
 	}
+	if api.Dependabot != nil {
+		b, err := json.Marshal(api.Dependabot)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("%s api:dependabot sync want=%s", stack, hashHex(b)))
+	}
 	for _, ch := range api.Changes {
 		b, err := json.Marshal(ch.Want)
 		if err != nil {

@@ -20,6 +20,7 @@ A command not listed here never exits 1.
 | `unmanaged` | a repository on GitHub has no file, or its file name differs in case |
 | `plan` | a --require gate failed |
 | `plan-all` | a --require gate failed |
+| `dependabot` | the repository's Dependabot file is unmanaged |
 | `rekey` | a state file failed to rekey (failed= is not 0) |
 | `new` | the repository exists on GitHub or in repos/ |
 | `adopt-check` | it refuses a name |

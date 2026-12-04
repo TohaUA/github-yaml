@@ -8,8 +8,8 @@ import (
 // helpCommands is every subcommand with flags; each must answer -h and
 // --help with its usage on stdout and exit 0.
 var helpCommands = [][]string{
-	{"validate"}, {"changed"}, {"unmanaged"}, {"plan"}, {"apply"}, {"refresh"},
-	{"plan-all"}, {"apply-all"}, {"rename"}, {"label-rename"}, {"forget"},
+	{"dependabot"}, {"validate"}, {"changed"}, {"unmanaged"}, {"plan"}, {"apply"}, {"refresh"},
+	{"plan-all"}, {"apply-all"}, {"rename"}, {"label-rename"}, {"forget"}, {"untaint"},
 	{"state", "push"}, {"rekey"}, {"export"}, {"new"}, {"init"}, {"upgrade"},
 	{"adopt-check"}, {"watch-workflows"},
 }
@@ -52,6 +52,21 @@ func TestHelp_ForgetListsItsFlags(t *testing.T) {
 		if code != 0 || !strings.Contains(out, f) {
 			t.Errorf("forget -h: code %d, stdout lacks %s:\n%s", code, f, out)
 		}
+	}
+}
+
+// untaint -h lists untaint's own flags.
+func TestHelp_UntaintListsItsFlags(t *testing.T) {
+	code, out, _ := do("untaint", "-h")
+	for _, f := range []string{"-repo", "-secrets", "-dir"} {
+		if code != 0 || !strings.Contains(out, f) {
+			t.Errorf("untaint -h: code %d, stdout lacks %s:\n%s", code, f, out)
+		}
+	}
+	// The top-level usage lists it.
+	_, out, _ = do("-h")
+	if !strings.Contains(out, "\n  untaint ") {
+		t.Errorf("-h does not list untaint:\n%s", out)
 	}
 }
 

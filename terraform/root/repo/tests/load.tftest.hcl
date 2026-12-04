@@ -605,3 +605,15 @@ run "user_owner_ignores_org_yaml" {
     error_message = "a user owner has no org policy"
   }
 }
+
+run "dependabot_labels_join_authoritative_map" {
+  command = plan
+  variables {
+    config_dir             = "tests/fixtures/labels"
+    dependabot_labels_json = "{\"dependencies\":{\"color\":\"0366d6\"},\"bug\":{\"color\":\"000000\"}}"
+  }
+  assert {
+    condition     = local.effective.labels["dependencies"].color == "0366d6" && local.effective.labels["bug"].color == "B60205"
+    error_message = "configured labels win and generated labels join the authoritative map"
+  }
+}

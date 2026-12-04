@@ -634,6 +634,9 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			found[ReasonPermissionRaised] = true
 		}
 	}
+	if api.Dependabot != nil {
+		changed = true
+	}
 	for _, c := range api.Changes {
 		changed = true
 		if c.Live != nil && communityLoosened(c) {

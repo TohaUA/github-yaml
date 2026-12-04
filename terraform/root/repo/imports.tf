@@ -8,7 +8,8 @@
 # variable names are uppercase by schema). Every live object of a keyed
 # section the filter drops is listed in output.unmanaged; a dropped
 # collaborators entry (access: null), labels entry (labels unmanaged),
-# pages entry (pages: null) or vulnerability_alerts entry (archived) is not.
+# pages entry (pages: null), or vulnerability_alerts or
+# dependabot_security_updates entry (archived) is not.
 
 locals {
   imports_raw = jsondecode(file(var.imports_file))
@@ -29,7 +30,9 @@ locals {
   }
 
   import_keys = merge(
-    { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
+    # Dependabot security updates: an archived repository has no security
+    # updates resource (modules/repository/security.tf, issue #41).
+    { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && !(k == "dependabot_security_updates" && local.archived) },
     # access = null leaves collaborators unmanaged (no instance).
     { for k in ["collaborators"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && lookup(local.effective, "access", null) != null },
     # labels: imported only while the effective config manages labels.
@@ -57,11 +60,20 @@ locals {
   # 0/1 maps for the singular targets.
   import_one = { for k in concat(local.import_single, ["collaborators", "labels", "pages", "vulnerability_alerts"]) : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 
+  # GitHub creates the environment github-pages, with a deployment branch
+  # policy per Pages source branch, whenever Pages is on. Undeclared, it is
+  # GitHub's, not drift; declared, it is managed like any environment.
+  pages_env_declared = contains(local.import_instance_keys.environments, "github-pages")
+
   # Live objects of the keyed sections that the YAML does not declare.
   unmanaged = sort(flatten([
     for k in keys(local.import_instance_keys) : [
       for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
-      if !contains(keys(lookup(local.import_keys, k, {})), name)
+      if !contains(keys(lookup(local.import_keys, k, {})), name) && (
+        local.pages_env_declared ||
+        !(k == "environments" && name == "github-pages") &&
+        !(k == "deployment_policies" && startswith(name, "github-pages/"))
+      )
     ]
   ]))
 }

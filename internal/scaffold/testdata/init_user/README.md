@@ -38,6 +38,7 @@ and stops at the first one that fails, so its exit status is the result.
 | `task plan-all` | `plan-all` | 1 |
 | `task apply-all` | `apply-all` | 1 |
 | `task forget -- --repo R --reason transferred\|other\|moved` | `forget` | 1 |
+| `task untaint -- --repo R` | `untaint` | 1 |
 | `task export -- …` | `export` | 0 |
 | `task unmanaged` | `unmanaged` | 0 |
 | `task refresh -- --repo R` | `refresh` (a refresh-only plan) | 1 |
@@ -53,11 +54,12 @@ and stops at the first one that fails, so its exit status is the result.
 
 `export`, `unmanaged`, `new` and `label-rename` read GitHub with your own `gh auth token`,
 never a `GITHUB_TOKEN` from the environment: the task removes `GITHUB_TOKEN`
-for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh` and `forget` use
+for the command and fails when `gh auth token` fails. `plan`, `plan-all`, `refresh`, `forget` and `untaint` use
 the PAT in `op.env` (the task removes `GH_TOKEN`, which the CLI would prefer),
 so preflight, import resolution and the expiry warning use the token
 OpenTofu uses. Each prompting task plays a sound before
-its 1Password prompt; be at the machine to approve it.
+its 1Password prompt where `afplay` exists (macOS); be at the machine to
+approve it.
 
 ### Exit codes
 
@@ -66,7 +68,7 @@ stopped mid-way or the state is locked, and 2 on any other error. When
 `plan-all` hits several errors, the code is 1 if any gate failed; else 75
 if every error is temporary; else 2. Plain
 `task` reports every failing command as exit 201; `task -x` passes the
-command's own code through.
+command's own code through ([go-task exit codes](https://taskfile.dev/docs/reference/cli#exit-codes)).
 
 ### Gates
 

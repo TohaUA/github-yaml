@@ -177,7 +177,7 @@ func TestSemantic_ArchivedAlertsIgnored(t *testing.T) {
 			"repos/a.yaml": header("repo") + "security: {vulnerability_alerts: true}\n",
 		}, nil},
 		{"archived without the key", map[string]string{
-			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {dependabot_security_updates: false}\n",
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {}\n",
 		}, nil},
 		{"defaults only", map[string]string{
 			"defaults.yaml": header("repo") + "security: {vulnerability_alerts: true}\n",
@@ -365,5 +365,51 @@ func TestSemantic_RepoOnlyKeysInDefaults(t *testing.T) {
 	}))
 	if got, _ := problemStrings(t, ok); len(got) != 0 {
 		t.Fatalf("unexpected: %q", got)
+	}
+}
+
+// GitHub turns Dependabot security updates off when a repository is
+// archived, and the engine does not manage them on one (issue #41), so an
+// archived repo file that sets security.dependabot_security_updates is a
+// warning, next to the alerts one. The same file without archived is fine,
+// and so is a defaults.yaml value, which an archived repository ignores.
+func TestSemantic_ArchivedSecurityUpdatesIgnored(t *testing.T) {
+	const msg = "ignored: an archived repository's Dependabot security updates are not managed"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"archived", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {dependabot_security_updates: true}\n",
+		}, []string{"repos/a.yaml:/security/dependabot_security_updates: " + msg}},
+		{"archived false value", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {dependabot_security_updates: false}\n",
+		}, []string{"repos/a.yaml:/security/dependabot_security_updates: " + msg}},
+		{"archived with both keys", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {vulnerability_alerts: true, dependabot_security_updates: true}\n",
+		}, []string{
+			"repos/a.yaml:/security/dependabot_security_updates: " + msg,
+			"repos/a.yaml:/security/vulnerability_alerts: ignored: an archived repository's Dependabot alerts are not managed",
+		}},
+		{"not archived", map[string]string{
+			"repos/a.yaml": header("repo") + "security: {dependabot_security_updates: true}\n",
+		}, nil},
+		{"defaults only", map[string]string{
+			"defaults.yaml": header("repo") + "security: {dependabot_security_updates: true}\n",
+			"repos/a.yaml":  header("repo") + "archived: true\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if !p.Warning {
+					t.Errorf("%s: an error, want a warning", p)
+				}
+			}
+		})
 	}
 }

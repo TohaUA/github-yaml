@@ -215,7 +215,7 @@ func repoRoot(t *testing.T) string {
 // apiStepSections are repo-file sections that the API step
 // (internal/apistep) applies through the REST API, not the module: the
 // schema has them and var.config must not.
-var apiStepSections = []string{"community"}
+var apiStepSections = []string{"community", "dependabot"}
 
 func TestRepoSchemaMatchesModuleConfig(t *testing.T) {
 	root := repoRoot(t)

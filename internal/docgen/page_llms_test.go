@@ -110,7 +110,7 @@ func TestLLMSTxt_ListsThePages(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"README.md": "Guides", "docs/ci.md": "Guides", "docs/upgrading.md": "Guides",
+		"README.md": "Guides", "docs/ci.md": "Guides", "docs/dependabot.md": "Guides", "docs/upgrading.md": "Guides",
 		"AGENTS.md": "Contributing", "CONTRIBUTING.md": "Contributing",
 		"ROADMAP.md": "Optional", "SECURITY.md": "Optional", "docs/opentofu-spike.md": "Optional",
 	}

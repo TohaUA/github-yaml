@@ -1154,7 +1154,7 @@ func TestTaskfilePublicExportGetsStateRepoAndToken(t *testing.T) {
 
 // An org config repo in state git: op.env holds only the App, so every
 // command that opens the state branch (plan, plan-all, refresh, forget,
-// apply, apply-all, rekey, state push, rename; export too in scope public,
+// untaint, apply, apply-all, rekey, state push, rename; export too in scope public,
 // inside op run without the state keys) gets the operator's gh token as
 // GITHUB_TOKEN, the token git clones and pushes with, and no GH_TOKEN; the
 // other GitHub readers keep it as GH_TOKEN. No line falls back to a token
@@ -1192,7 +1192,7 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 				sub := subcommandOf(line)
 				var want string
 				switch sub {
-				case "plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "rename":
+				case "plan", "plan-all", "refresh", "forget", "untaint", "apply", "apply-all", "rekey", "state", "rename":
 					want = "GH_TOKEN=[]\nGITHUB_TOKEN=[gh-token]\n"
 				case "export":
 					want = "GH_TOKEN=[gh-token]\nGITHUB_TOKEN=[]\n"
@@ -1222,14 +1222,14 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 				}
 			}
 		}
-		for _, sub := range []string{"plan", "plan-all", "refresh", "forget", "apply", "apply-all", "rekey", "state", "rename", "export"} {
+		for _, sub := range []string{"plan", "plan-all", "refresh", "forget", "untaint", "apply", "apply-all", "rekey", "state", "rename", "export"} {
 			if !seen[sub] {
 				t.Errorf("%s: no Taskfile line runs %s", vis, sub)
 			}
 		}
 		readme := strings.Join(strings.Fields(string(files["README.md"])), " ")
 		for _, w := range []string{
-			"`plan`, `plan-all`, `refresh`, `forget`, `apply`, `apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`",
+			"`plan`, `plan-all`, `refresh`, `forget`, `untaint`, `apply`, `apply-all`, `rekey`, `state push` and `rename` get the `gh` token as `GITHUB_TOKEN`",
 			"git clones and pushes the state branch with it",
 		} {
 			if !strings.Contains(readme, w) {
@@ -1240,7 +1240,7 @@ func TestInit_OrgGitTaskfileTokens(t *testing.T) {
 			t.Errorf("%s: README says not built yet", vis)
 		}
 		tfText := string(files["Taskfile.yml"])
-		if !strings.Contains(tfText, "# plan, plan-all, refresh, forget, apply, apply-all, rekey, state-push and\n# rename get the gh token as GITHUB_TOKEN") || !strings.Contains(tfText, "# validate and upgrade never take it.") || strings.Contains(tfText, "not built yet") {
+		if !strings.Contains(tfText, "# plan, plan-all, refresh, forget, untaint, apply, apply-all, rekey,\n# state-push and rename get the gh token as GITHUB_TOKEN") || !strings.Contains(tfText, "# validate and upgrade never take it.") || strings.Contains(tfText, "not built yet") {
 			t.Errorf("%s: Taskfile comment does not say the gh token is GITHUB_TOKEN for the state commands:\n%s", vis, tfText)
 		}
 	}

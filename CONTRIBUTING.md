@@ -23,7 +23,14 @@ tofu fmt -check -recursive terraform
 
 CI also runs `tofu test` in every `terraform/modules/*` and
 `terraform/root/*` directory (see `.github/workflows/ci.yml` for the
-environment it sets).
+environment it sets), actionlint over the engine's workflows and the rendered
+callers:
+
+```sh
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml internal/scaffold/testdata/*/.github/workflows/*.yml
+```
+
+and the owner-data check (see [No owner-specific data](#no-owner-specific-data)).
 
 Generated docs: change the source, run `go generate ./...`, review the diff.
 
@@ -41,10 +48,11 @@ resources. A patch release keeps existing YAML valid and existing configs at
 ## No owner-specific data
 
 Use the synthetic values the fixtures already use (`acme-org`,
-`example-org`, `jdoe`, `https://s3.example.test`, `op://Vault/item/field`),
-never real names, endpoints, logins or secrets. CI scans the tree and the
-history for them; the scan does not run on pull requests from forks, so it
-runs again after the merge.
+`example-org`, `jdoe`, `example-user`, `example-runner-set`,
+`https://s3.example.test`, `op://Vault/item/field`), never real names,
+endpoints, logins or secrets. CI scans the tree and the history for them with
+`scripts/check-no-owner-data.sh`; the scan does not run on pull requests from
+forks or Dependabot, so it runs again after the merge.
 
 ## Commits and pull requests
 

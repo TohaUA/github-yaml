@@ -37,6 +37,7 @@ const (
 // fails when a schema has no page.
 var configPages = []configPage{
 	{name: "github-yaml", schema: "schema/config.schema.json"},
+	{name: "dependabot-policy", schema: "schema/dependabot-policy.schema.json"},
 	{name: "repo", schema: "schema/repo.schema.json", module: repoModuleVars, vars: map[string]string{"": "config"}},
 	{name: "org", schema: "schema/org.schema.json", module: orgModuleVars, vars: map[string]string{
 		"protected_admins": "protected_admins", "settings": "settings", "actions": "actions",
@@ -56,7 +57,7 @@ func (c configPage) source() string {
 
 // apiStepSections are repo-file sections that internal/apistep applies
 // through the REST API, not the module: absent or null = not managed.
-var apiStepSections = []string{"community"}
+var apiStepSections = []string{"community", "dependabot"}
 
 func init() {
 	for _, c := range configPages {

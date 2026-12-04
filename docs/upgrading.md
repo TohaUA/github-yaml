@@ -18,8 +18,9 @@ database adds a second check: a published version can never change.
 
 ## Update flow
 
-- Dependabot `gomod` PR. Configure `allow: dependency-type: all`, because
-  `go get -tool` records the engine as `// indirect`.
+- Dependabot `gomod` PR. The `.github/dependabot.yml` that `init` writes
+  already has `allow: dependency-type: all`; a config repo not made by `init`
+  needs it, because `go get -tool` records the engine as `// indirect`.
 
   The pull request moves `go.mod` and `go.sum` only, which is half an
   upgrade: the `$schema` headers and, in a user config repo in git mode,
@@ -136,6 +137,12 @@ every other v0.4.3 file stays valid. Every change to the reusable
 workflows' inputs and secrets is optional or a relaxation, so a v0.4.x
 caller keeps working until `upgrade` rewrites it to the new pin.
 
+A stack whose plan is refused because its repository is tainted (a create
+that failed part-way) is recovered with `go tool github-yaml untaint --repo
+R` (README, "A create that failed part-way"). `upgrade` does not add the
+`untaint` task to an existing `Taskfile.yml`: copy it from a fresh `init`,
+or run the line of the `forget` task with `untaint` in place of `forget`.
+
 ### Adopt and rotate in CI: organizations and public scope
 
 1. **Rotate runs only from `main`.** For both kinds, `ghyaml-rotate.yml`
@@ -250,19 +257,26 @@ with `github_repository_pages` and Dependabot alerts with
      on an archived repository file that sets
      `security.vulnerability_alerts`, and export no longer writes it for
      an archived repository;
+   - archive a managed repository through the YAML (`archived: true`), not
+     on GitHub first: once the state holds its alerts resource, a
+     repository archived on GitHub cannot be planned (the provider's Read
+     of that resource fails on an archived repository), and `plan` refuses
+     it with the recovery: unarchive it on GitHub, set `archived: true`,
+     plan and apply;
    - `pages: null` (or no `pages`) on a managed site forgets
      `github_repository_pages` and leaves the site. v0.4 disabled the site;
    - `pages.source_branch` needs `build_type: legacy`. Validate refuses it
      with a `workflow` build (`build_type` defaults to `workflow`):
      `pages.source_branch is only allowed when pages.build_type is legacy.`;
-   - `rename` keeps Pages and alerts in place: it rewrites the repository
-     name both resources hold in state, so the next plan does not replace
-     them. Both resources are read by that name, so for a repository that
-     holds either (every repository that is not archived) rename it on
+   - `rename` keeps Pages, alerts and Dependabot security updates in
+     place: it rewrites the repository name these resources hold in state,
+     so the next plan does not replace them. They are read by that name,
+     so for a repository that holds any of them (every repository that is
+     not archived) rename it on
      GitHub first: `rename` now checks that GitHub answers to the new name
      with the repository ID in state, and otherwise refuses and changes
      nothing. Letting the next plan rename the repository on GitHub still
-     works for a state without either resource;
+     works for a state without any of them;
    - unarchiving a repository (or planning one archived on GitHub only)
      creates its alerts resource. A create with `enabled` not true is
      classified `alerts-disabled`, because it turns alerts off on GitHub;
