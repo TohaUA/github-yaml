@@ -203,8 +203,9 @@ reads a secret value.
 - Every value is the one the provider reads back, so an adoption plan is
   import-only. Archived repositories omit `merge` and `allow_forking`,
   which the provider does not read for them, and
-  `security.vulnerability_alerts`, which has no resource on an archived
-  repository; their child resources are still exported. Collaborators of a personal repository are
+  `security.vulnerability_alerts` and `security.dependabot_security_updates`,
+  which have no resource on an archived repository; their child resources
+  are still exported. Collaborators of a personal repository are
   written as `push` (the provider requires it) and the owner is left out.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
@@ -567,7 +568,9 @@ the repository, retire the state with `forget --reason other
 
 **A repository archived on GitHub first.** Archive a managed repository
 by setting `archived: true` in its YAML: the apply archives it and forgets
-its Dependabot alerts resource in one step. Archived on GitHub while the
+its Dependabot alerts and security updates resources in one step (GitHub
+turns security updates off on archive; neither setting is managed on an
+archived repository, and `validate` warns when its YAML sets one). Archived on GitHub while the
 stack's state still holds that resource, the repository cannot be planned:
 the provider's Read of the resource fails on an archived repository. `plan`
 refuses such a stack before OpenTofu runs (`<owner>/R is archived on

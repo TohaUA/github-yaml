@@ -37,9 +37,11 @@ import (
 //     defaults.yaml other than null (or archived: false) is an error (the
 //     root reads archived from the repo file only, so a defaults archived:
 //     true archived every repository while defaults.yaml still applied).
-//   - an archived repo file that sets security.vulnerability_alerts is a
-//     warning: an archived repository has no
-//     github_repository_vulnerability_alerts (the module's count is 0).
+//   - an archived repo file that sets security.vulnerability_alerts or
+//     security.dependabot_security_updates is a warning: an archived
+//     repository has no github_repository_vulnerability_alerts and no
+//     github_repository_dependabot_security_updates (the module's counts
+//     are 0; GitHub turns security updates off on archive, issue #41).
 //   - the repository module's cross-field validations (moduleRuleProblems,
 //     on repofile.Merged) are errors, so a file that passes validate does
 //     not fail at plan.
@@ -82,9 +84,16 @@ func Semantic(dir string, opts Options) []Problem {
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
 		probs = append(probs, forkProblems(dir, r, file, m)...)
 		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
-		if m.Archived && archivedAlertsSet(dir, r) {
-			probs = append(probs, Problem{File: file, Path: "/security/vulnerability_alerts", Warning: true,
-				Message: "ignored: an archived repository's Dependabot alerts are not managed"})
+		if m.Archived {
+			alerts, updates := archivedSecuritySet(dir, r)
+			if alerts {
+				probs = append(probs, Problem{File: file, Path: "/security/vulnerability_alerts", Warning: true,
+					Message: "ignored: an archived repository's Dependabot alerts are not managed"})
+			}
+			if updates {
+				probs = append(probs, Problem{File: file, Path: "/security/dependabot_security_updates", Warning: true,
+					Message: "ignored: an archived repository's Dependabot security updates are not managed"})
+			}
 		}
 		names, _, ignored, err := repofile.Labels(dir, r)
 		if err != nil {
@@ -185,16 +194,17 @@ func forkProblems(dir, repo, file string, m repofile.Meta) []Problem {
 	return probs
 }
 
-// archivedAlertsSet reports a non-null security.vulnerability_alerts in the
-// effective config of an archived repository, which is its own file only
-// (repofile.Merged ignores defaults.yaml for an archived repository).
-func archivedAlertsSet(dir, repo string) bool {
+// archivedSecuritySet reports a non-null security.vulnerability_alerts and
+// security.dependabot_security_updates in the effective config of an
+// archived repository, which is its own file only (repofile.Merged ignores
+// defaults.yaml for an archived repository).
+func archivedSecuritySet(dir, repo string) (alerts, updates bool) {
 	m, err := repofile.Merged(dir, repo)
 	if err != nil {
-		return false
+		return false, false
 	}
 	sec, _ := m["security"].(map[string]any)
-	return sec["vulnerability_alerts"] != nil
+	return sec["vulnerability_alerts"] != nil, sec["dependabot_security_updates"] != nil
 }
 
 // caseClash returns the first two of the sorted names that are equal when

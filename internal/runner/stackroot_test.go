@@ -149,10 +149,10 @@ func TestStackRoot_Validates(t *testing.T) {
 		t.Skip("tofu not on PATH")
 	}
 	plugins := t.TempDir()
-	for _, part := range []string{"labels", "pages", "vulnerability_alerts"} {
-		t.Run(part, func(t *testing.T) {
+	for _, parts := range [][]string{{"labels"}, {"pages"}, {"vulnerability_alerts"}, {"dependabot_security_updates"}, {"vulnerability_alerts", "dependabot_security_updates"}} {
+		t.Run(strings.Join(parts, "+"), func(t *testing.T) {
 			e := stackEngine(t)
-			root, err := e.stackRoot(RepoStack("a"), []string{part})
+			root, err := e.stackRoot(RepoStack("a"), parts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -186,6 +186,7 @@ var partSpec = []struct{ name, moduleFile, importTarget, from string }{
 	{"labels", "labels.tf", "module.repository.github_issue_labels.this[0]", "module.repository.github_issue_labels.this"},
 	{"pages", "pages.tf", "module.repository.github_repository_pages.this[0]", "module.repository.github_repository_pages.this"},
 	{"vulnerability_alerts", "vulnerability_alerts.tf", "module.repository.github_repository_vulnerability_alerts.this[0]", "module.repository.github_repository_vulnerability_alerts.this"},
+	{"dependabot_security_updates", "security.tf", "module.repository.github_repository_dependabot_security_updates.this[0]", "module.repository.github_repository_dependabot_security_updates.this"},
 }
 
 // checkStackRoot builds the stack root for parts and checks that exactly
@@ -265,9 +266,24 @@ func TestStackRoot_UnmanagePagesOnNull(t *testing.T) {
 	checkStackRoot(t, "pages")
 }
 
-// All three parts at once: three removed blocks in table order.
+// Archiving a repository forgets its Dependabot security updates resource:
+// GitHub turns security updates off on archive, and the read-only repository
+// refuses the change a managed resource would plan (issue #41). The copy has
+// no security.tf, so it also has no dependabot_security_updates_managed
+// output, which lives in that file.
+func TestStackRoot_UnmanageSecurityUpdatesOnArchive(t *testing.T) {
+	checkStackRoot(t, "dependabot_security_updates")
+}
+
+// Alerts and security updates leave together on archive: the alerts
+// ordering line is not cut from security.tf, which the copy does not have.
+func TestStackRoot_UnmanageAlertsAndSecurityUpdates(t *testing.T) {
+	checkStackRoot(t, "vulnerability_alerts", "dependabot_security_updates")
+}
+
+// All four parts at once: four removed blocks in table order.
 func TestStackRoot_UnmanageAllParts(t *testing.T) {
-	checkStackRoot(t, "labels", "pages", "vulnerability_alerts")
+	checkStackRoot(t, "labels", "pages", "vulnerability_alerts", "dependabot_security_updates")
 }
 
 // An unknown part is refused, never silently planned in the shared root.
@@ -278,12 +294,14 @@ func TestStackRoot_UnknownPartRefused(t *testing.T) {
 	}
 }
 
-// partsState is a repo stack state that holds labels, Pages and alerts.
+// partsState is a repo stack state that holds labels, Pages, alerts and
+// security updates.
 const partsState = `{"version":4,"terraform_version":"1.13.9","serial":5,"lineage":"lin-r","outputs":{},"resources":[` +
 	`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
 	`{"mode":"managed","type":"github_issue_labels","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
 	`{"mode":"managed","type":"github_repository_pages","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
-	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]}]}`
+	`{"mode":"managed","type":"github_repository_vulnerability_alerts","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a"}}]},` +
+	`{"mode":"managed","type":"github_repository_dependabot_security_updates","name":"this","module":"module.repository","instances":[{"index_key":0,"attributes":{"id":"a","repository":"a","enabled":true}}]}]}`
 
 // unmanagedParts lists, in table order, the parts the state holds and the
 // effective config no longer manages.
@@ -295,9 +313,10 @@ func TestUnmanagedParts(t *testing.T) {
 		name, state, defaults, file string
 		want                        []string
 	}{
-		{"archived", partsState, "", "archived: true\n", []string{"labels", "pages", "vulnerability_alerts"}},
-		{"archived keeps pages", partsState, "", "archived: true\n" + pages, []string{"labels", "vulnerability_alerts"}},
-		{"archived ignores defaults pages", partsState, pages, "archived: true\n", []string{"labels", "pages", "vulnerability_alerts"}},
+		{"archived", partsState, "", "archived: true\n", []string{"labels", "pages", "vulnerability_alerts", "dependabot_security_updates"}},
+		{"archived keeps pages", partsState, "", "archived: true\n" + pages, []string{"labels", "vulnerability_alerts", "dependabot_security_updates"}},
+		{"archived ignores defaults pages", partsState, pages, "archived: true\n", []string{"labels", "pages", "vulnerability_alerts", "dependabot_security_updates"}},
+		{"archived with security updates on", partsState, "", "archived: true\nsecurity: {dependabot_security_updates: true}\n", []string{"labels", "pages", "vulnerability_alerts", "dependabot_security_updates"}},
 		{"pages null", partsState, "", labels + "pages: null\n", []string{"pages"}},
 		{"pages null over defaults", partsState, pages, labels + "pages: null\n", []string{"pages"}},
 		{"pages from defaults", partsState, pages, labels, nil},
