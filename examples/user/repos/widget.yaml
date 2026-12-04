@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.1/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/repo.schema.json
 # A fork of a public repository, with its own labels and outside-contributor
 # settings. fork is create-only: the plan forks acme-org/widget when widget
 # does not exist yet, and an existing fork stays a fork.

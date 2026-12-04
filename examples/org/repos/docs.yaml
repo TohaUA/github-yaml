@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.1/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/repo.schema.json
 # Public docs: no self-hosted runners, so it opts out of the ci group
 # (a public repo with self-hosted runners does not plan).
 description: Documentation site
