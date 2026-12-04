@@ -159,6 +159,9 @@ func locate(dir string) ([]target, error) {
 	} else {
 		ts = append(ts, target{"github-yaml.yaml", ""})
 	}
+	if exists("dependabot-policy.yaml") {
+		ts = append(ts, target{"dependabot-policy.yaml", "dependabot-policy"})
+	}
 	if exists("defaults.yaml") {
 		ts = append(ts, target{"defaults.yaml", "repo"})
 	}

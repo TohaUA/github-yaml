@@ -53,6 +53,15 @@
     "default_branch": {
       "type": "string"
     },
+    "dependabot": {
+      "description": "Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["ecosystems"],
+      "properties": {
+        "ecosystems": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }
+    },
     "features": {
       "$ref": "#/$defs/features"
     },

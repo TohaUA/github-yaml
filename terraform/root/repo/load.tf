@@ -92,7 +92,9 @@ locals {
     if contains(keys(local.d), "access") || contains(keys(local.r), "access")
   }
 
-  effective = merge(local.plain, local.sections, local.keyed, local.access)
+  effective = merge(local.plain, local.sections, local.keyed, local.access, {
+    for k in ["labels"] : k => merge(jsondecode(var.dependabot_labels_json), local.keyed[k]) if local.labels_managed
+  })
 
   # The module's default; used by the visibility check.
   visibility = coalesce(lookup(local.effective, "visibility", null), "private")

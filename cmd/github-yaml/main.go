@@ -29,6 +29,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "dependabot":
+			return cmdDependabot(args[1:], stdout, stderr)
 		case "validate":
 			return cmdValidate(args[1:], stdout, stderr)
 		case "changed":
@@ -86,7 +88,7 @@ const usage = "usage: github-yaml version | validate [--ci-scope private|public|
 	"  plan --repo R|--org [--require adopt-clean|no-changes|creates-repo] [--classify] |\n" +
 	"  apply --repo R|--org | refresh --repo R|--org |\n" +
 	"  plan-all [--jobs N] [--require adopt-clean|no-changes] [--classify] [--only repos/A,repos/B|org] |\n" +
-	"  apply-all |\n" +
+	"  dependabot --repo R | apply-all |\n" +
 	"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] [--tainted-no-id] |\n" +
 	"  untaint --repo R | label-rename --repo R --from A --to B | state push | rekey |\n" +
 	"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n" +

@@ -11,6 +11,8 @@ schemas are versioned together.
 Your configuration lives in a separate repository of YAML files (your config
 repo). That repo contains no `.tf` code; this engine owns all of it.
 
+Manage Dependabot configuration files and their issue labels through [per-repository ecosystem selections](docs/dependabot.md).
+
 ## Prerequisites
 
 - Go 1.27 or later (the engine's `go.mod` says `go 1.27`; `go tool` needs at
@@ -1074,7 +1076,7 @@ value.
 
 ### Exit 75
 
-The CLI exits 0 on success; 1 on findings (`validate` problems,
+The CLI exits 0 on success; 1 on findings (`validate` problems, an unmanaged `dependabot` preview,
 repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a

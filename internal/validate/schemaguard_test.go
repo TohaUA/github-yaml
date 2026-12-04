@@ -23,7 +23,7 @@ var walked = []string{"properties", "additionalProperties", "items", "$ref", "$d
 // leaf keywords constrain or describe a value and never introduce keys.
 var leaf = []string{
 	"$schema", "$id", "title", "description", "default", "type", "enum", "const",
-	"required", "pattern", "format", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems",
+	"required", "pattern", "format", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "uniqueItems",
 }
 
 // invisible keywords are applicators the HCL walk does not read. Each entry is
@@ -83,7 +83,7 @@ func subschemas(n map[string]any) (kids []map[string]any) {
 
 func TestSchemaKeywordsAreWalkable(t *testing.T) {
 	for name, s := range rawSchemas(t) {
-		if name == "config" {
+		if name == "config" || name == "dependabot-policy" {
 			continue // not read by the Terraform roots
 		}
 		var visit func(n map[string]any, where string)

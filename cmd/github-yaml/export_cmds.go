@@ -401,7 +401,10 @@ func (x exporter) repos(names []string, full, named bool) int {
 			continue
 		}
 		if err == nil {
-			err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
+			y, err = retainDependabot(x.dir, r, y)
+			if err == nil {
+				err = writeFiles(x.dir, map[string][]byte{"repos/" + r + ".yaml": y}, x.stdout)
+			}
 		}
 		if err != nil {
 			fmt.Fprintf(x.stderr, "export: %s: %s\n", r, x.errText(scrubIdentity(x.cfg, err)))
@@ -468,6 +471,9 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	baseRead := false
 	for _, r := range repos {
 		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		if err == nil && yamlToo && !slices.Contains(uns, export.EmptyRepository) {
+			y, err = retainDependabot(x.dir, r, y)
+		}
 		if err != nil {
 			fmt.Fprintf(x.stderr, "export: %s: %s\n", r, x.errText(scrubIdentity(x.cfg, err)))
 			return nil, nil, exitError
