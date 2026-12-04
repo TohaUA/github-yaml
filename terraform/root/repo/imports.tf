@@ -8,7 +8,8 @@
 # variable names are uppercase by schema). Every live object of a keyed
 # section the filter drops is listed in output.unmanaged; a dropped
 # collaborators entry (access: null), labels entry (labels unmanaged),
-# pages entry (pages: null) or vulnerability_alerts entry (archived) is not.
+# pages entry (pages: null), or vulnerability_alerts or
+# dependabot_security_updates entry (archived) is not.
 
 locals {
   imports_raw = jsondecode(file(var.imports_file))
@@ -29,7 +30,9 @@ locals {
   }
 
   import_keys = merge(
-    { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
+    # Dependabot security updates: an archived repository has no security
+    # updates resource (modules/repository/security.tf, issue #41).
+    { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && !(k == "dependabot_security_updates" && local.archived) },
     # access = null leaves collaborators unmanaged (no instance).
     { for k in ["collaborators"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && lookup(local.effective, "access", null) != null },
     # labels: imported only while the effective config manages labels.

@@ -12,12 +12,16 @@
 # repository whose state holds it (every one applied before v0.4.3), or one
 # being adopted, keeps or imports it whatever the alerts say: dropping it
 # would plan a destroy, which sends the same DELETE. Turning alerts or
-# security updates on creates it. An archived repository's
-# vulnerability_alerts is ignored (it has no alerts resource), so there only
-# dependabot_security_updates decides.
+# security updates on creates it.
+#
+# An archived repository has none (issue #41): GitHub turns security updates
+# off on archive, and the read-only repository refuses any change to them.
+# Archiving one whose state holds it forgets it (internal/runner
+# stackroot.go plans that stack in a copy without this file), so it is never
+# destroyed either.
 resource "github_repository_dependabot_security_updates" "this" {
   count = (
-    !var.keep_security_updates && (local.archived || !local.c.security.vulnerability_alerts) && !local.c.security.dependabot_security_updates
+    local.archived || (!var.keep_security_updates && !local.c.security.vulnerability_alerts && !local.c.security.dependabot_security_updates)
   ) ? 0 : 1
 
   repository = github_repository.this.name
@@ -29,4 +33,11 @@ resource "github_repository_dependabot_security_updates" "this" {
   # cuts this line with vulnerability_alerts.tf (internal/runner
   # stackroot.go).
   depends_on = [github_repository_vulnerability_alerts.this]
+}
+
+# Here, not in outputs.tf: a stack root that leaves this resource leaves this
+# file, and the output with it.
+output "dependabot_security_updates_managed" {
+  description = "Whether the module manages github_repository_dependabot_security_updates (false for an archived repository, and while alerts and security updates are off and keep_security_updates is false)."
+  value       = length(github_repository_dependabot_security_updates.this) == 1
 }

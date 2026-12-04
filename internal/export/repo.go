@@ -23,7 +23,8 @@ import (
 //	                                           security.secret_scanning[_push_protection] (security_and_analysis)
 //	GET .../vulnerability-alerts               security.vulnerability_alerts (204 = true, 404 = false;
 //	                                           not for an archived repo)
-//	GET .../automated-security-fixes           security.dependabot_security_updates (enabled; 404 = false)
+//	GET .../automated-security-fixes           security.dependabot_security_updates (enabled; 404 = false;
+//	                                           not for an archived repo)
 //	GET .../actions/permissions                actions.enabled, actions.allowed
 //	GET .../actions/permissions/selected-actions  actions.selected (only with allowed: selected)
 //	GET .../actions/permissions/workflow       actions.default_token, actions.can_approve_prs
@@ -50,8 +51,8 @@ import (
 //
 // Archived repos omit what the provider never reads back for them:
 // merge.*, allow_forking (and so merge.web_commit_signoff_required), and
-// security.vulnerability_alerts, which has no resource on an archived
-// repository.
+// security.vulnerability_alerts and security.dependabot_security_updates,
+// which have no resource on an archived repository.
 //
 // The repository lookup and its identity check, and the endpoint walk of
 // the keyed sections (rulesets, branch protections, deploy keys, variables,
@@ -339,7 +340,8 @@ func stringList(v any) []string {
 
 // security reads the security section. An archived repository has no
 // github_repository_vulnerability_alerts (provider v6.13.0 refuses to create
-// one), so its alerts are neither read nor written.
+// one) and no github_repository_dependabot_security_updates (GitHub turns
+// them off on archive, issue #41), so neither is read nor written for one.
 func (e *repoExport) security(r map[string]any, archived bool) (obj, error) {
 	sec := obj{}
 	if !archived {
@@ -352,14 +354,14 @@ func (e *repoExport) security(r map[string]any, archived bool) (obj, error) {
 		default:
 			return nil, err
 		}
+		var asf struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := e.f.get(e.base+"/automated-security-fixes", &asf); err != nil && !status(err, http.StatusNotFound) {
+			return nil, err
+		}
+		sec.set("dependabot_security_updates", asf.Enabled)
 	}
-	var asf struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := e.f.get(e.base+"/automated-security-fixes", &asf); err != nil && !status(err, http.StatusNotFound) {
-		return nil, err
-	}
-	sec.set("dependabot_security_updates", asf.Enabled)
 	// security_and_analysis is Optional+Computed in provider v6.13.0, and
 	// its Read flattens advanced_security, secret_scanning and
 	// secret_scanning_push_protection together. The two secret scanning
