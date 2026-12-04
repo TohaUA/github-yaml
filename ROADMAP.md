@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.5.0. **Next** is in shipping
+What is planned for github-yaml after v0.5.1. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -41,20 +41,30 @@ versions.
   to their own resources (imported by the first plan, no change on GitHub);
   `has_downloads` is no longer managed and `upgrade` removes
   `features.downloads`.
+- **v0.5.1:** an archived repository no longer manages Dependabot security
+  updates (#41): GitHub turns them off on archive and refuses the change, so
+  the first plan after upgrading forgets the resource of each archived
+  repository (`unsafe(forget)`), with no change on GitHub.
 
 ## Next
 
-### After v0.5.0, in this order
+### After v0.5.1, in this order
 
-1. **Documentation sources of truth:** `help [command]`, a description for
-   every schema key, reference pages generated from the code, doc tests that
-   prove they can fail, and `AGENTS.md` for contributors.
-2. **Faster CI for large configs:** a pull request plans only the stacks its
-   files feed; the apply job re-plans only the stacks the plan changed;
-   `plan-all` logs per-stack phase times and API usage, and `--jobs` rises
-   only if those numbers show room. Changes the plan digest, so a plan held
-   under an earlier version is held again.
-3. **Human documentation:** a landing README, tutorials, how-to pages, and
+1. **v0.6.0, Dependabot from ecosystem selections:** `dependabot.ecosystems`
+   in a repo file renders `.github/dependabot.yml` from the config repo's
+   `dependabot-policy.yaml`, proposed through a pull request, with the labels
+   it needs. v0.6.0-rc.1 is published.
+2. **v0.7.0, documentation sources of truth:** `help [command]`, a
+   description for every schema key, reference pages generated from the
+   code, doc tests that prove they can fail, and `AGENTS.md` for
+   contributors (#48, in review).
+3. **Faster CI for large configs** (#40): one plan per run, so the apply job
+   applies the plan job's saved, encrypted plan instead of planning again; a
+   pull request plans only the stacks its files feed; `plan-all` logs
+   per-stack phase times and API usage, and `--jobs` rises only if those
+   numbers show room. Changes the plan digest, so a plan held under an
+   earlier version is held again.
+4. **Human documentation:** a landing README, tutorials, how-to pages, and
    a short config repo README that `upgrade` owns, with owner text moved to
    `NOTES.md`.
 
@@ -71,6 +81,10 @@ versions.
   `fork.sync` key, which is validated today but read by nothing.
 - **Repository files (`profiles:`):** files placed in repositories through the
   config repo; never on forks.
+- **Archived repositories' secret scanning** (#47): GitHub turns push
+  protection off on archive, so a repo file that still enables it plans a
+  change on every run that the archived repository refuses. The workaround is
+  `secret_scanning_push_protection: disabled` in the repo file.
 - **`community.interaction_limit`:** reserved; validate refuses it until it
   ships.
 - **Pushes that plan only changed stacks:** needs a record of the inputs each
