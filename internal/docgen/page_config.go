@@ -496,6 +496,9 @@ func renderConfigPage(root string, c configPage) ([]byte, error) {
 		}
 		for _, sec := range apiStepSections {
 			if c.name == "repo" && r.path[0] == sec {
+				if r.required && len(r.path) > 1 {
+					return "required", nil
+				}
 				return "not managed", nil
 			}
 		}
@@ -535,7 +538,11 @@ func renderConfigPage(root string, c configPage) ([]byte, error) {
 		b.WriteString("`required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does.")
 		if c.name == "repo" {
 			b.WriteString(" A key in `defaults.yaml` overrides the module default for every repository that is not archived; the repo file overrides both.")
-			b.WriteString(" `community` is applied through the GitHub REST API, not the module: absent means not managed.")
+			secs := make([]string, len(apiStepSections))
+			for i, s := range apiStepSections {
+				secs[i] = code(s)
+			}
+			fmt.Fprintf(&b, " %s are applied through the GitHub REST API, not the module: absent means not managed.", strings.Join(secs, " and "))
 		}
 		b.WriteString("\n")
 	}

@@ -4,7 +4,7 @@
 
 repos/<repo>.yaml and defaults.yaml. Every key is optional; archived, fork and template are per repository and validate refuses them in defaults.yaml. Effective config = module defaults <- defaults.yaml <- repo file; archived repos skip defaults.yaml.
 
-Key is the path below the document root: `*` stands for a map key, `[]` for a list element. Default is the default of the module variable in `terraform/modules/repository/variables.tf`, the value OpenTofu uses when the key is absent. `required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does. A key in `defaults.yaml` overrides the module default for every repository that is not archived; the repo file overrides both. `community` is applied through the GitHub REST API, not the module: absent means not managed.
+Key is the path below the document root: `*` stands for a map key, `[]` for a list element. Default is the default of the module variable in `terraform/modules/repository/variables.tf`, the value OpenTofu uses when the key is absent. `required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does. A key in `defaults.yaml` overrides the module default for every repository that is not archived; the repo file overrides both. `community` and `dependabot` are applied through the GitHub REST API, not the module: absent means not managed.
 
 ## description
 
@@ -77,7 +77,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `dependabot` | object or null | not managed | Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged. |
-| `dependabot.ecosystems` | array of string | not managed | Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged. |
+| `dependabot.ecosystems` | array of string | required | Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged. |
 
 ## features
 

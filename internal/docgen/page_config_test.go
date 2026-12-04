@@ -162,7 +162,9 @@ func TestConfigPages_ModuleDefault(t *testing.T) {
 		{"repo", "merge.squash_title", "`COMMIT_OR_PR_TITLE`"},
 		{"repo", "community", "not managed"}, // API step, not the module
 		{"repo", "community.fork_pr_approval", "not managed"},
-		{"org", "protected_admins", "`[]`"}, // variable default
+		{"repo", "dependabot", "not managed"},
+		{"repo", "dependabot.ecosystems", "required"}, // required when dependabot is set
+		{"org", "protected_admins", "`[]`"},           // variable default
 		{"org", "settings", "`{}`"},
 		{"members", "*", ""}, // a map element has no default
 		{"teams", "*.name", "required"},

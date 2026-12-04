@@ -22,10 +22,10 @@ A command not listed here never exits 1.
 | `plan-all` | a --require gate failed |
 | `dependabot` | the repository's Dependabot file is unmanaged |
 | `rekey` | a state file failed to rekey (failed= is not 0) |
-| `new` | the repository exists on GitHub or in repos/ |
+| `new` | the repository exists on GitHub, its name resolves to another repository, or repos/ has it (in any case) |
 | `adopt-check` | it refuses a name |
 | `watch-workflows` | a watched workflow is not active |
-| `export` | --check or --check-unsupported finds differences, or a named repository is empty |
+| `export` | --check or --check-unsupported finds differences, --check finds no committed org/org.yaml, or a named repository is empty |
 | `upgrade` | a hand-edited managed file was left alone |
 
 ## task
