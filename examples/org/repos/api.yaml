@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.0/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.5.1/schema/repo.schema.json
 # A service: team access, a ruleset, CI variables and deployment environments.
 description: Public API service
 topics: [service, api]
