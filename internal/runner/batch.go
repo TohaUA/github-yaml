@@ -458,7 +458,7 @@ func (e *engine) planHasChanges(s Stack) (changed, api bool, err error) {
 		if err != nil {
 			return false, false, err
 		}
-		if len(d.Changes) > 0 {
+		if d.HasChanges() {
 			return true, true, nil
 		}
 	}

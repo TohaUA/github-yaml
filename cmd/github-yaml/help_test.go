@@ -8,7 +8,7 @@ import (
 // helpCommands is every subcommand with flags; each must answer -h and
 // --help with its usage on stdout and exit 0.
 var helpCommands = [][]string{
-	{"validate"}, {"changed"}, {"unmanaged"}, {"plan"}, {"apply"}, {"refresh"},
+	{"dependabot"}, {"validate"}, {"changed"}, {"unmanaged"}, {"plan"}, {"apply"}, {"refresh"},
 	{"plan-all"}, {"apply-all"}, {"rename"}, {"label-rename"}, {"forget"}, {"untaint"},
 	{"state", "push"}, {"rekey"}, {"export"}, {"new"}, {"init"}, {"upgrade"},
 	{"adopt-check"}, {"watch-workflows"},

@@ -76,6 +76,9 @@ func Semantic(dir string, opts Options) []Problem {
 			probs = append(probs, Problem{File: file, Path: "/visibility",
 				Message: fmt.Sprintf("effective visibility %s is outside this config repo's scope (repos.visibility: %s)", m.Visibility, opts.Scope)})
 		}
+		if _, err := repofile.Dependabot(dir, r); err != nil {
+			probs = append(probs, Problem{File: file, Path: "/dependabot", Message: err.Error()})
+		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
 		probs = append(probs, forkProblems(dir, r, file, m)...)
 		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
@@ -100,7 +103,7 @@ func Semantic(dir string, opts Options) []Problem {
 }
 
 // repoOnlyKeys are the repo schema keys defaults.yaml must not set.
-var repoOnlyKeys = []string{"archived", "fork", "template"}
+var repoOnlyKeys = []string{"archived", "fork", "template", "dependabot"}
 
 // defaultsProblems is Semantic's defaults.yaml rule. archived: false and
 // null change nothing, so they pass. An unreadable file is skipped.

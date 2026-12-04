@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"gopkg.in/yaml.v3"
 )
 
@@ -207,6 +208,15 @@ func Merged(dir, repo string) (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// Dependabot compiles the selected ecosystems using the effective repo settings.
+func Dependabot(dir, repo string) (dependabot.Desired, error) {
+	effective, err := Merged(dir, repo)
+	if err != nil {
+		return dependabot.Desired{}, err
+	}
+	return dependabot.Resolve(dir, repo, effective)
 }
 
 // labelsManaged is load.tf's labels_managed: a non-null labels map applies

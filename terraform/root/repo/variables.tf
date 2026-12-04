@@ -70,3 +70,9 @@ variable "schema_path" {
   type        = string
   default     = null
 }
+
+variable "dependabot_labels_json" {
+  description = "Label definitions compiled from the selected Dependabot ecosystems by the engine."
+  type        = string
+  default     = "{}"
+}

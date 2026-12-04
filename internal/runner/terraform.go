@@ -647,8 +647,12 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
 	}
+	planArgs, err := e.withDependabotLabels(s, e.planArgs(s))
+	if err != nil {
+		return res, err
+	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
-		return e.tfCall(name, chdir, dd, log, log, e.planArgs(s)...)
+		return e.tfCall(name, chdir, dd, log, log, planArgs...)
 	}); err != nil {
 		return res, err
 	}
@@ -1071,7 +1075,7 @@ func (e *engine) apply(s Stack) error {
 		if err := diff.Matches(pf); err != nil {
 			return stackErr(s, err)
 		}
-		if len(diff.Changes) > 0 {
+		if diff.HasChanges() {
 			if _, err := e.apiClient(); err != nil {
 				return stackErr(s, err)
 			}
@@ -1431,6 +1435,10 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, err
 	}
 	args := append([]string{"plan", "-refresh-only", "-input=false", "-out=" + pf, e.lockTimeoutArg()}, e.planVars(s)...)
+	args, err = e.withDependabotLabels(s, args)
+	if err != nil {
+		return res, err
+	}
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, args...)
 	}); err != nil {

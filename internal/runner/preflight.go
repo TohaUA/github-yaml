@@ -138,6 +138,13 @@ func dependabotLabels(ctx context.Context, c *ghapi.Client, cfg config.Config, r
 	if err != nil || !managed {
 		return nil, err
 	}
+	desired, err := repofile.Dependabot(cfg.Dir, repo)
+	if err != nil {
+		return nil, err
+	}
+	for label := range desired.Labels {
+		names = append(names, label)
+	}
 	file := "repos/" + repo + ".yaml"
 	skipped := func(err error) []string {
 		return []string{fmt.Sprintf("%s: dependabot label check skipped: %v", file, err)}

@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/dependabot-policy.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ecosystems": {
+      "$ref": "#/$defs/ecosystems"
+    },
+    "registries": {
+      "$ref": "#/$defs/registries"
+    },
+    "multi-ecosystem-groups": {
+      "$ref": "#/$defs/groups"
+    },
+    "labels": {
+      "$ref": "#/$defs/labels"
+    },
+    "repositories": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/rules"
+      }
+    }
+  },
+  "$defs": {
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ecosystems": {
+          "$ref": "#/$defs/ecosystems"
+        },
+        "registries": {
+          "$ref": "#/$defs/registries"
+        },
+        "multi-ecosystem-groups": {
+          "$ref": "#/$defs/groups"
+        },
+        "labels": {
+          "$ref": "#/$defs/labels"
+        }
+      }
+    },
+    "ecosystems": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "properties": {
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "registries": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                {
+                  "const": "*"
+                }
+              ]
+            },
+            "directory": {
+              "type": "string"
+            },
+            "directories": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "schedule": {
+              "type": "object",
+              "required": [
+                "interval"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "package-ecosystem"
+            ]
+          },
+          "oneOf": [
+            {
+              "required": [
+                "directory"
+              ]
+            },
+            {
+              "required": [
+                "directories"
+              ]
+            }
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "schedule"
+              ]
+            },
+            {
+              "required": [
+                "multi-ecosystem-group"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{6}$"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "color"
+        ]
+      }
+    },
+    "registries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -108,7 +108,7 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 	}
 	touch := func(p string) {
 		switch {
-		case p == "defaults.yaml":
+		case p == "dependabot-policy.yaml", p == "defaults.yaml":
 			all = true
 			orgHit = orgHit || kind == "org"
 		case p == "github-yaml.yaml", p == "go.mod", p == "go.sum":
