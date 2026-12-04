@@ -87,3 +87,26 @@ func TestProposeAndRetry(t *testing.T) {
 		t.Fatal(commits, pulls, proposed)
 	}
 }
+
+func TestStalePlanDoesNotCreateLabels(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("unexpected write %s %s", r.Method, r.URL)
+			return
+		}
+		switch r.URL.Path {
+		case "/repos/jdoe/demo":
+			json.NewEncoder(w).Encode(map[string]string{"default_branch": "main"})
+		case "/repos/jdoe/demo/contents/" + primary:
+			json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte("version: 2\nupdates: []\n")), "sha": "changed"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	p := Plan{Content: "version: 2\nupdates: [{directory: /}]\n", Path: primary, OldSHA: "original", Labels: map[string]Label{"deps": {Color: "0366d6"}}}
+	err := Apply(t.Context(), ghapi.New(server.URL, "test"), "jdoe", "demo", p)
+	if err == nil || !strings.Contains(err.Error(), "changed since plan") {
+		t.Fatalf("expected stale plan refusal, got %v", err)
+	}
+}

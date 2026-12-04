@@ -150,6 +150,18 @@ func Apply(ctx context.Context, c *ghapi.Client, owner, repo string, p Plan) (er
 	if err != nil {
 		return err
 	}
+	// Validate the saved file change before performing any additive label writes.
+	propose := false
+	if p.Content != "" {
+		path, live, err := current(ctx, c, base)
+		if err != nil {
+			return err
+		}
+		propose = !equivalent(live.Content, p.Content)
+		if propose && (path != p.Path || live.SHA != p.OldSHA) {
+			return fmt.Errorf("Dependabot file changed since plan; plan again")
+		}
+	}
 	names := make([]string, 0, len(p.Labels))
 	for name := range p.Labels {
 		names = append(names, name)
@@ -168,22 +180,10 @@ func Apply(ctx context.Context, c *ghapi.Client, owner, repo string, p Plan) (er
 			return err
 		}
 	}
-	if p.Content == "" {
+	if !propose {
 		return nil
 	}
-	if p.Path != primary && p.Path != alternate {
-		return fmt.Errorf("invalid Dependabot file path")
-	}
-	path, live, err := current(ctx, c, base)
-	if err != nil {
-		return err
-	}
-	if equivalent(live.Content, p.Content) {
-		return nil
-	}
-	if path != p.Path || live.SHA != p.OldSHA {
-		return fmt.Errorf("Dependabot file changed since plan; plan again")
-	}
+	path := p.Path
 	hash := sha256.Sum256([]byte(defaultBranch + "\x00" + path + "\x00" + p.OldSHA + "\x00" + p.Content))
 	branch := fmt.Sprintf("github-yaml/dependabot-%x", hash[:12])
 	if branch == defaultBranch {
@@ -227,7 +227,7 @@ func Apply(ctx context.Context, c *ghapi.Client, owner, repo string, p Plan) (er
 				return fmt.Errorf("proposal branch diverged; inspect %s", branch)
 			}
 		}
-		if proposal.SHA != live.SHA {
+		if proposal.SHA != p.OldSHA {
 			return fmt.Errorf("proposal branch diverged; inspect %s", branch)
 		}
 		body := map[string]string{"branch": branch, "message": "chore: sync Dependabot configuration", "content": base64.StdEncoding.EncodeToString([]byte(p.Content))}

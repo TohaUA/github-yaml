@@ -191,7 +191,9 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 	if err == nil && d.Dependabot != nil {
 		if err = dependabot.Apply(e.opt.ctx(), c, e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
 			if len(d.Changes) > 0 || errors.Is(err, dependabot.ErrPartial) {
-				logf("stack %s: Dependabot reconciliation: %v", StackName(s), err)
+				if !e.opt.summary() {
+					logf("stack %s: Dependabot reconciliation: %v", StackName(s), err)
+				}
 				return &ApplyInterruptedError{Stack: s, Marker: "the Dependabot API step"}
 			}
 			return fmt.Errorf("%s: reconciling Dependabot after OpenTofu: %w; run plan again", StackName(s), err)
