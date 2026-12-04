@@ -19,8 +19,8 @@ import (
 )
 
 // The engine's reusable workflows (.github/workflows/ghyaml-*.yml), called
-// from the thin callers init and upgrade render into a config repo (design
-// §6.1). Every test here loops over the files present, so a new ghyaml-*.yml
+// from the thin callers init and upgrade render into a config repo. Every
+// test here loops over the files present, so a new ghyaml-*.yml
 // is covered as soon as it exists; a table keyed by file name fails for a
 // file it does not list, so a new file has to be entered there too.
 
@@ -487,7 +487,7 @@ func TestEngine_RunsOnInputRunner(t *testing.T) {
 }
 
 // A called job without permissions: would inherit the calling job's grant
-// (write, for adopt), so every job declares its own (design §6.1).
+// (write, for adopt), so every job declares its own.
 func TestEngine_JobPermissionsExplicit(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
 		for jn, j := range f.w.Jobs {
@@ -661,7 +661,8 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 }
 
 // One ENGINE_VERSION for all engine workflows, a release version without a
-// prerelease suffix (design §6.1, §8.3); every job runs Engine version,
+// prerelease suffix (scripts/check-release.sh holds it equal to the
+// release tag); every job runs Engine version,
 // with no if: and no secret, before Secrets present.
 func TestEngine_VersionAgrees(t *testing.T) {
 	re := regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
@@ -832,7 +833,7 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 				}
 			}
 		}
-		// Gating contexts (design §6.3).
+		// Gating contexts (docs/ci.md#gating).
 		plan := map[string]any{"changes": "true", "class": "unsafe", "plan_digest": digestA}
 		gating := map[string]map[string]any{}
 		for _, kind := range []string{"user", "org"} {
@@ -858,7 +859,7 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 	}
 }
 
-// A Dependabot run gets no secrets (design §6.3): skew and validate only.
+// A Dependabot run gets no secrets: skew and validate only.
 // Its rebase of a gomod PR the owner already fixed with upgrade goes green.
 func TestEngine_DependabotValidateOnly(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
@@ -1006,7 +1007,7 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 	}
 }
 
-// The design §6.3 gating table, on the live visibility: apply and
+// The gating table (docs/ci.md#gating), on the live visibility: apply and
 // apply-skipped never both run, and the Approve check agrees with them.
 func TestEngine_Gating(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
@@ -2399,9 +2400,9 @@ func TestEngine_RotatePreflightActorCheck(t *testing.T) {
 	}
 }
 
-// base64 -w0 is GNU-only; self-hosted runners may not be GNU (design
-// §6.1.2). The purge builds its basic auth header portably, and the header
-// decodes to x-access-token:<token> on one line.
+// base64 -w0 is GNU-only; self-hosted runners may not be GNU. The purge
+// builds its basic auth header portably, and the header decodes to
+// x-access-token:<token> on one line.
 var base64Wrap = regexp.MustCompile(`base64\s+(-w|--wrap)`)
 
 func TestEngine_RotateBase64NoWrap(t *testing.T) {
@@ -2822,7 +2823,7 @@ func adoptChecks(t *testing.T, w workflow) []wfStep {
 	return out
 }
 
-// The adopt preflight (design §6.4 step 2): only a workflow_dispatch on
+// The adopt preflight (docs/ci.md#adopt): only a workflow_dispatch on
 // main by the owner (actor and triggering_actor, ignoring case) passes; the
 // job condition is false or a check script exits 1 otherwise. export-plan
 // needs preflight and open-pr needs export-plan.
@@ -3009,7 +3010,7 @@ func TestEngine_AdoptOrgPreflight(t *testing.T) {
 			}
 		}
 	}
-	// R3: CI adoption scope stays step 0, Kind input is step 1.
+	// CI adoption scope stays step 0, Kind input is step 1.
 	if len(pre.Steps) < 2 || pre.Steps[0].Name != "CI adoption scope" || pre.Steps[1].Name != "Kind input" {
 		t.Fatalf("preflight steps 0 and 1 are not CI adoption scope, Kind input")
 	}
@@ -3348,7 +3349,7 @@ func TestEngine_AdoptValidatesKind(t *testing.T) {
 	}
 }
 
-// open-pr holds the write GITHUB_TOKEN and no PAT (design §6.4 step 4).
+// open-pr holds the write GITHUB_TOKEN and no PAT (docs/ci.md#adopt).
 func TestEngine_OpenPRHasNoPAT(t *testing.T) {
 	f := engineWorkflow(t, adoptFile)
 	j, ok := f.w.Jobs["open-pr"]
@@ -3878,7 +3879,7 @@ func TestEngine_OpenPRPushesAndFallsBack(t *testing.T) {
 		}
 		log, _ := os.ReadFile(ghlog)
 		for _, w := range []string{"pr create", "--base main", "--head adopt/123-1", "repos/web: 1 to import.", "empty", "authoritative",
-			// Design §3.5: the body tells the owner which diff to approve.
+			// docs/ci.md#adopt: the body tells the owner which diff to approve.
 			"Approve it only if its diff touches nothing but repos/*.yaml (and, outside scope public, unsupported.txt)."} {
 			if !strings.Contains(string(log), w) {
 				t.Errorf("gh exit %d: gh call lacks %q:\n%s", ghRC, w, log)
@@ -4544,7 +4545,7 @@ func TestEngine_TokensMintedNextToUse(t *testing.T) {
 	}
 }
 
-// R5: every user with write on an org config repo is an organization owner,
+// Every user with write on an org config repo is an organization owner,
 // and the repository is private (or internal). The visibility is read from
 // the API with the read App token, not from github.event, which a schedule
 // run lacks (finding 3); anything but private or internal fails, an API
@@ -4648,7 +4649,7 @@ const orgOwnerStep = "Started by an organization owner"
 // orgOwnerError is its ::error:: line.
 const orgOwnerError = "::error::a push, dispatch or pull request run must be started, and re-run, by an organization owner"
 
-// R6, and the final review's finding 1: every org run that can apply (a
+// Every org run that can apply (a
 // push or a dispatch) needs both actors to be active organization owners.
 // The read App has Contents write and can push to main; a push by an App or
 // a bot must never apply. A pull request is checked too: its plan runs code

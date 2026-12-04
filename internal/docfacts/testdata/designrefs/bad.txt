@@ -1,0 +1,2 @@
+// A comment that cites a private design section (design §6.1).
+// A link to a heading that is not there: docs/ci.md#no-such-anchor.

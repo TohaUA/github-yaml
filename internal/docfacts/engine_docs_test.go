@@ -858,9 +858,9 @@ func engineCallSecrets(t *testing.T, rel string) []string {
 // TestEngineAdoptRotateOrgDocs: since v0.5.0 ghyaml-adopt.yml and
 // ghyaml-rotate.yml serve kind org too. docs/ci.md names every secret they
 // declare, no longer calls them kind user only or says an organization has
-// no such caller, and describes the approved adopt pull request (§3.5 of
-// the owner check), rotate's dispatch-on-main rule and the public-scope
-// baseline push, each backed by the workflow that does it.
+// no such caller, and describes the approved adopt pull request (the owner
+// check, docs/ci.md#adopt), rotate's dispatch-on-main rule and the
+// public-scope baseline push, each backed by the workflow that does it.
 func TestEngineAdoptRotateOrgDocs(t *testing.T) {
 	adopt := engineRead(t, ".github/workflows/ghyaml-adopt.yml")
 	rotate := engineRead(t, ".github/workflows/ghyaml-rotate.yml")
@@ -938,7 +938,7 @@ func TestEngineReleaseNotesV050(t *testing.T) {
 	for _, want := range []string{
 		"kind: org", "adopt.yml", "rotate-state-key.yml", "--no-push",
 		"--baseline-only", "--log", "workflow_dispatch on main", "Approve workflows to run",
-		// Design §3.5: which adopt diff to approve, as the PR body says.
+		// docs/ci.md#adopt: which adopt diff to approve, as the PR body says.
 		"whose diff touches nothing but `repos/*.yaml` (and, outside scope `public`, `unsupported.txt`)",
 	} {
 		if !strings.Contains(notes, want) {

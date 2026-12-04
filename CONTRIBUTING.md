@@ -13,11 +13,13 @@ Issues and pull requests are welcome. For a security problem, follow
 
 CI runs these on every pull request; run them before you push:
 
+<!-- BEGIN GEN:checks -->
 ```sh
 go vet ./...
 go test ./...
 tofu fmt -check -recursive terraform
 ```
+<!-- END GEN -->
 
 CI also runs `tofu test` in every `terraform/modules/*` and
 `terraform/root/*` directory (see `.github/workflows/ci.yml` for the
@@ -29,6 +31,11 @@ go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.ym
 ```
 
 and the owner-data check (see [No owner-specific data](#no-owner-specific-data)).
+
+Generated docs: change the source, run `go generate ./...`, review the diff.
+
+Agents, and contributors who want the layout, checks and rails on one page,
+read [AGENTS.md](AGENTS.md).
 
 ## Compatibility
 

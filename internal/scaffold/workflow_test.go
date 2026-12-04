@@ -166,10 +166,10 @@ func runCtx(event, visibility, ref string, inputs map[string]any, plan map[strin
 	}
 }
 
-// The caller shape (design §6.2): triggers, a token with no permissions at
-// the workflow level, a per-ref workflow concurrency group that never
-// cancels, and nothing that runs in the caller itself. The jobs, their
-// permissions and the state group live in the engine's workflows
+// The caller shape (docs/ci.md#architecture): triggers, a token with no
+// permissions at the workflow level, a per-ref workflow concurrency group
+// that never cancels, and nothing that runs in the caller itself. The jobs,
+// their permissions and the state group live in the engine's workflows
 // (engine_workflow_test.go).
 func TestInit_WorkflowTriggersAndConcurrency(t *testing.T) {
 	got := scaffoldedWith(t, gitOpts("private"))
@@ -255,8 +255,8 @@ var callerFiles = []string{ciWorkflow, rotateWorkflow, adoptWorkflow}
 var callee = map[string]string{ciWorkflow: planApplyFile, rotateWorkflow: rotateFile, adoptWorkflow: adoptFile}
 
 // callerPin is a caller's uses: an engine workflow at a full commit SHA with
-// its release tag (design §8.1). The tag may be a release candidate: the
-// canary pins one.
+// its release tag (docs/ci.md#architecture). The tag may be a release
+// candidate: the canary pins one.
 var callerPin = regexp.MustCompile(`^[^@\s]+/\.github/workflows/ghyaml-[a-z-]+\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+(-rc\.\d+)?$`)
 
 // scopeCallers renders a config repo of scope vis with runner and returns
@@ -279,7 +279,7 @@ func scopeCallers(t *testing.T, vis, runner string) (map[string]workflow, map[st
 
 // Each caller passes only inputs and secrets its engine workflow declares
 // (an undeclared one fails the call) and every one that workflow requires
-// (design §8.5).
+// (docs/reference/ci-workflows.md lists both).
 func TestCallers_ContractSubset(t *testing.T) {
 	sets := map[string]map[string]workflow{}
 	for _, vis := range []string{"public", "private", "all"} {
@@ -332,7 +332,8 @@ func TestCallers_ContractSubset(t *testing.T) {
 }
 
 // Every caller pins its engine workflow by the tagged commit, built from
-// the engine's module path (never a typed owner name, design §9).
+// the engine's module path (never a typed owner name,
+// CONTRIBUTING.md#no-owner-specific-data).
 func TestCallers_UsesPinnedTaggedSHA(t *testing.T) {
 	for _, vis := range []string{"public", "private"} {
 		ws, raw := scopeCallers(t, vis, "")
@@ -372,10 +373,10 @@ func TestCallers_UsesPinnedTaggedSHA(t *testing.T) {
 	}
 }
 
-// The callers hold no job logic (design §6.2): one calling job each with
-// its own permissions, the runner and scope as inputs, the cron only in
-// github-as-code.yml, adopt.yml in every scope (scope public since v0.5.0),
-// and the state repository secret, by name, only in scope public.
+// The callers hold no job logic (docs/ci.md#architecture): one calling job
+// each with its own permissions, the runner and scope as inputs, the cron
+// only in github-as-code.yml, adopt.yml in every scope (scope public since
+// v0.5.0), and the state repository secret, by name, only in scope public.
 func TestCallers_Shape(t *testing.T) {
 	for _, vis := range []string{"public", "private", "all"} {
 		for _, runner := range []string{"", testRunner} {
@@ -453,7 +454,7 @@ func keysOf[V any](m map[string]V) []string {
 
 // Dependabot keeps the gomod entry (the engine bump is the security signal)
 // and has no github-actions entry: moving a caller's engine pin alone would
-// always fail the skew check (design §8.2, Q4). In a config repo with
+// always fail the skew check (docs/ci.md#architecture). In a config repo with
 // callers it is a managed file.
 func TestDependabot_NoGithubActions(t *testing.T) {
 	for name, o := range map[string]InitOptions{"user git": gitOpts("private"), "user s3": opts("user"), "org s3": opts("org")} {
@@ -479,11 +480,11 @@ func TestDependabot_NoGithubActions(t *testing.T) {
 	}
 }
 
-// A public-scope config repo runs its CI on GitHub-hosted runners only
-// (design §6.2 validate rules): init refuses another runner before it writes
-// or resolves anything; a runner is refused outside user git and org git
-// (org: not in scope public), and one that is not a plain label is refused
-// everywhere.
+// A public-scope config repo runs its CI on GitHub-hosted runners only:
+// init refuses another runner
+// before it writes or resolves anything; a runner is refused outside user
+// git and org git (org: not in scope public), and one that is not a plain
+// label is refused everywhere.
 func TestInit_RefusesSelfHostedRunnerInPublicScope(t *testing.T) {
 	useFakeGo(t)
 	for name, tc := range map[string]struct {

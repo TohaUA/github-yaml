@@ -1,5 +1,5 @@
-# github-yaml reusable workflow: adopt existing repositories in CI (design
-# §6.4).
+# github-yaml reusable workflow: adopt existing repositories in CI
+# (docs/ci.md#adopt).
 #
 # Called only by a config repository's adopt.yml, which `init` and `upgrade`
 # render and pin to a tagged commit of this file (docs/ci.md). It is never
@@ -16,7 +16,7 @@
 # the owner (for kind org, an organization owner) approves its run, is the
 # review; the merge applies through the normal gating.
 #
-# Rules (design §6.1): every job declares its permissions and runs on
+# Rules: every job declares its permissions and runs on
 # inputs.runner; inputs.* and github.event.* reach a script only through env;
 # the state secrets reach only step env; never pull_request_target, never
 # secrets: inherit, never GH_TOKEN (the engine would prefer it).

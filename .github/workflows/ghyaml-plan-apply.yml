@@ -5,7 +5,7 @@
 # never triggered in this repository. It holds no owner data: the runner, the
 # scope and the secrets come from the caller.
 #
-# Rules (design §6.1): every job declares its permissions and runs on
+# Rules: every job declares its permissions and runs on
 # inputs.runner; inputs.* and github.event.* reach a script only through env;
 # the state secrets reach only step env; never pull_request_target, never
 # secrets: inherit, never GH_TOKEN (the engine would prefer it).
@@ -103,7 +103,7 @@ on:
         description: safe or unsafe
         value: ${{ jobs.plan.outputs.class }}
       plan_digest:
-        description: The plan's content digest, 64 hex (the summary's # digest trailer)
+        description: "The plan's content digest, 64 hex (the summary's # digest trailer)"
         value: ${{ jobs.plan.outputs.plan_digest }}
 
 # The go.mod version of the engine, minus any prerelease suffix, must equal
@@ -559,7 +559,8 @@ jobs:
               echo "$d"
             } >> "$GITHUB_OUTPUT"
           fi
-      # Disabled schedules in other repositories (ci.watch, design §6.8).
+      # Disabled schedules in other repositories (ci.watch,
+      # docs/ci.md#drift-and-disabled-schedules).
       - name: Watch workflows
         if: ${{ !cancelled() && github.event_name == 'schedule' && needs.preflight.outputs.validate_only != 'true' }}
         env:
@@ -727,10 +728,11 @@ jobs:
           exit "$missing"
       # A non-empty approve_digest must be the plan job's digest, in every
       # class and scope; an unsafe plan in a repository that is not public
-      # needs it (design §6.3), unless UNSAFE is auto (ci.unsafe auto, which
-      # Validate bound to github-yaml.yaml) and, for kind user, the owner
-      # started and re-ran the run, as the job's if requires. VIS is the
-      # live visibility, the one signal the job's if and environment use too.
+      # needs it (docs/ci.md#gating), unless UNSAFE is auto (ci.unsafe auto,
+      # which Validate bound to github-yaml.yaml) and, for kind user, the
+      # owner started and re-ran the run, as the job's if requires. VIS is
+      # the live visibility, the one signal the job's if and environment use
+      # too.
       - name: Approve
         env:
           APPROVE: ${{ inputs.approve_digest }}

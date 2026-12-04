@@ -9,7 +9,7 @@ import (
 
 // The caller pin is the commit the release tag points to, read from the Go
 // proxy's Origin and from git ls-remote; a disagreement or no answer at all
-// is refused, never guessed (design §8.1).
+// is refused, never guessed.
 func TestResolveSHA(t *testing.T) {
 	const (
 		commit = "0123456789abcdef0123456789abcdef01234567"

@@ -1,10 +1,11 @@
 // Package apistep is the stateless REST step for the repository settings
 // provider integrations/github 6.13.0 has no resource for: the repo file's
-// `community` section (design §3). It runs next to the OpenTofu plan of a
-// repo stack and keeps no state: Plan reads the live value of every key the
-// effective config manages and records the writes that would make GitHub
-// match, Save writes that diff next to the stack's .tfplan, and Apply, after
-// the OpenTofu apply, sends the writes and reads every value back.
+// `community` section (docs/reference/config/repo.md#community). It runs
+// next to the OpenTofu plan of a repo stack and keeps no state: Plan reads
+// the live value of every key the effective config manages and records the
+// writes that would make GitHub match, Save writes that diff next to the
+// stack's .tfplan, and Apply, after the OpenTofu apply, sends the writes and
+// reads every value back.
 //
 // Endpoints and enums are taken from GitHub's REST description,
 // github/rest-api-description descriptions/api.github.com/api.github.com.json

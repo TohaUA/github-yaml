@@ -1,0 +1,6 @@
+package fixture
+
+// Every rendered config README has this section.
+func good() string {
+	return `state locked (config repo README "After exit 75")`
+}

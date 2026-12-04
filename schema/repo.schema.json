@@ -7,18 +7,21 @@
   "additionalProperties": false,
   "properties": {
     "description": {
+      "description": "Repository description. Absent = null, the module default.",
       "type": [
         "string",
         "null"
       ]
     },
     "homepage": {
+      "description": "Repository homepage URL (the provider's homepage_url). Absent = null, the module default.",
       "type": [
         "string",
         "null"
       ]
     },
     "visibility": {
+      "description": "private or public. Absent = private, the module default (GitHub's own default for a new repository is public). validate reports an effective visibility outside github-yaml.yaml repos.visibility.",
       "enum": [
         "private",
         "public"
@@ -29,6 +32,7 @@
       "type": "boolean"
     },
     "is_template": {
+      "description": "Marks the repository as a template repository. Absent = false.",
       "type": "boolean"
     },
     "allow_forking": {
@@ -39,18 +43,22 @@
       ]
     },
     "template": {
+      "description": "Create-only: the template repository this repository is generated from. Absent or null = none. Per repository: validate refuses it in defaults.yaml and together with fork.",
       "$ref": "#/$defs/template"
     },
     "fork": {
+      "description": "Create-only: the public repository this repository is forked from. Absent or null = not a fork. Per repository: validate refuses it in defaults.yaml, together with template, and with an effective visibility other than public.",
       "$ref": "#/$defs/fork"
     },
     "topics": {
+      "description": "Repository topics. The list is replaced whole: a repo file's list replaces the defaults.yaml list. Absent from both files = [], the module default (no topics).",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "default_branch": {
+      "description": "Name of the default branch (github_branch_default). Absent = main.",
       "type": "string"
     },
     "dependabot": {
@@ -59,28 +67,34 @@
       "additionalProperties": false,
       "required": ["ecosystems"],
       "properties": {
-        "ecosystems": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        "ecosystems": {"description": "Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "features": {
+      "description": "Repository features: issues, wiki, projects and discussions. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/features"
     },
     "merge": {
+      "description": "Merge methods, auto-merge, branch updates and the default titles and messages of merge commits. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/merge"
     },
     "security": {
+      "description": "Dependabot alerts, Dependabot security updates and secret scanning. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/security"
     },
     "actions": {
+      "description": "GitHub Actions permissions of the repository and the default permissions of GITHUB_TOKEN; always managed. Merged one level deep with defaults.yaml; a key set in neither file takes the module default.",
       "$ref": "#/$defs/actions"
     },
     "pages": {
+      "description": "GitHub Pages site. Merged one level deep with defaults.yaml. null, or absent from both files, = not managed: a live site is left as it is.",
       "$ref": "#/$defs/pages"
     },
     "rulesets": {
       "description": "ruleset name -> definition.",
       "type": "object",
       "additionalProperties": {
+        "description": "One repository ruleset (github_repository_ruleset), named by its key. A repo-file entry replaces the defaults.yaml entry of the same name whole; null removes it.",
         "$ref": "#/$defs/ruleset"
       }
     },
@@ -88,16 +102,19 @@
       "description": "branch pattern -> definition.",
       "type": "object",
       "additionalProperties": {
+        "description": "One classic branch protection rule (github_branch_protection) for the branch pattern in its key; adoption only, new rules belong in rulesets. A repo-file entry replaces the defaults.yaml entry of the same pattern whole; null removes it.",
         "$ref": "#/$defs/branch_protection"
       }
     },
     "access": {
+      "description": "Collaborators and teams with access to the repository, managed authoritatively (github_repository_collaborators). collaborators and teams are each merged by key with defaults.yaml. null, or absent from both files, = not managed; a repo-file null overrides defaults.yaml.",
       "$ref": "#/$defs/access"
     },
     "deploy_keys": {
       "description": "key title -> definition.",
       "type": "object",
       "additionalProperties": {
+        "description": "One deploy key (github_repository_deploy_key), titled by its key. A repo-file entry replaces the defaults.yaml entry of the same title whole; null removes it.",
         "$ref": "#/$defs/deploy_key"
       }
     },
@@ -108,6 +125,7 @@
         "pattern": "^[A-Z_][A-Z0-9_]*$"
       },
       "additionalProperties": {
+        "description": "Value of the Actions variable named by its key (github_actions_variable). null removes a defaults.yaml entry.",
         "$ref": "#/$defs/variable"
       }
     },
@@ -115,6 +133,7 @@
       "description": "environment name -> definition.",
       "type": "object",
       "additionalProperties": {
+        "description": "One deployment environment (github_repository_environment), named by its key. A repo-file entry replaces the defaults.yaml entry of the same name whole; null removes it. Required reviewers, prevent_self_review and can_admins_bypass are not managed: whatever GitHub has stays.",
         "$ref": "#/$defs/environment"
       }
     },
@@ -122,6 +141,7 @@
       "description": "environment name -> branch patterns.",
       "type": "object",
       "additionalProperties": {
+        "description": "Branch patterns that may deploy to the environment named by its key, one github_repository_environment_deployment_policy each. validate allows them only for an environment with branch_policy: custom.",
         "$ref": "#/$defs/branch_patterns"
       }
     },
@@ -132,10 +152,12 @@
         "null"
       ],
       "additionalProperties": {
+        "description": "One label (github_issue_labels), named by its key. A repo-file entry replaces the defaults.yaml entry of the same name whole; null removes it.",
         "$ref": "#/$defs/label"
       }
     },
     "community": {
+      "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply. null, or absent from both files, = none managed.",
       "$ref": "#/$defs/community"
     },
     "runner_group": {
@@ -201,12 +223,15 @@
       "additionalProperties": false,
       "properties": {
         "owner": {
+          "description": "Owner (user or organization) of the template repository.",
           "type": "string"
         },
         "repo": {
+          "description": "Name of the template repository.",
           "type": "string"
         },
         "include_all_branches": {
+          "description": "Copy every branch of the template, not only its default branch. Absent = false.",
           "type": "boolean"
         }
       },
@@ -224,9 +249,11 @@
       "additionalProperties": false,
       "properties": {
         "owner": {
+          "description": "Owner (user or organization) of the parent repository.",
           "type": "string"
         },
         "repo": {
+          "description": "Name of the parent repository.",
           "type": "string"
         },
         "sync": {
@@ -249,15 +276,19 @@
       "additionalProperties": false,
       "properties": {
         "issues": {
+          "description": "Issues on (the provider's has_issues). Absent = true.",
           "type": "boolean"
         },
         "wiki": {
+          "description": "Wiki on (has_wiki). Absent = true.",
           "type": "boolean"
         },
         "projects": {
+          "description": "Repository projects on (has_projects). Absent = true.",
           "type": "boolean"
         },
         "discussions": {
+          "description": "Discussions on (has_discussions). Absent = false.",
           "type": "boolean"
         }
       }
@@ -267,30 +298,38 @@
       "additionalProperties": false,
       "properties": {
         "merge_commit": {
+          "description": "Allow merge commits for pull requests. Absent = true. Not sent for an archived repository.",
           "type": "boolean"
         },
         "squash": {
+          "description": "Allow squash merging for pull requests. Absent = true. Not sent for an archived repository.",
           "type": "boolean"
         },
         "rebase": {
+          "description": "Allow rebase merging for pull requests. Absent = true. Not sent for an archived repository.",
           "type": "boolean"
         },
         "auto_merge": {
+          "description": "Allow auto-merge on pull requests. Absent = false. Not sent for an archived repository.",
           "type": "boolean"
         },
         "delete_branch_on_merge": {
+          "description": "Delete a pull request's head branch after it is merged. Absent = false. Not sent for an archived repository.",
           "type": "boolean"
         },
         "update_branch": {
+          "description": "Always suggest updating pull request branches (allow_update_branch). Absent = false. Not sent for an archived repository.",
           "type": "boolean"
         },
         "squash_title": {
+          "description": "Default title of a squash merge commit (squash_merge_commit_title). Absent = COMMIT_OR_PR_TITLE. Not sent for an archived repository.",
           "enum": [
             "PR_TITLE",
             "COMMIT_OR_PR_TITLE"
           ]
         },
         "squash_message": {
+          "description": "Default message of a squash merge commit (squash_merge_commit_message). Absent = COMMIT_MESSAGES. Not sent for an archived repository.",
           "enum": [
             "PR_BODY",
             "COMMIT_MESSAGES",
@@ -298,12 +337,14 @@
           ]
         },
         "merge_title": {
+          "description": "Default title of a merge commit (merge_commit_title). Absent = MERGE_MESSAGE. Not sent for an archived repository.",
           "enum": [
             "PR_TITLE",
             "MERGE_MESSAGE"
           ]
         },
         "merge_message": {
+          "description": "Default message of a merge commit (merge_commit_message). Absent = PR_TITLE. Not sent for an archived repository.",
           "enum": [
             "PR_BODY",
             "PR_TITLE",
@@ -311,6 +352,7 @@
           ]
         },
         "web_commit_signoff_required": {
+          "description": "Require contributors to sign off on commits made in the web interface. Absent = false. Not sent for an archived repository.",
           "type": "boolean"
         }
       }
@@ -320,11 +362,11 @@
       "additionalProperties": false,
       "properties": {
         "vulnerability_alerts": {
-          "description": "Dependabot alerts: github_repository_vulnerability_alerts. Ignored for an archived repository (validate warns).",
+          "description": "Dependabot alerts on (github_repository_vulnerability_alerts). Absent = false. Ignored for an archived repository (validate warns).",
           "type": "boolean"
         },
         "dependabot_security_updates": {
-          "description": "Dependabot security updates: github_repository_dependabot_security_updates. Ignored for an archived repository (validate warns; GitHub turns them off on archive).",
+          "description": "Dependabot security updates on (github_repository_dependabot_security_updates). Absent = false. A repository created with this and vulnerability_alerts both off gets no resource, and plans leave it unmanaged until one of them is turned on; a repository whose state already holds the resource keeps it. Ignored for an archived repository (validate warns; GitHub turns them off on archive, and plans forget the resource).",
           "type": "boolean"
         },
         "secret_scanning": {
@@ -350,9 +392,11 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {
+          "description": "GitHub Actions on for the repository (github_actions_repository_permissions). Absent = true.",
           "type": "boolean"
         },
         "allowed": {
+          "description": "Which actions and reusable workflows may run: all, local_only (the owner's own only) or selected (the allow-list in selected). Absent = all. Sent only while enabled is true.",
           "enum": [
             "all",
             "local_only",
@@ -360,15 +404,18 @@
           ]
         },
         "default_token": {
+          "description": "Default permissions of GITHUB_TOKEN in workflows: read or write (github_workflow_repository_permissions). Absent = read.",
           "enum": [
             "read",
             "write"
           ]
         },
         "can_approve_prs": {
+          "description": "Let GitHub Actions workflows create and approve pull requests. Absent = false.",
           "type": "boolean"
         },
         "selected": {
+          "description": "Allow-list for allowed: selected, sent only while enabled is true. Absent or null = no allow-list sent. validate refuses it unless the effective allowed is selected.",
           "$ref": "#/$defs/actions_selected"
         }
       }
@@ -382,12 +429,15 @@
       "additionalProperties": false,
       "properties": {
         "github_owned_allowed": {
+          "description": "Allow actions created by GitHub. Required in the allow-list.",
           "type": "boolean"
         },
         "verified_allowed": {
+          "description": "Allow actions from Marketplace verified creators. Absent = false.",
           "type": "boolean"
         },
         "patterns_allowed": {
+          "description": "Further actions and reusable workflows to allow, as GitHub's owner/repository patterns (for example acme-org/*). Absent = [].",
           "type": "array",
           "items": {
             "type": "string"
@@ -407,24 +457,28 @@
       "additionalProperties": false,
       "properties": {
         "build_type": {
+          "description": "How the site is built: legacy (from a branch) or workflow (by a GitHub Actions workflow). Absent = workflow.",
           "enum": [
             "legacy",
             "workflow"
           ]
         },
         "source_branch": {
+          "description": "Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy and refuses it when build_type is workflow.",
           "type": [
             "string",
             "null"
           ]
         },
         "source_path": {
+          "description": "Directory in source_branch the site is built from. Sent only with source_branch. Absent = null.",
           "type": [
             "string",
             "null"
           ]
         },
         "cname": {
+          "description": "Custom domain of the site. Absent = null.",
           "type": [
             "string",
             "null"
@@ -441,12 +495,14 @@
       "additionalProperties": false,
       "properties": {
         "target": {
+          "description": "What the ruleset applies to: branch or tag refs. Absent = branch.",
           "enum": [
             "branch",
             "tag"
           ]
         },
         "enforcement": {
+          "description": "active (enforced), evaluate (reported only) or disabled. Absent = active.",
           "enum": [
             "active",
             "evaluate",
@@ -454,24 +510,28 @@
           ]
         },
         "include": {
+          "description": "Ref name patterns the ruleset applies to (conditions.ref_name.include). Absent = [\"~DEFAULT_BRANCH\"].",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "exclude": {
+          "description": "Ref name patterns excluded from the ruleset (conditions.ref_name.exclude). Absent = [].",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "bypass": {
+          "description": "Actors that may bypass the ruleset, passed through verbatim. Absent = none.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/bypass_actor"
           }
         },
         "rules": {
+          "description": "The rules of the ruleset. Absent or null = no rule set; a rule left unset is not sent.",
           "$ref": "#/$defs/ruleset_rules"
         }
       }
@@ -481,6 +541,7 @@
       "additionalProperties": false,
       "properties": {
         "actor_type": {
+          "description": "Kind of actor that may bypass the ruleset.",
           "enum": [
             "RepositoryRole",
             "Team",
@@ -492,9 +553,11 @@
           ]
         },
         "actor_id": {
+          "description": "ID of the actor (for example a repository role, team or GitHub App ID), as GitHub reports it. Absent = not sent.",
           "type": "integer"
         },
         "mode": {
+          "description": "When the actor may bypass: always, pull_request (only through a pull request) or exempt. The provider's bypass_mode.",
           "enum": [
             "always",
             "pull_request",
@@ -512,30 +575,39 @@
       "additionalProperties": false,
       "properties": {
         "creation": {
+          "description": "Only bypass actors may create matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "update": {
+          "description": "Only bypass actors may update matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "update_allows_fetch_and_merge": {
+          "description": "Option of the update rule: a matching branch may still pull changes from its upstream repository. Matters only with update: true. Absent = not sent.",
           "type": "boolean"
         },
         "deletion": {
+          "description": "Only bypass actors may delete matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "non_fast_forward": {
+          "description": "Block force pushes to matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "required_linear_history": {
+          "description": "Block merge commits on matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "required_signatures": {
+          "description": "Require signed commits on matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "pull_request": {
+          "description": "The pull request rule: changes reach matching refs only through a pull request. Absent = not sent.",
           "$ref": "#/$defs/ruleset_pull_request"
         },
         "required_checks": {
+          "description": "The required status checks rule (the provider's required_status_checks). Absent = not sent. validate requires at least one entry in checks.",
           "$ref": "#/$defs/ruleset_required_checks"
         }
       }
@@ -545,19 +617,24 @@
       "additionalProperties": false,
       "properties": {
         "required_approvals": {
+          "description": "Approving reviews a pull request needs (required_approving_review_count). Absent = not sent.",
           "type": "integer",
           "minimum": 0
         },
         "dismiss_stale": {
+          "description": "Dismiss approvals when new commits are pushed (dismiss_stale_reviews_on_push). Absent = not sent.",
           "type": "boolean"
         },
         "code_owner_review": {
+          "description": "Require a review from a code owner (require_code_owner_review). Absent = not sent.",
           "type": "boolean"
         },
         "last_push_approval": {
+          "description": "The most recent push must be approved by someone other than its author (require_last_push_approval). Absent = not sent.",
           "type": "boolean"
         },
         "resolve_threads": {
+          "description": "All review threads must be resolved before merging (required_review_thread_resolution). Absent = not sent.",
           "type": "boolean"
         }
       }
@@ -567,9 +644,11 @@
       "additionalProperties": false,
       "properties": {
         "strict": {
+          "description": "Branches must be up to date with the target before merging (strict_required_status_checks_policy). Absent = not sent.",
           "type": "boolean"
         },
         "checks": {
+          "description": "The status checks that must pass, one required_check each; at least one.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -583,9 +662,11 @@
       "additionalProperties": false,
       "properties": {
         "context": {
+          "description": "Name (context) of the status check.",
           "type": "string"
         },
         "integration_id": {
+          "description": "ID of the GitHub App the check must come from. Absent = not sent.",
           "type": "integer"
         }
       },
@@ -602,24 +683,31 @@
       "additionalProperties": false,
       "properties": {
         "enforce_admins": {
+          "description": "Apply the protection to administrators too. Absent = not sent.",
           "type": "boolean"
         },
         "require_signed_commits": {
+          "description": "Require signed commits. Absent = not sent.",
           "type": "boolean"
         },
         "required_linear_history": {
+          "description": "Block merge commits. Absent = not sent.",
           "type": "boolean"
         },
         "allows_deletions": {
+          "description": "Allow deleting matching branches. Absent = not sent.",
           "type": "boolean"
         },
         "allows_force_pushes": {
+          "description": "Allow force pushes to matching branches. Absent = not sent.",
           "type": "boolean"
         },
         "required_status_checks": {
+          "description": "Status checks that must pass before merging. Absent = none sent.",
           "$ref": "#/$defs/branch_protection_status_checks"
         },
         "required_pull_request_reviews": {
+          "description": "Pull request reviews required before merging. Absent = none sent.",
           "$ref": "#/$defs/branch_protection_reviews"
         }
       }
@@ -629,9 +717,11 @@
       "additionalProperties": false,
       "properties": {
         "strict": {
+          "description": "Branches must be up to date with the base branch before merging. Absent = not sent.",
           "type": "boolean"
         },
         "contexts": {
+          "description": "Names (contexts) of the status checks that must pass. Absent = not sent.",
           "type": "array",
           "items": {
             "type": "string"
@@ -644,16 +734,20 @@
       "additionalProperties": false,
       "properties": {
         "required_approving_review_count": {
+          "description": "Approving reviews a pull request needs. Absent = not sent.",
           "type": "integer",
           "minimum": 0
         },
         "dismiss_stale_reviews": {
+          "description": "Dismiss approvals when new commits are pushed. Absent = not sent.",
           "type": "boolean"
         },
         "require_code_owner_reviews": {
+          "description": "Require a review from a code owner. Absent = not sent.",
           "type": "boolean"
         },
         "require_last_push_approval": {
+          "description": "The most recent push must be approved by someone other than its author. Absent = not sent.",
           "type": "boolean"
         }
       }
@@ -670,6 +764,7 @@
           "description": "login -> permission. User owners: GitHub only knows push.",
           "type": "object",
           "additionalProperties": {
+            "description": "Permission of the collaborator whose login is the key. null removes a defaults.yaml entry.",
             "$ref": "#/$defs/permission"
           }
         },
@@ -677,6 +772,7 @@
           "description": "team slug -> permission. Orgs only.",
           "type": "object",
           "additionalProperties": {
+            "description": "Permission of the team whose slug is the key. null removes a defaults.yaml entry.",
             "$ref": "#/$defs/permission"
           }
         }
@@ -699,9 +795,11 @@
       "additionalProperties": false,
       "properties": {
         "key": {
+          "description": "The public SSH key.",
           "type": "string"
         },
         "read_only": {
+          "description": "Read-only key (false grants write access). Absent = true, the provider default.",
           "type": "boolean"
         }
       },
@@ -725,10 +823,12 @@
       "additionalProperties": false,
       "properties": {
         "wait_timer": {
+          "description": "Minutes a job that uses the environment waits before it runs. Absent = not sent.",
           "type": "integer",
           "minimum": 0
         },
         "branch_policy": {
+          "description": "Which branches may deploy: protected (protected branches only), custom (the patterns in environment_branch_patterns) or none (no branch policy). Absent = none. validate requires at least one pattern for custom.",
           "enum": [
             "protected",
             "custom",
@@ -751,6 +851,7 @@
           "pattern": "^[0-9a-fA-F]{6}$"
         },
         "description": {
+          "description": "Label description. Absent = none.",
           "type": "string"
         }
       },

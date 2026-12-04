@@ -101,6 +101,8 @@ sections by name.
 
 ## Configuration
 
+Every key of every config file, with its type, default and description: [docs/reference/config/](docs/reference/config/).
+
 Complete, validated config repos for a user and an organization are in
 [`examples/`](examples/).
 
@@ -140,6 +142,8 @@ running engine's version. `validate` uses the schemas embedded in the
 engine, so it needs no network.
 
 ## Commands
+
+Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](docs/reference/exit-codes.md).
 
 | Command | Does |
 |---|---|
@@ -488,6 +492,8 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
   state holds a node ID); it plans a create.
 
 ### Plan classification (`adopt-clean`)
+
+Full reference, with every reason and `--require` gate: [docs/reference/plan-output.md](docs/reference/plan-output.md).
 
 `plan` prints the summary line and either `adopt-clean` or the paths that are
 not state-only, from `tofu show -json`:

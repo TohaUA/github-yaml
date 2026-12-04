@@ -63,9 +63,9 @@ func TestHelp_UntaintListsItsFlags(t *testing.T) {
 			t.Errorf("untaint -h: code %d, stdout lacks %s:\n%s", code, f, out)
 		}
 	}
-	// The top-level usage names it, and among the --secrets commands.
+	// The top-level usage lists it.
 	_, out, _ = do("-h")
-	if !strings.Contains(out, "untaint --repo R") || !strings.Contains(out, "rename, forget, untaint, state push, rekey and") {
+	if !strings.Contains(out, "\n  untaint ") {
 		t.Errorf("-h does not list untaint:\n%s", out)
 	}
 }

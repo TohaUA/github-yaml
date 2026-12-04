@@ -71,6 +71,8 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 
 ## Inputs and secrets
 
+Full reference: [docs/reference/ci-workflows.md](reference/ci-workflows.md) and [token permissions](reference/permissions.md).
+
 | Workflow | Input | Type | Meaning |
 |---|---|---|---|
 | all | `runner` | string, required | `ci.runner` |

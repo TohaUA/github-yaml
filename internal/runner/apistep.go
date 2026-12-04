@@ -15,11 +15,12 @@ import (
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
-// The API step (internal/apistep, design §3): a repo stack's `community`
-// settings, which provider 6.13.0 has no resource for, are planned next to
-// the stack's .tfplan into APIFile and applied after the OpenTofu apply.
-// Every repo stack's plan writes the file, empty when nothing differs, and
-// apply refuses a repo stack without it, like the .tfplan.
+// The API step (internal/apistep, docs/reference/config/repo.md#community):
+// a repo stack's `community` settings, which provider 6.13.0 has no resource
+// for, are planned next to the stack's .tfplan into APIFile and applied
+// after the OpenTofu apply. Every repo stack's plan writes the file, empty
+// when nothing differs, and apply refuses a repo stack without it, like the
+// .tfplan.
 
 // APIFile is where plan saves a repo stack's API diff, relative to the config
 // dir.
