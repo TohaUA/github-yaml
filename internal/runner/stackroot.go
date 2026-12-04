@@ -16,11 +16,14 @@ import (
 // (design "Decisions after builder check" 3, and the v0.5.0 Pages and
 // Dependabot alerts resources). Provider 6.13.0 deletes every label
 // github_issue_labels holds when the resource is destroyed, deletes the Pages
-// site when github_repository_pages is destroyed, and turns Dependabot alerts
-// off when github_repository_vulnerability_alerts is destroyed. So a repo
-// stack whose state holds one of them while the effective config no longer
-// manages it (labels: key removed, labels: null, or the repo archived;
-// pages: null; alerts: the repo archived) is planned in a per-stack copy of
+// site when github_repository_pages is destroyed, turns Dependabot alerts
+// off when github_repository_vulnerability_alerts is destroyed, and sends
+// DELETE .../automated-security-fixes when
+// github_repository_dependabot_security_updates is destroyed (an archived
+// repository refuses it). So a repo stack whose state holds one of them
+// while the effective config no longer manages it (labels: key removed,
+// labels: null, or the repo archived; pages: null; alerts and security
+// updates: the repo archived) is planned in a per-stack copy of
 // the root. The copy's module lacks the part's file and the copy's root
 // adds a removed block with destroy = false: the plan forgets the resource,
 // and GitHub keeps what it holds. OpenTofu refuses a removed block while the
@@ -35,6 +38,8 @@ type unmanagePart struct {
 	name, moduleFile, importBlock, removedFrom string
 	// cutFile and cut: text another module file holds only because of
 	// this part (a reference to its resource), cut from the copy with it.
+	// Nothing is cut when the copy leaves cutFile out too (another part
+	// leaves it).
 	cutFile, cut string
 }
 
@@ -58,6 +63,9 @@ var unmanageParts = []unmanagePart{
 	{"labels", "labels.tf", labelsImportBlock, "module.repository.github_issue_labels.this", "", ""},
 	{"pages", "pages.tf", importBlock("pages", "module.repository.github_repository_pages.this"), "module.repository.github_repository_pages.this", "", ""},
 	{"vulnerability_alerts", "vulnerability_alerts.tf", importBlock("vulnerability_alerts", "module.repository.github_repository_vulnerability_alerts.this"), "module.repository.github_repository_vulnerability_alerts.this", "security.tf", alertsDependsOn},
+	// security.tf also holds the dependabot_security_updates_managed output,
+	// so no other module file refers to the resource.
+	{"dependabot_security_updates", "security.tf", importBlock("dependabot_security_updates", "module.repository.github_repository_dependabot_security_updates.this"), "module.repository.github_repository_dependabot_security_updates.this", "", ""},
 }
 
 // lookupParts returns the table entries of names, in table order, or an
@@ -156,7 +164,7 @@ func (e *engine) stackRoot(s Stack, parts []string) (string, error) {
 		return "", fmt.Errorf("runner: stack root: %w", err)
 	}
 	for _, p := range ps {
-		if p.cutFile == "" {
+		if p.cutFile == "" || skip[p.cutFile] {
 			continue
 		}
 		f := filepath.Join(base, "terraform", "modules", "repository", p.cutFile)
@@ -206,8 +214,10 @@ func copyFiles(src, dst string, skip func(string) bool) error {
 // unmanagedParts returns, in table order, the parts a repo stack must
 // leave: st (the stack's state) holds the part's module.repository resource
 // and the effective config does not manage it. labels: repofile.Labels says
-// unmanaged; pages: the effective pages is null; vulnerability_alerts: the
-// repository is archived (the module has no alerts resource for one).
+// unmanaged; pages: the effective pages is null; vulnerability_alerts and
+// dependabot_security_updates: the repository is archived (the module has
+// neither resource for one; GitHub turns security updates off on archive,
+// issue #41).
 func (e *engine) unmanagedParts(s Stack, st *tfState) ([]string, error) {
 	if s.Kind != "repo" || st == nil {
 		return nil, nil
@@ -231,13 +241,17 @@ func (e *engine) unmanagedParts(s Stack, st *tfState) ([]string, error) {
 			out = append(out, "pages")
 		}
 	}
-	if st.has("github_repository_vulnerability_alerts") {
+	alerts, updates := st.has("github_repository_vulnerability_alerts"), st.has("github_repository_dependabot_security_updates")
+	if alerts || updates {
 		meta, err := repofile.Effective(e.dir, s.Repo)
 		if err != nil {
 			return nil, err
 		}
-		if meta.Archived {
+		if meta.Archived && alerts {
 			out = append(out, "vulnerability_alerts")
+		}
+		if meta.Archived && updates {
+			out = append(out, "dependabot_security_updates")
 		}
 	}
 	return out, nil

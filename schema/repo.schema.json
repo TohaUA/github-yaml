@@ -315,6 +315,7 @@
           "type": "boolean"
         },
         "dependabot_security_updates": {
+          "description": "Dependabot security updates: github_repository_dependabot_security_updates. Ignored for an archived repository (validate warns; GitHub turns them off on archive).",
           "type": "boolean"
         },
         "secret_scanning": {
