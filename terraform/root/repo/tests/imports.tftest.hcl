@@ -368,6 +368,10 @@ run "vulnerability_alerts_not_imported_when_archived" {
     error_message = "an archived repository's alerts must not be imported: ${jsonencode(output.import_keys)}"
   }
   assert {
+    condition     = !contains(keys(output.import_keys), "dependabot_security_updates")
+    error_message = "an archived repository's Dependabot security updates must not be imported (issue #41): ${jsonencode(output.import_keys)}"
+  }
+  assert {
     condition     = output.import_keys.repository == "old"
     error_message = "the archived repository itself must still be imported"
   }

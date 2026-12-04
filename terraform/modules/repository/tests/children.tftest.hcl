@@ -529,19 +529,25 @@ run "archiving_keeps_children" {
     error_message = "archiving must keep access"
   }
   assert {
-    condition     = length(github_repository_dependabot_security_updates.this) == 1 && length(github_actions_repository_permissions.this) == 1 && length(github_workflow_repository_permissions.this) == 1
-    error_message = "archiving must keep security and Actions settings"
+    condition     = length(github_actions_repository_permissions.this) == 1 && length(github_workflow_repository_permissions.this) == 1
+    error_message = "archiving must keep Actions settings"
   }
   assert {
     condition     = length(github_repository_pages.this) == 1
     error_message = "archiving must keep pages"
   }
-  # The module alone plans this delete. The engine never runs that plan: it
+  # The module alone plans these deletes. The engine never runs that plan: it
   # plans the archive as a forget in a stack root (internal/runner
-  # stackroot.go), never as a delete, so alerts stay as they are.
+  # stackroot.go), never as a delete, so alerts and security updates stay
+  # as they are on GitHub (which turns security updates off on archive,
+  # issue #41).
   assert {
     condition     = length(github_repository_vulnerability_alerts.this) == 0
     error_message = "an archived repository has no alerts resource"
+  }
+  assert {
+    condition     = length(github_repository_dependabot_security_updates.this) == 0
+    error_message = "an archived repository has no security updates resource"
   }
 }
 
