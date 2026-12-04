@@ -1076,7 +1076,7 @@ value.
 
 ### Exit 75
 
-The CLI exits 0 on success; 1 on findings (`validate` problems,
+The CLI exits 0 on success; 1 on findings (`validate` problems, an unmanaged `dependabot` preview,
 repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a

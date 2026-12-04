@@ -23,7 +23,8 @@ func retainDependabot(dir, repo string, live []byte) ([]byte, error) {
 	}
 	var old map[string]any
 	if err = yaml.Unmarshal(raw, &old); err != nil {
-		return nil, err
+		// Explicit export can replace an invalid pre-existing manifest.
+		return live, nil
 	}
 	selection, owned := old["dependabot"]
 	if !owned {
