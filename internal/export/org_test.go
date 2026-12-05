@@ -1,6 +1,7 @@
 package export
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TohaUA/github-yaml/internal/ghapi/ghapitest"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -27,7 +30,19 @@ func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[s
 	if _, err := os.Stat(filepath.Join("testdata", tc, "org", "rulesets.yaml")); err == nil {
 		rulesets = PropertiesOn
 	}
-	out, uns, err := Org(c, "acme-org", admins, props, rulesets)
+	// Likewise the oidc keys of org/org.yaml for the OIDC claims.
+	var oidc OIDC
+	o, err := repofile.OrgOIDC(filepath.Join("testdata", tc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.CustomPropertiesSet {
+		oidc.CustomProperties = PropertiesOn
+	}
+	if o.SubjectClaimsSet {
+		oidc.SubjectClaims = PropertiesOn
+	}
+	out, uns, err := OrgWith(c, "acme-org", admins, props, rulesets, oidc)
 	if err != nil {
 		t.Fatalf("Org: %v", err)
 	}
@@ -420,4 +435,174 @@ func TestExportOrg_RulesetsOptIn(t *testing.T) {
 			t.Errorf("rulesets %d: org/rulesets.yaml written=%v %q, want written=%v ({})", props, ok, b, want)
 		}
 	}
+}
+
+// Opted in to both oidc keys, export writes the organization's inclusion
+// list (sorted, each name spelled as org/custom-properties.yaml spells its
+// definition: GitHub matches inclusion names case-insensitively) and its
+// subject template in GitHub's order. Enterprise-level inclusions are
+// counted; an inclusion whose definition is gone (GitHub keeps it: verified
+// against the GitHub REST API on 2026-12-05) is left out and reported, as
+// is use_immutable_subject, which provider v6.13.0 does not manage.
+func TestExportOrg_OIDC(t *testing.T) {
+	files, uns := exportOrg(t, "org_oidc", []string{"Admin1"})
+	oidc, _ := files["org/org.yaml"]["oidc"].(map[string]any)
+	want := map[string]any{
+		"custom_properties": []any{"team", "tier"},
+		"subject_claims":    []any{"repo", "context", "repo_property_tier"},
+	}
+	if fmt.Sprint(oidc) != fmt.Sprint(want) {
+		t.Fatalf("oidc = %v, want %v", oidc, want)
+	}
+	for _, line := range []string{
+		"org oidc custom properties (enterprise): 1 (not managed)",
+		"org oidc custom property gone: included, but has no organization-level definition; not exported (a plan removes it)",
+		"org oidc use_immutable_subject: true (not managed)",
+	} {
+		if !contains(uns, line) {
+			t.Errorf("unsupported %q lacks %q", uns, line)
+		}
+	}
+}
+
+// Not opted in, export never reads the OIDC endpoints and writes no oidc
+// key. Adopting (no org/org.yaml yet) writes each key only when there is
+// something to adopt that plans no change: a non-empty inclusion list
+// without a dangling inclusion, and a custom subject template whose
+// repo_property_<name> keys are in the written list. Opted in, the list is
+// always written ([] when empty); a key GitHub has no template for (404) is
+// left out and reported.
+func TestExportOrg_OIDCOptIn(t *testing.T) {
+	routes := func(mutate func(map[string]json.RawMessage)) map[string]json.RawMessage {
+		r := loadRoutes(t, "org_base", "org_oidc")
+		mutate(r)
+		return r
+	}
+	const incl = "/orgs/acme-org/actions/oidc/customization/properties/repo"
+	const sub = "/orgs/acme-org/actions/oidc/customization/sub"
+	oidcOf := func(t *testing.T, r map[string]json.RawMessage, mode OIDC) (map[string]any, []string, *ghapitest.Fake) {
+		t.Helper()
+		f, c := newFake(t, r)
+		out, uns, err := OrgWith(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff, mode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := yaml.Unmarshal(out["org/org.yaml"], &doc); err != nil {
+			t.Fatal(err)
+		}
+		o, _ := doc["oidc"].(map[string]any)
+		return o, uns, f
+	}
+
+	t.Run("off", func(t *testing.T) {
+		o, uns, f := oidcOf(t, routes(func(map[string]json.RawMessage) {}), OIDC{})
+		if o != nil {
+			t.Errorf("oidc written without the opt-in: %v", o)
+		}
+		if got := f.Requested("/orgs/acme-org/actions/oidc"); len(got) != 0 {
+			t.Errorf("not opted in, read %v", got)
+		}
+		for _, u := range uns {
+			if strings.Contains(u, "oidc") {
+				t.Errorf("not opted in, unsupported has %q", u)
+			}
+		}
+	})
+	adopt := OIDC{CustomProperties: PropertiesAdopt, SubjectClaims: PropertiesAdopt}
+	t.Run("adopt", func(t *testing.T) {
+		clean := routes(func(r map[string]json.RawMessage) {
+			r[incl] = json.RawMessage(`[{"custom_property_name":"tier","inclusion_source":"organization"}]`)
+		})
+		o, _, _ := oidcOf(t, clean, adopt)
+		if fmt.Sprint(o) != fmt.Sprint(map[string]any{"custom_properties": []any{"tier"}, "subject_claims": []any{"repo", "context", "repo_property_tier"}}) {
+			t.Errorf("adopted %v", o)
+		}
+		// A dangling inclusion: the list is not adopted, and so neither is
+		// a template that names one of its properties.
+		o, uns, _ := oidcOf(t, routes(func(map[string]json.RawMessage) {}), adopt)
+		if o != nil {
+			t.Errorf("adopted %v despite a dangling inclusion", o)
+		}
+		for _, line := range []string{
+			"org oidc custom properties: gone is included without an organization-level definition; oidc.custom_properties not written (not managed)",
+			"org oidc subject template: repo_property_tier names a property oidc.custom_properties does not include; oidc.subject_claims not written (not managed)",
+		} {
+			if !contains(uns, line) {
+				t.Errorf("unsupported %q lacks %q", uns, line)
+			}
+		}
+		// Nothing to adopt: [] and no template (404).
+		empty := routes(func(r map[string]json.RawMessage) {
+			r[incl] = json.RawMessage(`[]`)
+			r[sub] = json.RawMessage(`{"$status":404,"$message":"No Actions OIDC custom sub claim template found for the organization"}`)
+		})
+		if o, _, _ := oidcOf(t, empty, adopt); o != nil {
+			t.Errorf("adopted %v from nothing", o)
+		}
+		// A token that cannot read them: reported, nothing adopted.
+		denied := routes(func(r map[string]json.RawMessage) {
+			r[incl] = json.RawMessage(`{"$status":403}`)
+			r[sub] = json.RawMessage(`{"$status":403}`)
+		})
+		o, uns, _ = oidcOf(t, denied, adopt)
+		if o != nil || !contains(uns, "org oidc custom properties: not readable with this token (HTTP 403 Forbidden)") ||
+			!contains(uns, "org oidc subject template: not readable with this token (HTTP 403 Forbidden)") {
+			t.Errorf("unreadable: adopted %v, unsupported %q", o, uns)
+		}
+	})
+	t.Run("on", func(t *testing.T) {
+		empty := routes(func(r map[string]json.RawMessage) {
+			r[incl] = json.RawMessage(`[]`)
+			r[sub] = json.RawMessage(`{"$status":404,"$message":"No Actions OIDC custom sub claim template found for the organization"}`)
+		})
+		on := OIDC{CustomProperties: PropertiesOn, SubjectClaims: PropertiesOn}
+		o, uns, _ := oidcOf(t, empty, on)
+		if fmt.Sprint(o) != fmt.Sprint(map[string]any{"custom_properties": []any{}}) {
+			t.Errorf("opted in to an empty list: %v", o)
+		}
+		if !contains(uns, "org oidc subject template: none on GitHub (GitHub's default applies); oidc.subject_claims not written") {
+			t.Errorf("unsupported %q lacks the no-template line", uns)
+		}
+		// The committed org.yaml sets subject_claims and GitHub has no
+		// template (404): the committed value is kept, so the written
+		// org.yaml stays opted in (dropping the key opts the config repo
+		// out), and the line says a plan creates the template.
+		committed := on
+		committed.SubjectClaimsCommitted = []string{"repo", "repo_property_tier"}
+		o, uns, _ = oidcOf(t, empty, committed)
+		if fmt.Sprint(o) != fmt.Sprint(map[string]any{"custom_properties": []any{}, "subject_claims": []any{"repo", "repo_property_tier"}}) {
+			t.Errorf("committed subject_claims not kept on a 404: %v", o)
+		}
+		if !contains(uns, "org oidc subject template: none on GitHub (GitHub's default applies); oidc.subject_claims kept as committed (a plan creates the template)") {
+			t.Errorf("unsupported %q lacks the kept-as-committed line", uns)
+		}
+		// An organization inclusion of an enterprise-level definition
+		// (org_oidc: cost_center) is not dangling, in both modes: it is
+		// reported as not managed and not written, and the rest is.
+		entIncl := routes(func(r map[string]json.RawMessage) {
+			r[incl] = json.RawMessage(`[{"custom_property_name":"tier","inclusion_source":"organization"},{"custom_property_name":"cost_center","inclusion_source":"organization"}]`)
+		})
+		for _, mode := range []OIDC{on, adopt} {
+			o, uns, _ := oidcOf(t, entIncl, mode)
+			if fmt.Sprint(o["custom_properties"]) != fmt.Sprint([]any{"tier"}) {
+				t.Errorf("mode %v: custom_properties %v, want [tier]", mode, o["custom_properties"])
+			}
+			if !contains(uns, "org oidc custom property cost_center: enterprise-level (not managed)") {
+				t.Errorf("mode %v: unsupported %q lacks the enterprise-level line", mode, uns)
+			}
+			for _, u := range uns {
+				if strings.Contains(u, "cost_center") && strings.Contains(u, "organization-level definition") {
+					t.Errorf("mode %v: cost_center reported as dangling: %q", mode, u)
+				}
+			}
+		}
+		// Opted in, an unreadable list fails the export: writing org.yaml
+		// without the key would opt the config repo out.
+		denied := routes(func(r map[string]json.RawMessage) { r[incl] = json.RawMessage(`{"$status":403}`) })
+		_, c := newFake(t, denied)
+		if _, _, err := OrgWith(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff, OIDC{CustomProperties: PropertiesOn}); err == nil || !strings.Contains(err.Error(), "oidc.custom_properties") {
+			t.Errorf("unreadable when opted in: err %v", err)
+		}
+	})
 }

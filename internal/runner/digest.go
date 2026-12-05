@@ -89,6 +89,14 @@ func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, err
 	for _, cl := range api.ClearProperties {
 		out = append(out, fmt.Sprintf("%s api:custom_properties.%s PATCH want=%s", stack, cl.Name, hashHex([]byte("null"))))
 	}
+	if o := api.OIDCCustomProperties; o != nil {
+		for _, n := range o.Add {
+			out = append(out, fmt.Sprintf("%s api:oidc.custom_properties.%s POST want=%s", stack, n, hashHex([]byte("true"))))
+		}
+		for _, n := range o.Delete {
+			out = append(out, fmt.Sprintf("%s api:oidc.custom_properties.%s DELETE want=%s", stack, n, hashHex([]byte("null"))))
+		}
+	}
 	sort.Strings(out)
 	return out, nil
 }

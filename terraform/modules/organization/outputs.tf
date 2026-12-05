@@ -22,3 +22,8 @@ output "ruleset_names" {
   description = "Names of the managed organization rulesets."
   value       = sort(keys(github_organization_ruleset.this))
 }
+
+output "oidc_subject_claims" {
+  description = "include_claim_keys of the managed OIDC subject claim template; null when org.yaml has no oidc.subject_claims."
+  value       = one(github_actions_organization_oidc_subject_claim_customization_template.this[*].include_claim_keys)
+}

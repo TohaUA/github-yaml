@@ -620,9 +620,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	var clears []apistep.PropertyClear
+	var st *tfState
 	if s.Kind == "repo" {
-		st, err := e.checkRecreated(s, ids, log)
-		if err != nil {
+		if st, err = e.checkRecreated(s, ids, log); err != nil {
 			return res, err
 		}
 		if clears, err = e.repoPropertyClears(s, props, st); err != nil {
@@ -634,34 +634,41 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := e.archivedOnGitHubWithAlerts(s, ids, st); err != nil {
 			return res, err
 		}
-		// Leaving a part (labels, Pages, alerts): plan in the stack root
-		// (stackRoot), initialised like the shared one, and record the
-		// parts for apply.
-		parts, err := e.unmanagedParts(s, st)
+	} else {
+		// The org state is pulled only for org rulesets (opted in, with a
+		// live branch or tag ruleset) and while org.yaml has no
+		// oidc.subject_claims (a template in state must then be forgotten,
+		// never deleted: unmanagedParts).
+		oidc, err := repofile.OrgOIDC(e.dir)
 		if err != nil {
 			return res, err
 		}
-		if len(parts) > 0 {
-			if chdir, err = e.stackRoot(s, parts); err != nil {
+		if _, ok := ids["rulesets"]; ok || !oidc.SubjectClaimsSet {
+			if st, err = e.checkRecreated(s, ids, log); err != nil {
 				return res, err
 			}
-			if err := e.retryStack(s, "init", func() (string, error) {
-				return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
-			}); err != nil {
-				return res, err
-			}
-			if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
-				return res, err
-			}
-			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
-	} else if _, ok := ids["rulesets"]; ok {
-		// Org rulesets (opted in, with a live branch or tag ruleset): the
-		// state is pulled only then, so an org that has not opted in makes
-		// the same OpenTofu calls as before.
-		if _, err := e.checkRecreated(s, ids, log); err != nil {
+	}
+	// Leaving a part (repo: labels, Pages, alerts; org: the OIDC subject
+	// template): plan in the stack root (stackRoot), initialised like the
+	// shared one, and record the parts for apply.
+	parts, err := e.unmanagedParts(s, st)
+	if err != nil {
+		return res, err
+	}
+	if len(parts) > 0 {
+		if chdir, err = e.stackRoot(s, parts); err != nil {
 			return res, err
 		}
+		if err := e.retryStack(s, "init", func() (string, error) {
+			return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
+		}); err != nil {
+			return res, err
+		}
+		if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
+			return res, err
+		}
+		logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 	}
 	planArgs, err := e.withDependabotLabels(s, e.planArgs(s))
 	if err != nil {
@@ -735,6 +742,8 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if api, err = e.planAPI(s, &res, pf, clears); err != nil {
 			return res, err
 		}
+	} else if api, err = e.planOrgAPI(&res, pf); err != nil {
+		return res, err
 	}
 	if res.ChangeLines, err = changeLines(name, js, api); err != nil {
 		return res, err
@@ -1082,13 +1091,13 @@ func (e *engine) apply(s Stack) error {
 	if err != nil {
 		return stackErr(s, err)
 	}
-	// A repo stack's API diff must be the one planned with this plan file,
-	// and its writer must exist, before OpenTofu writes anything.
-	var diff apistep.Diff
-	if s.Kind == "repo" {
-		if diff, err = e.loadAPIDiff(s); err != nil {
-			return err
-		}
+	// A stack's API diff must be the one planned with this plan file, and
+	// its writer must exist, before OpenTofu writes anything.
+	diff, hasDiff, err := e.stackAPIDiff(s)
+	if err != nil {
+		return err
+	}
+	if hasDiff {
 		if err := diff.Matches(pf); err != nil {
 			return stackErr(s, err)
 		}
@@ -1280,6 +1289,14 @@ func (e *engine) resolveImports(s Stack) (ids imports.Map, props map[string][]st
 		}
 		if err == nil && rulesetsOptedIn {
 			unmanagedRulesets, err = imports.OrgRulesetImports(ctx, e.gh, e.cfg.Owner, defs, ids)
+		}
+		// The OIDC subject template is opt-in too (org.yaml
+		// oidc.subject_claims): only then is GitHub asked for it.
+		if err == nil {
+			var oidc repofile.OIDC
+			if oidc, err = repofile.OrgOIDC(e.dir); err == nil && oidc.SubjectClaimsSet {
+				_, _, err = imports.OrgOIDCSubjectImport(ctx, e.gh, e.cfg.Owner, ids)
+			}
 		}
 	} else {
 		ids, found, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
@@ -1626,8 +1643,17 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
 	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside OpenTofu", len(drift.ResourceDrift))
-	if s.Kind == "repo" {
-		// apply needs a repo stack's API diff: an empty one, bound to this plan.
+	// apply needs a repo stack's API diff, and an opted-in org stack's: an
+	// empty one, bound to this plan. Only the org stack reads org.yaml oidc.
+	saveDiff := s.Kind == "repo"
+	if s.Kind == "org" {
+		oidc, err := repofile.OrgOIDC(e.dir)
+		if err != nil {
+			return res, err
+		}
+		saveDiff = oidc.CustomPropertiesSet
+	}
+	if saveDiff {
 		sum, err := apistep.FileSHA256(pf)
 		if err != nil {
 			return res, err

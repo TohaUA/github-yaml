@@ -253,6 +253,97 @@ reads a secret value.
   `org/custom-properties.yaml` does: GitHub matches it exactly (verified
   against the GitHub REST API on 2026-12-05: 422 `Invalid property
   'PROJECT' with source 'custom'`), and `validate` refuses another case.
+- Actions OIDC claims (orgs only) are opt-in per key of `org/org.yaml`
+  `oidc`; `plan` and `export` use the same rule. A key that is absent is
+  not managed: neither read nor changed. A present one is authoritative.
+  Removing a key stops managing it and changes nothing on GitHub: removing
+  `subject_claims` forgets the template from state, and removing
+  `custom_properties` leaves the live inclusions as they are:
+
+  ```yaml
+  oidc:
+    custom_properties: [tier, project]          # repo_property_<name> claims
+    subject_claims: [repo, repo_property_tier]  # the org's sub claim template
+  ```
+
+  `custom_properties` is the organization's OIDC custom property inclusion
+  list: each property is put in every Actions OIDC token of the org as a
+  `repo_property_<name>` claim, which cloud trust policies (AWS, Azure,
+  GCP) can match on. Provider v6.13.0 has no resource for it, so the org
+  stack's API step manages it, as the repo stacks' API step manages
+  `community`: the org plan reads the live list after the OpenTofu plan and
+  saves the adds and deletes in `.plans/api/org.json`, bound to the hash of
+  `org.tfplan`; after the OpenTofu apply the step sends `POST
+  /orgs/{org}/actions/oidc/customization/properties/repo` for each add and
+  `DELETE …/repo/{name}` for each delete, then reads the list back (a
+  failure after the first write is an interrupted apply, exit 75). The plan
+  text lists each as `+ oidc.custom_properties.<name>` or `-
+  oidc.custom_properties.<name>`, the summary counts them in `
+  api-changes=<n>`, `changes.txt` (and so the plan digest) has a line for
+  each, and `apply-all` applies an org stack whose OpenTofu plan says `No
+  changes.` but whose API step has changes. `[]` removes every
+  organization inclusion. Every name must be defined in
+  `org/custom-properties.yaml`, spelled as there, and listed once
+  (`validate`; a missing file is refused). GitHub matches inclusion names
+  case-insensitively (verified against the GitHub REST API on 2026-12-05:
+  including a name already included, in any case, returns 422 `Custom
+  property name has already been taken`), so a live inclusion spelled in
+  another case is no change. Deleting a property definition does not remove
+  its inclusion on GitHub (verified on 2026-12-05): remove the name from
+  `oidc.custom_properties` in the same change (`validate` makes you), and
+  the step deletes the inclusion after the OpenTofu apply deleted the
+  definition; a live inclusion whose definition is already gone is not in
+  the YAML, so the plan deletes it. Enterprise-level inclusions are never
+  changed: one the YAML names counts as included, and export reports them.
+  An organization inclusion of a property defined at the enterprise level
+  (`GET /orgs/{org}/properties/schema` lists it with `source_type`
+  `enterprise`) is not dangling either: the YAML cannot name it
+  (`validate` wants a definition in `org/custom-properties.yaml`), the
+  plan never deletes it, and export reports it as `org oidc custom
+  property <name>: enterprise-level (not managed)`. Only an inclusion whose
+  property exists nowhere is deleted.
+  A step write that finds its change already made (422 on an add, 404 on a
+  delete) is done when the read-back agrees.
+
+  `subject_claims` is the organization's OIDC subject (`sub`) claim
+  template, in order:
+  `github_actions_organization_oidc_subject_claim_customization_template`
+  with `include_claim_keys`. A live template is imported (ID: the org
+  login); GitHub answers 404 when the org has none (verified against the
+  GitHub REST API on 2026-12-05), and the plan creates it. Removing the key
+  forgets the resource: the org stack plans in a copy of its root whose
+  module has no `oidc.tf` and whose `removed` block (`destroy = false`)
+  drops the template from state, so GitHub keeps the template as it is.
+  The plan never runs the provider's delete, which would set the template
+  to `repo, context` and change `sub` for every repository. Keys take only
+  letters, digits and underscores, are listed once, and a
+  `repo_property_<name>` key must name a property `oidc.custom_properties`
+  includes (`validate`); a property included only at the enterprise level
+  is not supported in `subject_claims` yet (`validate` cannot see GitHub's
+  enterprise inclusions, so it refuses the key). `use_immutable_subject`
+  is not managed; export reports it when `true`, and whether the
+  provider's write changes it is not verified.
+
+  `--classify` marks a removal from the inclusion list and any create,
+  update or delete of the subject template `oidc-claims-changed` (trust
+  policies match on these claims; a create replaces GitHub's default `sub`
+  for every repository of the org); an addition to the list is safe, and
+  forgetting the template (the key removed) is `forget`. Opted in to a
+  key, `export --org` always writes it (the list from GitHub, as `[]` when
+  empty; the template from GitHub, or the committed value, reported, when
+  GitHub has none, which the plan then creates) and `export --check`
+  compares it; a read error fails the export. Both because an
+  `org/org.yaml` without the key would opt out. An inclusion whose
+  definition is gone is left out and reported (the plan removes it).
+  Adoption (an `export --org` with no `org/org.yaml` yet) writes each key
+  only when it adopts something with no change to plan: a non-empty list
+  in which every name has an organization-level definition, and a template
+  whose `repo_property_<name>` keys name included properties; anything
+  else is reported and stays unmanaged. Not opted in, nothing reads the
+  OIDC settings and `unsupported.txt` has no line for them: a line there
+  would change `export --check-unsupported` for every config repo of an
+  org that has them. Kind `user` refuses `oidc`. Out of scope: the
+  per-repository subject template and the enterprise inclusion list.
 - A custom property's `default_value` is allowed only with `required:
   true`, and `required: true` needs a `default_value`: GitHub refuses a
   default on a property that is not required (`422 Validation failed:
@@ -584,7 +675,17 @@ permission on a fine-grained token or GitHub App: GitHub's permission data
 (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
 `src/github-apps/data/fpt-2022-11-28/`) lists Administration write for every
 `/orgs/{org}/rulesets` endpoint, the GET ones included; not verified live.
-Without the file nothing asks for them. The scaffolded Taskfile always passes the operator's gh token to
+Without the file nothing asks for them. A config repo that has opted in to
+an `org/org.yaml` `oidc` key also needs the organization "Administration"
+permission: GitHub's permission data
+(github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+`src/github-apps/data/fpt-2022-11-28/`) lists Administration read for `GET
+/orgs/{org}/actions/oidc/customization/properties/repo` and `GET
+…/customization/sub`, and Administration write for the `POST`, `DELETE`
+and `PUT` that change them; a classic token needs `read:org` to read and
+`admin:org` (the inclusion list) or `write:org` (the subject template) to
+write, per GitHub's REST description. Not verified live. Without the key
+nothing asks for them. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
 mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
@@ -1156,7 +1257,11 @@ or an allowed value removed (`property-changed`; adding an allowed value or
 changing the description is safe; a `value_type` change is normally
 planned as a replace, which is `replace`); a repository's custom property
 value cleared by the API step because the YAML does not set it
-(`property-cleared`); any change to the config repository or the state repository,
+(`property-cleared`); a custom property removed from the organization's
+OIDC inclusion list, or any create, update or delete of its OIDC subject
+template (`oidc-claims-changed`; a create replaces GitHub's default `sub`;
+adding an inclusion is safe, and removing `oidc.subject_claims`, which
+forgets the template, is `forget`); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

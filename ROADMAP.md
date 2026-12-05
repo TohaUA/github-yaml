@@ -56,7 +56,12 @@ versions.
 - **Organization rulesets (next minor release):** `branch` and `tag`
   rulesets in `org/rulesets.yaml`, opt-in and authoritative, selecting
   repositories by custom property or name, with export, import and the
-  `ruleset-narrowed` classify reason. OIDC follows.
+  `ruleset-narrowed` classify reason.
+- **Actions OIDC claims (next minor release):** `org/org.yaml` `oidc`,
+  opt-in per key: the custom property inclusion list
+  (`repo_property_<name>` claims, applied by the API step, now also run
+  for the org stack) and the org's subject claim template, with export,
+  import and the `oidc-claims-changed` classify reason.
 
 ### After v0.5.0, in this order
 

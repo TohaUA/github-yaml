@@ -467,14 +467,15 @@ func TestClassify_ReasonOrder(t *testing.T) {
 		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""),
 		resourceChangeJSON(`module.organization.github_organization_ruleset.this[\"prod\"]`, "github_organization_ruleset", `["update"]`,
 			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a","b"],"exclude":[],"protected":false}]}]}`,
-			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a"],"exclude":[],"protected":false}]}]}`, `{}`, ""))
+			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a"],"exclude":[],"protected":false}]}]}`, `{}`, ""),
+		resourceChangeJSON(oidcSubjectAddress, oidcSubjectType, `["update"]`, `{"include_claim_keys":["repo"]}`, `{"include_claim_keys":["repo","context"]}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
 	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}},
 		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
 	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "ruleset-narrowed", "protection-weakened", "archive",
 		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed",
-		"property-cleared", "self")
+		"property-cleared", "oidc-claims-changed", "self")
 }
 
 func TestClassify_UnparseableIsUnsafe(t *testing.T) {
@@ -797,4 +798,52 @@ func TestClassify_PropertyCleared(t *testing.T) {
 	assertClass(t, safe, r, "property-cleared")
 	safe, r = ClassifyStack([]byte(`{"resource_changes":[]}`), d, []string{"demo"})
 	assertClass(t, safe, r, "property-cleared", "self")
+}
+
+const (
+	oidcSubjectType    = "github_actions_organization_oidc_subject_claim_customization_template"
+	oidcSubjectAddress = "module.organization." + oidcSubjectType + ".this[0]"
+)
+
+// The OIDC claims cloud trust policies match on: removing a property from
+// the inclusion list (the org API step's deletes) and any create, update or
+// delete of the subject template are unsafe(oidc-claims-changed) (a create
+// replaces GitHub's default sub for every repository); adding a property
+// and importing the template unchanged are safe.
+func TestClassify_OIDCClaimsChanged(t *testing.T) {
+	empty := []byte(`{"resource_changes":[]}`)
+	org := func(add, del []string) apistep.Diff {
+		return apistep.Diff{Changes: []apistep.Change{}, OIDCCustomProperties: &apistep.OIDCInclusion{Add: add, Delete: del}}
+	}
+	safe, r := ClassifyStack(empty, org([]string{"tier"}, nil), nil)
+	assertClass(t, safe, r)
+	safe, r = ClassifyStack(empty, org(nil, []string{"legacy"}), nil)
+	assertClass(t, safe, r, "oidc-claims-changed")
+	safe, r = ClassifyStack(empty, org([]string{"tier"}, []string{"legacy"}), nil)
+	assertClass(t, safe, r, "oidc-claims-changed")
+
+	keys := func(k ...string) string {
+		b, _ := json.Marshal(map[string]any{"include_claim_keys": k})
+		return string(b)
+	}
+	for _, c := range []struct {
+		name, actions, before, after string
+		importing                    string
+		want                         []string
+	}{
+		{"create", `["create"]`, "null", keys("repo", "context"), "", []string{"oidc-claims-changed"}},
+		{"import unchanged", `["no-op"]`, keys("repo"), keys("repo"), `{"id":"acme-org"}`, nil},
+		{"update", `["update"]`, keys("repo", "context"), keys("repo", "repo_property_tier"), "", []string{"oidc-claims-changed"}},
+		{"reorder", `["update"]`, keys("repo", "context"), keys("context", "repo"), "", []string{"oidc-claims-changed"}},
+		{"import and update", `["update"]`, keys("repo"), keys("repo", "context"), `{"id":"acme-org"}`, []string{"oidc-claims-changed"}},
+		{"delete", `["delete"]`, keys("repo"), "null", "", []string{"delete", "oidc-claims-changed"}},
+		// oidc.subject_claims removed: the stack root forgets the template,
+		// and GitHub keeps it.
+		{"forget", `["forget"]`, keys("repo"), "null", "", []string{"forget"}},
+	} {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(oidcSubjectAddress, oidcSubjectType, c.actions, c.before, c.after, `{}`, c.importing)), apistep.Diff{}, nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
 }

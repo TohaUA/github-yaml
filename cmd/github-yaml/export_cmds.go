@@ -17,6 +17,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
 	"github.com/TohaUA/github-yaml/internal/migrate"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
 	"github.com/TohaUA/github-yaml/internal/statestore"
@@ -185,14 +186,18 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	case *org:
 		props, err := x.orgProperties(true)
 		var rulesets export.Properties
+		var oidc export.OIDC
 		if err == nil {
 			rulesets, err = x.orgMode("rulesets.yaml", true)
+		}
+		if err == nil {
+			oidc, err = x.oidcModes(true)
 		}
 		if err != nil {
 			fmt.Fprintln(stderr, "export:", x.errText(err))
 			return x.pushBaseline(exitError)
 		}
-		files, uns, err := export.Org(client, cfg.Owner, protected, props, rulesets)
+		files, uns, err := export.OrgWith(client, cfg.Owner, protected, props, rulesets, oidc)
 		if err == nil {
 			err = writeFiles(*dir, files, stdout)
 		}
@@ -502,6 +507,41 @@ func (x exporter) orgMode(file string, writing bool) (export.Properties, error) 
 	return export.PropertiesOff, nil
 }
 
+// oidcModes is how an org export treats each key of org.yaml oidc: On while
+// the committed org/org.yaml sets the key (the predicate plan uses,
+// internal/runner); otherwise Off, except for a writing export --org of a
+// config repo that has no org/org.yaml yet (adoption), which writes the key
+// when the org has something to adopt and so opts the config repo in.
+func (x exporter) oidcModes(writing bool) (export.OIDC, error) {
+	var m export.OIDC
+	if x.cfg.Kind != "org" {
+		return m, nil
+	}
+	o, err := repofile.OrgOIDC(x.dir)
+	if err != nil {
+		return m, err
+	}
+	off := export.PropertiesOff
+	if writing {
+		_, has, err := committedAdmins(x.dir)
+		if err != nil {
+			return m, err
+		}
+		if !has {
+			off = export.PropertiesAdopt
+		}
+	}
+	m.CustomProperties, m.SubjectClaims = off, off
+	if o.CustomPropertiesSet {
+		m.CustomProperties = export.PropertiesOn
+	}
+	if o.SubjectClaimsSet {
+		m.SubjectClaims = export.PropertiesOn
+		m.SubjectClaimsCommitted = o.SubjectClaims
+	}
+	return m, nil
+}
+
 // mergeUnsupported rewrites unsupported.txt: the lines of every stack in got
 // are replaced by its new entries, lines whose stack drop reports are
 // removed, and the rest is kept. The file is always written, also empty.
@@ -589,14 +629,18 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	}
 	props, err := x.orgProperties(false)
 	var rulesets export.Properties
+	var oidc export.OIDC
 	if err == nil {
 		rulesets, err = x.orgMode("rulesets.yaml", false)
+	}
+	if err == nil {
+		oidc, err = x.oidcModes(false)
 	}
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return nil, nil, exitError
 	}
-	of, uns, err := export.Org(x.c, x.cfg.Owner, admins, props, rulesets)
+	of, uns, err := export.OrgWith(x.c, x.cfg.Owner, admins, props, rulesets, oidc)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export: org:", x.errText(err))
 		return nil, nil, exitError

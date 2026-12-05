@@ -54,3 +54,9 @@ import {
   to       = module.organization.github_organization_ruleset.this[each.key]
   id       = each.value
 }
+
+import {
+  for_each = local.import_oidc_subject
+  to       = module.organization.github_actions_organization_oidc_subject_claim_customization_template.this[0]
+  id       = each.value
+}

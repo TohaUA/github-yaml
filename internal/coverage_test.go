@@ -68,6 +68,7 @@ var moduleResources = []moduleResource{
 		"tag_pattern": "ExactlyOneOf with branch_pattern; tag policies are never imported (internal/imports Environments skips them) and export reports them",
 	}},
 	{file: "organization/actions.tf", typ: "github_actions_organization_permissions"},
+	{file: "organization/oidc.tf", typ: "github_actions_organization_oidc_subject_claim_customization_template"},
 	{file: "organization/members.tf", typ: "github_membership"},
 	{file: "organization/runner_groups.tf", typ: "github_actions_runner_group"},
 	{file: "organization/custom_properties.tf", typ: "github_organization_custom_properties"},

@@ -61,6 +61,11 @@ import (
 //     condition needs org/custom-properties.yaml and names only properties it
 //     defines, once per include or exclude list, spelled exactly as it spells them, with values a select or
 //     true_false property allows; required_checks needs a check.
+//   - org/org.yaml oidc (oidcProblems): refused for a kind user config repo;
+//     every custom_properties name is defined in org/custom-properties.yaml
+//     (which must exist), spelled exactly as it spells it, and listed once
+//     (ignoring case); a subject claim key is listed once, and a
+//     repo_property_<name> key names a property custom_properties lists.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 //
@@ -71,6 +76,7 @@ func Semantic(dir string, opts Options) []Problem {
 	kind := ownerKind(dir)
 	probs = append(probs, userCustomPropertyProblems(dir, kind)...)
 	probs = append(probs, orgRulesetProblems(dir, kind)...)
+	probs = append(probs, oidcProblems(dir, kind)...)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
 		return probs
@@ -509,6 +515,74 @@ func orgRulesetProblems(dir, kind string) []Problem {
 					}
 				}
 			}
+		}
+	}
+	return probs
+}
+
+// oidcProblems checks org/org.yaml's oidc section beyond its schema (the
+// schema checks the claim key characters and that subject_claims is not
+// empty). It is org-only. Every oidc.custom_properties name must be defined
+// in org/custom-properties.yaml, spelled as the file spells it, and listed
+// once: GitHub matches inclusion names case-insensitively (verified against
+// the GitHub REST API on 2026-12-05: including a name already included in
+// another case returned 422 "Custom property name has already been
+// taken"), so a name repeated in another case is a repeat too. A subject
+// claim key is listed once (GitHub's REST description asks for unique keys),
+// and a repo_property_<name> key must name a property custom_properties
+// includes: GitHub puts only included properties in the token, so the claim
+// would never have a value. A property the enterprise includes is in the
+// token too, but validate reads no GitHub state and cannot know it, so such
+// a key is refused as well (not supported yet; the message says so). An
+// absent section, or an unreadable file, is
+// skipped (the schema check reports a malformed one).
+func oidcProblems(dir, kind string) []Problem {
+	const file = "org/org.yaml"
+	o, err := repofile.OrgOIDC(dir)
+	if err != nil || (!o.CustomPropertiesSet && !o.SubjectClaimsSet) {
+		return nil
+	}
+	if kind == "user" {
+		return []Problem{{File: file, Path: "/oidc", Message: "oidc is only allowed for org owners"}}
+	}
+	var probs []Problem
+	add := func(path, msg string) { probs = append(probs, Problem{File: file, Path: path, Message: msg}) }
+	if o.CustomPropertiesSet {
+		_, statErr := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml"))
+		defs := customPropertyDefs(dir)
+		defNames := slices.Sorted(maps.Keys(defs))
+		switch {
+		case statErr != nil && len(o.CustomProperties) > 0:
+			add("/oidc/custom_properties", "oidc.custom_properties needs org/custom-properties.yaml, which defines the properties it names")
+		case statErr == nil:
+			for i, name := range o.CustomProperties {
+				path := fmt.Sprintf("/oidc/custom_properties/%d", i)
+				if name == "" {
+					continue // the schema reports it
+				}
+				if slices.ContainsFunc(o.CustomProperties[:i], func(n string) bool { return strings.EqualFold(n, name) }) {
+					add(path, name+" is listed more than once")
+					continue
+				}
+				if _, ok := defs[name]; ok {
+					continue
+				}
+				if j := slices.IndexFunc(defNames, func(n string) bool { return strings.EqualFold(n, name) }); j >= 0 {
+					add(path, name+" differs only in case from "+defNames[j]+"; spell it as in org/custom-properties.yaml")
+				} else {
+					add(path, name+" is not defined in org/custom-properties.yaml")
+				}
+			}
+		}
+	}
+	for i, key := range o.SubjectClaims {
+		path := fmt.Sprintf("/oidc/subject_claims/%d", i)
+		if slices.Contains(o.SubjectClaims[:i], key) {
+			add(path, key+" is listed more than once")
+			continue
+		}
+		if prop, ok := strings.CutPrefix(key, "repo_property_"); ok && !slices.Contains(o.CustomProperties, prop) {
+			add(path, key+" names "+prop+", which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet")
 		}
 	}
 	return probs

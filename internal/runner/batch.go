@@ -449,22 +449,22 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 	return nil
 }
 
-// planHasChanges reports whether the stack has anything to apply: a repo
-// stack whose saved API diff holds a change (api true) has, without asking
+// planHasChanges reports whether the stack has anything to apply: a stack
+// whose saved API diff holds a change (api true: a repo stack's, or the org
+// stack's OIDC inclusion list) has, also when its OpenTofu plan says "No
+// changes.", without asking
 // OpenTofu; a stack whose NoChangesFile records its plan file's hash has
 // not, also without asking OpenTofu (an init and a show per stack made a
 // one-stack apply of a large config take minutes); otherwise it inits the
 // stack and reads its saved plan with `tofu show`: false only for "No
 // changes.", so an outputs-only plan is applied.
 func (e *engine) planHasChanges(s Stack) (changed, api bool, err error) {
-	if s.Kind == "repo" {
-		d, err := e.loadAPIDiff(s)
-		if err != nil {
-			return false, false, err
-		}
-		if d.HasChanges() {
-			return true, true, nil
-		}
+	d, _, err := e.stackAPIDiff(s)
+	if err != nil {
+		return false, false, err
+	}
+	if d.HasChanges() {
+		return true, true, nil
 	}
 	dd, pf := e.dataDir(s), e.planFile(s)
 	if recordedNoChanges(e.noChangesFile(s), pf) {
