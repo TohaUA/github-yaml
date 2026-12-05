@@ -337,7 +337,11 @@ func updateSummary(dir string, s Stack, entry string) error {
 }
 
 // ApplyAll applies, one at a time, every stack plan-all attempted whose saved
-// plan has changes: repo stacks first, the org stack last. The summary only
+// plan has changes: the org stack first, then the repo stacks. Repo stacks
+// reference the teams, settings and Actions policy the org stack manages; a
+// team the org deletes in the same run is safe, because
+// the repo's collaborators update reconciles against the live team list
+// (provider v6.13.0 updateTeamCollaborators). The summary only
 // says which stacks were attempted and whether one failed; whether a stack
 // has changes is read from its plan file (`terraform show` under the stack's
 // own environment), so a later single-stack plan is never missed. It refuses
@@ -378,7 +382,7 @@ func ApplyAll(cfg config.Config, opt Options) (err error) {
 			return fmt.Errorf("apply-all: unknown stack %q in %s", name, SummaryFile)
 		}
 	}
-	attempted := append(repos, org...)
+	attempted := append(org, repos...)
 	if len(attempted) == 0 {
 		return nil
 	}

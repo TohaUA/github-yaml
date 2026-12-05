@@ -413,3 +413,74 @@ func TestSemantic_ArchivedSecurityUpdatesIgnored(t *testing.T) {
 		})
 	}
 }
+
+// When org/teams.yaml exists it is authoritative, so a repo's effective
+// access.teams key it does not list is an error (under org-first apply the
+// repo apply would fail on the missing team). Slugs compare ignoring case;
+// without teams.yaml teams are unmanaged and nothing is checked. An archived
+// repo ignores defaults.yaml, so it does not inherit a defaults team.
+func TestSemantic_AccessTeamsNotInTeamsYAML(t *testing.T) {
+	const msg = "team not in org/teams.yaml (teams are authoritative; add it there or remove it here)"
+	teams := header("teams") + "platform:\n  name: Platform\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"team listed", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {platform: push}}\n",
+		}, nil},
+		{"team missing from teams.yaml", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {platform: push, ghost: pull}}\n",
+		}, []string{"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"teams.yaml empty manages no teams", map[string]string{
+			"org/teams.yaml": header("teams") + "{}\n",
+			"repos/a.yaml":   header("repo") + "access: {teams: {ghost: pull}}\n",
+		}, []string{"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"teams.yaml absent", map[string]string{
+			"repos/a.yaml": header("repo") + "access: {teams: {ghost: pull}}\n",
+		}, nil},
+		{"case differs only", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {Platform: push}}\n",
+		}, nil},
+		{"team only in defaults.yaml", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/a.yaml":   header("repo") + "description: a\n",
+			"repos/b.yaml":   header("repo") + "description: b\n",
+			"repos/c.yaml":   header("repo") + "archived: true\n",
+		}, []string{
+			"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg,
+			"repos/b.yaml:/access/teams/ghost: access.teams.ghost: " + msg,
+		}},
+		{"archived repo", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/c.yaml":   header("repo") + "archived: true\n",
+		}, nil},
+		{"archived repo, team in its own file", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/c.yaml":   header("repo") + "archived: true\naccess: {teams: {ghost: pull}}\n",
+		}, []string{"repos/c.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"repo null drops a defaults team", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/a.yaml":   header("repo") + "access: {teams: {ghost: null}}\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if p.Warning {
+					t.Errorf("%s: a warning, want an error", p)
+				}
+			}
+		})
+	}
+}

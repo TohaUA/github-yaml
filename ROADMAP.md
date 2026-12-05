@@ -44,6 +44,12 @@ versions.
 
 ## Next
 
+### Next release
+
+- **Org stack first in `apply-all`:** the org applies before the repo
+  stacks, so a new team and its repo access apply in one run; `validate`
+  refuses a repo `access.teams` key that `org/teams.yaml` does not list.
+
 ### After v0.5.0, in this order
 
 1. **Documentation sources of truth:** `help [command]`, a description for
