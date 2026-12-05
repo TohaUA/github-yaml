@@ -1256,7 +1256,11 @@ a way that can change or clear repository values or who may set them:
 or an allowed value removed (`property-changed`; adding an allowed value or
 changing the description is safe; a `value_type` change is normally
 planned as a replace, which is `replace`); a repository's custom property
-value cleared by the API step because the YAML does not set it
+value changed, or set on a repository the plan does not create (also
+`property-changed`: a value decides which organization rulesets select the
+repository and its `repo_property_<name>` OIDC claims; a value set on a
+new repository, or imported unchanged, is safe); a repository's custom
+property value cleared by the API step because the YAML does not set it
 (`property-cleared`); a custom property removed from the organization's
 OIDC inclusion list, or any create, update or delete of its OIDC subject
 template (`oidc-claims-changed`; a create replaces GitHub's default `sub`;
