@@ -2,6 +2,7 @@ package validate
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,6 +56,11 @@ import (
 //     a multi_select property are errors (customPropertyProblems). For a
 //     kind user config repo, custom_properties in defaults.yaml and the file
 //     org/custom-properties.yaml are errors (custom properties are org-only).
+//   - org/rulesets.yaml (orgRulesetProblems): refused for a kind user config
+//     repo; repositories takes exactly one of properties or names; a property
+//     condition needs org/custom-properties.yaml and names only properties it
+//     defines, once per include or exclude list, spelled exactly as it spells them, with values a select or
+//     true_false property allows; required_checks needs a check.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 //
@@ -64,6 +70,7 @@ func Semantic(dir string, opts Options) []Problem {
 	probs := defaultsProblems(dir)
 	kind := ownerKind(dir)
 	probs = append(probs, userCustomPropertyProblems(dir, kind)...)
+	probs = append(probs, orgRulesetProblems(dir, kind)...)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
 		return probs
@@ -386,6 +393,121 @@ func customPropertyProblems(dir, repo, file string, defs map[string]customProper
 			if !slices.Contains(d.AllowedValues, v) {
 				probs = append(probs, Problem{File: file, Path: path,
 					Message: fmt.Sprintf("custom_properties.%s: %s is not one of %s", name, v, strings.Join(d.AllowedValues, ", "))})
+			}
+		}
+	}
+	return probs
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// orgRulesetProblems checks org/rulesets.yaml beyond its schema: the file is
+// org-only; repositories takes exactly one of properties or names (the
+// schema has no oneOf the Terraform roots' key walk could read); a property
+// condition needs org/custom-properties.yaml and may name only properties it
+// defines, each at most once in include and once in exclude (the lists are
+// ordered, so the schema cannot key them by name), spelled as the file
+// spells them (GitHub matches a condition's
+// property name exactly: verified against the GitHub REST API on 2026-12-05,
+// a condition naming "PROJECT" for a property defined as "project" returned
+// 422 "Invalid property 'PROJECT' with source 'custom'"; a name that differs
+// only in case is refused with the file's spelling), with only allowed_values for a
+// select property and true or false for a true_false one (string and url
+// take any value); and required_checks needs a check (provider v6.13.0
+// requires one required_check). An absent or unreadable file is skipped; the
+// schema check reports a malformed one.
+func orgRulesetProblems(dir, kind string) []Problem {
+	const file = "org/rulesets.yaml"
+	b, err := os.ReadFile(filepath.Join(dir, "org", "rulesets.yaml"))
+	if err != nil {
+		return nil
+	}
+	if kind == "user" {
+		return []Problem{{File: file, Message: "org rulesets are only allowed for org owners"}}
+	}
+	var doc map[string]struct {
+		Repositories map[string]any `yaml:"repositories"`
+		Rules        struct {
+			RequiredChecks *struct {
+				Checks []any `yaml:"checks"`
+			} `yaml:"required_checks"`
+		} `yaml:"rules"`
+	}
+	if yaml.Unmarshal(b, &doc) != nil {
+		return nil
+	}
+	_, statErr := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml"))
+	hasDefs := statErr == nil
+	defs := customPropertyDefs(dir)
+	defNames := slices.Sorted(maps.Keys(defs))
+	var probs []Problem
+	add := func(path, msg string) { probs = append(probs, Problem{File: file, Path: path, Message: msg}) }
+	for _, name := range slices.Sorted(maps.Keys(doc)) {
+		rs := doc[name]
+		base := ptr("", name)
+		if rc := rs.Rules.RequiredChecks; rc != nil && len(rc.Checks) == 0 {
+			add(base+"/rules/required_checks", "rules.required_checks needs at least one entry in checks")
+		}
+		_, byProp := rs.Repositories["properties"]
+		_, byName := rs.Repositories["names"]
+		if rs.Repositories == nil || len(rs.Repositories) > btoi(byProp)+btoi(byName) {
+			continue // missing or an unknown key: the schema reports it
+		}
+		if byProp == byName {
+			add(base+"/repositories", "repositories takes exactly one of properties or names")
+			continue
+		}
+		if !byProp {
+			continue
+		}
+		if !hasDefs {
+			add(base+"/repositories/properties", "a property condition needs org/custom-properties.yaml, which defines the properties it names")
+			continue
+		}
+		sel, _ := rs.Repositories["properties"].(map[string]any)
+		for _, side := range []string{"include", "exclude"} {
+			conds, _ := sel[side].([]any)
+			seen := map[string]bool{}
+			for i, c := range conds {
+				cond, _ := c.(map[string]any)
+				prop, ok := cond["name"].(string)
+				if !ok {
+					continue // the schema reports it
+				}
+				path := fmt.Sprintf("%s/repositories/properties/%s/%d", base, side, i)
+				if seen[prop] {
+					add(path+"/name", prop+" is listed more than once in "+side)
+					continue
+				}
+				seen[prop] = true
+				d, ok := defs[prop]
+				if !ok {
+					if i := slices.IndexFunc(defNames, func(n string) bool { return strings.EqualFold(n, prop) }); i >= 0 {
+						add(path+"/name", prop+" differs only in case from "+defNames[i]+"; spell it as in org/custom-properties.yaml")
+					} else {
+						add(path+"/name", prop+" is not defined in org/custom-properties.yaml")
+					}
+					continue
+				}
+				allowed := d.AllowedValues
+				switch d.ValueType {
+				case "true_false":
+					allowed = []string{"true", "false"}
+				case "single_select", "multi_select":
+				default:
+					continue
+				}
+				values, _ := cond["values"].([]any)
+				for _, v := range values {
+					if s, ok := v.(string); ok && !slices.Contains(allowed, s) {
+						add(path+"/values", fmt.Sprintf("%s is not one of %s", s, strings.Join(allowed, ", ")))
+					}
+				}
 			}
 		}
 	}

@@ -1,0 +1,479 @@
+{
+  "/orgs/acme-org/properties/schema": [
+    {
+      "property_name": "tier",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/tier",
+      "source_type": "organization",
+      "value_type": "single_select",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": [
+        "prod",
+        "internal"
+      ],
+      "values_editable_by": "org_actors"
+    },
+    {
+      "property_name": "area",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/area",
+      "source_type": "organization",
+      "value_type": "single_select",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": [
+        "core",
+        "payments"
+      ],
+      "values_editable_by": "org_actors"
+    },
+    {
+      "property_name": "stage",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/stage",
+      "source_type": "organization",
+      "value_type": "single_select",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": [
+        "live",
+        "sunset"
+      ],
+      "values_editable_by": "org_actors"
+    },
+    {
+      "property_name": "cost_center",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/cost_center",
+      "source_type": "enterprise",
+      "value_type": "single_select",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": [
+        "cc1"
+      ],
+      "values_editable_by": "org_actors"
+    }
+  ],
+  "/orgs/acme-org/rulesets": [
+    {
+      "id": 101,
+      "name": "prod-main",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 102,
+      "name": "release-tags",
+      "target": "tag",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "evaluate"
+    },
+    {
+      "id": 103,
+      "name": "no-big-files",
+      "target": "push",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 104,
+      "name": "by-id",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 105,
+      "name": "enterprise-main",
+      "target": "branch",
+      "source_type": "Enterprise",
+      "source": "acme-enterprise",
+      "enforcement": "active"
+    },
+    {
+      "id": 106,
+      "name": "merge-train",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 107,
+      "name": "by-user",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 108,
+      "name": "no-repos",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 109,
+      "name": "ent-prop",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    },
+    {
+      "id": 110,
+      "name": "bad-value",
+      "target": "branch",
+      "source_type": "Organization",
+      "source": "acme-org",
+      "enforcement": "active"
+    }
+  ],
+  "/orgs/acme-org/rulesets/101": {
+    "id": 101,
+    "name": "prod-main",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [
+      {
+        "actor_id": null,
+        "actor_type": "OrganizationAdmin",
+        "bypass_mode": "always"
+      },
+      {
+        "actor_id": 7001,
+        "actor_type": "Team",
+        "bypass_mode": "pull_request"
+      }
+    ],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_property": {
+        "include": [
+          {
+            "name": "tier",
+            "source": "custom",
+            "property_values": [
+              "prod"
+            ]
+          },
+          {
+            "name": "area",
+            "source": "custom",
+            "property_values": [
+              "payments",
+              "core"
+            ]
+          }
+        ],
+        "exclude": [
+          {
+            "name": "stage",
+            "source": "custom",
+            "property_values": [
+              "sunset"
+            ]
+          }
+        ]
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "non_fast_forward"
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": true,
+          "require_code_owner_review": false,
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": true,
+          "allowed_merge_methods": [
+            "merge",
+            "squash",
+            "rebase"
+          ],
+          "required_reviewers": [
+            {
+              "file_patterns": [
+                "*.tf"
+              ],
+              "minimum_approvals": 1,
+              "reviewer": {
+                "id": 7001,
+                "type": "Team"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": true,
+          "do_not_enforce_on_create": false,
+          "required_status_checks": [
+            {
+              "context": "ci",
+              "integration_id": 15368
+            }
+          ]
+        }
+      },
+      {
+        "type": "commit_message_pattern",
+        "parameters": {
+          "name": "ticket",
+          "negate": false,
+          "operator": "starts_with",
+          "pattern": "ACME-"
+        }
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/102": {
+    "id": 102,
+    "name": "release-tags",
+    "target": "tag",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "evaluate",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~ALL"
+        ],
+        "exclude": []
+      },
+      "repository_name": {
+        "include": [
+          "~ALL"
+        ],
+        "exclude": [
+          "sandbox-*"
+        ],
+        "protected": true
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "update"
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/104": {
+    "id": 104,
+    "name": "by-id",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_id": {
+        "repository_ids": [
+          4242
+        ]
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/106": {
+    "id": 106,
+    "name": "merge-train",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_name": {
+        "include": [
+          "~ALL"
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "check_response_timeout_minutes": 60,
+          "grouping_strategy": "ALLGREEN",
+          "max_entries_to_build": 5,
+          "max_entries_to_merge": 5,
+          "merge_method": "SQUASH",
+          "min_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 5
+        }
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/107": {
+    "id": 107,
+    "name": "by-user",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [
+      {
+        "actor_id": 42,
+        "actor_type": "User",
+        "bypass_mode": "always"
+      }
+    ],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_name": {
+        "include": [
+          "~ALL"
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/108": {
+    "id": 108,
+    "name": "no-repos",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/109": {
+    "id": 109,
+    "name": "ent-prop",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_property": {
+        "include": [
+          {
+            "name": "cost_center",
+            "source": "custom",
+            "property_values": [
+              "cc1"
+            ]
+          }
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ]
+  },
+  "/orgs/acme-org/rulesets/110": {
+    "id": 110,
+    "name": "bad-value",
+    "target": "branch",
+    "source_type": "Organization",
+    "source": "acme-org",
+    "enforcement": "active",
+    "bypass_actors": [],
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~DEFAULT_BRANCH"
+        ],
+        "exclude": []
+      },
+      "repository_property": {
+        "include": [
+          {
+            "name": "tier",
+            "source": "custom",
+            "property_values": [
+              "staging"
+            ]
+          }
+        ],
+        "exclude": []
+      }
+    },
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ]
+  }
+}

@@ -215,6 +215,7 @@ const (
 	ReasonForget              = "forget"
 	ReasonLabelsShrink        = "labels-shrink"
 	ReasonRulesetWeakened     = "ruleset-weakened"
+	ReasonRulesetNarrowed     = "ruleset-narrowed"
 	ReasonProtectionWeakened  = "protection-weakened"
 	ReasonArchive             = "archive"
 	ReasonVisibility          = "visibility"
@@ -230,7 +231,7 @@ const (
 )
 
 var reasonOrder = []string{
-	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
+	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonRulesetNarrowed, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
 	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonSelf,
 }
@@ -289,6 +290,91 @@ var rulesetStrictness = strictness{
 			},
 		},
 	},
+}
+
+// orgRulesetStrictness covers github_organization_ruleset (provider 6.13.0
+// schema) as rulesetStrictness does a repository ruleset; the repository
+// selection (repository_name, repository_property) is judged on its own
+// (selectionNarrowed), and repository_id is out of the contract (any change
+// to it loosens, as an unknown key does).
+var orgRulesetStrictness = func() strictness {
+	s := rulesetStrictness
+	s.ignore = []string{"id", "name", "etag", "node_id", "ruleset_id", "enforcement"}
+	s.blocks = map[string]strictness{
+		"conditions": {
+			ignore: []string{"repository_name", "repository_property"},
+			blocks: rulesetStrictness.blocks["conditions"].blocks,
+		},
+		"rules": rulesetStrictness.blocks["rules"],
+	}
+	return s
+}()
+
+// selectionNarrowed reports whether an org ruleset's repository selection
+// may leave out, after the change, a repository it held before: a name
+// pattern or a property value leaving include, one coming to exclude,
+// protected changing, the selector switching (a block coming or going), a
+// property condition coming to include or leaving it, a source changing, or
+// an unknown selection. Values of one property match any of them (GitHub's
+// docs, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c), so a value
+// added to include widens; how GitHub combines several properties in
+// include is not verified live, so adding or removing a whole property
+// condition counts as narrowing.
+func selectionNarrowed(before, after, afterUnknown map[string]any) bool {
+	bc, ac, uc := firstObject(before["conditions"]), firstObject(after["conditions"]), firstObject(afterUnknown["conditions"])
+	if anyTrue(afterUnknown["conditions"]) && uc == nil {
+		return true
+	}
+	for _, k := range []string{"repository_name", "repository_property"} {
+		if anyTrue(uc[k]) {
+			return true
+		}
+		b, a := firstObject(bc[k]), firstObject(ac[k])
+		switch {
+		case b == nil && a == nil:
+			continue
+		case b == nil || a == nil:
+			return true
+		}
+		if k == "repository_name" {
+			if itemsLeaving(b["include"], a["include"]) || itemsLeaving(a["exclude"], b["exclude"]) ||
+				b["protected"] != a["protected"] {
+				return true
+			}
+			continue
+		}
+		bi, ai := propertyValues(b["include"]), propertyValues(a["include"])
+		if len(bi) != len(ai) {
+			return true
+		}
+		for name, vals := range bi {
+			got, ok := ai[name]
+			if !ok || itemsLeaving(vals, got) {
+				return true
+			}
+		}
+		be, ae := propertyValues(b["exclude"]), propertyValues(a["exclude"])
+		for name, vals := range ae {
+			if itemsLeaving(vals, be[name]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// propertyValues maps a repository_property include or exclude list to its
+// values by "<source>/<name>".
+func propertyValues(v any) map[string]any {
+	out := map[string]any{}
+	items, _ := v.([]any)
+	for _, it := range items {
+		o, _ := it.(map[string]any)
+		src, _ := o["source"].(string)
+		name, _ := o["name"].(string)
+		out[src+"/"+name] = o["property_values"]
+	}
+	return out
 }
 
 // loosened reports whether the change from before to after (afterUnknown
@@ -500,9 +586,14 @@ var forkPRApprovalStrictness = map[string]int{
 //   - labels-shrink: github_issue_labels whose label names after the change
 //     lack one it held before (an update, a delete or a replace; a forget
 //     deletes none);
-//   - ruleset-weakened: a github_repository_ruleset deleted or replaced, or
-//     its enforcement going from active to evaluate or disabled, or, active
-//     before and after, an update that loosens it (rulesetStrictness);
+//   - ruleset-weakened: a github_repository_ruleset or
+//     github_organization_ruleset deleted or replaced, or its enforcement
+//     going from active to evaluate or disabled, or, active before and
+//     after, an update that loosens it (rulesetStrictness,
+//     orgRulesetStrictness);
+//   - ruleset-narrowed: an update of an active github_organization_ruleset
+//     whose repository selection may now leave out a repository it held
+//     (selectionNarrowed): it removes protection from that repository;
 //   - protection-weakened: an update that loosens a github_branch_protection
 //     (branchProtectionStrictness);
 //   - archive: github_repository archived turned on in an existing repository;
@@ -612,6 +703,18 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
 				rulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
 				found[ReasonRulesetWeakened] = true
+			}
+		case "github_organization_ruleset":
+			if deletes || (updates && ch.Before["enforcement"] == "active" &&
+				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
+				found[ReasonRulesetWeakened] = true
+			}
+			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
+				orgRulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonRulesetWeakened] = true
+			}
+			if updates && ch.Before["enforcement"] == "active" && selectionNarrowed(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonRulesetNarrowed] = true
 			}
 		case "github_branch_protection":
 			if updates && branchProtectionStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {

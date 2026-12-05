@@ -71,6 +71,9 @@ var moduleResources = []moduleResource{
 	{file: "organization/members.tf", typ: "github_membership"},
 	{file: "organization/runner_groups.tf", typ: "github_actions_runner_group"},
 	{file: "organization/custom_properties.tf", typ: "github_organization_custom_properties"},
+	{file: "organization/rulesets.tf", typ: "github_organization_ruleset", left: map[string]string{
+		"conditions.repository_id": "repository-ID selection is out of scope; export fails on a live ruleset that uses it",
+	}},
 	{file: "organization/settings.tf", typ: "github_organization_settings"},
 	{file: "organization/teams.tf", typ: "github_team", left: map[string]string{
 		"create_default_maintainer": "create-time only; import sets false, the unset value (v6.13.0 resource_github_team.go Import)",

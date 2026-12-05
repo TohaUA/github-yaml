@@ -710,7 +710,7 @@ func TestExportRepo_CustomProperties(t *testing.T) {
 	}
 
 	_, c := newFake(t, loadRoutes(t, "org_base", "org_members", "custom_properties"))
-	out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn)
+	out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff)
 	if err != nil {
 		t.Fatal(err)
 	}

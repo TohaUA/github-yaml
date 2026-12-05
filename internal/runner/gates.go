@@ -16,7 +16,8 @@ import (
 
 // unmanagedAddresses pairs each keyed section of the roots' `unmanaged`
 // output with its resource address prefix (the import blocks in
-// terraform/root/*/imports.blocks.hcl).
+// terraform/root/*/imports.blocks.hcl). A section name may be in both roots
+// (rulesets): unmanagedAddress picks the one of the stack's module.
 var unmanagedAddresses = [][2]string{
 	{"rulesets", "module.repository.github_repository_ruleset.this"},
 	{"branch_protections", "module.repository.github_branch_protection.this"},
@@ -28,11 +29,18 @@ var unmanagedAddresses = [][2]string{
 	{"teams", "module.organization.github_team.this"},
 	{"runner_groups", "module.organization.github_actions_runner_group.this"},
 	{"custom_properties", "module.organization.github_organization_custom_properties.this"},
+	{"rulesets", "module.organization.github_organization_ruleset.this"},
 }
 
-func unmanagedAddress(section string) (string, bool) {
+// unmanagedAddress is section's address prefix in a stack of kind (org or
+// repo): the entry under module.organization or module.repository.
+func unmanagedAddress(kind, section string) (string, bool) {
+	module := "module.repository."
+	if kind == "org" {
+		module = "module.organization."
+	}
 	for _, p := range unmanagedAddresses {
-		if p[0] == section {
+		if p[0] == section && strings.HasPrefix(p[1], module) {
 			return p[1], true
 		}
 	}
@@ -76,7 +84,7 @@ func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
 	}
 	fold := s.Kind == "org"
 	deleted := func(section, key string) bool {
-		base, ok := unmanagedAddress(section)
+		base, ok := unmanagedAddress(s.Kind, section)
 		if !ok {
 			return false
 		}
@@ -109,13 +117,15 @@ func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
 	return res, nil
 }
 
-// orgUnlisted fails the org stack for a live member, team, runner group or
-// custom property definition that is in neither the YAML nor the state:
-// what Unmanaged keeps after the planned deletes. Members are authoritative,
-// and a team or group left out would be orphaned, so the stack fails with or
-// without --require. Custom properties are listed by the root only while
-// org/custom-properties.yaml exists (terraform/root/org imports.tf), and
-// enterprise-level definitions never (internal/imports OrgCustomProperties).
+// orgUnlisted fails the org stack for a live member, team, runner group,
+// custom property definition or org ruleset that is in neither the YAML nor
+// the state: what Unmanaged keeps after the planned deletes. Members are
+// authoritative, and a team or group left out would be orphaned, so the
+// stack fails with or without --require. Custom properties are listed by
+// the root only while org/custom-properties.yaml exists (terraform/root/org
+// imports.tf), and enterprise-level definitions never (internal/imports
+// OrgCustomProperties). Org rulesets likewise only while org/rulesets.yaml
+// exists, and push rulesets never (internal/imports OrgRulesets).
 func orgUnlisted(unmanaged []string) error {
 	type section struct{ key, what, file string }
 	var parts []string
@@ -124,6 +134,7 @@ func orgUnlisted(unmanaged []string) error {
 		{"teams", "teams", "teams.yaml"},
 		{"runner_groups", "runner groups", "runner-groups.yaml"},
 		{"custom_properties", "custom properties", "custom-properties.yaml"},
+		{"rulesets", "org rulesets", "rulesets.yaml"},
 	} {
 		var keys []string
 		for _, e := range unmanaged {

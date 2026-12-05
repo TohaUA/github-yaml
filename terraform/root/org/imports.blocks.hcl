@@ -48,3 +48,9 @@ import {
   to       = module.organization.github_organization_custom_properties.this[each.key]
   id       = each.value
 }
+
+import {
+  for_each = lookup(local.import_keys, "rulesets", {})
+  to       = module.organization.github_organization_ruleset.this[each.key]
+  id       = each.value
+}

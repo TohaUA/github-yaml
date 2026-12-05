@@ -1,6 +1,8 @@
 package export
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +22,12 @@ func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[s
 	if _, err := os.Stat(filepath.Join("testdata", tc, "org", "custom-properties.yaml")); err == nil {
 		props = PropertiesOn
 	}
-	out, uns, err := Org(c, "acme-org", admins, props)
+	// Likewise org/rulesets.yaml for org rulesets.
+	rulesets := PropertiesOff
+	if _, err := os.Stat(filepath.Join("testdata", tc, "org", "rulesets.yaml")); err == nil {
+		rulesets = PropertiesOn
+	}
+	out, uns, err := Org(c, "acme-org", admins, props, rulesets)
 	if err != nil {
 		t.Fatalf("Org: %v", err)
 	}
@@ -33,6 +40,9 @@ func exportOrg(t *testing.T, tc string, admins []string) (files map[string]map[s
 	for _, n := range names {
 		golden(t, tc, n, out[n])
 		schema := strings.TrimSuffix(strings.TrimPrefix(n, "org/"), ".yaml")
+		if schema == "rulesets" {
+			schema = "org-rulesets" // repo files have rulesets under schema repo
+		}
 		want := "# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/" + schema + ".schema.json\n"
 		if !strings.HasPrefix(string(out[n]), want) {
 			t.Errorf("%s: missing header %q", n, want)
@@ -109,7 +119,7 @@ func TestExportOrg_ReportsUnmodeled(t *testing.T) {
 // plan would send true over a value the token cannot see. Export fails.
 func TestExportOrg_DefaultedSettingMissingFails(t *testing.T) {
 	_, c := newFake(t, loadRoutes(t, "org_base", "org_setting_missing"))
-	_, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOff)
+	_, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOff, PropertiesOff)
 	if err == nil || !strings.Contains(err.Error(), "members_can_create_pages") {
 		t.Fatalf("Org err = %v, want an error naming members_can_create_pages", err)
 	}
@@ -179,7 +189,7 @@ func TestExportOrg_NoCustomPropertiesFile(t *testing.T) {
 	}
 	for props, want := range map[Properties]bool{PropertiesOff: false, PropertiesAdopt: false, PropertiesOn: true} {
 		_, c := newFake(t, loadRoutes(t, "org_base", "org_members"))
-		out, _, err := Org(c, "acme-org", []string{"Admin1"}, props)
+		out, _, err := Org(c, "acme-org", []string{"Admin1"}, props, PropertiesOff)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +222,7 @@ func TestExportOrg_CustomPropertiesNotOptedIn(t *testing.T) {
 	}
 	routes["/orgs/acme-org/properties/schema"] = []byte(schema)
 	_, c := newFake(t, routes)
-	out, uns, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOff)
+	out, uns, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOff, PropertiesOff)
 	if err != nil {
 		t.Fatalf("Org: %v", err)
 	}
@@ -223,7 +233,7 @@ func TestExportOrg_CustomPropertiesNotOptedIn(t *testing.T) {
 		t.Errorf("unsupported = %q, want only the count line", uns)
 	}
 	_, c = newFake(t, loadRoutes(t, "org_base", "org_custom_properties"))
-	if _, uns, err = Org(c, "acme-org", []string{"Admin1"}, PropertiesOn); err != nil {
+	if _, uns, err = Org(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff); err != nil {
 		t.Fatal(err)
 	}
 	if contains(uns, "org custom properties: 5") {
@@ -240,7 +250,7 @@ func TestExportOrg_CustomPropertyValuesEditableBy(t *testing.T) {
 		`{"property_name":"b","source_type":"organization","value_type":"string"},` +
 		`{"property_name":"c","source_type":"organization","value_type":"string","values_editable_by":null}]`)
 	_, c := newFake(t, routes)
-	out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn)
+	out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff)
 	if err != nil {
 		t.Fatalf("Org: %v", err)
 	}
@@ -281,7 +291,7 @@ func TestExportOrg_CustomPropertyNoDefaultTypes(t *testing.T) {
 			routes := loadRoutes(t, "org_base", "org_members")
 			routes["/orgs/acme-org/properties/schema"] = []byte(`[` + tc.def + `]`)
 			_, c := newFake(t, routes)
-			out, _, err := Org(c, "acme-org", []string{"Admin1"}, props)
+			out, _, err := Org(c, "acme-org", []string{"Admin1"}, props, PropertiesOff)
 			if tc.want == nil {
 				if err != nil {
 					t.Errorf("%s (props %d): %v", name, props, err)
@@ -299,6 +309,115 @@ func TestExportOrg_CustomPropertyNoDefaultTypes(t *testing.T) {
 					t.Errorf("%s (props %d): err %q lacks %q", name, props, err, w)
 				}
 			}
+		}
+	}
+}
+
+// Opted in, branch and tag rulesets are written to org/rulesets.yaml as the
+// org module sends them, so adoption plans imports only: every key at the
+// module's default value is written too (as the repository export does),
+// bypass actors as GitHub lists them (no actor_id for OrganizationAdmin),
+// a property selection with the property's name and values, and a name
+// selection with exclude and protected. The push ruleset and the
+// enterprise-level one are counted, the one selecting repositories by ID is
+// reported and left out, and each unmodeled rule and parameter is
+// reported. The old count line is gone.
+func TestExportOrg_Rulesets(t *testing.T) {
+	files, uns := exportOrg(t, "org_rulesets", []string{"Admin1"})
+	rs, ok := files["org/rulesets.yaml"]
+	if !ok {
+		t.Fatalf("org/rulesets.yaml not written: %v", files)
+	}
+	if got := slices.Sorted(maps.Keys(rs)); !slices.Equal(got, []string{"prod-main", "release-tags"}) {
+		t.Fatalf("rulesets %v", got)
+	}
+	prod, _ := rs["prod-main"].(map[string]any)
+	repos, _ := prod["repositories"].(map[string]any)
+	props, _ := repos["properties"].(map[string]any)
+	// Ordered lists in GitHub's order (tier before area, payments before
+	// core), which the module sends back as written: adoption plans no
+	// reorder.
+	if got := fmt.Sprint(props["include"]); got != "[map[name:tier values:[prod]] map[name:area values:[payments core]]]" || repos["names"] != nil {
+		t.Errorf("prod-main repositories.properties.include = %s (repositories %v)", got, repos)
+	}
+	if got := fmt.Sprint(props["exclude"]); got != "[map[name:stage values:[sunset]]]" {
+		t.Errorf("prod-main repositories.properties.exclude = %s", got)
+	}
+	bypass, _ := prod["bypass"].([]any)
+	if len(bypass) != 2 {
+		t.Fatalf("prod-main bypass = %v", prod["bypass"])
+	}
+	if admin, _ := bypass[0].(map[string]any); admin["actor_type"] != "OrganizationAdmin" || admin["mode"] != "always" || admin["actor_id"] != nil {
+		t.Errorf("bypass[0] = %v, want OrganizationAdmin without actor_id", admin)
+	}
+	tags, _ := rs["release-tags"].(map[string]any)
+	names, _ := tags["repositories"].(map[string]any)["names"].(map[string]any)
+	if tags["target"] != "tag" || tags["enforcement"] != "evaluate" || names["protected"] != true || fmt.Sprint(names["exclude"]) != "[sandbox-*]" {
+		t.Errorf("release-tags = %v", tags)
+	}
+	for _, w := range []string{
+		"org rulesets (push): 1 (not managed)",
+		"org rulesets (enterprise): 1 (not managed)",
+		"org ruleset by-id: repository_id condition is not modeled; not exported (not managed)",
+		"org ruleset prod-main: commit_message_pattern (not managed)",
+		"org ruleset prod-main: pull_request required_reviewers: 1 (not managed)",
+		"org ruleset merge-train: merge_queue (not managed: provider v6.13.0 cannot keep it; the whole ruleset is left unmanaged)",
+		"org ruleset by-user: bypass actor type User is not modeled; not exported (not managed)",
+		"org ruleset no-repos: a ruleset without a repository_name or repository_property condition is not modeled; not exported (not managed)",
+		"org ruleset ent-prop: property condition on cost_center, which has no organization-level definition; not exported (not managed)",
+		"org ruleset bad-value: property condition on tier: staging is not one of prod, internal; not exported (not managed)",
+	} {
+		if !contains(uns, w) {
+			t.Errorf("unsupported %q lacks %q", uns, w)
+		}
+	}
+	if contains(uns, "org rulesets: 10") {
+		t.Errorf("opted in, unsupported still has the count line: %q", uns)
+	}
+}
+
+// Org rulesets are opt-in: not opted in, the rulesets are only counted, as
+// before org rulesets were managed (the old line, no file, no ruleset read
+// in full). Adopting (no org/org.yaml yet) writes the file only for an org
+// with a branch or tag ruleset; opted in, it is always written ({} without
+// one).
+func TestExportOrg_RulesetsOptIn(t *testing.T) {
+	f, c := newFake(t, loadRoutes(t, "org_base", "org_rulesets"))
+	out, uns, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesOff)
+	if err != nil {
+		t.Fatalf("Org: %v", err)
+	}
+	if _, ok := out["org/rulesets.yaml"]; ok {
+		t.Error("org/rulesets.yaml written without the opt-in")
+	}
+	if !contains(uns, "org rulesets: 10 (not managed)") {
+		t.Errorf("unsupported %q lacks the count line", uns)
+	}
+	for _, u := range uns {
+		if strings.HasPrefix(u, "org ruleset ") || strings.HasPrefix(u, "org rulesets (") {
+			t.Errorf("not opted in, unsupported has %q", u)
+		}
+	}
+	if got := f.Requested("/orgs/acme-org/rulesets/"); len(got) != 0 {
+		t.Errorf("not opted in, read %v", got)
+	}
+
+	_, c = newFake(t, loadRoutes(t, "org_base", "org_rulesets"))
+	if out, _, err = Org(c, "acme-org", []string{"Admin1"}, PropertiesOn, PropertiesAdopt); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := out["org/rulesets.yaml"]; !ok {
+		t.Error("adoption of an org with branch rulesets wrote no org/rulesets.yaml")
+	}
+
+	for props, want := range map[Properties]bool{PropertiesOff: false, PropertiesAdopt: false, PropertiesOn: true} {
+		_, c := newFake(t, loadRoutes(t, "org_base", "org_members"))
+		out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOff, props)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, ok := out["org/rulesets.yaml"]; ok != want || ok && !strings.HasSuffix(string(b), "{}\n") {
+			t.Errorf("rulesets %d: org/rulesets.yaml written=%v %q, want written=%v ({})", props, ok, b, want)
 		}
 	}
 }

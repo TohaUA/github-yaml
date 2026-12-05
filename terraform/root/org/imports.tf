@@ -5,7 +5,9 @@
 # target does not exist". Every live member, team or runner group the YAML
 # does not declare is listed in output.unmanaged, and every live
 # organization-level custom property definition while
-# org/custom-properties.yaml exists (absent, the file is not authoritative).
+# org/custom-properties.yaml exists, and every live branch or tag organization
+# ruleset while org/rulesets.yaml exists (absent, a file is not
+# authoritative; push rulesets are never resolved).
 #
 # Import IDs (provider v6.13.0):
 #   settings            organization ID (numeric)
@@ -14,6 +16,7 @@
 #   team_members        team slug or team ID
 #   runner_groups       runner group ID (numeric)
 #   custom_properties   property name
+#   rulesets            ruleset ID (numeric)
 #   actions_permissions organization name
 
 locals {
@@ -28,6 +31,7 @@ locals {
     team_members      = [for slug, t in local.teams : slug if length(merge(lookup(t, "members", null))) > 0]
     runner_groups     = keys(local.runner_groups)
     custom_properties = keys(local.custom_properties)
+    rulesets          = keys(local.rulesets)
   }
 
   # Logins and slugs are case-insensitive on GitHub, and a team's or runner
@@ -44,9 +48,10 @@ locals {
   }
 
   # Sections whose entry is left out of import_keys when nothing of it is
-  # imported: custom_properties is opt-in (custom-properties.yaml), and a
-  # config repo that has not opted in must keep the output it had before.
-  import_omit_empty = ["custom_properties"]
+  # imported: custom_properties and rulesets are opt-in
+  # (custom-properties.yaml, rulesets.yaml), and a config repo that has not
+  # opted in must keep the output it had before.
+  import_omit_empty = ["custom_properties", "rulesets"]
 
   import_keys = merge(
     { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
@@ -77,7 +82,12 @@ locals {
   # runs (checkPropertyCase, internal/runner): repository values must be
   # spelled as GitHub has the name, since provider v6.13.0 reads them back
   # by the exact name. A live name the import does not match must not pass
-  # unreported.
+  # unreported. Rulesets likewise, while rulesets.yaml exists, compared
+  # exactly. GitHub requires org ruleset names to be unique ignoring case
+  # (verified against the GitHub REST API on 2026-12-05: 422 "Name must be
+  # unique"), and the engine refuses a YAML name that differs from a live one
+  # only in case before this root runs (resolveImports, internal/runner);
+  # here such a live name is reported, never imported over.
   # team_members never appears: a team without a members key leaves its
   # membership unmanaged by design.
   unmanaged = sort(concat(
@@ -91,6 +101,10 @@ locals {
       for name in keys(lookup(local.imports_raw, "custom_properties", {})) : "custom_properties[${name}]"
       if local.custom_properties_present && !contains(local.import_instance_keys.custom_properties, name)
     ],
+    [
+      for name in keys(lookup(local.imports_raw, "rulesets", {})) : "rulesets[${name}]"
+      if local.rulesets_present && !contains(local.import_instance_keys.rulesets, name)
+    ],
   ))
 }
 
@@ -100,7 +114,7 @@ output "import_keys" {
 }
 
 output "unmanaged" {
-  description = "Sorted <section>[<key>] of every live member, team, runner group or (while custom-properties.yaml exists) custom property definition that the YAML does not declare (compared case-insensitively; custom property names exactly)."
+  description = "Sorted <section>[<key>] of every live member, team, runner group, (while custom-properties.yaml exists) custom property definition or (while rulesets.yaml exists) branch or tag organization ruleset that the YAML does not declare (compared case-insensitively; custom property and ruleset names exactly)."
   value       = local.unmanaged
 }
 

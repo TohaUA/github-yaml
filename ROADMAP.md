@@ -52,8 +52,11 @@ versions.
 - **Custom properties (next minor release):** organization-level
   definitions in `org/custom-properties.yaml` and per-repository values
   under `custom_properties`, both authoritative, with export, import and
-  the `property-changed` classify reason. Organization rulesets and OIDC
-  follow, in that order.
+  the `property-changed` classify reason.
+- **Organization rulesets (next minor release):** `branch` and `tag`
+  rulesets in `org/rulesets.yaml`, opt-in and authoritative, selecting
+  repositories by custom property or name, with export, import and the
+  `ruleset-narrowed` classify reason. OIDC follows.
 
 ### After v0.5.0, in this order
 

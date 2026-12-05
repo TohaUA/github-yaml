@@ -5,7 +5,7 @@ variable "org" {
 }
 
 # org/org.yaml and org/members.yaml must exist; teams.yaml,
-# runner-groups.yaml and custom-properties.yaml are optional. Validated here so a missing or malformed
+# runner-groups.yaml, custom-properties.yaml and rulesets.yaml are optional. Validated here so a missing or malformed
 # file stops the run with its name before anything reads it. load.tf decodes
 # without try(): this check only fails earlier; it never turns a bad file
 # into {}. Same blank/comment-only rule as load.tf (a validation must read
@@ -22,7 +22,7 @@ variable "config_dir" {
 
   validation {
     condition = alltrue([
-      for f in ["org.yaml", "members.yaml", "teams.yaml", "runner-groups.yaml", "custom-properties.yaml"] : can(yamldecode(
+      for f in ["org.yaml", "members.yaml", "teams.yaml", "runner-groups.yaml", "custom-properties.yaml", "rulesets.yaml"] : can(yamldecode(
         trimspace(join("\n", [
           for l in split("\n", fileexists("${var.config_dir}/org/${f}") ? file("${var.config_dir}/org/${f}") : "") : l if length(regexall("^\\s*#", l)) == 0
         ])) == "" ? "{}" : file("${var.config_dir}/org/${f}")
@@ -63,7 +63,7 @@ variable "billing_email" {
 # A variable default cannot reference path.module, so null means the schemas
 # shipped with the engine (local.schema_dir in checks.tf).
 variable "schema_dir" {
-  description = "Directory holding org, members, teams, runner-groups and custom-properties .schema.json. null = the engine's schema/."
+  description = "Directory holding org, members, teams, runner-groups, custom-properties and org-rulesets .schema.json. null = the engine's schema/."
   type        = string
   default     = null
 }

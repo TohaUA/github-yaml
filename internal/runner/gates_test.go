@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -352,6 +354,9 @@ func TestPlanOrg_RemovedMemberPlansDelete(t *testing.T) {
 		{"github_team", "teams"},
 		{"github_actions_runner_group", "runner_groups"},
 		{"github_organization_custom_properties", "custom_properties"},
+		// The org root's rulesets section shares its name with the repo
+		// root's; the org stack resolves it to the org ruleset address.
+		{"github_organization_ruleset", "rulesets"},
 	} {
 		t.Run(c.section, func(t *testing.T) {
 			e := setup(t)
@@ -375,6 +380,7 @@ func TestPlanOrg_UnlistedLiveMemberFails(t *testing.T) {
 		{"teams", "live teams not in org/teams.yaml and not managed in state: x"},
 		{"runner_groups", "live runner groups not in org/runner-groups.yaml and not managed in state: x"},
 		{"custom_properties", "live custom properties not in org/custom-properties.yaml and not managed in state: x (custom properties are authoritative: add them to custom-properties.yaml)"},
+		{"rulesets", "live org rulesets not in org/rulesets.yaml and not managed in state: x (org rulesets are authoritative: add them to rulesets.yaml)"},
 	} {
 		t.Run(c.section, func(t *testing.T) {
 			e := setup(t)
@@ -982,5 +988,55 @@ func TestRepoPropertyClears_CaseVariantLiveName(t *testing.T) {
 	}
 	if want := []apistep.PropertyClear{{Name: "TIER", Live: []string{"infra"}}}; !reflect.DeepEqual(d.ClearProperties, want) {
 		t.Fatalf("clears %+v, want %+v", d.ClearProperties, want)
+	}
+}
+
+// Org rulesets are opt-in: without org/rulesets.yaml no plan asks GitHub
+// for org rulesets (GitHub's permission data lists organization
+// Administration write even for reading them), and the org imports file
+// has no rulesets section.
+func TestPlan_OrgRulesetsNotOptedInReadsNothing(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/rulesets"] = `[{"id":101,"name":"prod-main","target":"branch","source_type":"Organization"}]`
+	cfg := tree(t, "org", "", orgFiles(nil))
+	if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if f := string(mustRead(t, filepath.Join(cfg.Dir, ImportsFile(OrgStack())))); strings.Contains(f, "rulesets") {
+		t.Errorf("imports file has rulesets:\n%s", f)
+	}
+	for _, h := range e.gh.hitsCopy() {
+		if strings.Contains(h, "/rulesets") {
+			t.Errorf("GitHub asked for %s without org/rulesets.yaml", h)
+		}
+	}
+}
+
+// Opted in, the org imports file maps each branch or tag org ruleset's
+// name to its ID; a push ruleset is neither read in full nor imported (so
+// the root never lists it as unlisted).
+func TestPlan_OrgRulesetsOptedInImports(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/rulesets"] = `[{"id":101,"name":"prod-main","target":"branch","source_type":"Organization"},{"id":103,"name":"no-big-files","target":"push","source_type":"Organization"}]`
+	e.gh.routes["/orgs/acme-org/rulesets/101"] = `{"id":101,"name":"prod-main","target":"branch","source_type":"Organization","enforcement":"active","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"deletion"}]}`
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/rulesets.yaml": "@org-rulesets prod-main:\n  rules: {deletion: true}\n  repositories:\n    names: {include: [\"~ALL\"]}\n",
+	}))
+	if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	var ids map[string]any
+	if err := json.Unmarshal(mustRead(t, filepath.Join(cfg.Dir, ImportsFile(OrgStack()))), &ids); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ids["rulesets"]); got != "map[prod-main:101]" {
+		t.Errorf("rulesets = %s, want prod-main only", got)
+	}
+	for _, h := range e.gh.hitsCopy() {
+		if strings.Contains(h, "/rulesets/103") {
+			t.Errorf("push ruleset read: %s", h)
+		}
 	}
 }

@@ -204,3 +204,86 @@ variable "custom_properties" {
     error_message = "custom property values_editable_by must be org_actors or org_and_repo_actors."
   }
 }
+
+variable "rulesets" {
+  description = "rulesets.yaml: ruleset name -> branch or tag organization ruleset. The schema's rules that the root's key walk cannot check are repeated here. Defaults match the YAML contract (and the repository module's rulesets)."
+  type = map(object({
+    target      = optional(string, "branch")
+    enforcement = optional(string, "active")
+    include     = optional(list(string), ["~DEFAULT_BRANCH"])
+    exclude     = optional(list(string), [])
+    bypass = optional(list(object({
+      actor_type = string
+      actor_id   = optional(number)
+      mode       = optional(string)
+    })), [])
+    rules = optional(object({
+      creation                = optional(bool)
+      update                  = optional(bool)
+      deletion                = optional(bool)
+      non_fast_forward        = optional(bool)
+      required_linear_history = optional(bool)
+      required_signatures     = optional(bool)
+      pull_request = optional(object({
+        required_approvals = optional(number)
+        dismiss_stale      = optional(bool)
+        code_owner_review  = optional(bool)
+        last_push_approval = optional(bool)
+        resolve_threads    = optional(bool)
+      }))
+      required_checks = optional(object({
+        strict = optional(bool)
+        checks = optional(list(object({
+          context        = string
+          integration_id = optional(number)
+        })))
+      }))
+    }), {})
+    # Exactly one of properties or names (validation below). Property
+    # conditions are ordered lists, sent in this order (rulesets.tf).
+    repositories = object({
+      properties = optional(object({
+        include = list(object({ name = string, values = list(string) }))
+        exclude = optional(list(object({ name = string, values = list(string) })), [])
+      }))
+      names = optional(object({
+        include = list(string)
+        exclude = optional(list(string), [])
+        # false is what GitHub reports for a name condition that never set
+        # it (provider v6.13.0 Read stores false for a missing value).
+        protected = optional(bool, false)
+      }))
+    })
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for r in values(var.rulesets) : contains(["branch", "tag"], r.target)])
+    error_message = "rulesets.*.target must be branch or tag (push rulesets are not managed)."
+  }
+  validation {
+    condition     = alltrue([for r in values(var.rulesets) : contains(["active", "evaluate", "disabled"], r.enforcement)])
+    error_message = "rulesets.*.enforcement must be active, evaluate or disabled."
+  }
+  validation {
+    condition     = alltrue([for r in values(var.rulesets) : (r.repositories.properties == null) != (r.repositories.names == null)])
+    error_message = "rulesets.*.repositories takes exactly one of properties or names."
+  }
+  validation {
+    condition = alltrue(flatten([
+      for r in values(var.rulesets) : [
+        for side in ["include", "exclude"] :
+        length(distinct([for c in r.repositories.properties[side] : c.name])) == length(r.repositories.properties[side])
+      ] if r.repositories.properties != null
+    ]))
+    error_message = "rulesets.*.repositories.properties: a property is listed at most once in include and once in exclude."
+  }
+  validation {
+    condition = alltrue([
+      for r in values(var.rulesets) :
+      r.rules.required_checks == null ? true : length(coalesce(r.rules.required_checks.checks, [])) > 0
+    ])
+    error_message = "rulesets.*.rules.required_checks needs at least one entry in checks."
+  }
+}

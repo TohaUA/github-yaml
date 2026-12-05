@@ -1,8 +1,8 @@
 # Module `organization`
 
 Manages one GitHub organization from
-`org/{org,members,teams,runner-groups,custom-properties}.yaml`, loaded by
-`terraform/root/org`.
+`org/{org,members,teams,runner-groups,custom-properties,rulesets}.yaml`,
+loaded by `terraform/root/org`.
 
 ```hcl
 module "organization" {
@@ -17,6 +17,7 @@ module "organization" {
   runner_groups               = { ci = { visibility = "selected" } }
   runner_group_repository_ids = { ci = [101] }      # the root derives this from repos/*.yaml
   custom_properties           = { tier = { value_type = "single_select", allowed_values = ["prod", "internal"] } }
+  rulesets                    = { prod = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }] } }, rules = { deletion = true } } }
 }
 ```
 
@@ -29,10 +30,11 @@ module "organization" {
 | `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
 | `github_actions_organization_permissions.this` | `actions` | organization name |
 | `github_organization_custom_properties.this["<name>"]` | `custom_properties` | property name |
+| `github_organization_ruleset.this["<name>"]` | `rulesets` (branch and tag targets) | ruleset ID (numeric) |
 | `terraform_data.guard` | plan-time preconditions (below) | none |
 
 Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key),
-`custom_property_names` (sorted list).
+`custom_property_names` and `ruleset_names` (sorted lists).
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
 The engine's CI workflows install OpenTofu `1.13.11`, the version in
@@ -213,6 +215,48 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
   PUT it sends on create and update omits them; whether GitHub then keeps
   or clears a live value is not verified live. Export reports a definition
   that has either in `unsupported.txt`.
+
+## Rulesets
+
+- One `github_organization_ruleset` per `rulesets` entry, `branch` or `tag`
+  target only; push rulesets are not managed. The body mirrors the
+  repository module's `rulesets.tf`, with the same keys and defaults
+  (target `branch`, enforcement `active`, include `["~DEFAULT_BRANCH"]`,
+  exclude `[]`, no bypass actors) and the org resource's rule set: there is
+  no `update_allows_fetch_and_merge`, merge queue or required deployments
+  rule in provider v6.13.0's `github_organization_ruleset` (the engine
+  never imports a live ruleset that has one: an update would delete it).
+- `repositories` takes exactly one of `properties` or `names` (a
+  validation). `properties` becomes a `repository_property` condition, its
+  `include` and `exclude` lists (`{name, values}`) in the order written,
+  `source = "custom"`; `exclude` is `[]` when unset, and a property listed
+  twice in one list is refused (a validation). `names` becomes a `repository_name` condition with `exclude`
+  `[]` and `protected` `false` when unset, what the provider reads back for
+  a condition that never set them. Repository-ID conditions are not
+  modeled.
+- A property condition's name is sent as written. GitHub matches it
+  exactly (verified against the GitHub REST API on 2026-12-05: a condition
+  naming `PROJECT` for a property defined as `project` returned 422
+  `Invalid property 'PROJECT' with source 'custom'`), and `validate`
+  refuses a name spelled otherwise than in `org/custom-properties.yaml`.
+  GitHub returned `property_values` in the order sent and the `include`
+  conditions as sent (verified against the GitHub REST API on 2026-12-05),
+  and export writes GitHub's order, so adoption plans no reorder.
+- The ruleset depends on `github_organization_custom_properties.this`, so
+  a property created in the same apply exists before a condition names it.
+- An actor without an ID (`OrganizationAdmin`) is sent with `actor_id`
+  null; the provider sends no ID and reads it back as `0`, which its
+  `bypass_actors` diff treats as unchanged.
+- Rule blocks the contract has no keys for (pattern and file rules, code
+  scanning, Copilot review, required workflows, required reviewers,
+  `do_not_enforce_on_create`) are in `lifecycle.ignore_changes`: kept as
+  GitHub has them. Export reports each live one.
+- GitHub requires org ruleset names to be unique ignoring case (verified
+  against the GitHub REST API on 2026-12-05: creating `GHYAML-PROBE` next
+  to `ghyaml-probe` returned 422 `Name must be unique`).
+  `terraform_data.guard` fails on two `rulesets` names that differ only in
+  case; the engine refuses a name that differs from a live one only in
+  case before the org root runs.
 
 ## Actions
 

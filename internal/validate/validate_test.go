@@ -366,6 +366,8 @@ func TestShippedYAMLHasNoErrors(t *testing.T) {
 			return "config"
 		case base == "defaults" || filepath.Base(filepath.Dir(p)) == "repos":
 			return "repo"
+		case filepath.Base(filepath.Dir(p)) == "org" && base == "rulesets":
+			return "org-rulesets" // as validate's locate: repo files have rulesets
 		case filepath.Base(filepath.Dir(p)) == "org":
 			return base
 		}
@@ -658,5 +660,51 @@ func TestValidate_FeaturesDownloadsRemoved(t *testing.T) {
 		if probs[i] != want {
 			t.Errorf("problem %d = %+v, want %+v", i, probs[i], want)
 		}
+	}
+}
+
+// org/rulesets.yaml is checked against the org-rulesets schema: a valid file
+// passes, and each key the org contract does not have is one problem at its
+// path. repositories (exactly one of properties or names) and the property
+// conditions are Semantic's (TestSemantic_OrgRulesets).
+func TestOrgRulesetsSchema(t *testing.T) {
+	rs := func(body string) map[string]string {
+		return withCfg(map[string]string{
+			"org/custom-properties.yaml": cpDefs,
+			"org/rulesets.yaml":          header("org-rulesets") + body,
+		})
+	}
+	valid := "prod-main:\n  target: branch\n  enforcement: active\n  include: [\"~DEFAULT_BRANCH\", release/*]\n  exclude: []\n" +
+		"  bypass:\n    - {actor_type: OrganizationAdmin, mode: always}\n    - {actor_type: Team, actor_id: 42, mode: pull_request}\n" +
+		"  repositories:\n    properties:\n      include: [{name: tier, values: [prod]}, {name: langs, values: [go, dart]}]\n      exclude: [{name: team, values: [sandbox]}]\n" +
+		"  rules:\n    creation: true\n    update: false\n    deletion: true\n    non_fast_forward: true\n    required_linear_history: true\n    required_signatures: false\n" +
+		"    pull_request: {required_approvals: 1, dismiss_stale: true, code_owner_review: false, last_push_approval: true, resolve_threads: true}\n" +
+		"    required_checks: {strict: true, checks: [{context: ci}, {context: lint, integration_id: 15368}]}\n" +
+		"tags:\n  target: tag\n  include: [\"~ALL\"]\n  repositories:\n    names: {include: [\"~ALL\"], exclude: [sandbox-*], protected: true}\n  rules: {deletion: true}\n"
+	if probs := tree(t, rs(valid)); len(probs) != 0 {
+		t.Fatalf("valid rulesets.yaml: %+v", probs)
+	}
+	if probs := tree(t, rs("{}\n")); len(probs) != 0 {
+		t.Fatalf("empty rulesets.yaml: %+v", probs)
+	}
+	names := "  repositories: {names: {include: [\"~ALL\"]}}\n"
+	for name, tc := range map[string]struct{ body, path string }{
+		"update_allows_fetch_and_merge": {"main:\n" + names + "  rules: {update: true, update_allows_fetch_and_merge: true}\n", "/main/rules"},
+		"target push":                   {"main:\n  target: push\n" + names, "/main/target"},
+		"no repositories":               {"main:\n  target: branch\n", "/main"},
+		"unknown repositories key":      {"main:\n  repositories: {ids: [1]}\n", "/main/repositories"},
+		"names without include":         {"main:\n  repositories: {names: {exclude: [a]}}\n", "/main/repositories/names"},
+		"property values not a list":    {"main:\n  repositories: {properties: {include: [{name: tier, values: prod}]}}\n", "/main/repositories/properties/include/0/values"},
+		"property selection as a map":   {"main:\n  repositories: {properties: {include: {tier: [prod]}}}\n", "/main/repositories/properties/include"},
+		"property condition extra key":  {"main:\n  repositories: {properties: {include: [{name: tier, values: [prod], source: custom}]}}\n", "/main/repositories/properties/include/0"},
+		"property condition no values":  {"main:\n  repositories: {properties: {include: [{name: tier}]}}\n", "/main/repositories/properties/include/0"},
+		"bypass User":                   {"main:\n" + names + "  bypass: [{actor_type: User, actor_id: 1, mode: always}]\n", "/main/bypass/0/actor_type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, rs(tc.body)))
+			if p.File != "org/rulesets.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/rulesets.yaml at %q", p, tc.path)
+			}
+		})
 	}
 }

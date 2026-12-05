@@ -13,6 +13,10 @@ locals {
   # against the GitHub REST API on 2026-12-05), so two names that differ
   # only in case would be one property.
   custom_property_case_duplicates = [for lk, names in { for k in keys(var.custom_properties) : lower(k) => k... } : lk if length(names) > 1]
+  # GitHub refuses an org ruleset name that differs from an existing one
+  # only in case (verified against the GitHub REST API on 2026-12-05: 422
+  # "Name must be unique"), so the second would fail at apply.
+  ruleset_case_duplicates = [for lk, names in { for k in keys(var.rulesets) : lower(k) => k... } : lk if length(names) > 1]
   team_case_duplicates = flatten([
     for slug, t in var.teams : [
       for lk, roles in { for k, v in t.members : lower(k) => v... } : "${slug}: ${lk}" if length(roles) > 1
@@ -47,6 +51,10 @@ resource "terraform_data" "guard" {
     precondition {
       condition     = length(local.custom_property_case_duplicates) == 0
       error_message = "custom-properties.yaml lists property names that differ only in case: ${join(", ", local.custom_property_case_duplicates)}."
+    }
+    precondition {
+      condition     = length(local.ruleset_case_duplicates) == 0
+      error_message = "rulesets.yaml lists ruleset names that differ only in case (GitHub requires org ruleset names to be unique ignoring case): ${join(", ", local.ruleset_case_duplicates)}."
     }
     precondition {
       condition     = length(local.protected_missing) == 0

@@ -10,6 +10,7 @@ module "organization" {
   runner_groups               = local.runner_groups
   runner_group_repository_ids = local.runner_group_repository_ids
   custom_properties           = local.custom_properties
+  rulesets                    = local.rulesets
 
   # Nothing is planned for files that fail the schema-derived key check.
   depends_on = [terraform_data.schema]

@@ -6,7 +6,7 @@ Two complete config repositories with made-up owners. Both pass
 | Directory | Owner kind | Shows |
 |---|---|---|
 | [`user/`](user/) | user account (`example-user`), public repositories only (`repos.visibility: public`) | defaults with `community` settings, a minimal repo, a repo with a ruleset, a collaborator, a deploy key and a variable, a fork with its own labels and `community` values, an archived repo |
-| [`org/`](org/) | organization (`example-org`) | org settings and Actions policy, members, nested teams, a runner group joined via `defaults.yaml`, team access, environments with branch patterns, a public repo opting out of the runner group, custom property definitions with values set in `defaults.yaml` and a repo file |
+| [`org/`](org/) | organization (`example-org`) | org settings and Actions policy, members, nested teams, a runner group joined via `defaults.yaml`, team access, environments with branch patterns, a public repo opting out of the runner group, custom property definitions with values set in `defaults.yaml` and a repo file, an org ruleset selecting repositories by custom property |
 
 ## Files
 
@@ -21,6 +21,7 @@ Two complete config repositories with made-up owners. Both pass
 | `org/teams.yaml` | teams and their direct members; authoritative |
 | `org/runner-groups.yaml` | self-hosted runner groups |
 | `org/custom-properties.yaml` | custom property definitions; authoritative when present. Repos set values under `custom_properties` |
+| `org/rulesets.yaml` | organization rulesets (`branch` and `tag`), selecting repositories by custom property or name; authoritative when present |
 
 A real config repository also has `go.mod`, `go.sum`, `Taskfile.yml`,
 `.gitignore`, `.github/dependabot.yml`, a runbook `README.md` and, for a

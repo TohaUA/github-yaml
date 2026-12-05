@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/custom-properties.schema.json
+area:
+  value_type: single_select
+  allowed_values: [core, payments]
+  values_editable_by: org_actors
+stage:
+  value_type: single_select
+  allowed_values: [live, sunset]
+  values_editable_by: org_actors
+tier:
+  value_type: single_select
+  allowed_values: [prod, internal]
+  values_editable_by: org_actors

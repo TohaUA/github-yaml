@@ -486,25 +486,50 @@ func (e *repoExport) rulesets() (obj, error) {
 // Skip set from imports.Rulesets and is reported, not mapped.
 func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	o := obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
+	for k := range rs.Conditions {
+		if k != "ref_name" {
+			e.report("ruleset %s: condition %s is not modeled", rs.Name, k)
+		}
+	}
+	include, exclude := rulesetRefs(rs)
+	o.set("include", include)
+	o.set("exclude", exclude)
+	o.set("bypass", rulesetBypass(rs))
+	rules, unmodeled := rulesetRules(rs, true)
+	for _, u := range unmodeled {
+		switch {
+		case u.param == "":
+			e.report("ruleset %s: rule %s is not modeled", rs.Name, u.rule)
+		case u.count > 0:
+			e.report("ruleset %s: %s %s: %d (not modeled)", rs.Name, u.rule, u.param, u.count)
+		default:
+			e.report("ruleset %s: %s %s is not modeled", rs.Name, u.rule, u.param)
+		}
+	}
+	o.set("rules", rules)
+	return o
+}
+
+// rulesetRefs is the ref_name condition's include and exclude, [] when
+// unset.
+func rulesetRefs(rs imports.Ruleset) (include, exclude []string) {
 	var ref struct {
 		Include []string `json:"include"`
 		Exclude []string `json:"exclude"`
 	}
-	for k, v := range rs.Conditions {
-		if k == "ref_name" {
-			_ = json.Unmarshal(v, &ref)
-			continue
-		}
-		e.report("ruleset %s: condition %s is not modeled", rs.Name, k)
-	}
+	_ = json.Unmarshal(rs.Conditions["ref_name"], &ref)
 	if ref.Include == nil {
 		ref.Include = []string{}
 	}
 	if ref.Exclude == nil {
 		ref.Exclude = []string{}
 	}
-	o.set("include", ref.Include)
-	o.set("exclude", ref.Exclude)
+	return ref.Include, ref.Exclude
+}
+
+// rulesetBypass is the bypass actors as GitHub lists them; an actor without
+// an ID (OrganizationAdmin, DeployKey) has no actor_id.
+func rulesetBypass(rs imports.Ruleset) []obj {
 	bypass := []obj{}
 	for _, b := range rs.BypassActors {
 		a := obj{{"actor_type", b.ActorType}}
@@ -514,10 +539,25 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 		a.set("mode", b.BypassMode)
 		bypass = append(bypass, a)
 	}
-	o.set("bypass", bypass)
+	return bypass
+}
 
+// unmodeledRule is a part of a live ruleset the contract has no key for: a
+// whole rule (param "") or one parameter of a modeled rule, with a count
+// where the parameter is a list.
+type unmodeledRule struct {
+	rule, param string
+	count       int
+}
+
+// rulesetRules maps a ruleset's rules to the contract's rules key, as the
+// repository and organization modules send them, and lists the parts it
+// cannot hold. fetchAndMerge: the contract has update_allows_fetch_and_merge
+// (repository rulesets only).
+func rulesetRules(rs imports.Ruleset, fetchAndMerge bool) (obj, []unmodeledRule) {
+	var unmodeled []unmodeledRule
 	flags := map[string]bool{}
-	fetchAndMerge := false
+	updateFetchAndMerge := false
 	var pr, checks obj
 	for _, rule := range rs.Rules {
 		switch rule.Type {
@@ -529,7 +569,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 				FetchAndMerge bool `json:"update_allows_fetch_and_merge"`
 			}
 			_ = remarshal(rule.Parameters, &p)
-			fetchAndMerge = p.FetchAndMerge
+			updateFetchAndMerge = p.FetchAndMerge
 		case "pull_request":
 			var p struct {
 				Approvals      int  `json:"required_approving_review_count"`
@@ -542,7 +582,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			_ = remarshal(rule.Parameters, &p)
 			if n := len(p.Reviewers); n > 0 {
-				e.report("ruleset %s: pull_request required_reviewers: %d (not modeled)", rs.Name, n)
+				unmodeled = append(unmodeled, unmodeledRule{"pull_request", "required_reviewers", n})
 			}
 			pr = obj{
 				{"required_approvals", p.Approvals}, {"dismiss_stale", p.DismissStale},
@@ -560,7 +600,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			_ = remarshal(rule.Parameters, &p)
 			if p.DoNotEnforce {
-				e.report("ruleset %s: required_status_checks do_not_enforce_on_create is not modeled", rs.Name)
+				unmodeled = append(unmodeled, unmodeledRule{"required_status_checks", "do_not_enforce_on_create", 0})
 			}
 			list := []obj{}
 			for _, c := range p.RequiredStatuses {
@@ -572,14 +612,14 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			checks = obj{{"strict", p.Strict}, {"checks", list}}
 		default:
-			e.report("ruleset %s: rule %s is not modeled", rs.Name, rule.Type)
+			unmodeled = append(unmodeled, unmodeledRule{rule.Type, "", 0})
 		}
 	}
 	rules := obj{}
 	for _, k := range []string{"creation", "update", "deletion", "non_fast_forward", "required_linear_history", "required_signatures"} {
 		rules.set(k, flags[k])
 	}
-	if fetchAndMerge {
+	if fetchAndMerge && updateFetchAndMerge {
 		rules.set("update_allows_fetch_and_merge", true)
 	}
 	if pr != nil {
@@ -588,8 +628,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	if checks != nil {
 		rules.set("required_checks", checks)
 	}
-	o.set("rules", rules)
-	return o
+	return rules, unmodeled
 }
 
 func remarshal(m map[string]json.RawMessage, out any) error {

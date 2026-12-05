@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/org-rulesets.schema.json
+# Organization rulesets (branch and tag targets). The file is
+# authoritative over the rulesets github-yaml can manage: a live branch or
+# tag org ruleset not listed here fails the org plan. Repositories are
+# chosen by custom properties from custom-properties.yaml, an ordered list
+# sent to GitHub in this order (or by name under repositories.names).
+production-main:
+  enforcement: active
+  bypass:
+    - actor_type: OrganizationAdmin
+      mode: always
+  rules:
+    deletion: true
+    non_fast_forward: true
+    pull_request:
+      required_approvals: 1
+      dismiss_stale: true
+  repositories:
+    properties:
+      include:
+        - name: tier
+          values: [production]

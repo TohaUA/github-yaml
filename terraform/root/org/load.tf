@@ -1,11 +1,12 @@
-# Reads org/{org,members,teams,runner-groups,custom-properties}.yaml and, from every
+# Reads org/{org,members,teams,runner-groups,custom-properties,rulesets}.yaml and, from every
 # repos/*.yaml, only runner_group and archived. A file that is empty or
 # holds only comment lines means {}; anything else is decoded as is, without
 # try(): a malformed file fails the run (var.config_dir names it first).
 # teams.yaml, runner-groups.yaml and custom-properties.yaml may be absent
 # ({}). custom-properties.yaml is authoritative only when present
 # (custom_properties_present): an absent file leaves live definitions
-# unchecked (imports.tf unmanaged).
+# unchecked (imports.tf unmanaged). rulesets.yaml may be absent too, with
+# the same rule (rulesets_present).
 #
 # Each file has its own locals: a map over the four files would need one
 # value type, and the decoded documents differ in type.
@@ -17,6 +18,7 @@ locals {
   runner_groups_path = "${var.config_dir}/org/runner-groups.yaml"
   # Also read by terraform/root/repo for each property's value_type.
   custom_properties_path = "${var.config_dir}/org/custom-properties.yaml"
+  rulesets_path          = "${var.config_dir}/org/rulesets.yaml"
 
   org_text           = file(local.org_path)
   members_text       = file(local.members_path)
@@ -25,6 +27,9 @@ locals {
 
   custom_properties_present = fileexists(local.custom_properties_path)
   custom_properties_text    = local.custom_properties_present ? file(local.custom_properties_path) : ""
+
+  rulesets_present = fileexists(local.rulesets_path)
+  rulesets_text    = local.rulesets_present ? file(local.rulesets_path) : ""
 
   # defaults.yaml: only runner_group is read (layered below). Absent means {}.
   defaults_path = "${var.config_dir}/defaults.yaml"
@@ -45,6 +50,9 @@ locals {
   custom_properties = yamldecode(trimspace(join("\n", [
     for l in split("\n", local.custom_properties_text) : l if length(regexall("^\\s*#", l)) == 0
   ])) == "" ? "{}" : local.custom_properties_text)
+  rulesets = yamldecode(trimspace(join("\n", [
+    for l in split("\n", local.rulesets_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.rulesets_text)
   defaults_doc = yamldecode(trimspace(join("\n", [
     for l in split("\n", local.defaults_text) : l if length(regexall("^\\s*#", l)) == 0
   ])) == "" ? "{}" : local.defaults_text)

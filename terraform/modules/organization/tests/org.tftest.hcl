@@ -724,3 +724,256 @@ run "custom_property_values_editable_by_rejected" {
 
   expect_failures = [var.custom_properties]
 }
+
+# Organization rulesets (rulesets.yaml). A property selection is sent as a
+# repository_property condition (source custom), each property name as
+# written (validate refuses one spelled otherwise than custom-properties.yaml:
+# GitHub matches a condition's property name exactly, verified against the
+# GitHub REST API on 2026-12-05); the defaults match the YAML contract:
+# target branch, enforcement active, include ["~DEFAULT_BRANCH"],
+# exclude [], no bypass.
+run "ruleset_property_selection" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = { value_type = "single_select", allowed_values = ["prod", "internal"] }
+      team = { value_type = "string" }
+    }
+    rulesets = {
+      prod = {
+        repositories = { properties = { include = [{ name = "tier", values = ["prod"] }], exclude = [{ name = "team", values = ["sandbox"] }] } }
+        bypass       = [{ actor_type = "OrganizationAdmin", mode = "always" }, { actor_type = "Team", actor_id = 42, mode = "pull_request" }]
+        rules = {
+          deletion        = true
+          pull_request    = { required_approvals = 1 }
+          required_checks = { strict = true, checks = [{ context = "ci" }] }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_organization_ruleset.this)) == toset(["prod"])
+    error_message = "one ruleset per key"
+  }
+  assert {
+    condition = (
+      github_organization_ruleset.this["prod"].name == "prod" &&
+      github_organization_ruleset.this["prod"].target == "branch" &&
+      github_organization_ruleset.this["prod"].enforcement == "active" &&
+      github_organization_ruleset.this["prod"].conditions[0].ref_name[0].include == tolist(["~DEFAULT_BRANCH"]) &&
+      length(github_organization_ruleset.this["prod"].conditions[0].ref_name[0].exclude) == 0 &&
+      length(github_organization_ruleset.this["prod"].conditions[0].repository_name) == 0
+    )
+    error_message = "defaults: target branch, enforcement active, include [~DEFAULT_BRANCH], exclude [], no name condition"
+  }
+  assert {
+    condition = (
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include) == jsonencode([{ name = "tier", property_values = ["prod"], source = "custom" }]) &&
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].exclude) == jsonencode([{ name = "team", property_values = ["sandbox"], source = "custom" }])
+    )
+    error_message = "property conditions as written, source custom: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+  assert {
+    condition = (
+      length(github_organization_ruleset.this["prod"].bypass_actors) == 2 &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].actor_type == "OrganizationAdmin" &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].actor_id == null &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].bypass_mode == "always" &&
+      github_organization_ruleset.this["prod"].bypass_actors[1].actor_id == 42 &&
+      github_organization_ruleset.this["prod"].bypass_actors[1].bypass_mode == "pull_request"
+    )
+    error_message = "bypass actors pass through, actor_id null for OrganizationAdmin"
+  }
+  assert {
+    condition = (
+      github_organization_ruleset.this["prod"].rules[0].deletion == true &&
+      github_organization_ruleset.this["prod"].rules[0].creation == null &&
+      github_organization_ruleset.this["prod"].rules[0].pull_request[0].required_approving_review_count == 1 &&
+      github_organization_ruleset.this["prod"].rules[0].required_status_checks[0].strict_required_status_checks_policy == true &&
+      length(github_organization_ruleset.this["prod"].rules[0].required_status_checks[0].required_check) == 1
+    )
+    error_message = "rules map as in the repository module"
+  }
+}
+
+run "ruleset_name_selection" {
+  command = plan
+
+  variables {
+    rulesets = {
+      tags = {
+        target       = "tag"
+        enforcement  = "evaluate"
+        include      = ["~ALL"]
+        repositories = { names = { include = ["~ALL"], exclude = ["sandbox-*"], protected = true } }
+        rules        = { deletion = true }
+      }
+      plain = { repositories = { names = { include = ["api"] } } }
+    }
+  }
+
+  assert {
+    condition = (
+      github_organization_ruleset.this["tags"].target == "tag" &&
+      github_organization_ruleset.this["tags"].enforcement == "evaluate" &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].include == tolist(["~ALL"]) &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].exclude == tolist(["sandbox-*"]) &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].protected == true &&
+      length(github_organization_ruleset.this["tags"].conditions[0].repository_property) == 0
+    )
+    error_message = "a name selection is a repository_name condition"
+  }
+  # exclude [] and protected false are what GitHub reports for a name
+  # condition that never set them (adoption plans imports only).
+  assert {
+    condition = (
+      length(github_organization_ruleset.this["plain"].conditions[0].repository_name[0].exclude) == 0 &&
+      github_organization_ruleset.this["plain"].conditions[0].repository_name[0].protected == false &&
+      length(github_organization_ruleset.this["plain"].bypass_actors) == 0
+    )
+    error_message = "name selection defaults: exclude [], protected false, no bypass"
+  }
+}
+
+# GitHub refuses a second org ruleset whose name differs only in case
+# (verified against the GitHub REST API on 2026-12-05: 422 "Name must be
+# unique"), so two such names fail the guard before anything is planned.
+run "ruleset_name_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    rulesets = {
+      prod = { repositories = { names = { include = ["~ALL"] } } }
+      Prod = { repositories = { names = { include = ["~ALL"] } } }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+# A property condition is sent as written, not re-cased to the definition's
+# spelling (validate refuses a case variant before the module runs).
+run "ruleset_property_name_sent_as_written" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "string" } }
+    rulesets = {
+      prod = { repositories = { properties = { include = [{ name = "TIER", values = ["prod"] }] } } }
+    }
+  }
+
+  assert {
+    condition     = github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include[0].name == "TIER"
+    error_message = "the condition must keep its own spelling: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+}
+
+# Property conditions and their values are sent in YAML order, not sorted:
+# GitHub keeps the order sent (verified against the GitHub REST API on
+# 2026-12-05) and export writes GitHub's order, so an adopted ruleset whose
+# conditions are not in name order plans no reorder.
+run "ruleset_property_order_as_written" {
+  command = plan
+
+  variables {
+    rulesets = {
+      prod = {
+        repositories = {
+          properties = {
+            include = [{ name = "tier", values = ["prod"] }, { name = "area", values = ["payments", "core"] }]
+            exclude = [{ name = "stage", values = ["sunset"] }, { name = "owner", values = ["b", "a"] }]
+          }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include) == jsonencode([
+        { name = "tier", property_values = ["prod"], source = "custom" },
+        { name = "area", property_values = ["payments", "core"], source = "custom" },
+      ]) &&
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].exclude) == jsonencode([
+        { name = "stage", property_values = ["sunset"], source = "custom" },
+        { name = "owner", property_values = ["b", "a"], source = "custom" },
+      ])
+    )
+    error_message = "property conditions in YAML order: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+}
+
+# A property listed twice in include (or in exclude) is refused, as validate
+# refuses it.
+run "ruleset_property_duplicate_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }, { name = "tier", values = ["internal"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_property_duplicate_in_exclude_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }], exclude = [{ name = "team", values = ["a"] }, { name = "team", values = ["b"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_both_selectors_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { names = { include = ["a"] }, properties = { include = [{ name = "tier", values = ["prod"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_no_selector_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = {} } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_push_target_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { target = "push", repositories = { names = { include = ["a"] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_enforcement_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { enforcement = "on", repositories = { names = { include = ["a"] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_required_checks_without_checks_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { names = { include = ["a"] } }, rules = { required_checks = { strict = true } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
