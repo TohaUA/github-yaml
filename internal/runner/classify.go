@@ -624,7 +624,10 @@ var forkPRApprovalStrictness = map[string]int{
 //     repository, or who may set them. Adding an allowed value, reordering
 //     them and changing the description are safe. A value_type change is
 //     normally planned as a replace (typeChangeReplaces), which is replace;
-//     value_type is listed for a plan made without it;
+//     value_type is listed for a plan made without it. Also an update of a
+//     github_repository_custom_property value, or a create of one unless the
+//     plan also creates the repository: a value decides which org rulesets
+//     select the repository and its repo_property_<name> OIDC claims;
 //   - property-cleared: an API-step clear of a custom property value the
 //     YAML does not set (api.ClearProperties): it removes data from the
 //     repository;
@@ -752,6 +755,12 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			}
 		case "github_organization_custom_properties":
 			if updates && propertyChanged(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonPropertyChanged] = true
+			}
+		case "github_repository_custom_property":
+			// A value decides which org rulesets select the repository and
+			// its repo_property_<name> OIDC claims.
+			if updates || (slices.Equal(acts, []string{"create"}) && !createsRepository) {
 				found[ReasonPropertyChanged] = true
 			}
 		case "github_actions_organization_oidc_subject_claim_customization_template":

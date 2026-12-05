@@ -224,7 +224,12 @@ and key are optional.
   removes an allowed value (a `value_type` change is normally a replace,
   `replace`). `values_editable_by` omitted from the file keeps GitHub's
   value; GitHub always reports it (verified against the GitHub REST API on
-  2026-12-05), and export writes it.
+  2026-12-05), and export writes it. A repository's value changed, or set
+  on a repository the plan does not create, is `property-changed` too: a
+  value decides which organization rulesets select the repository and its
+  `repo_property_<name>` OIDC claims. Opting in by setting a value in
+  `defaults.yaml` therefore holds every repo plan for review once; values
+  imported unchanged (`task accept`) are safe.
 - `--classify` gains `property-cleared`: a repository custom property
   value the API step clears because the YAML does not set it.
 - Opted in, `export` of a repository fails when the token cannot read the

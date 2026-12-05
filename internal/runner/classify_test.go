@@ -789,6 +789,37 @@ func TestClassify_PropertyChanged(t *testing.T) {
 	}
 }
 
+// A repository's custom property value decides which org rulesets select it
+// and which repo_property_<name> OIDC claims its workflows get, so changing
+// it on an existing repository is property-changed: a value update, or a
+// value created for a repository the plan does not create (a defaults.yaml
+// value reaching every repository counts). Setting a value on a repository
+// the plan creates, and importing a value unchanged, are safe; a delete is
+// delete.
+func TestClassify_PropertyValueChanged(t *testing.T) {
+	const addr = `module.repository.github_repository_custom_property.this[\"tier\"]` // JSON-escaped
+	val := func(v string) string {
+		return `{"repository":"demo","property_name":"tier","property_type":"single_select","property_value":["` + v + `"]}`
+	}
+	newRepo := resourceChangeJSON(repositoryAddress, "github_repository", `["create"]`, `null`, `{"name":"demo","archived":false,"visibility":"private"}`, `{}`, "")
+	for _, c := range []struct {
+		name    string
+		changes []string
+		want    []string
+	}{
+		{"update", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["update"]`, val("production"), val("internal"), `{}`, "")}, []string{"property-changed"}},
+		{"create on an existing repository", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["create"]`, `null`, val("production"), `{}`, "")}, []string{"property-changed"}},
+		{"create with the repository", []string{newRepo, resourceChangeJSON(addr, "github_repository_custom_property", `["create"]`, `null`, val("production"), `{}`, "")}, nil},
+		{"import unchanged", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["no-op"]`, val("production"), val("production"), `{}`, `{"id":"acme-org:demo:tier"}`)}, nil},
+		{"delete", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["delete"]`, val("production"), `null`, `{}`, "")}, []string{"delete"}},
+	} {
+		safe, r := ClassifyStack(planOf(c.changes...), apistep.Diff{}, nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
+}
+
 // Clearing a custom property value (the API step's clears) removes data
 // from a repository: unsafe, property-cleared. It is a change for self too.
 func TestClassify_PropertyCleared(t *testing.T) {
