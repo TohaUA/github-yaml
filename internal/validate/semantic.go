@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -45,6 +46,10 @@ import (
 //   - the repository module's cross-field validations (moduleRuleProblems,
 //     on repofile.Merged) are errors, so a file that passes validate does
 //     not fail at plan.
+//   - for an org config with org/teams.yaml, an effective access.teams key
+//     (repofile.Merged) that teams.yaml does not list, ignoring case, is an
+//     error: teams.yaml is authoritative, and the org stack applies before
+//     the repo stacks, so the repo apply would fail on the missing team.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 //
@@ -68,6 +73,7 @@ func Semantic(dir string, opts Options) []Problem {
 			Message: fmt.Sprintf("file name equals repos/%s.yaml ignoring case; GitHub repository names are case-insensitive, so both files name one repository", c[0])})
 	}
 	kind := ownerKind(dir)
+	teams, teamsManaged := orgTeams(dir, kind)
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
 		if err != nil {
@@ -84,6 +90,9 @@ func Semantic(dir string, opts Options) []Problem {
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
 		probs = append(probs, forkProblems(dir, r, file, m)...)
 		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
+		if teamsManaged {
+			probs = append(probs, accessTeamProblems(dir, r, file, teams)...)
+		}
 		if m.Archived {
 			alerts, updates := archivedSecuritySet(dir, r)
 			if alerts {
@@ -190,6 +199,46 @@ func forkProblems(dir, repo, file string, m repofile.Meta) []Problem {
 	if m.Archived {
 		probs = append(probs, Problem{File: file, Path: "/fork", Warning: true,
 			Message: "fork is create-only and has no effect on an archived repository"})
+	}
+	return probs
+}
+
+// orgTeams returns the team slugs of dir/org/teams.yaml for an org config;
+// managed is false for a user config and when the file is absent (teams are
+// then unmanaged) or does not parse (the schema check reports it).
+func orgTeams(dir, kind string) (slugs []string, managed bool) {
+	if kind != "org" {
+		return nil, false
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "org", "teams.yaml"))
+	if err != nil {
+		return nil, false
+	}
+	var t map[string]any
+	if yaml.Unmarshal(b, &t) != nil {
+		return nil, false
+	}
+	return sortedKeys(t), true
+}
+
+// accessTeamProblems is Semantic's org/teams.yaml rule for one repo file: an
+// effective access.teams key (repofile.Merged, so an archived repository
+// ignores defaults.yaml) that teams lists under no spelling is an error.
+// teams.yaml is authoritative, so the team would not exist when the repo
+// stack applies; slugs are case-insensitive.
+func accessTeamProblems(dir, repo, file string, teams []string) []Problem {
+	m, err := repofile.Merged(dir, repo)
+	if err != nil {
+		return nil
+	}
+	access, _ := m["access"].(map[string]any)
+	granted, _ := access["teams"].(map[string]any)
+	var probs []Problem
+	for _, slug := range sortedKeys(granted) {
+		if !slices.ContainsFunc(teams, func(t string) bool { return strings.EqualFold(t, slug) }) {
+			probs = append(probs, Problem{File: file, Path: ptr("/access/teams", slug),
+				Message: "access.teams." + slug + ": team not in org/teams.yaml (teams are authoritative; add it there or remove it here)"})
+		}
 	}
 	return probs
 }

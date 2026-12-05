@@ -128,6 +128,31 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## Next release
+
+No migration: every existing file stays valid, and plans held under the
+previous release stay valid, because the plan digest covers the plans, not
+the apply order. `plan-all` order, `.plans/summary.txt` and `changes.txt`
+are unchanged.
+
+- **`apply-all` applies the org stack first**, then the repo stacks (it
+  applied the repo stacks first). It still stops at the first failure, so
+  a failed org apply applies no repo; the state of the stacks it started is
+  still committed and pushed.
+- A change that adds a team in `org/teams.yaml` and grants it access in a
+  repo file now applies in one run.
+- Deleting a team while dropping its repo access in the same run is safe:
+  the org deletes the team, then the repo's collaborators update lists the
+  teams GitHub has at apply time and removes only those.
+- Turning Actions off for the organization while a repo file still manages
+  that repository's Actions settings fails the repo apply, as it did before.
+- **New `validate` refusal:** in an organization config with
+  `org/teams.yaml`, a repo's effective `access.teams` key (`defaults.yaml`
+  included, except for an archived repository) that `teams.yaml` does not
+  list, ignoring case, is an error: `access.teams.<slug>: team not in
+  org/teams.yaml (teams are authoritative; add it there or remove it here)`.
+  Without `org/teams.yaml`, teams are unmanaged and nothing is checked.
+
 ## v0.4.3 to v0.5.0
 
 v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).

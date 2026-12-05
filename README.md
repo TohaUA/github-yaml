@@ -143,11 +143,11 @@ engine, so it needs no network.
 
 | Command | Does |
 |---|---|
-| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
+| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case; a repo's `access.teams` must name teams in `org/teams.yaml` when that file exists); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
-| `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
+| `plan-all [--jobs N]` / `apply-all` | plan-all: every repo then the org (N repo stacks at once, default 4); apply-all: the org, then every repo; `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
@@ -373,8 +373,10 @@ step, leaves no plan file.
 error or one of those stacks has no saved plan, and then decides from each
 plan file itself: it runs `tofu show` on every `.tfplan` with that
 stack's environment and applies, one at a time, those that are not
-`No changes.` (an outputs-only plan is applied), repo stacks first and the
-org stack last. A plan whose `tofu show` said `No changes.` at plan time
+`No changes.` (an outputs-only plan is applied), the org stack first, then
+the repo stacks: repo stacks reference the teams, settings and Actions policy
+the org stack manages. It stops at the first failure, so a
+failed org apply applies no repo. A plan whose `tofu show` said `No changes.` at plan time
 leaves `<plan>.tfplan.nochanges`, the plan file's SHA-256; `apply-all`
 skips that stack without `tofu init` or `tofu show` while the plan file
 still has that hash, so applying one stack of many does not open the

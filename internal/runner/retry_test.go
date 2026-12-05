@@ -497,8 +497,8 @@ func TestApplyAll_IgnoresCommentLines(t *testing.T) {
 	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if got := applied(t, e); !slices.Equal(got, []string{"b.tfplan", "org.tfplan"}) {
-		t.Fatalf("applied %q", got)
+	if got := applied(t, e); !slices.Equal(got, []string{"org.tfplan", "b.tfplan"}) {
+		t.Fatalf("applied %q, want the org first, then b", got)
 	}
 }
 

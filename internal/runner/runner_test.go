@@ -544,8 +544,38 @@ func TestApplyAllAppliesOnlyChangedStacks(t *testing.T) {
 			applied = append(applied, filepath.Base(c.args[len(c.args)-1]))
 		}
 	}
-	if !slices.Equal(applied, []string{"b.tfplan", "org.tfplan"}) {
-		t.Fatalf("applied %q", applied)
+	if !slices.Equal(applied, []string{"org.tfplan", "b.tfplan"}) {
+		t.Fatalf("applied %q, want the org first, then b", applied)
+	}
+}
+
+// A failed org apply stops apply-all before any repo stack: repo stacks
+// reference what the org creates.
+func TestApplyAllStopsWhenOrgApplyFails(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	dir := filepath.Join(e.tmp, "shows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("Plan: 0 to add, 1 to change, 0 to destroy.\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "org.txt"), []byte("Plan: 1 to add, 0 to change, 0 to destroy.\n"), 0o644)
+	t.Setenv("FAKE_TF_DIR", dir)
+	files := orgFiles(nil)
+	for _, r := range []string{"a", "b"} {
+		files["repos/"+r+".yaml"] = "@repo description: " + r + "\n"
+	}
+	cfg := tree(t, "org", "", files)
+	if _, err := PlanAll(cfg, 4, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	script(t, e, "apply", 1, "", "Error: boom", 1)
+	err := ApplyAll(cfg, DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "org: tofu apply") {
+		t.Fatalf("err = %v, want the org apply's failure", err)
+	}
+	if got := applied(t, e); !slices.Equal(got, []string{"org.tfplan"}) {
+		t.Fatalf("applied %q, want only the failed org.tfplan", got)
 	}
 }
 
@@ -1556,8 +1586,8 @@ func TestApplyAllSkipsRecordedNoChangeStacks(t *testing.T) {
 	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
 		t.Fatal(err)
 	}
-	if got := applied(t, e)[before:]; !slices.Equal(got, []string{"b.tfplan", "org.tfplan"}) {
-		t.Fatalf("applied %q, want b.tfplan and the rewritten org.tfplan", got)
+	if got := applied(t, e)[before:]; !slices.Equal(got, []string{"org.tfplan", "b.tfplan"}) {
+		t.Fatalf("applied %q, want the rewritten org.tfplan, then b.tfplan", got)
 	}
 	for _, o := range opened(n) {
 		if strings.HasSuffix(o, " a") || strings.HasSuffix(o, " c") {
