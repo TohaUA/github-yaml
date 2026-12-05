@@ -52,7 +52,7 @@ import (
 //	GET .../properties/values                  custom_properties (orgs only, opted in: Repo's props):
 //	GET /orgs/{o}/properties/schema            the values, then, when there is one, which properties
 //	                                           are the organization's, their type and default
-//	                                           (403/404 = unsupported, nothing written)
+//	                                           (403/404 fails the export)
 //
 // Archived repos omit what the provider never reads back for them:
 // merge.*, allow_forking (and so merge.web_commit_signoff_required), and
@@ -956,21 +956,25 @@ func (e *repoExport) runnerGroup() (any, error) {
 // read); the org's definitions (the organization "Custom properties"
 // permission) only when there is a value. A value equal to the property's
 // default_value is left out: the repo plan accepts a live value that is
-// only the default (repoUnlistedProperties), and how GitHub reports a value
+// only the default (repoPropertyClears), and how GitHub reports a value
 // the repository never set is not verified live. An enterprise-level
 // property's value is reported, not written (its definition is not
-// managed). A token that cannot read the definitions or the values
-// (403/404) is reported and nothing is written; the repo plan then fails on
-// live values the YAML does not set.
+// managed). A token that cannot read the values or the definitions
+// (403/404) fails the export, naming the repository and the permission:
+// opted in, values are authoritative, and an export that wrote none would
+// make the next repo plan clear every live value the YAML does not set.
 func (e *repoExport) customProperties() (obj, error) {
 	if e.kind != "org" || !e.props {
 		return nil, nil
 	}
+	hard := func(what, perm string, err error) error {
+		return fmt.Errorf("export: %s/%s: %s (the config repo has opted in to custom properties, org/custom-properties.yaml exists, so the export must read them, or the next plan would clear every live value; the token needs %s)",
+			e.owner, e.repo, unreadable(what, err), perm)
+	}
 	vals, err := imports.CustomPropertyValues(e.f.ctx, e.f.c, e.owner, e.repo)
 	if err != nil {
 		if optional(err) {
-			e.report("%s", unreadable("custom_properties", err))
-			return nil, nil
+			return nil, hard("custom_properties", `the repository "Custom properties" read or Metadata read permission on a fine-grained token or GitHub App`, err)
 		}
 		return nil, err
 	}
@@ -980,8 +984,7 @@ func (e *repoExport) customProperties() (obj, error) {
 	defs, _, err := imports.OrgCustomProperties(e.f.ctx, e.f.c, e.owner)
 	if err != nil {
 		if optional(err) {
-			e.report("%s", unreadable("custom_properties (org definitions)", err))
-			return nil, nil
+			return nil, hard("custom_properties (org definitions)", `the organization "Custom properties" read permission on a fine-grained token or GitHub App`, err)
 		}
 		return nil, err
 	}

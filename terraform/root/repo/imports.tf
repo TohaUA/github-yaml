@@ -32,9 +32,9 @@ locals {
   }
 
   # Keyed sections whose live objects the YAML does not declare are not
-  # listed in unmanaged: a live custom property value is checked by the
-  # engine (repoUnlistedProperties, internal/runner), which accepts a value
-  # that is only the property's default.
+  # listed in unmanaged: a live custom property value the YAML does not set
+  # is cleared by the engine's API step (repoPropertyClears,
+  # internal/runner), which accepts a required property's default.
   unmanaged_exempt = ["custom_properties"]
 
   import_keys = merge(

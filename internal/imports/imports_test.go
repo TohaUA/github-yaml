@@ -633,6 +633,21 @@ func TestImportsRepo_CustomProperties(t *testing.T) {
 	}
 }
 
+// An empty list value is unset, like null: a multi_select with no value
+// left is not a value to import, keep or clear.
+func TestCustomPropertyValues_EmptyListIsUnset(t *testing.T) {
+	routes := minimal("acme-org", "demo")
+	routes["/repos/acme-org/demo/properties/values"] = json.RawMessage(`[{"property_name":"langs","value":[]},{"property_name":"team","value":null},{"property_name":"tier","value":"prod"}]`)
+	_, c := newFake(t, routes)
+	vals, err := CustomPropertyValues(context.Background(), c, "acme-org", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vals) != 1 || !slices.Equal(vals["tier"], []string{"prod"}) {
+		t.Fatalf("values = %v, want only tier [prod]", vals)
+	}
+}
+
 // Custom properties are opt-in (org/custom-properties.yaml): the import walk
 // itself reads neither /orgs/{o}/properties/schema (which needs the
 // organization "Custom properties" permission) nor

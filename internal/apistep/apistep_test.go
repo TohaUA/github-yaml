@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,13 +35,27 @@ type fakeGH struct {
 	// sticky ignores writes to that key (the write "succeeds" but the value
 	// stays), to exercise the re-read check.
 	sticky map[string]bool
+	// props are the repository's custom property values by name (nil: no
+	// value); a name not in props is not defined, and a PATCH naming one is
+	// refused whole with 422 "Unexpected property", as GitHub does.
+	props map[string]any
+	// patches are the bodies of PATCH /properties/values, raw.
+	patches []string
+	// deleteOnPatch are properties deleted (definition and value) just
+	// before the next PATCH /properties/values is served: deleted between
+	// Apply's read and its write.
+	deleteOnPatch []string
+	// defaults are required properties' default_value: GitHub reports the
+	// default after a null write instead of clearing the value. GET
+	// /orgs/acme-org/properties/schema lists every property of props.
+	defaults map[string]string
 }
 
 const base = "/repos/acme-org/demo"
 
 func newFakeGH() *fakeGH {
 	return &fakeGH{approval: "first_time_contributors", prPolicy: "all", csState: "not-configured",
-		fail: map[string]int{}, sticky: map[string]bool{}}
+		fail: map[string]int{}, sticky: map[string]bool{}, props: map[string]any{}}
 }
 
 func (f *fakeGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +109,48 @@ func (f *fakeGH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.csState, _ = body["state"].(string)
 		}
 		reply(map[string]any{})
+	case "GET " + base + "/properties/values":
+		out := []map[string]any{}
+		for _, n := range slices.Sorted(maps.Keys(f.props)) {
+			out = append(out, map[string]any{"property_name": n, "value": f.props[n]})
+		}
+		reply(out)
+	case "GET /orgs/acme-org/properties/schema":
+		out := []map[string]any{}
+		for _, n := range slices.Sorted(maps.Keys(f.props)) {
+			d := map[string]any{"property_name": n, "source_type": "organization", "value_type": "string"}
+			if v, ok := f.defaults[n]; ok {
+				d["required"], d["default_value"] = true, v
+			}
+			out = append(out, d)
+		}
+		reply(out)
+	case "PATCH " + base + "/properties/values":
+		f.patches = append(f.patches, string(b))
+		for _, n := range f.deleteOnPatch {
+			delete(f.props, n)
+		}
+		f.deleteOnPatch = nil
+		list, _ := body["properties"].([]any)
+		for _, p := range list {
+			n, _ := p.(map[string]any)["property_name"].(string)
+			if _, ok := f.props[n]; !ok {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				fmt.Fprintf(w, `{"message":"Unexpected property: %s"}`, n)
+				return
+			}
+		}
+		if !f.sticky["custom_properties"] {
+			for _, p := range list {
+				m := p.(map[string]any)
+				n := m["property_name"].(string)
+				f.props[n] = m["value"]
+				if d, ok := f.defaults[n]; ok && m["value"] == nil {
+					f.props[n] = d
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
@@ -332,5 +390,254 @@ func TestApistepApply_PartialIsErrPartial(t *testing.T) {
 	var ae *ghapi.APIError
 	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
 		t.Fatalf("err %v does not wrap the API error", err)
+	}
+}
+
+// clearDiff is a diff that clears names on acme-org/demo, planned with pf.
+func clearDiff(t *testing.T, pf string, names ...string) Diff {
+	t.Helper()
+	d := Diff{Repo: "demo", Changes: []Change{}}
+	for _, n := range names {
+		d.ClearProperties = append(d.ClearProperties, PropertyClear{Name: n, Live: []string{"infra"}})
+	}
+	var err error
+	if d.PlanSHA256, err = FileSHA256(pf); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// A diff that only clears custom property values has changes, and survives
+// Save and Load.
+func TestApistepClearProperties_HasChangesAndRoundTrip(t *testing.T) {
+	d := Diff{Repo: "demo", PlanSHA256: "ab", Changes: []Change{},
+		ClearProperties: []PropertyClear{{Name: "langs", Live: []string{"go", "dart"}}, {Name: "team", Live: []string{"infra"}}}}
+	if !d.HasChanges() {
+		t.Fatal("a diff with clears has no changes")
+	}
+	if (Diff{Repo: "demo"}).HasChanges() {
+		t.Fatal("an empty diff has changes")
+	}
+	p := filepath.Join(t.TempDir(), "demo.json")
+	if err := Save(p, d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, d) {
+		t.Fatalf("loaded %+v, want %+v", got, d)
+	}
+}
+
+// Apply reads the values once before any write, clears every planned value
+// with one PATCH of /properties/values, null for each name in order, after
+// the community writes, then reads the values back once.
+func TestApistepApply_ClearsPropertiesInOneRequest(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"langs": []any{"go"}, "team": "infra", "tier": "prod"}
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	d := plannedDiff(t, c, pf, map[string]any{KeyPrivateVulnerabilityReporting: true})
+	d.ClearProperties = []PropertyClear{{Name: "langs", Live: []string{"go"}}, {Name: "team", Live: []string{"infra"}}}
+	f.reset()
+	if err := Apply(context.Background(), c, "acme-org", d, pf); err != nil {
+		t.Fatal(err)
+	}
+	wantReqs := []string{
+		"GET " + base + "/properties/values",
+		"PUT " + base + "/private-vulnerability-reporting",
+		"PATCH " + base + "/properties/values",
+		"GET " + base + "/private-vulnerability-reporting",
+		"GET " + base + "/properties/values",
+	}
+	if got := f.requests(); !reflect.DeepEqual(got, wantReqs) {
+		t.Fatalf("requests %q, want %q", got, wantReqs)
+	}
+	wantBody := `{"properties":[{"property_name":"langs","value":null},{"property_name":"team","value":null}]}`
+	if len(f.patches) != 1 || strings.TrimSpace(f.patches[0]) != wantBody {
+		t.Fatalf("PATCH bodies %q, want one %s", f.patches, wantBody)
+	}
+	if f.props["langs"] != nil || f.props["team"] != nil || f.props["tier"] != "prod" {
+		t.Fatalf("live after apply: %v", f.props)
+	}
+}
+
+// A clear GitHub accepts but does not keep fails the read-back: ErrPartial
+// naming the property.
+func TestApistepApply_ClearReadBackMismatchIsErrPartial(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"team": "infra"}
+	f.sticky["custom_properties"] = true
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "team"), pf)
+	if !errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), "custom_properties.team") {
+		t.Fatalf("err %v, want ErrPartial naming custom_properties.team", err)
+	}
+}
+
+// A failed clear is a plain error when it is the step's first write, and
+// ErrPartial after a community write.
+func TestApistepApply_ClearFailure(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"team": "infra"}
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	f.fail["PATCH "+base+"/properties/values"] = http.StatusForbidden
+	err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "team"), pf)
+	if err == nil || errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), "custom_properties") {
+		t.Fatalf("first write: err %v, want a plain error naming custom_properties", err)
+	}
+	d := plannedDiff(t, c, pf, map[string]any{KeyPrivateVulnerabilityReporting: true})
+	d.ClearProperties = []PropertyClear{{Name: "team", Live: []string{"infra"}}}
+	err = Apply(context.Background(), c, "acme-org", d, pf)
+	var ae *ghapi.APIError
+	if !errors.Is(err, ErrPartial) || !errors.As(err, &ae) || ae.Status != http.StatusForbidden {
+		t.Fatalf("after a write: err %v, want ErrPartial wrapping the 403", err)
+	}
+}
+
+// A property deleted between plan and apply (GitHub clears its values with
+// the definition) has no value at Apply's read: it is done and left out of
+// the PATCH. Deleted between that read and the PATCH, it makes GitHub refuse
+// the PATCH with 422 "Unexpected property"; the read-back decides: when no
+// cleared name has a value left, the clear is done; when one still has, the
+// 422 is the error.
+func TestApistepApply_ClearOfDeletedProperty(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{} // team was deleted: no value, not defined
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	if err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "team"), pf); err != nil {
+		t.Fatalf("deleted before apply: %v", err)
+	}
+	if got := f.requests(); !reflect.DeepEqual(got, []string{"GET " + base + "/properties/values"}) || len(f.patches) != 0 {
+		t.Fatalf("deleted before apply: requests %q patches %q, want only the read", got, f.patches)
+	}
+
+	// langs was deleted before apply, team was not: only team is sent.
+	f.reset()
+	f.props = map[string]any{"team": "infra"}
+	if err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "langs", "team"), pf); err != nil {
+		t.Fatalf("one deleted before apply: %v", err)
+	}
+	if want := `{"properties":[{"property_name":"team","value":null}]}`; len(f.patches) != 1 || strings.TrimSpace(f.patches[0]) != want || f.props["team"] != nil {
+		t.Fatalf("one deleted before apply: patches %q (want one %s), team = %v", f.patches, want, f.props["team"])
+	}
+
+	// team is deleted after the read, before the PATCH: 422, and the
+	// read-back finds no value.
+	f.reset()
+	f.patches = nil
+	f.props = map[string]any{"team": "infra"}
+	f.deleteOnPatch = []string{"team"}
+	if err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "team"), pf); err != nil {
+		t.Fatalf("deleted during apply: %v", err)
+	}
+	if got := f.requests(); !reflect.DeepEqual(got, []string{"GET " + base + "/properties/values", "PATCH " + base + "/properties/values", "GET " + base + "/properties/values"}) {
+		t.Fatalf("deleted during apply: requests %q", got)
+	}
+
+	// langs is deleted after the read, team still has its value: GitHub
+	// refused the whole request, so team is not cleared.
+	f.props = map[string]any{"langs": "infra", "team": "infra"}
+	f.deleteOnPatch = []string{"langs"}
+	err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "langs", "team"), pf)
+	var ae *ghapi.APIError
+	if err == nil || errors.Is(err, ErrPartial) || !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("value left: err %v, want the plain 422", err)
+	}
+	if f.props["team"] != "infra" {
+		t.Fatalf("team = %v", f.props["team"])
+	}
+}
+
+// A value already unset at apply (null, or an empty multi_select list) is
+// done: no PATCH is sent for it.
+func TestApistepApply_ClearOfUnsetValueIsDone(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"langs": []any{}, "team": nil}
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	if err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, "langs", "team"), pf); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests(); !reflect.DeepEqual(got, []string{"GET " + base + "/properties/values"}) || len(f.patches) != 0 {
+		t.Fatalf("requests %q patches %q, want only the read", got, f.patches)
+	}
+}
+
+// A value that changed since plan is refused before any write of the step,
+// the community writes included: a plain error (GitHub unchanged) telling
+// to plan again.
+func TestApistepApply_ClearRefusesValueChangedSincePlan(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"team": "infra"}
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	d := plannedDiff(t, c, pf, map[string]any{KeyPrivateVulnerabilityReporting: true})
+	d.ClearProperties = []PropertyClear{{Name: "team", Live: []string{"infra"}}}
+	f.props["team"] = "platform" // set on GitHub after the plan
+	f.reset()
+	err := Apply(context.Background(), c, "acme-org", d, pf)
+	if err == nil || errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), "custom_properties.team") ||
+		!strings.Contains(err.Error(), "changed since plan") || !strings.Contains(err.Error(), "run plan again") {
+		t.Fatalf("err %v, want a plain error naming custom_properties.team, changed since plan, run plan again", err)
+	}
+	if got := f.requests(); !reflect.DeepEqual(got, []string{"GET " + base + "/properties/values"}) {
+		t.Fatalf("requests %q, want only the read", got)
+	}
+	if f.pvr || f.props["team"] != "platform" {
+		t.Fatalf("GitHub changed: pvr %v team %v", f.pvr, f.props["team"])
+	}
+}
+
+// GitHub falls back to a required property's default_value instead of
+// clearing it: the read-back accepts a value equal to the default GitHub
+// reports for the property (GET /orgs/{org}/properties/schema, read only
+// when a value is left). Any other value left is still ErrPartial.
+func TestApistepApply_ClearReadBackAcceptsDefault(t *testing.T) {
+	f := newFakeGH()
+	f.props = map[string]any{"tier": "prod"}
+	f.defaults = map[string]string{"tier": "internal"}
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	d := clearDiff(t, pf)
+	d.ClearProperties = []PropertyClear{{Name: "tier", Live: []string{"prod"}}}
+	if err := Apply(context.Background(), c, "acme-org", d, pf); err != nil {
+		t.Fatalf("default left: %v", err)
+	}
+	if f.props["tier"] != "internal" {
+		t.Fatalf("tier = %v", f.props["tier"])
+	}
+	if got := f.requests(); !slices.Contains(got, "GET /orgs/acme-org/properties/schema") {
+		t.Fatalf("requests %q: the defaults were not read", got)
+	}
+
+	f.props["tier"] = "prod"
+	f.sticky["custom_properties"] = true
+	err := Apply(context.Background(), c, "acme-org", d, pf)
+	if !errors.Is(err, ErrPartial) || !strings.Contains(err.Error(), "custom_properties.tier") {
+		t.Fatalf("non-default left: err %v, want ErrPartial naming custom_properties.tier", err)
+	}
+}
+
+// Apply refuses a saved clear list that is not the planned one (empty,
+// unsorted or repeated names) before any request.
+func TestApistepApply_RefusesBadClearList(t *testing.T) {
+	f := newFakeGH()
+	c := client(t, f)
+	pf := planFile(t, "plan")
+	for _, names := range [][]string{{""}, {"team", "langs"}, {"team", "team"}} {
+		f.reset()
+		err := Apply(context.Background(), c, "acme-org", clearDiff(t, pf, names...), pf)
+		if err == nil || !strings.Contains(err.Error(), "run plan again") {
+			t.Errorf("%q: err %v", names, err)
+		}
+		if got := f.requests(); len(got) != 0 {
+			t.Errorf("%q: requests %q", names, got)
+		}
 	}
 }

@@ -223,6 +223,7 @@ const (
 	ReasonCommunityLoosened   = "community-loosened"
 	ReasonAlertsDisabled      = "alerts-disabled"
 	ReasonPropertyChanged     = "property-changed"
+	ReasonPropertyCleared     = "property-cleared"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
 	ReasonUnreadable = "unreadable"
@@ -231,7 +232,7 @@ const (
 var reasonOrder = []string{
 	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
-	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonSelf,
+	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonSelf,
 }
 
 // strictness says, for one object of a plan (a resource or a nested block),
@@ -532,6 +533,9 @@ var forkPRApprovalStrictness = map[string]int{
 //     them and changing the description are safe. A value_type change is
 //     normally planned as a replace (typeChangeReplaces), which is replace;
 //     value_type is listed for a plan made without it;
+//   - property-cleared: an API-step clear of a custom property value the
+//     YAML does not set (api.ClearProperties): it removes data from the
+//     repository;
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository names are api.Repo and the
@@ -649,6 +653,10 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	}
 	if api.Dependabot != nil {
 		changed = true
+	}
+	if len(api.ClearProperties) > 0 {
+		changed = true
+		found[ReasonPropertyCleared] = true
 	}
 	for _, c := range api.Changes {
 		changed = true

@@ -68,7 +68,7 @@ func TestExtract_WritesImportBlocks(t *testing.T) {
 	}
 	// Every keyed section the gates report has its import target, and so
 	// does repo custom_properties, which the engine checks itself
-	// (repoUnlistedProperties) instead of the unmanaged output.
+	// (repoPropertyClears) instead of the unmanaged output.
 	for _, p := range append(unmanagedAddresses, [2]string{"custom_properties", "module.repository.github_repository_custom_property.this"}) {
 		if !strings.Contains(all, "to       = "+p[1]+"[each.key]") {
 			t.Errorf("no import block targets %s[each.key] (section %s)", p[1], p[0])

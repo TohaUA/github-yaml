@@ -16,8 +16,10 @@ import (
 )
 
 // The API step (internal/apistep, design §3): a repo stack's `community`
-// settings, which provider 6.13.0 has no resource for, are planned next to
-// the stack's .tfplan into APIFile and applied after the OpenTofu apply.
+// settings, which provider 6.13.0 has no resource for, and the clearing of
+// custom property values the YAML does not set (repoPropertyClears) are
+// planned next to the stack's .tfplan into APIFile and applied after the
+// OpenTofu apply.
 // Every repo stack's plan writes the file, empty when nothing differs, and
 // apply refuses a repo stack without it, like the .tfplan.
 
@@ -44,11 +46,13 @@ func removePlanFiles(dir string, s Stack) {
 // shown: the effective community settings (repofile.Community) against
 // live GitHub on the invocation's client, or every managed key as a change
 // when the plan creates the repository. It saves the diff with pf's hash,
-// sets res.APIChanges (`community.<key>`, never a value) and appends
-// ` api-changes=<n>` to the summary when n > 0 and one line per change to
-// the plan text (which --log summary never prints). It returns the diff it
-// saved.
-func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) {
+// sets res.APIChanges (`community.<key>` or `custom_properties.<name>`,
+// never a value) and appends ` api-changes=<n>` to the summary when n > 0
+// and one line per change to the plan text (which --log summary never
+// prints). clears are the custom property values to clear
+// (repoPropertyClears; none for a repository the plan creates). It returns
+// the diff it saved.
+func (e *engine) planAPI(s Stack, res *Result, pf string, clears []apistep.PropertyClear) (apistep.Diff, error) {
 	want, managed, err := repofile.Community(e.dir, s.Repo)
 	if err != nil {
 		return apistep.Diff{}, err
@@ -67,6 +71,9 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) 
 		if d, err = apistep.Plan(e.opt.ctx(), e.gh, e.cfg.Owner, s.Repo, want); err != nil {
 			return d, err
 		}
+	}
+	if !res.CreatesRepo {
+		d.ClearProperties = clears
 	}
 	desired, err := repofile.Dependabot(e.dir, s.Repo)
 	if err != nil {
@@ -104,6 +111,14 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) 
 		}
 		fmt.Fprintf(&text, "  ~ community.%s: %s -> %v\n", ch.Key, live, ch.Want)
 	}
+	for _, cl := range d.ClearProperties {
+		res.APIChanges = append(res.APIChanges, "custom_properties."+cl.Name)
+		live := strings.Join(cl.Live, ", ")
+		if len(cl.Live) != 1 {
+			live = "[" + live + "]"
+		}
+		fmt.Fprintf(&text, "  - custom_properties.%s: %s -> (cleared)\n", cl.Name, live)
+	}
 	if d.Dependabot != nil {
 		if d.Dependabot.Content != "" {
 			res.APIChanges = append(res.APIChanges, "dependabot.file")
@@ -121,7 +136,9 @@ func (e *engine) planAPI(s Stack, res *Result, pf string) (apistep.Diff, error) 
 }
 
 // loadAPIDiff reads a repo stack's saved API diff; a missing one is the
-// same refusal as a missing .tfplan.
+// same refusal as a missing .tfplan. A diff the YAML has moved past since
+// plan (its Dependabot policy changed, or a custom property it clears is
+// now set) is refused, telling to plan again.
 func (e *engine) loadAPIDiff(s Stack) (apistep.Diff, error) {
 	d, err := apistep.Load(e.apiFile(s))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -141,6 +158,22 @@ func (e *engine) loadAPIDiff(s Stack) (apistep.Diff, error) {
 		for name, label := range p.Labels {
 			if def, ok := desired.Labels[name]; !ok || def != label {
 				return d, fmt.Errorf("%s: Dependabot label policy changed; run plan again", StackName(s))
+			}
+		}
+	}
+	if len(d.ClearProperties) > 0 {
+		// A clear of a property the effective YAML now sets would undo
+		// the value OpenTofu is about to set (names matched
+		// case-insensitively, as GitHub matches them).
+		keys, err := repofile.KeyedKeys(e.dir, s.Repo)
+		if err != nil {
+			return d, err
+		}
+		for _, cl := range d.ClearProperties {
+			for _, k := range keys["custom_properties"] {
+				if strings.EqualFold(k, cl.Name) {
+					return d, fmt.Errorf("%s: custom_properties.%s is now set in the YAML, and the saved API diff clears it; run plan again", StackName(s), cl.Name)
+				}
 			}
 		}
 	}
@@ -190,7 +223,7 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 	err = apistep.Apply(e.opt.ctx(), c, e.cfg.Owner, d, pf)
 	if err == nil && d.Dependabot != nil {
 		if err = dependabot.Apply(e.opt.ctx(), c, e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
-			if len(d.Changes) > 0 || errors.Is(err, dependabot.ErrPartial) {
+			if len(d.Changes) > 0 || len(d.ClearProperties) > 0 || errors.Is(err, dependabot.ErrPartial) {
 				if !e.opt.summary() {
 					logf("stack %s: Dependabot reconciliation: %v", StackName(s), err)
 				}
