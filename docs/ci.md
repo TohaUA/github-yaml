@@ -458,6 +458,11 @@ read. Organization: Administration read, Members read, Self-hosted runners
 read; and Custom properties read only once the config repo opts in to
 custom properties (`org/custom-properties.yaml` exists): it reads the
 property definitions (a repository's values need only Metadata read).
+Once the config repo opts in to org rulesets (`org/rulesets.yaml` exists),
+organization Administration read and write instead of read: GitHub's
+permission data lists Administration write even for reading org rulesets
+(`GET /orgs/{org}/rulesets`, `GET /orgs/{org}/rulesets/{id}`), so the read
+App can then also change the organization's settings; not verified live.
 Install it on all repositories. With Contents write, the read App can
 still push to the organization's repositories; it cannot administer them
 or the organization.
@@ -472,7 +477,8 @@ exists), also organization Custom properties admin (creating, updating and
 deleting a property definition needs admin; read and write is not enough)
 and repository Custom properties read and write, for setting a
 repository's values and clearing the ones the YAML does not set (the API
-step after the OpenTofu apply). The names and
+step after the OpenTofu apply). Org rulesets need no more than the
+organization Administration read and write it already has. The names and
 levels are GitHub's permission data for fine-grained tokens and Apps, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, `src/github-apps/data/fpt-2022-11-28/` (`fine-grained-pat-permissions.json`,
 `server-to-server-permissions.json`); not verified live. It must
 be installed on the config repository.

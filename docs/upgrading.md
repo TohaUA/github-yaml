@@ -242,6 +242,62 @@ and key are optional.
   (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); they are not
   verified on a live organization.
 
+### Organization rulesets
+
+- Organization rulesets are opt-in too: a config repo is opted in while
+  `org/rulesets.yaml` exists (orgs only, schema `org-rulesets`). Without
+  the file nothing changes: no plan reads org rulesets, and `export`,
+  `export --check`, `export --check-unsupported` and `unsupported.txt` are
+  as before (`org: org rulesets: <n> (not managed)` stays).
+- The file maps a ruleset name to a `branch` or `tag` ruleset in the
+  repository ruleset contract (without `update_allows_fetch_and_merge`)
+  plus `repositories`: exactly one of `properties` (ordered `include` and
+  `exclude` lists of `{name, values}` for properties
+  `org/custom-properties.yaml` defines, sent in that order; `validate`
+  checks names, duplicates and `allowed_values`) or `names` (patterns and
+  `protected`). Once it exists, even as `{}`, it is authoritative over the
+  rulesets github-yaml can manage: a live `branch` or `tag` org ruleset it
+  does not list fails the org plan, and one removed from it is deleted on
+  GitHub. Push rulesets, enterprise-level rulesets and a ruleset
+  github-yaml cannot manage (selecting repositories by ID, by a system
+  property or a property the YAML cannot hold, or by no repository
+  condition; a `User` bypass actor; or a rule provider v6.13.0 cannot keep
+  in state: merge queue, required deployments,
+  `update_allows_fetch_and_merge`, or a rule type it has no field for) are
+  never managed; export reports them in `unsupported.txt`, and a YAML name
+  equal to one of theirs ignoring case fails the org plan. Rules the
+  provider keeps but the contract has no key for (code scanning, Copilot
+  review, required workflows, pattern and file rules) stay as GitHub has
+  them, and export reports each. To opt in, create the file (`{}` is enough), then run
+  `task accept-org`; a first `export --org` into a config repo without
+  `org/org.yaml` (adoption) writes the file itself when the organization
+  has a `branch` or `tag` ruleset.
+- Case matters (verified against the GitHub REST API on 2026-12-05): a
+  property condition must spell each property name exactly as
+  `org/custom-properties.yaml` does (GitHub refuses another case with 422
+  `Invalid property '<name>' with source 'custom'`; `validate` refuses it
+  first), and org ruleset names are unique ignoring case (422 `Name must
+  be unique`): two names that differ only in case fail the org plan, and
+  so does a name that differs from a live one only in case (use the live
+  spelling).
+- An org ruleset deleted and re-created on GitHub under the same name fails
+  the org plan with the `task refresh -- --org` hint, as a repository
+  ruleset does.
+- `--classify` treats org rulesets as repository rulesets
+  (`ruleset-weakened`) and gains `ruleset-narrowed`: an active org
+  ruleset whose repository selection may now leave out a repository it
+  held (a value or pattern removed from `include`, one added to `exclude`,
+  `protected` changed, the selector switched, a property condition added
+  or removed).
+- **Permissions, only when opting in.** GitHub's permission data
+  (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+  `src/github-apps/data/fpt-2022-11-28/`) lists organization
+  "Administration" **write** for every `/orgs/{org}/rulesets` endpoint,
+  the GET ones included, so the read App or token that plans needs
+  Administration write once the file exists, not only the write App
+  ([docs/ci.md](ci.md#organizations)). Not verified on a live
+  organization.
+
 ## v0.4.3 to v0.5.0
 
 v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).

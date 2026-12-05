@@ -560,3 +560,86 @@ func TestSemantic_CustomPropertiesUserOwner(t *testing.T) {
 		t.Fatalf("problems\n %q\nwant\n %q", got, want)
 	}
 }
+
+// org/rulesets.yaml (orgs only): repositories takes exactly one of
+// properties or names, and a property condition names only properties
+// org/custom-properties.yaml defines, spelled exactly as the file spells
+// them (GitHub matches a condition's property name exactly: verified against
+// the GitHub REST API on 2026-12-05, a condition naming "PROJECT" for a
+// property defined as "project" returned 422 "Invalid property 'PROJECT'
+// with source 'custom'"), with values a select or true_false property
+// allows. Each problem is at the key's path.
+func TestSemantic_OrgRulesets(t *testing.T) {
+	ok := "  repositories: {properties: {include: [{name: tier, values: [prod]}]}}\n"
+	sel := func(include, exclude string) string {
+		s := "main:\n  repositories: {properties: {include: [" + include + "]"
+		if exclude != "" {
+			s += ", exclude: [" + exclude + "]"
+		}
+		return s + "}}\n"
+	}
+	const at = "org/rulesets.yaml:/main/repositories/properties/"
+	for name, tc := range map[string]struct {
+		body   string
+		noDefs bool
+		kind   string
+		want   []string
+	}{
+		"property selection":          {body: "main:\n" + ok},
+		"name selection":              {body: "main:\n  repositories: {names: {include: [\"~ALL\"]}}\n"},
+		"string and url any value":    {body: sel(`{name: team, values: [anything]}, {name: docs, values: ["https://example.test"]}`, "")},
+		"multi_select and true_false": {body: sel(`{name: langs, values: [go]}, {name: public_ok, values: ["true"]}`, "")},
+		// A list in the order GitHub keeps: not sorted, and not refused.
+		"any order": {body: sel("{name: tier, values: [internal, prod]}, {name: langs, values: [go]}", "{name: team, values: [b, a]}")},
+		"both selectors": {body: "main:\n  repositories: {properties: {include: [{name: tier, values: [prod]}]}, names: {include: [a]}}\n",
+			want: []string{"org/rulesets.yaml:/main/repositories: repositories takes exactly one of properties or names"}},
+		"neither selector": {body: "main:\n  repositories: {}\n",
+			want: []string{"org/rulesets.yaml:/main/repositories: repositories takes exactly one of properties or names"}},
+		"property in another case": {body: sel("{name: TIER, values: [prod]}", "{name: Team, values: [x]}"),
+			want: []string{
+				at + "exclude/0/name: Team differs only in case from team; spell it as in org/custom-properties.yaml",
+				at + "include/0/name: TIER differs only in case from tier; spell it as in org/custom-properties.yaml",
+			}},
+		"undefined property": {body: sel("{name: owner, values: [jdoe]}", ""),
+			want: []string{at + "include/0/name: owner is not defined in org/custom-properties.yaml"}},
+		"undefined property in exclude": {body: sel("{name: tier, values: [prod]}", "{name: owner, values: [jdoe]}"),
+			want: []string{at + "exclude/0/name: owner is not defined in org/custom-properties.yaml"}},
+		"value outside allowed_values": {body: sel("{name: tier, values: [prod, dev]}, {name: langs, values: [rust]}", ""),
+			want: []string{
+				at + "include/0/values: dev is not one of prod, internal",
+				at + "include/1/values: rust is not one of go, dart",
+			}},
+		"true_false value": {body: sel(`{name: public_ok, values: ["yes"]}`, ""),
+			want: []string{at + "include/0/values: yes is not one of true, false"}},
+		"duplicate property": {body: sel("{name: tier, values: [prod]}, {name: langs, values: [go]}, {name: tier, values: [internal]}", "{name: team, values: [a]}, {name: team, values: [b]}"),
+			want: []string{
+				at + "exclude/1/name: team is listed more than once in exclude",
+				at + "include/2/name: tier is listed more than once in include",
+			}},
+		"no custom-properties.yaml": {body: "main:\n" + ok, noDefs: true,
+			want: []string{"org/rulesets.yaml:/main/repositories/properties: a property condition needs org/custom-properties.yaml, which defines the properties it names"}},
+		"no custom-properties.yaml, name selection": {body: "main:\n  repositories: {names: {include: [a]}}\n", noDefs: true},
+		"required_checks without checks": {body: "main:\n" + ok + "  rules: {required_checks: {strict: true}}\n",
+			want: []string{"org/rulesets.yaml:/main/rules/required_checks: rules.required_checks needs at least one entry in checks"}},
+		"kind user": {body: "main:\n" + ok, kind: "user",
+			want: []string{"org/rulesets.yaml:: org rulesets are only allowed for org owners"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "org"
+			}
+			files := map[string]string{
+				"github-yaml.yaml":  cfgKind(kind),
+				"org/rulesets.yaml": header("org-rulesets") + tc.body,
+			}
+			if !tc.noDefs && kind == "org" {
+				files["org/custom-properties.yaml"] = cpDefs
+			}
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}

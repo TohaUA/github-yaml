@@ -42,7 +42,7 @@ var invisible = map[string][]string{
 
 // maxLevel is the deepest value level whose object keys the HCL walk checks.
 var maxLevel = map[string]int{
-	"repo": 6, "org": 2, "members": 2, "teams": 2, "runner-groups": 2, "custom-properties": 2,
+	"repo": 6, "org": 2, "members": 2, "teams": 2, "runner-groups": 2, "custom-properties": 2, "org-rulesets": 5,
 }
 
 func rawSchemas(t *testing.T) map[string]map[string]any {

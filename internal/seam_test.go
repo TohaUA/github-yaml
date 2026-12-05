@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/TohaUA/github-yaml/internal/repofile"
+	"gopkg.in/yaml.v3"
 )
 
 // The export -> Terraform seam: every exporter golden (repos/ and org/ as
@@ -100,6 +101,9 @@ var seamOverrides = map[string]string{
   }
   override_resource {
     target = module.organization.github_organization_custom_properties.this
+  }
+  override_resource {
+    target = module.organization.github_organization_ruleset.this
   }
   override_data {
     target = data.github_repository.runner_group
@@ -199,6 +203,10 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 			}
 			overrides = strings.ReplaceAll(overrides, "%VISIBILITY%", meta.Visibility)
 		}
+		extra := ""
+		if rootKind == "org" {
+			extra = seamPropertyOrder(t, src)
+		}
 		runs[rootKind] = append(runs[rootKind], fmt.Sprintf(`run %q {
   command = plan
 
@@ -209,13 +217,13 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
     condition     = jsonencode(output.import_keys) == jsonencode(jsondecode(file(%q)))
     error_message = "%s: output.import_keys is not %s: ${jsonencode(output.import_keys)}"
   }
-}
-`, name, vars, overrides, want, name, filepath.Base(imports)+seamWantNote(want != imports)))
+%s}
+`, name, vars, overrides, want, name, filepath.Base(imports)+seamWantNote(want != imports), extra))
 		cases = append(cases, rootKind+"/"+name)
 	}
 	slices.Sort(cases)
 	// The goldens this seam was written for must all be covered.
-	for _, want := range []string{"repo/full", "repo/archived_children", "repo/deployment_policies", "org/org_members", "org/org_unmodeled"} {
+	for _, want := range []string{"repo/full", "repo/archived_children", "repo/deployment_policies", "org/org_members", "org/org_rulesets", "org/org_unmodeled"} {
 		if !slices.Contains(cases, want) {
 			t.Fatalf("golden %s not found; cases %v", want, cases)
 		}
@@ -301,6 +309,82 @@ func seamWant(t *testing.T, golden, cfg, out string) string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// seamPropertyOrder is one assert per org ruleset the golden in src holds
+// with a property condition: the root must hand the module its include and
+// exclude conditions, and each condition's values, in the order GitHub
+// lists them in src/api.json (the module sends them in that order, see
+// terraform/modules/organization ruleset_property_order_as_written), so
+// adoption plans no reorder of a ruleset whose conditions are not in name
+// order.
+func seamPropertyOrder(t *testing.T, src string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(src, "api.json"))
+	if err != nil {
+		return ""
+	}
+	var api map[string]json.RawMessage
+	if err := json.Unmarshal(b, &api); err != nil {
+		t.Fatalf("%s/api.json: %v", src, err)
+	}
+	exported, err := os.ReadFile(filepath.Join(src, "org", "rulesets.yaml"))
+	if err != nil {
+		return ""
+	}
+	var golden map[string]any
+	if err := yaml.Unmarshal(exported, &golden); err != nil {
+		t.Fatal(err)
+	}
+	type cond struct {
+		Name   string   `json:"name"`
+		Values []string `json:"values"`
+	}
+	var out strings.Builder
+	for path, raw := range api {
+		if !strings.HasPrefix(path, "/orgs/acme-org/rulesets/") {
+			continue
+		}
+		var r struct {
+			Name       string `json:"name"`
+			Conditions struct {
+				Property *struct {
+					Include []struct {
+						Name   string   `json:"name"`
+						Values []string `json:"property_values"`
+					} `json:"include"`
+					Exclude []struct {
+						Name   string   `json:"name"`
+						Values []string `json:"property_values"`
+					} `json:"exclude"`
+				} `json:"repository_property"`
+			} `json:"conditions"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := golden[r.Name]; !ok || r.Conditions.Property == nil {
+			continue // not exported (skipped) or a name selection
+		}
+		for side, cs := range map[string][]cond{"include": nil, "exclude": nil} {
+			src := r.Conditions.Property.Include
+			if side == "exclude" {
+				src = r.Conditions.Property.Exclude
+			}
+			cs = []cond{}
+			for _, c := range src {
+				cs = append(cs, cond{c.Name, c.Values})
+			}
+			want, _ := json.Marshal(cs)
+			expr := fmt.Sprintf("local.rulesets[%q].repositories.properties.%s", r.Name, side)
+			fmt.Fprintf(&out, `  assert {
+    condition     = jsonencode(%s) == jsonencode(jsondecode(%q))
+    error_message = "ruleset %s: property %s is not GitHub's order %s: ${jsonencode(%s)}"
+  }
+`, expr, want, r.Name, side, strings.ReplaceAll(string(want), `"`, `\"`), expr)
+		}
+	}
+	return out.String()
 }
 
 func seamWantNote(derived bool) string {

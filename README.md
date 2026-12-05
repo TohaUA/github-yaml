@@ -135,9 +135,10 @@ version:
 ```
 
 The schema name is one of `config`, `repo`, `org`, `members`, `teams`,
-`runner-groups` or `custom-properties`. `validate` warns when a header's
-version differs from the running engine's version. `validate` uses the
-schemas embedded in the engine, so it needs no network.
+`runner-groups`, `custom-properties` or `org-rulesets` (for
+`org/rulesets.yaml`). `validate` warns when a header's version differs from
+the running engine's version. `validate` uses the schemas embedded in the
+engine, so it needs no network.
 
 ## Commands
 
@@ -174,8 +175,9 @@ reads a secret value.
   every repository the owner has, but refuses to overwrite an existing
   `repos/*.yaml` unless `--overwrite` is given; `--missing` writes only the
   repositories that have no file yet.
-- `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`.
-  Each protected admin must be an org admin; without the flag they are read
+- `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`,
+  and `org/custom-properties.yaml` and `org/rulesets.yaml` once opted in
+  (below). Each protected admin must be an org admin; without the flag they are read
   from the committed `org/org.yaml`.
 - Custom properties are opt-in. A config repo is opted in while
   `org/custom-properties.yaml` exists (an org config repo); `plan` uses the
@@ -197,6 +199,60 @@ reads a secret value.
   `task accept -- <repo>` (or a full `export --overwrite`). Opted in (or
   adopting), a `true_false` or `multi_select` definition with a default
   fails `export --org`, naming the property (see below).
+- Organization rulesets are opt-in by the same rule: a config repo is opted
+  in while `org/rulesets.yaml` exists (schema `org-rulesets`), and `plan`
+  uses the same rule. The file maps a ruleset name to a `branch` or `tag`
+  ruleset in the repository ruleset contract (`target`, `enforcement`,
+  `include`, `exclude`, `bypass`, `rules`, without
+  `update_allows_fetch_and_merge`) plus the required `repositories`: exactly
+  one of `properties` (`include` and `exclude`, each an ordered list of
+  `{name, values}`: a property `org/custom-properties.yaml` defines and the
+  values to match, sent to GitHub in that order; `validate` refuses an
+  undefined property, a property listed twice in one list, a value outside
+  a select property's `allowed_values` and a missing
+  `org/custom-properties.yaml`) or `names` (`include` and `exclude`
+  patterns, `protected`). GitHub keeps the order sent (verified against the
+  GitHub REST API on 2026-12-05) and `export` writes GitHub's order, so
+  adoption plans no reorder; a list reordered by hand plans one, which
+  `--classify` judges safe. Kind `user` refuses the file. Once it exists it
+  is authoritative over the rulesets github-yaml can manage: a live
+  `branch` or `tag` org ruleset that is in neither the file nor the state
+  fails the org plan (`live org rulesets not in org/rulesets.yaml and not
+  managed in state`). Push rulesets, enterprise-level rulesets and a
+  ruleset github-yaml cannot manage are never listed, imported or changed,
+  and `export --org` reports each in `unsupported.txt`. Cannot manage
+  means: one selecting repositories by ID, by a system property, by a
+  property `org/custom-properties.yaml` cannot hold (not an
+  organization-level definition, a value outside its `allowed_values`, or
+  no `org/custom-properties.yaml`) or by no repository condition; one with
+  a bypass actor type the schema does not take (`User`); one with a
+  `required_status_checks` rule without checks; and one with a rule
+  provider v6.13.0 cannot keep in state (`merge_queue`,
+  `required_deployments`, an `update` rule with
+  `update_allows_fetch_and_merge`, or a rule type its org ruleset schema has
+  no field for, such as `code_quality`), which any in-place update would
+  delete on GitHub (`org ruleset <name>: <rule> (not managed: provider
+  v6.13.0 cannot keep it; the whole ruleset is left unmanaged)`). A name in
+  the file equal, ignoring case, to one of these unmanaged rulesets fails
+  the org plan before OpenTofu runs (`rulesets '<name>': a live org ruleset
+  '<live>' exists that github-yaml does not manage (<reason>); rename this
+  one or remove that one on GitHub`). Opted in, `export --org` always
+  writes the file (`{}` without a ruleset) and reports each live rule or
+  rule parameter the contract has no key for (`org ruleset <name>: <rule>
+  (not managed)`; the module leaves those as GitHub has them). Not opted
+  in, nothing reads org rulesets in full and `export --org` only counts
+  them, as before (`org: org rulesets: <n> (not managed)`). Adoption (an
+  `export --org` with no `org/org.yaml` yet) writes the file when the
+  organization has a `branch` or `tag` ruleset, which opts it in. To opt in
+  later, create the file (`{}` is enough) and run `task accept-org`. GitHub
+  requires org ruleset names to be unique ignoring case (verified against
+  the GitHub REST API on 2026-12-05: 422 `Name must be unique`): two names
+  in the file that differ only in case fail the org plan, and so does a
+  name that differs from a live ruleset's only in case (use the live
+  spelling). A property condition must spell each property name exactly as
+  `org/custom-properties.yaml` does: GitHub matches it exactly (verified
+  against the GitHub REST API on 2026-12-05: 422 `Invalid property
+  'PROJECT' with source 'custom'`), and `validate` refuses another case.
 - A custom property's `default_value` is allowed only with `required:
   true`, and `required: true` needs a `default_value`: GitHub refuses a
   default on a property that is not required (`422 Validation failed:
@@ -271,8 +327,9 @@ reads a secret value.
 - Export writes no import IDs: `plan` resolves them on every run (see
   "Import resolution").
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
-  contract cannot express (webhooks, Actions secrets, org rulesets,
-  enterprise-level custom properties and their values, a custom property's
+  contract cannot express (webhooks, Actions secrets, org rulesets of a
+  config repo without `org/rulesets.yaml`, and push or enterprise-level org
+  rulesets, enterprise-level custom properties and their values, a custom property's
   `regex` or `require_explicit_values`, unmodeled ruleset rules, environment reviewers, the built-in
   `Default` runner group when it is not at GitHub's defaults, the fork
   source of a non-public fork (`fork` is for public repositories only), settings
@@ -521,7 +578,13 @@ read) or the definitions (organization "Custom properties" read), naming
 the repository and the permission: an export without the values would make
 the next plan clear every live value.
 Without the file nothing asks for them (an `export --org` counts them, as
-it always has). The scaffolded Taskfile always passes the operator's gh token to
+it always has). A config repo that has opted in to org rulesets
+(`org/rulesets.yaml` exists) also needs the organization "Administration"
+permission on a fine-grained token or GitHub App: GitHub's permission data
+(github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+`src/github-apps/data/fpt-2022-11-28/`) lists Administration write for every
+`/orgs/{org}/rulesets` endpoint, the GET ones included; not verified live.
+Without the file nothing asks for them. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
 mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
@@ -581,8 +644,8 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
   repository file must spell a name as `org/custom-properties.yaml` does
   (`validate`); two names in that file that differ only in case fail the
   org plan, and so does a key re-cased against the state.
-- A ruleset or deploy key whose state ID differs from its live ID (deleted
-  and re-created on GitHub) fails with `<section>[<key>] was recreated on
+- A ruleset (an org ruleset too) or deploy key whose state ID differs from
+  its live ID (deleted and re-created on GitHub) fails with `<section>[<key>] was recreated on
   GitHub (state <old>, live <new>); run: task refresh -- <stack flag>, then
   (owner go) task apply -- <stack flag>`. `refresh` plans
   `tofu plan -refresh-only` into the stack's plan file and prints
@@ -1069,7 +1132,12 @@ token is the exception: GitHub answers 200 without the merge settings.
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
 label set; a ruleset removed or its enforcement lowered, or, while it stays
 active, a rule removed or loosened, a condition narrowed or a bypass actor
-added (`ruleset-weakened`); a branch protection loosened in place: a
+added (`ruleset-weakened`, for repository and organization rulesets); an
+active organization ruleset whose repository selection may now leave out a
+repository it held: a property value or name pattern removed from
+`include`, one added to `exclude`, `protected` changed, the selector
+switched, or a property condition added or removed (`ruleset-narrowed`;
+adding a value or pattern to `include` is safe); a branch protection loosened in place: a
 required setting turned off, deletions or force pushes allowed, fewer
 required approvals, a status check or review block removed, any other
 protection field changed (`protection-weakened`); `archived` turned on; a

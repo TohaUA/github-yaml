@@ -26,7 +26,10 @@ import (
 //	GET /orgs/{org}/properties/schema              opted in (Properties): custom-properties.yaml
 //	                                               (organization-level definitions; enterprise-
 //	                                               level ones counted); otherwise a count only
-//	GET /orgs/{org}/rulesets, /hooks, /actions/variables, /actions/secrets
+//	GET /orgs/{org}/rulesets, /rulesets/{id}       opted in (Rulesets): rulesets.yaml (branch and
+//	                                               tag rulesets of the org; push and enterprise-
+//	                                               level ones counted); otherwise a count only
+//	GET /orgs/{org}/hooks, /actions/variables, /actions/secrets
 //	                                               counts only, reported as unsupported
 //
 // Members, teams, team members, runner groups and custom properties come
@@ -80,7 +83,14 @@ type orgExport struct {
 	org   string
 	base  string
 	props Properties
+	rules Properties
 	uns   []string
+	// defs is the organization-level custom property definitions
+	// org/custom-properties.yaml is written with, by name; nil when that file
+	// is not written (not opted in, unreadable, or an adoption without a
+	// definition). A ruleset whose property condition the written file
+	// cannot back is left out (imports.OrgRulesets).
+	defs map[string]imports.CustomPropertyDef
 }
 
 // Properties is how an org export treats custom property definitions.
@@ -109,12 +119,13 @@ func (e *orgExport) report(format string, args ...any) {
 }
 
 // Org exports an organization as org/{org,members,teams,runner-groups}.yaml,
-// plus org/custom-properties.yaml as props says (keys are those paths), and
-// the unsupported list. Every login in protectedAdmins must be an org
-// admin; it is written with GitHub's casing. It only reads (REST GET,
-// read-only GraphQL).
-func Org(c *ghapi.Client, org string, protectedAdmins []string, props Properties) (files map[string][]byte, unsupported []string, err error) {
-	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org), props: props}
+// plus org/custom-properties.yaml as props says and org/rulesets.yaml as
+// rulesets says (the same three modes, for org/rulesets.yaml: org rulesets
+// are opt-in too; keys are those paths), and the unsupported list. Every
+// login in protectedAdmins must be an org admin; it is written with
+// GitHub's casing. It only reads (REST GET, read-only GraphQL).
+func Org(c *ghapi.Client, org string, protectedAdmins []string, props, rulesets Properties) (files map[string][]byte, unsupported []string, err error) {
+	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org), props: props, rules: rulesets}
 	files, err = e.build(protectedAdmins)
 	if err != nil {
 		return nil, nil, err
@@ -199,6 +210,17 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 			return nil, err
 		}
 	}
+	writeProps := readable && (len(props) > 0 || e.props == PropertiesOn)
+	if !writeProps {
+		e.defs = nil
+	}
+	var rulesets obj
+	rulesetsReadable := false
+	if e.rules != PropertiesOff {
+		if rulesets, rulesetsReadable, err = e.rulesets(); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.unmodeled(); err != nil {
 		return nil, err
 	}
@@ -214,10 +236,133 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 	// the owner opts in; opted in, it is always written. Definitions the
 	// token cannot read write nothing (reported), which leaves the
 	// committed file as it is.
-	if readable && (len(props) > 0 || e.props == PropertiesOn) {
+	if writeProps {
 		files["org/custom-properties.yaml"] = render("custom-properties", props)
 	}
+	// Likewise org/rulesets.yaml (e.rulesets leaves rulesetsReadable false
+	// for an adoption without a branch or tag ruleset).
+	if rulesetsReadable {
+		files["org/rulesets.yaml"] = render("org-rulesets", rulesets)
+	}
 	return files, nil
+}
+
+// rulesets (opted in, or adopting) writes each branch or tag ruleset of the
+// organization as the org module sends it
+// (terraform/modules/organization/rulesets.tf), so adoption plans imports
+// only: every key at the module's default is written too, as for a
+// repository ruleset, and bypass actors as GitHub lists them. Rules and
+// rule parameters the contract has no key for stay as GitHub has them (the
+// module's ignore_changes) and are reported; a ruleset the contract cannot
+// hold at all (imports.OrgRulesets Skip) is reported and left out, and
+// stays live and unmanaged. Push and enterprise-level rulesets are counted.
+// Adopting, ok is false when the org has no branch or tag ruleset to
+// write: the old count line is reported instead, and the config repo stays
+// not opted in. A token that cannot read the rulesets (403/404) is
+// reported and ok is false, which leaves the committed file as it is.
+func (e *orgExport) rulesets() (out obj, ok bool, err error) {
+	rs, other, err := imports.OrgRulesets(e.f.ctx, e.f.c, e.org, e.defs)
+	switch {
+	case err != nil && optional(err):
+		e.report("%s", unreadable("org rulesets", err))
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	out = obj{}
+	var skipped []string
+	for _, r := range rs {
+		if r.Skip {
+			skipped = append(skipped, r.Unsupported)
+			continue
+		}
+		out.set(r.Name, e.orgRuleset(r))
+	}
+	if len(out) == 0 && e.rules == PropertiesAdopt {
+		if n := len(rs) + len(other["push"]) + len(other["repository"]) + len(other["enterprise"]); n > 0 {
+			e.report("org rulesets: %d (not managed)", n)
+		}
+		return nil, false, nil
+	}
+	for _, k := range []string{"push", "repository"} {
+		if len(other[k]) > 0 {
+			e.report("org rulesets (%s): %d (not managed)", k, len(other[k]))
+		}
+	}
+	if len(other["enterprise"]) > 0 {
+		e.report("org rulesets (enterprise): %d (not managed)", len(other["enterprise"]))
+	}
+	for _, s := range skipped {
+		e.report("%s", s)
+	}
+	return out, true, nil
+}
+
+// orgRuleset maps one org ruleset: the shared keys of a repository ruleset
+// (without update_allows_fetch_and_merge) and repositories, the property
+// or name selection.
+func (e *orgExport) orgRuleset(r imports.Ruleset) obj {
+	o := obj{{"target", r.Target}, {"enforcement", r.Enforcement}}
+	include, exclude := rulesetRefs(r)
+	o.set("include", include)
+	o.set("exclude", exclude)
+	o.set("bypass", rulesetBypass(r))
+	rules, unmodeled := rulesetRules(r, false)
+	for _, u := range unmodeled {
+		switch {
+		case u.param == "":
+			e.report("org ruleset %s: %s (not managed)", r.Name, u.rule)
+		case u.count > 0:
+			e.report("org ruleset %s: %s %s: %d (not managed)", r.Name, u.rule, u.param, u.count)
+		default:
+			e.report("org ruleset %s: %s %s (not managed)", r.Name, u.rule, u.param)
+		}
+	}
+	o.set("rules", rules)
+	repos := obj{}
+	if b, ok := r.Conditions["repository_property"]; ok {
+		type cond struct {
+			Name   string   `json:"name"`
+			Values []string `json:"property_values"`
+		}
+		var p struct {
+			Include []cond `json:"include"`
+			Exclude []cond `json:"exclude"`
+		}
+		_ = json.Unmarshal(b, &p)
+		// GitHub's order, conditions and values both: the module sends the
+		// lists as written, and GitHub keeps the order sent (verified
+		// against the GitHub REST API on 2026-12-05), so adoption plans no
+		// reorder.
+		sel := func(cs []cond) []obj {
+			out := []obj{}
+			for _, c := range cs {
+				if c.Values == nil {
+					c.Values = []string{}
+				}
+				out = append(out, obj{{"name", c.Name}, {"values", c.Values}})
+			}
+			return out
+		}
+		repos.set("properties", obj{{"include", sel(p.Include)}, {"exclude", sel(p.Exclude)}})
+	}
+	if b, ok := r.Conditions["repository_name"]; ok {
+		var n struct {
+			Include   []string `json:"include"`
+			Exclude   []string `json:"exclude"`
+			Protected bool     `json:"protected"`
+		}
+		_ = json.Unmarshal(b, &n)
+		if n.Include == nil {
+			n.Include = []string{}
+		}
+		if n.Exclude == nil {
+			n.Exclude = []string{}
+		}
+		repos.set("names", obj{{"include", n.Include}, {"exclude", n.Exclude}, {"protected", n.Protected}})
+	}
+	o.set("repositories", repos)
+	return o
 }
 
 // customProperties (opted in, or adopting) writes each organization-level
@@ -245,6 +390,7 @@ func (e *orgExport) customProperties() (out obj, readable bool, err error) {
 	if enterprise > 0 {
 		e.report("org custom properties (enterprise): %d (not managed)", enterprise)
 	}
+	e.defs = imports.DefsByName(defs)
 	out = obj{}
 	for _, d := range defs {
 		// An empty default ("" or []) is none: the module sends "" for it,
@@ -386,8 +532,12 @@ func (e *orgExport) runnerGroups() (obj, error) {
 
 func (e *orgExport) unmodeled() error {
 	lists := []struct{ path, what string }{
-		{"/rulesets", "org rulesets"},
 		{"/hooks", "org webhooks"},
+	}
+	if e.rules == PropertiesOff {
+		// Not opted in: counted as before org rulesets were managed (first,
+		// as before).
+		lists = append([]struct{ path, what string }{{"/rulesets", "org rulesets"}}, lists...)
 	}
 	if e.props == PropertiesOff {
 		// Not opted in: counted as before custom properties were managed.

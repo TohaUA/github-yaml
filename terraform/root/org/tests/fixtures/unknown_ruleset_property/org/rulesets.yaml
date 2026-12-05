@@ -1,0 +1,4 @@
+main:
+  repositories:
+    properties:
+      include: [{name: tier, values: [prod], source: custom}]

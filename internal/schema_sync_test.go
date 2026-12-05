@@ -249,8 +249,8 @@ func TestOrgSchemasMatchModuleVariables(t *testing.T) {
 		return schemaShape(t, filepath.Join(root, "schema", n+".schema.json"))
 	}
 	// org.yaml holds protected_admins, settings and actions, each one module
-	// variable; members/teams/runner-groups/custom-properties.yaml are one
-	// variable each.
+	// variable; members/teams/runner-groups/custom-properties.yaml and
+	// rulesets.yaml (schema org-rulesets) are one variable each.
 	module := map[string]bool{"": false}
 	for _, v := range []string{"protected_admins", "settings", "actions"} {
 		for k, leaf := range prefix(v, tfShape(t, vars, v)) {
@@ -261,7 +261,7 @@ func TestOrgSchemasMatchModuleVariables(t *testing.T) {
 
 	for _, c := range []struct{ schema, variable string }{
 		{"members", "members"}, {"teams", "teams"}, {"runner-groups", "runner_groups"},
-		{"custom-properties", "custom_properties"},
+		{"custom-properties", "custom_properties"}, {"org-rulesets", "rulesets"},
 	} {
 		s := prefix(c.variable, sch(c.schema))
 		m := prefix(c.variable, tfShape(t, vars, c.variable))

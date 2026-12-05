@@ -1,0 +1,7 @@
+{
+  "rulesets": {
+    "prod-main": "101",
+    "Tags": "102",
+    "legacy": "103"
+  }
+}

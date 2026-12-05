@@ -40,6 +40,10 @@ run "comment_only_and_empty_files_mean_empty" {
     error_message = "an absent custom-properties.yaml must mean {} and not present"
   }
   assert {
+    condition     = local.rulesets == {} && local.rulesets_present == false
+    error_message = "an absent rulesets.yaml must mean {} and not present"
+  }
+  assert {
     condition     = output.import_keys == {}
     error_message = "an empty import map must mean no imports"
   }
@@ -313,6 +317,113 @@ run "custom_properties_absent_file_not_authoritative" {
   assert {
     condition     = !contains(keys(output.import_keys), "custom_properties")
     error_message = "import_keys must have no custom_properties key without the file: ${jsonencode(output.import_keys)}"
+  }
+  assert {
+    condition     = length(output.unmanaged) == 0
+    error_message = "nothing may be reported without the file: ${jsonencode(output.unmanaged)}"
+  }
+}
+
+# A key the org-rulesets schema does not have fails the schema check at its
+# depth: repositories.names.protect at depth 4, a required check's app at
+# depth 5 (the deepest object in the org contract).
+run "unknown_ruleset_key_depth_4_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_ruleset_deep"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+# A property condition takes only name and values (depth 4).
+run "unknown_ruleset_property_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_ruleset_property"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+run "unknown_ruleset_key_depth_5_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_ruleset_check"
+  }
+
+  expect_failures = [terraform_data.schema]
+}
+
+# rulesets.yaml has a property-selected and a name-selected ruleset; the
+# module gets both.
+run "rulesets_loaded" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/rulesets"
+  }
+
+  assert {
+    condition     = local.rulesets_present && keys(local.rulesets) == ["prod-main", "tags"]
+    error_message = "rulesets.yaml must be read: ${jsonencode(local.rulesets)}"
+  }
+  assert {
+    condition     = jsonencode(module.organization.ruleset_names) == jsonencode(["prod-main", "tags"])
+    error_message = "the module must manage prod-main and tags"
+  }
+  # Property conditions reach the module in YAML order (tier before area,
+  # payments before core); the module sends them so
+  # (terraform/modules/organization ruleset_property_order_as_written).
+  assert {
+    condition = jsonencode(local.rulesets["prod-main"].repositories.properties.include) == jsonencode([
+      { name = "tier", values = ["prod"] },
+      { name = "area", values = ["payments", "core"] },
+    ])
+    error_message = "property conditions in YAML order: ${jsonencode(local.rulesets["prod-main"].repositories.properties)}"
+  }
+}
+
+# rulesets.yaml exists, so it is authoritative: prod-main is imported,
+# legacy is reported, and Tags (tags in the YAML) is reported too: ruleset
+# names are compared exactly, so a case variant is not imported over. (The
+# engine refuses such a variant before this root runs: GitHub requires org
+# ruleset names to be unique ignoring case, verified against the GitHub REST
+# API on 2026-12-05.)
+run "rulesets_imported_and_unlisted_reported" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/rulesets"
+    imports_file = "tests/fixtures/rulesets/imports.json"
+  }
+
+  assert {
+    condition     = jsonencode(output.import_keys) == jsonencode({ rulesets = { "prod-main" = "101" } })
+    error_message = "only prod-main may be imported: ${jsonencode(output.import_keys)}"
+  }
+  assert {
+    condition     = jsonencode(output.unmanaged) == jsonencode(["rulesets[Tags]", "rulesets[legacy]"])
+    error_message = "Tags and legacy must be reported: ${jsonencode(output.unmanaged)}"
+  }
+}
+
+# Without rulesets.yaml the live rulesets are neither imported nor reported,
+# and import_keys has no rulesets key (the output stays as it was).
+run "rulesets_absent_file_not_authoritative" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/comment_only"
+    imports_file = "tests/fixtures/rulesets/imports.json"
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "rulesets")
+    error_message = "import_keys must have no rulesets key without the file: ${jsonencode(output.import_keys)}"
   }
   assert {
     condition     = length(output.unmanaged) == 0

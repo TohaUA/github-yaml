@@ -1,0 +1,5 @@
+main:
+  repositories:
+    names: {include: [a]}
+  rules:
+    required_checks: {checks: [{context: ci, app: 1}]}

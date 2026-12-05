@@ -82,7 +82,7 @@ func SchemaRef(engineVersion string) string {
 
 // Header is the first line of every config file: the yaml-language-server
 // $schema comment for schema name (config, repo, org, members, teams,
-// runner-groups, custom-properties) at engineVersion. No trailing newline.
+// runner-groups, custom-properties, org-rulesets) at engineVersion. No trailing newline.
 func Header(name, engineVersion string) string {
 	return "# yaml-language-server: $schema=" + schemaURLBase + SchemaRef(engineVersion) + "/schema/" + name + ".schema.json"
 }
@@ -172,6 +172,11 @@ func locate(dir string) ([]target, error) {
 			ts = append(ts, target{rel, n})
 		}
 	}
+	// org/rulesets.yaml has its own schema name: repo files have rulesets
+	// too, under schema repo.
+	if exists("org/rulesets.yaml") {
+		ts = append(ts, target{"org/rulesets.yaml", "org-rulesets"})
+	}
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -222,7 +227,7 @@ func loadSchemas(fsys fs.FS) (map[string]*jsonschema.Schema, error) {
 		}
 		out[name] = s
 	}
-	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups", "custom-properties"} {
+	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups", "custom-properties", "org-rulesets"} {
 		if out[need] == nil {
 			return nil, fmt.Errorf("validate: schema %q is missing", need)
 		}

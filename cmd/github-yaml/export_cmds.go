@@ -184,11 +184,15 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return x.pushBaseline(x.checkUnsupported(true))
 	case *org:
 		props, err := x.orgProperties(true)
+		var rulesets export.Properties
+		if err == nil {
+			rulesets, err = x.orgMode("rulesets.yaml", true)
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "export:", x.errText(err))
 			return x.pushBaseline(exitError)
 		}
-		files, uns, err := export.Org(client, cfg.Owner, protected, props)
+		files, uns, err := export.Org(client, cfg.Owner, protected, props, rulesets)
 		if err == nil {
 			err = writeFiles(*dir, files, stdout)
 		}
@@ -438,10 +442,17 @@ func (x exporter) repos(names []string, full, named bool) int {
 // properties: org/custom-properties.yaml exists (an org config repo). It is
 // the predicate plan uses too (internal/runner resolveImports).
 func (x exporter) optedIn() (bool, error) {
+	return x.optedInTo("custom-properties.yaml")
+}
+
+// optedInTo reports whether the org config repo has org/<file>: the opt-in
+// of custom properties (custom-properties.yaml) and of org rulesets
+// (rulesets.yaml), as plan decides it (internal/runner resolveImports).
+func (x exporter) optedInTo(file string) (bool, error) {
 	if x.cfg.Kind != "org" {
 		return false, nil
 	}
-	_, err := os.Stat(filepath.Join(x.dir, "org", "custom-properties.yaml"))
+	_, err := os.Stat(filepath.Join(x.dir, "org", file))
 	switch {
 	case err == nil:
 		return true, nil
@@ -468,7 +479,14 @@ func (x exporter) exportRepo(r string) ([]byte, []string, error) {
 // org/custom-properties.yaml when the org has definitions and so opts the
 // config repo in, before export --missing writes the repositories' values.
 func (x exporter) orgProperties(writing bool) (export.Properties, error) {
-	in, err := x.optedIn()
+	return x.orgMode("custom-properties.yaml", writing)
+}
+
+// orgMode is orgProperties for the opt-in file org/<file>: org rulesets
+// (rulesets.yaml) follow the same rule, so adoption writes
+// org/rulesets.yaml when the org has a branch or tag ruleset.
+func (x exporter) orgMode(file string, writing bool) (export.Properties, error) {
+	in, err := x.optedInTo(file)
 	if err != nil || in {
 		return export.PropertiesOn, err
 	}
@@ -570,11 +588,15 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 		admins = a
 	}
 	props, err := x.orgProperties(false)
+	var rulesets export.Properties
+	if err == nil {
+		rulesets, err = x.orgMode("rulesets.yaml", false)
+	}
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export:", x.errText(err))
 		return nil, nil, exitError
 	}
-	of, uns, err := export.Org(x.c, x.cfg.Owner, admins, props)
+	of, uns, err := export.Org(x.c, x.cfg.Owner, admins, props, rulesets)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export: org:", x.errText(err))
 		return nil, nil, exitError

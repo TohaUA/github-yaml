@@ -247,6 +247,89 @@ func TestClassify_RulesetRulesLoosened(t *testing.T) {
 	})
 }
 
+// An org ruleset is judged as a repository ruleset (ruleset-weakened: a
+// delete or replace, enforcement leaving active, a rule dropped or
+// loosened, a bypass actor added), and its repository selection on its
+// own: ruleset-narrowed when the selection may now leave out a repository
+// it held (a property value or name pattern removed from include, one added
+// to exclude, protected changed, the selector switched, a property
+// condition added or removed), since that removes protection from it.
+// Creating a ruleset, adding a rule and widening the selection are safe.
+func TestClassify_OrgRuleset(t *testing.T) {
+	const typ = "github_organization_ruleset"
+	const pr = `"pull_request":[{"required_approving_review_count":1,"dismiss_stale_reviews_on_push":true,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":true,"allowed_merge_methods":["merge","squash","rebase"],"required_reviewers":[]}]`
+	const rules = `"rules":[{"creation":false,"update":false,"deletion":true,"non_fast_forward":true,"required_linear_history":false,"required_signatures":false,` + pr + `,"required_status_checks":[],"required_workflows":[]}]`
+	const props = `"repository_property":[{"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"}],"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]}]`
+	const names = `"repository_name":[{"include":["api-*","web"],"exclude":["api-old"],"protected":false}]`
+	cond := func(sel string) string {
+		return `"conditions":[{"ref_name":[{"include":["~DEFAULT_BRANCH"],"exclude":[]}],"repository_id":[],` + sel + `}]`
+	}
+	ruleset := func(sel string) string {
+		return `{"name":"prod","target":"branch","enforcement":"active","etag":"e1","node_id":"N","ruleset_id":101,"bypass_actors":[],` + cond(sel) + "," + rules + "}"
+	}
+	byProp, byName := ruleset(props), ruleset(names)
+	sub := func(s, old, new string) string { return strings.Replace(s, old, new, 1) }
+	p := func(old, new string) string { return sub(byProp, old, new) }
+	n := func(old, new string) string { return sub(byName, old, new) }
+	checkLoose(t, typ, "ruleset-weakened", []looseCase{
+		{name: "create", actions: `["create"]`, before: `null`, after: byProp},
+		{name: "unchanged but etag", before: byProp, after: p(`"etag":"e1"`, `"etag":"e2"`), unknown: `{"etag":true}`},
+		{name: "active to evaluate", before: byProp, after: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), unsafe: true},
+		{name: "pull_request removed", before: byProp, after: p(pr, `"pull_request":[]`), unsafe: true},
+		{name: "deletion off", before: byProp, after: p(`"deletion":true`, `"deletion":false`), unsafe: true},
+		{name: "bypass actor added", before: byProp, after: p(`"bypass_actors":[]`, `"bypass_actors":[{"actor_id":0,"actor_type":"OrganizationAdmin","bypass_mode":"always"}]`), unsafe: true},
+		{name: "rule added", before: byProp, after: p(`"required_signatures":false`, `"required_signatures":true`)},
+		{name: "evaluate to active", before: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), after: byProp},
+	})
+	checkLoose(t, typ, "ruleset-narrowed", []looseCase{
+		{name: "property value added to include", before: byProp, after: p(`["prod","staging"]`, `["prod","staging","qa"]`)},
+		{name: "property value removed from include", before: byProp, after: p(`["prod","staging"]`, `["prod"]`), unsafe: true},
+		{name: "property value added to exclude", before: byProp, after: p(`["sandbox"]`, `["sandbox","legacy"]`), unsafe: true},
+		{name: "property exclude condition added", before: p(`"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]`, `"exclude":[]`), after: byProp, unsafe: true},
+		{name: "property value removed from exclude", before: byProp, after: p(`["sandbox"]`, `[]`)},
+		{name: "property include condition added", before: byProp, after: p(`"include":[{"name":"tier"`, `"include":[{"name":"area","property_values":["x"],"source":"custom"},{"name":"tier"`), unsafe: true},
+		{name: "name pattern added to include", before: byName, after: n(`["api-*","web"]`, `["api-*","web","docs"]`)},
+		{name: "name pattern removed from include", before: byName, after: n(`["api-*","web"]`, `["api-*"]`), unsafe: true},
+		{name: "name pattern added to exclude", before: byName, after: n(`["api-old"]`, `["api-old","web"]`), unsafe: true},
+		{name: "name pattern removed from exclude", before: byName, after: n(`["api-old"]`, `[]`)},
+		{name: "protected on", before: byName, after: n(`"protected":false`, `"protected":true`), unsafe: true},
+		{name: "protected off", before: n(`"protected":false`, `"protected":true`), after: byName, unsafe: true},
+		{name: "selector switched", before: byProp, after: byName, unsafe: true},
+		// Narrowing a ruleset that is not enforced removes no protection.
+		{name: "not active", before: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), after: sub(p(`"enforcement":"active"`, `"enforcement":"evaluate"`), `["prod","staging"]`, `["prod"]`)},
+	})
+	// Property conditions are ordered lists (rulesets.yaml repositories.
+	// properties.include and exclude, sent in YAML order): a pure reorder,
+	// of the conditions or of one condition's values, selects the same
+	// repositories and is safe; narrowing is still found in any position.
+	const tierArea = `"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"},{"name":"area","property_values":["payments","core"],"source":"custom"}]`
+	const areaTier = `"include":[{"name":"area","property_values":["core","payments"],"source":"custom"},{"name":"tier","property_values":["staging","prod"],"source":"custom"}]`
+	const twoExcl = `"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"},{"name":"stage","property_values":["sunset"],"source":"custom"}]`
+	const exclRev = `"exclude":[{"name":"stage","property_values":["sunset"],"source":"custom"},{"name":"team","property_values":["sandbox"],"source":"custom"}]`
+	multi := p(`"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"}]`, tierArea)
+	multi = sub(multi, `"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]`, twoExcl)
+	m := func(old, new string) string { return sub(multi, old, new) }
+	checkLoose(t, typ, "ruleset-narrowed", []looseCase{
+		{name: "include conditions and values reordered", before: multi, after: m(tierArea, areaTier)},
+		{name: "exclude conditions reordered", before: multi, after: m(twoExcl, exclRev)},
+		{name: "value removed from the second include condition", before: multi, after: m(`["payments","core"]`, `["payments"]`), unsafe: true},
+		{name: "value added to the second exclude condition", before: multi, after: m(`["sunset"]`, `["sunset","legacy"]`), unsafe: true},
+		{name: "second include condition removed", before: multi, after: m(`,{"name":"area","property_values":["payments","core"],"source":"custom"}`, ``), unsafe: true},
+	})
+	checkLoose(t, typ, "ruleset-weakened", []looseCase{
+		{name: "reorder loosens no rule", before: multi, after: m(tierArea, areaTier)},
+	})
+	// An unknown selection is narrowing, and an unknown conditions block is
+	// loosening too (the strictness walk takes any unknown block so).
+	safe, r := classifyOne(t, typ, `["update"]`, byProp, byProp, `{"conditions":[{"repository_property":true}]}`)
+	assertClass(t, safe, r, "ruleset-weakened", "ruleset-narrowed")
+	// Narrowing while loosening a rule reports both.
+	safe, r = classifyOne(t, typ, `["update"]`, byProp, sub(p(`["prod","staging"]`, `["prod"]`), `"deletion":true`, `"deletion":false`), `{}`)
+	assertClass(t, safe, r, "ruleset-weakened", "ruleset-narrowed")
+	safe, r = classifyOne(t, typ, `["delete"]`, byProp, `null`, `{}`)
+	assertClass(t, safe, r, "delete", "ruleset-weakened")
+}
+
 func TestClassify_PermissionRaised(t *testing.T) {
 	checkLoose(t, "github_membership", "permission-raised", []looseCase{
 		{name: "member to admin", before: `{"username":"u","role":"member"}`, after: `{"username":"u","role":"admin"}`, unsafe: true},
@@ -381,12 +464,15 @@ func TestClassify_ReasonOrder(t *testing.T) {
 		`{"address":"module.repository.github_branch_protection.this[\"main\"]","mode":"managed","type":"github_branch_protection","name":"this","change":{"actions":["update"],"before":{"enforce_admins":true},"after":{"enforce_admins":false}}}`,
 		`{"address":"module.organization.github_membership.this[\"u\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["update"],"before":{"role":"member"},"after":{"role":"admin"}}}`,
 		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""),
-		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""))
+		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""),
+		resourceChangeJSON(`module.organization.github_organization_ruleset.this[\"prod\"]`, "github_organization_ruleset", `["update"]`,
+			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a","b"],"exclude":[],"protected":false}]}]}`,
+			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a"],"exclude":[],"protected":false}]}]}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
 	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}},
 		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
-	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "protection-weakened", "archive",
+	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "ruleset-narrowed", "protection-weakened", "archive",
 		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed",
 		"property-cleared", "self")
 }

@@ -325,6 +325,9 @@ type Ruleset struct {
 
 	Skip        bool   `json:"-"`
 	Unsupported string `json:"-"`
+	// SkipReason is why an org ruleset is skipped, for the runner's name
+	// collision check (OrgRulesetImports); "" otherwise.
+	SkipReason string `json:"-"`
 }
 
 // Rulesets lists the repository's own rulesets by name (GET

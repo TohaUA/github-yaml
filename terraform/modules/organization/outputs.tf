@@ -17,3 +17,8 @@ output "custom_property_names" {
   description = "Names of the managed organization custom property definitions."
   value       = sort(keys(github_organization_custom_properties.this))
 }
+
+output "ruleset_names" {
+  description = "Names of the managed organization rulesets."
+  value       = sort(keys(github_organization_ruleset.this))
+}

@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/org-rulesets.schema.json
+prod-main:
+  target: branch
+  enforcement: active
+  include: [~DEFAULT_BRANCH]
+  exclude: []
+  bypass:
+    - actor_type: OrganizationAdmin
+      mode: always
+    - actor_type: Team
+      actor_id: 7001
+      mode: pull_request
+  rules:
+    creation: false
+    update: false
+    deletion: true
+    non_fast_forward: true
+    required_linear_history: false
+    required_signatures: false
+    pull_request:
+      required_approvals: 1
+      dismiss_stale: true
+      code_owner_review: false
+      last_push_approval: false
+      resolve_threads: true
+    required_checks:
+      strict: true
+      checks:
+        - context: ci
+          integration_id: 15368
+  repositories:
+    properties:
+      include:
+        - name: tier
+          values: [prod]
+        - name: area
+          values: [payments, core]
+      exclude:
+        - name: stage
+          values: [sunset]
+release-tags:
+  target: tag
+  enforcement: evaluate
+  include: [~ALL]
+  exclude: []
+  bypass: []
+  rules:
+    creation: false
+    update: true
+    deletion: true
+    non_fast_forward: false
+    required_linear_history: false
+    required_signatures: false
+  repositories:
+    names:
+      include: [~ALL]
+      exclude: [sandbox-*]
+      protected: true

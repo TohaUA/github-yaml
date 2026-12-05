@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/org-rulesets.schema.json
+prod-main:
+  bypass:
+    - {actor_type: OrganizationAdmin, mode: always}
+  repositories:
+    properties:
+      include:
+        - {name: tier, values: [prod]}
+        - {name: area, values: [payments, core]}
+  rules:
+    deletion: true
+    pull_request: {required_approvals: 1}
+    required_checks: {strict: true, checks: [{context: ci, integration_id: 15368}]}
+tags:
+  target: tag
+  include: ["~ALL"]
+  repositories:
+    names: {include: ["~ALL"], protected: true}
+  rules: {deletion: true}

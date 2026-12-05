@@ -1525,3 +1525,62 @@ func TestExportCustomProperties_OptedInNoDefaultTypeFails(t *testing.T) {
 		t.Errorf("code %d err %q, want a failure naming langs", code, errs)
 	}
 }
+
+// orgRulesetsList is an organization with a branch ruleset selecting
+// repositories by name and a push ruleset; orgRulesetMain is the branch
+// ruleset in full.
+const (
+	orgRulesetsList = `[{"id":101,"name":"main","target":"branch","source_type":"Organization"},{"id":103,"name":"no-big-files","target":"push","source_type":"Organization"}]`
+	orgRulesetMain  = `{"id":101,"name":"main","target":"branch","source_type":"Organization","enforcement":"active","bypass_actors":[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"}],` +
+		`"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}`
+)
+
+// Org rulesets are opt-in: a config repo adopted without org/rulesets.yaml
+// exports, checks and records unsupported items exactly as before org
+// rulesets were managed: no org file, the old `org rulesets: N (not
+// managed)` line, and no ruleset read in full (the fixture server serves
+// none).
+func TestExportOrgRulesets_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/orgs/acme-org/rulesets", orgRulesetsList)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "org", "rulesets.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export --org wrote org/rulesets.yaml without the opt-in: %v", err)
+	}
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "org: org rulesets: 2 (not managed)\n"; got != want {
+		t.Errorf("unsupported.txt %q, want %q", got, want)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// Opted in: a fresh adoption (no org/org.yaml yet) of an org with a branch
+// ruleset writes org/rulesets.yaml, which opts the config repo in; the push
+// ruleset is counted. export --check then compares the file, also when the
+// organization has no ruleset left (an opted-in export always writes it).
+func TestExportOrgRulesets_OptedIn(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/rulesets":     orgRulesetsList,
+		"/orgs/acme-org/rulesets/101": orgRulesetMain,
+	}, "a")
+	rs := readFile(t, filepath.Join(dir, "org", "rulesets.yaml"))
+	if !strings.Contains(rs, "main:") || strings.Contains(rs, "no-big-files") || !strings.Contains(rs, "names:") {
+		t.Errorf("org/rulesets.yaml:\n%s", rs)
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, "org: org rulesets (push): 1 (not managed)\n") || strings.Contains(got, "org rulesets: 2") {
+		t.Errorf("unsupported.txt %q", got)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set("/orgs/acme-org/rulesets", `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/rulesets.yaml\n") {
+		t.Errorf("rulesets gone: code %d out %q, want differs: org/rulesets.yaml", code, out)
+	}
+}
