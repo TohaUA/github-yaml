@@ -383,10 +383,12 @@ func TestClassify_ReasonOrder(t *testing.T) {
 		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""),
 		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
-	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}}}
+	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}},
+		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
 	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "protection-weakened", "archive",
-		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed", "self")
+		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed",
+		"property-cleared", "self")
 }
 
 func TestClassify_UnparseableIsUnsafe(t *testing.T) {
@@ -698,4 +700,15 @@ func TestClassify_PropertyChanged(t *testing.T) {
 			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
 		}
 	}
+}
+
+// Clearing a custom property value (the API step's clears) removes data
+// from a repository: unsafe, property-cleared. It is a change for self too.
+func TestClassify_PropertyCleared(t *testing.T) {
+	d := apistep.Diff{Repo: "demo", Changes: []apistep.Change{},
+		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
+	safe, r := ClassifyStack([]byte(`{"resource_changes":[]}`), d, nil)
+	assertClass(t, safe, r, "property-cleared")
+	safe, r = ClassifyStack([]byte(`{"resource_changes":[]}`), d, []string{"demo"})
+	assertClass(t, safe, r, "property-cleared", "self")
 }

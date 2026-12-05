@@ -4,9 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/TohaUA/github-yaml/internal/apistep"
 )
 
 // shows writes the fake terraform's per-stack fixtures: <name>.json is what
@@ -809,12 +812,15 @@ func TestPlan_RepositoryReplaceOrDeleteFails(t *testing.T) {
 }
 
 // Custom property values are authoritative while org/custom-properties.yaml
-// exists: a live value of a property the file defines that neither the repo
-// file nor defaults.yaml sets fails the repo plan before tofu runs. A live
-// value that is only the property's default_value passes (how GitHub
-// reports such a value is not verified live), as do a value the YAML sets,
-// an enterprise-level property's value, and any value without the file.
-func TestRepoUnlistedPropertiesGate(t *testing.T) {
+// exists, and git is the source of truth: a live value of a property the
+// file defines that neither the repo file nor defaults.yaml sets, and that
+// the stack's state does not hold, is cleared by the API step (the plan
+// records it in the API diff). A required property's value cannot be
+// cleared on GitHub: one equal to its default_value passes (how GitHub
+// reports such a value is not verified live), any other fails the plan
+// before tofu runs. A value the YAML sets, an enterprise-level property's
+// value and any value without the file are left alone.
+func TestRepoPropertyClears(t *testing.T) {
 	const defs = "@custom-properties tier:\n  value_type: single_select\n  allowed_values: [prod, internal]\n  required: true\n  default_value: internal\n" +
 		"team:\n  value_type: string\n" +
 		"langs:\n  value_type: multi_select\n  allowed_values: [go, dart]\n"
@@ -825,26 +831,35 @@ func TestRepoUnlistedPropertiesGate(t *testing.T) {
 		name, live, repoFile, defaults string
 		noOrgFile                      bool
 		state                          string
+		clears                         []string
 		wantErr                        string
 	}{
-		{name: "unlisted live value fails", live: `[{"property_name":"team","value":"infra"},{"property_name":"langs","value":["go","dart"]}]`,
-			wantErr: "repos/demo: live custom property values not in the repo file or defaults.yaml: langs=[go, dart], team=infra (custom property values are authoritative: add them to repos/demo.yaml or clear them on GitHub)"},
-		{name: "default-only value passes", live: `[{"property_name":"tier","value":"internal"}]`},
-		{name: "non-default unlisted value fails", live: `[{"property_name":"tier","value":"prod"}]`,
-			wantErr: "not in the repo file or defaults.yaml: tier=prod ("},
+		{name: "unlisted live values are cleared", live: `[{"property_name":"team","value":"infra"},{"property_name":"langs","value":["go","dart"]}]`,
+			clears: []string{"langs", "team"}},
+		{name: "required default-only value passes", live: `[{"property_name":"tier","value":"internal"}]`},
+		{name: "required non-default unlisted value fails", live: `[{"property_name":"tier","value":"prod"},{"property_name":"team","value":"infra"}]`,
+			wantErr: "repos/demo: live values of required custom properties not in the repo file or defaults.yaml: tier=prod (GitHub cannot clear the value of a required property: set it in repos/demo.yaml or defaults.yaml)"},
 		{name: "value set in the repo file passes", live: `[{"property_name":"team","value":"infra"}]`, repoFile: "custom_properties: {team: core}\n"},
 		{name: "value set in defaults passes", live: `[{"property_name":"team","value":"infra"}]`, defaults: "@repo custom_properties: {team: core}\n"},
+		{name: "value nulled over defaults, not in state, is cleared", live: `[{"property_name":"team","value":"infra"}]`,
+			repoFile: "custom_properties: {team: null}\n", defaults: "@repo custom_properties: {team: core}\n", clears: []string{"team"}},
+		// An archived repository ignores defaults.yaml: a live value only
+		// defaults.yaml sets is not in the effective YAML, and not in state,
+		// so it is cleared.
+		{name: "archived repo, value from defaults, not in state, is cleared", live: `[{"property_name":"team","value":"infra"}]`,
+			repoFile: "archived: true\n", defaults: "@repo custom_properties: {team: infra}\n", clears: []string{"team"}},
 		{name: "enterprise property passes", live: `[{"property_name":"cost_center","value":"cc-1"}]`},
 		{name: "null value passes", live: `[{"property_name":"team","value":null}]`},
 		{name: "no org file passes", live: `[{"property_name":"team","value":"infra"}]`, noOrgFile: true},
 		// A value the state manages that the YAML no longer sets is the
-		// planned delete (unsafe), not an unlisted value: removed from the
-		// repo file, nulled over defaults.yaml, or dropped by archiving.
-		{name: "value in state, removed from YAML passes (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam},
-		{name: "value in state, nulled over defaults passes (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam,
+		// planned delete (unsafe), not cleared again by the step: removed
+		// from the repo file, nulled over defaults.yaml, or dropped by
+		// archiving.
+		{name: "value in state, removed from YAML is not cleared (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam},
+		{name: "value in state, nulled over defaults is not cleared (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam,
 			repoFile: "custom_properties: {team: null}\n", defaults: "@repo custom_properties: {team: core}\n"},
 		{name: "value in state does not cover another unlisted value", live: `[{"property_name":"team","value":"infra"},{"property_name":"langs","value":["go"]}]`, state: stateTeam,
-			wantErr: "not in the repo file or defaults.yaml: langs=[go] ("},
+			clears: []string{"langs"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := setup(t)
@@ -865,26 +880,40 @@ func TestRepoUnlistedPropertiesGate(t *testing.T) {
 			}
 			cfg := tree(t, "org", "", files)
 			_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
-			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatalf("plan: %v", err)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("plan err = %v, want %q", err, tc.wantErr)
+				}
+				if n := countSub(t, e, "plan"); n != 0 {
+					t.Errorf("tofu plan ran %d times", n)
+				}
+				if exists(filepath.Join(cfg.Dir, APIFile(RepoStack("demo")))) {
+					t.Error("API diff left after a failed plan")
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("plan err = %v, want %q", err, tc.wantErr)
+			if err != nil {
+				t.Fatalf("plan: %v", err)
 			}
-			if n := countSub(t, e, "plan"); n != 0 {
-				t.Errorf("tofu plan ran %d times", n)
+			d, err := apistep.Load(filepath.Join(cfg.Dir, APIFile(RepoStack("demo"))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, c := range d.ClearProperties {
+				got = append(got, c.Name)
+			}
+			if !slices.Equal(got, tc.clears) {
+				t.Fatalf("clears %q, want %q", got, tc.clears)
 			}
 		})
 	}
 }
 
-// The gate reuses the values the import resolution read: one GET of
+// The clears reuse the values the import resolution read: one GET of
 // /repos/{o}/{r}/properties/values per repo plan, also when a live value is
-// a candidate the gate has to look at.
-func TestRepoUnlistedPropertiesGate_ReadsValuesOnce(t *testing.T) {
+// a candidate to look at.
+func TestRepoPropertyClears_ReadsValuesOnce(t *testing.T) {
 	e := setup(t)
 	liveRepo(e, "acme-org", "demo")
 	orgRoutes(e)
@@ -937,15 +966,21 @@ func TestPlan_CustomPropertiesNotOptedInReadsNothing(t *testing.T) {
 // GitHub compares property names case-insensitively (verified against the
 // GitHub REST API on 2026-12-05): a live value reported under another
 // spelling of a defined property is that property's value, not an
-// enterprise-level one, so an unlisted one fails the plan.
-func TestRepoUnlistedPropertiesGate_CaseVariantLiveName(t *testing.T) {
+// enterprise-level one, so an unlisted one is cleared, under the name
+// GitHub reported.
+func TestRepoPropertyClears_CaseVariantLiveName(t *testing.T) {
 	e := setup(t)
 	liveRepo(e, "acme-org", "demo")
 	e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"TIER","value":"infra"}]`
 	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
-	_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
-	want := "not in the repo file or defaults.yaml: TIER=infra ("
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("plan err = %v, want %q", err, want)
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	d, err := apistep.Load(filepath.Join(cfg.Dir, APIFile(RepoStack("demo"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []apistep.PropertyClear{{Name: "TIER", Live: []string{"infra"}}}; !reflect.DeepEqual(d.ClearProperties, want) {
+		t.Fatalf("clears %+v, want %+v", d.ClearProperties, want)
 	}
 }

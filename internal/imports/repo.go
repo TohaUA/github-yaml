@@ -586,7 +586,7 @@ func Environments(ctx context.Context, c *ghapi.Client, owner, repo string) ([]E
 // non-null live value keyed by property name, import ID
 // <owner>:<repo>:<property>; the root keeps the names the effective config
 // lists. It returns the values it read (CustomPropertyValues), which the
-// runner's unlisted-value gate reuses. Custom properties are opt-in: the
+// runner's custom property clears (repoPropertyClears) reuse. Custom properties are opt-in: the
 // runner calls it only while org/custom-properties.yaml exists. An archived
 // repository is read like any other: GitHub accepts property value writes
 // on an archived repository (verified against the GitHub REST API on
@@ -608,7 +608,8 @@ func RepoCustomPropertyImports(ctx context.Context, c *ghapi.Client, owner, repo
 
 // CustomPropertyValues reads GET /repos/{owner}/{repo}/properties/values:
 // property name -> value(s), a single value as a one-element list. Null
-// values are left out. Whether GitHub reports a value that is only the
+// values and empty lists (a multi_select with nothing selected) are left
+// out: both are unset. Whether GitHub reports a value that is only the
 // property's default_value here (and so whether it is "set") is not
 // verified live; callers treat a value equal to the default as the default.
 func CustomPropertyValues(ctx context.Context, c *ghapi.Client, owner, repo string) (map[string][]string, error) {
@@ -629,7 +630,9 @@ func CustomPropertyValues(ctx context.Context, c *ghapi.Client, owner, repo stri
 			if err := json.Unmarshal(v, &list); err != nil {
 				return nil, fmt.Errorf("custom property %s: value: %w", r.Name, err)
 			}
-			out[r.Name] = list
+			if len(list) > 0 {
+				out[r.Name] = list
+			}
 		default:
 			var s string
 			if err := json.Unmarshal(v, &s); err != nil {

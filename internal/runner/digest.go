@@ -51,7 +51,8 @@ var volatileAttrs = map[string][]string{
 // are skipped, as are terraform_data.schema and terraform_data.guard (plan-
 // time guards with no remote object, as in planChanges). want= is the hex
 // sha256 of the canonical JSON of the API change's Want, so two different
-// writes to one key give different lines. Both hashes are whole: the digest
+// writes to one key give different lines. A custom property clear is
+// api:custom_properties.<name> PATCH, its Want JSON null. Both hashes are whole: the digest
 // binds the planned values only through these lines, so a shortened hash
 // would be the strength of the approval.
 func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, error) {
@@ -83,6 +84,9 @@ func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, err
 			return nil, fmt.Errorf("API change %s: %w", ch.Key, err)
 		}
 		out = append(out, fmt.Sprintf("%s api:%s %s want=%s", stack, ch.Key, ch.Method, hashHex(b)))
+	}
+	for _, cl := range api.ClearProperties {
+		out = append(out, fmt.Sprintf("%s api:custom_properties.%s PATCH want=%s", stack, cl.Name, hashHex([]byte("null"))))
 	}
 	sort.Strings(out)
 	return out, nil

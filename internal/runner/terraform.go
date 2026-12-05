@@ -619,12 +619,13 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}); err != nil {
 		return res, err
 	}
+	var clears []apistep.PropertyClear
 	if s.Kind == "repo" {
 		st, err := e.checkRecreated(s, ids, log)
 		if err != nil {
 			return res, err
 		}
-		if err := e.repoUnlistedProperties(s, props, st); err != nil {
+		if clears, err = e.repoPropertyClears(s, props, st); err != nil {
 			return res, err
 		}
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
@@ -724,7 +725,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	var api apistep.Diff
 	if s.Kind == "repo" {
-		if api, err = e.planAPI(s, &res, pf); err != nil {
+		if api, err = e.planAPI(s, &res, pf, clears); err != nil {
 			return res, err
 		}
 	}
@@ -1233,7 +1234,7 @@ func parseVersion(s string) ([3]int, error) {
 // exists (an org config repo) does it read the org's definitions or a
 // repository's values and add the custom_properties section; without the
 // file no such request is made. props is the repository's live values when
-// they were read (nil otherwise), for repoUnlistedProperties; types is the
+// they were read (nil otherwise), for repoPropertyClears; types is the
 // org's live definitions' value_type by name when they were read (nil
 // otherwise), for typeChangeReplaces.
 func (e *engine) resolveImports(s Stack) (ids imports.Map, props map[string][]string, types map[string]string, err error) {

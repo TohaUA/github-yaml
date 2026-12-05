@@ -215,6 +215,33 @@ reads a secret value.
 - Archived repositories keep their custom property values managed: GitHub
   accepts value writes on an archived repository (verified against the
   GitHub REST API on 2026-12-05).
+- Opted in, repository values are authoritative and git is the source of
+  truth. A live value of a property `org/custom-properties.yaml` defines
+  that neither the repo file nor `defaults.yaml` sets, and that the repo
+  stack's state does not hold, is cleared: the repo plan adds it to the API
+  step, which after the OpenTofu apply sends one `PATCH
+  /repos/{owner}/{repo}/properties/values` with `"value": null` for every
+  such property and reads the values back (a value left is an interrupted
+  apply, exit 75; a value equal to the property's `default_value` on
+  GitHub counts as cleared, as GitHub falls back to a required property's
+  default). Apply refuses a stale clear, telling to plan again: one of a
+  property the YAML now sets, and, read before any write of the step, one
+  whose live value changed since plan; a value already gone is left out of
+  the request. The plan text lists each as `- custom_properties.<name>:
+  <live> -> (cleared)`, the summary counts it in ` api-changes=<n>`,
+  `changes.txt` (and so the plan digest) has a line for it, and
+  `--classify` marks it `property-cleared`. A value the state holds that
+  the YAML dropped is a planned delete instead (`delete`), never cleared
+  twice. GitHub cannot clear the value of a required property: a live value
+  equal to its `default_value` is accepted, and any other fails the repo
+  plan before OpenTofu runs (`live values of required custom properties not
+  in the repo file or defaults.yaml: <name>=<value>`): set it in YAML.
+  Enterprise-level properties' values are never touched. A property deleted
+  between plan and apply makes GitHub refuse the clear with `422`; the step
+  then reads the values back and counts the clear as done only when none of
+  its properties has a value left, and fails otherwise. GitHub refuses
+  such a request whole (`422 Unexpected property`, verified on
+  2026-12-05), so the other clears are retried by the next plan.
 - A `true_false` or `multi_select` custom property cannot have a
   `default_value`, and so cannot be `required: true` (GitHub needs a
   default for a required property); `validate`, the schema and the org
@@ -486,8 +513,13 @@ organization "Custom properties" read permission on a fine-grained token or
 GitHub App, for the definitions (GitHub's permission data,
 github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); which classic scope
 covers it is not verified. A repository's values need only Metadata read.
-Opted in, a plan fails when the token cannot read the definitions; an export
-reports them as unreadable and writes no `org/custom-properties.yaml`.
+Opted in, a plan fails when the token cannot read the definitions; an
+`export --org` reports them as unreadable and writes no
+`org/custom-properties.yaml`. A repository export fails when it cannot read
+the repository's values (repository "Custom properties" read or Metadata
+read) or the definitions (organization "Custom properties" read), naming
+the repository and the permission: an export without the values would make
+the next plan clear every live value.
 Without the file nothing asks for them (an `export --org` counts them, as
 it always has). The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
@@ -1054,7 +1086,9 @@ a way that can change or clear repository values or who may set them:
 `value_type`, `required`, `default_value` or `values_editable_by` changed,
 or an allowed value removed (`property-changed`; adding an allowed value or
 changing the description is safe; a `value_type` change is normally
-planned as a replace, which is `replace`); any change to the config repository or the state repository,
+planned as a replace, which is `replace`); a repository's custom property
+value cleared by the API step because the YAML does not set it
+(`property-cleared`); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

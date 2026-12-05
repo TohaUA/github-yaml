@@ -216,6 +216,21 @@ func TestChangeLines_APIWant(t *testing.T) {
 	}
 }
 
+// Each API-step clear is its own line, keyed by the property name.
+func TestChangeLines_PropertyClears(t *testing.T) {
+	d := apistep.Diff{Repo: "a", Changes: []apistep.Change{},
+		ClearProperties: []apistep.PropertyClear{{Name: "langs", Live: []string{"go"}}, {Name: "team", Live: []string{"infra"}}}}
+	lines, err := changeLines("repos/a", []byte(`{"resource_changes":[]}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	null := hashHex([]byte("null"))
+	want := []string{"repos/a api:custom_properties.langs PATCH want=" + null, "repos/a api:custom_properties.team PATCH want=" + null}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines %q, want %q", lines, want)
+	}
+}
+
 var digestTrailer = regexp.MustCompile(`^# digest: sha256:([0-9a-f]{64})$`)
 
 func TestPlanAll_WritesChangesAndDigest(t *testing.T) {

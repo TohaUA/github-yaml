@@ -717,6 +717,42 @@ func TestExportRepo_CustomProperties(t *testing.T) {
 	golden(t, "custom_properties", "org/custom-properties.yaml", out["org/custom-properties.yaml"])
 }
 
+// Opted in, a token that cannot read the repository's values or the org's
+// definitions fails the export, naming the repository and the permission:
+// an export without the values would make the next plan clear every live
+// value. Not opted in, nothing is read and the export succeeds.
+func TestExportRepo_CustomPropertiesUnreadableFailsOptedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		want       []string
+	}{
+		{"values", "/repos/acme-org/demo/properties/values", []string{"acme-org/demo", "custom_properties", "HTTP 403", `repository "Custom properties" read`, "Metadata read"}},
+		{"definitions", "/orgs/acme-org/properties/schema", []string{"acme-org/demo", "custom_properties", "HTTP 403", `organization "Custom properties" read`}},
+	} {
+		routes := loadRoutes(t, "repo_base", "custom_properties")
+		routes[tc.path] = json.RawMessage(`{"$status":403}`)
+		_, c := newFake(t, routes)
+		y, _, err := Repo(c, "acme-org", "org", "demo", true)
+		if err == nil || y != nil {
+			t.Errorf("%s unreadable, opted in: err %v, wrote %d bytes; want an error and nothing written", tc.name, err, len(y))
+			continue
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s unreadable: err %q lacks %q", tc.name, err, w)
+			}
+		}
+
+		fake, c := newFake(t, routes)
+		if _, _, err := Repo(c, "acme-org", "org", "demo", false); err != nil {
+			t.Errorf("%s unreadable, not opted in: %v", tc.name, err)
+		}
+		if got := fake.Requested("/repos/acme-org/demo/properties"); len(got) != 0 {
+			t.Errorf("not opted in: read %v", got)
+		}
+	}
+}
+
 // fmtList is v as a list of strings: a list's elements, or v itself.
 func fmtList(v any) []string {
 	if l, ok := v.([]any); ok {

@@ -14,6 +14,7 @@ import (
 // the CLI needs.
 type CustomProperty struct {
 	ValueType    string  `yaml:"value_type"`
+	Required     bool    `yaml:"required"`
 	DefaultValue *string `yaml:"default_value"`
 }
 

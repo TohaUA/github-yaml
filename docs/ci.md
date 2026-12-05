@@ -471,7 +471,8 @@ the config repo opts in to custom properties (`org/custom-properties.yaml`
 exists), also organization Custom properties admin (creating, updating and
 deleting a property definition needs admin; read and write is not enough)
 and repository Custom properties read and write, for setting a
-repository's values. The names and
+repository's values and clearing the ones the YAML does not set (the API
+step after the OpenTofu apply). The names and
 levels are GitHub's permission data for fine-grained tokens and Apps, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, `src/github-apps/data/fpt-2022-11-28/` (`fine-grained-pat-permissions.json`,
 `server-to-server-permissions.json`); not verified live. It must
 be installed on the config repository.

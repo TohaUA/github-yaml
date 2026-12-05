@@ -26,6 +26,22 @@
 //     field state, enum configured | not-configured (only state is managed;
 //     languages stay GitHub's choice);
 //     https://docs.github.com/rest/code-scanning/code-scanning#update-a-code-scanning-default-setup-configuration
+//
+// It also clears custom property values (Diff.ClearProperties): a live value
+// of a property org/custom-properties.yaml defines that the effective config
+// does not set and the stack's state does not hold. The runner decides which
+// (from the values its import resolution read); Apply sends one
+// PATCH /repos/{o}/{r}/properties/values with {"properties":[{"property_name":
+// <name>,"value":null}, ...]}, after reading GET
+// /repos/{o}/{r}/properties/values to drop a value already gone and refuse
+// one changed since plan, and reads the values back (a value equal to the
+// property's default_value, GET /orgs/{org}/properties/schema, counts as
+// cleared); https://docs.github.com/rest/repos/custom-properties#create-or-update-custom-property-values-for-a-repository
+// ("Using a value of null for a custom property will remove or 'unset' the
+// property value from the repository", docs read 2026-12-05; verified against
+// the GitHub REST API on 2026-12-05: a null value clears it, and a request
+// naming a property the organization does not define is refused whole, 422
+// "Unexpected property '<name>'", leaving the other values unchanged).
 package apistep
 
 import (
@@ -45,6 +61,7 @@ import (
 
 	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
+	"github.com/TohaUA/github-yaml/internal/imports"
 )
 
 // The community keys the step manages, in the order Plan and Apply take them.
@@ -82,16 +99,116 @@ type Change struct {
 	Body   any    `json:"body,omitempty"`
 }
 
-// Diff is one repo stack's planned writes and the SHA-256 (hex) of the
-// .tfplan it was planned with.
-type Diff struct {
-	Repo       string           `json:"repo"`
-	PlanSHA256 string           `json:"plan_sha256"`
-	Changes    []Change         `json:"changes"`
-	Dependabot *dependabot.Plan `json:"dependabot,omitempty"`
+// PropertyClear is one custom property value the step clears: the property
+// name as GitHub reported it, and the live value Plan saw (a single value as
+// a one-element list), for the plan text only.
+type PropertyClear struct {
+	Name string   `json:"name"`
+	Live []string `json:"live"`
 }
 
-func (d Diff) HasChanges() bool { return len(d.Changes) > 0 || d.Dependabot != nil }
+// Diff is one repo stack's planned writes and the SHA-256 (hex) of the
+// .tfplan it was planned with. ClearProperties are sorted by name.
+type Diff struct {
+	Repo            string           `json:"repo"`
+	PlanSHA256      string           `json:"plan_sha256"`
+	Changes         []Change         `json:"changes"`
+	ClearProperties []PropertyClear  `json:"clear_properties,omitempty"`
+	Dependabot      *dependabot.Plan `json:"dependabot,omitempty"`
+}
+
+func (d Diff) HasChanges() bool {
+	return len(d.Changes) > 0 || len(d.ClearProperties) > 0 || d.Dependabot != nil
+}
+
+// clearRequest is the one write that clears every name of d.ClearProperties.
+func clearRequest(base string, clears []PropertyClear) (method, path string, body any) {
+	props := make([]map[string]any, len(clears))
+	for i, c := range clears {
+		props[i] = map[string]any{"property_name": c.Name, "value": nil}
+	}
+	return http.MethodPatch, base + "/properties/values", map[string]any{"properties": props}
+}
+
+// liveValue is the value GitHub reports for name, matched
+// case-insensitively, as GitHub matches property names; ok false when
+// there is none.
+func liveValue(live map[string][]string, name string) (v []string, ok bool) {
+	for n, v := range live {
+		if strings.EqualFold(n, name) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// pendingClears reads the repository's values once, before any write of
+// the step, and returns the clears still to send: a name with no value (null
+// or an empty list) is already cleared and left out; a name whose value
+// differs from the one Plan saw is refused, as the approval did not cover
+// clearing it.
+func pendingClears(ctx context.Context, c *ghapi.Client, owner, repo string, clears []PropertyClear) ([]PropertyClear, error) {
+	live, err := imports.CustomPropertyValues(ctx, c, owner, repo)
+	if err != nil {
+		return nil, fmt.Errorf("apistep: custom_properties: reading them before the clear: %w", err)
+	}
+	var out []PropertyClear
+	for _, cl := range clears {
+		v, ok := liveValue(live, cl.Name)
+		if !ok {
+			continue
+		}
+		if !slices.Equal(v, cl.Live) {
+			return nil, fmt.Errorf("apistep: repos/%s: custom_properties.%s: the value changed since plan; run plan again", repo, cl.Name)
+		}
+		out = append(out, cl)
+	}
+	return out, nil
+}
+
+// stillSet are the names of clears that GitHub still reports a value for.
+// GitHub matches property names case-insensitively, so the read-back does.
+// A value left that equals the property's default_value is cleared: GitHub
+// falls back to a required property's default instead of clearing it. The
+// defaults are GitHub's (GET /orgs/{org}/properties/schema, read only when
+// a value is left), not org/custom-properties.yaml's: the file allows a
+// default only on a required property, whose value the plan never clears,
+// so it is GitHub's definition, not yet the file's, that has one.
+func stillSet(ctx context.Context, c *ghapi.Client, owner, repo string, clears []PropertyClear) ([]string, error) {
+	live, err := imports.CustomPropertyValues(ctx, c, owner, repo)
+	if err != nil {
+		return nil, err
+	}
+	var left []string
+	for _, cl := range clears {
+		if _, ok := liveValue(live, cl.Name); ok {
+			left = append(left, cl.Name)
+		}
+	}
+	if len(left) == 0 {
+		return nil, nil
+	}
+	defs, _, err := imports.OrgCustomProperties(ctx, c, owner)
+	if err != nil {
+		return nil, fmt.Errorf("reading the property definitions for their defaults: %w", err)
+	}
+	var out []string
+	for _, name := range left {
+		v, _ := liveValue(live, name)
+		isDefault := false
+		for _, d := range defs {
+			if strings.EqualFold(d.Name, name) {
+				isDefault = (d.DefaultValue != nil && slices.Equal(v, []string{*d.DefaultValue})) ||
+					(d.DefaultValues != nil && slices.Equal(v, d.DefaultValues))
+				break
+			}
+		}
+		if !isDefault {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
 
 // setting is how one key is read and written.
 type setting struct {
@@ -304,11 +421,26 @@ func Load(path string) (Diff, error) {
 }
 
 // Apply refuses d unless planFile is the plan it was planned with and every
-// change is a known key's write on d's own repository of owner. It then
-// sends the writes in order and reads every value back. A failure on the
-// first write is returned as it is (GitHub is unchanged by the step); a
-// failed later write, or a value read back that differs from the wanted
-// one, wraps ErrPartial.
+// change is a known key's write on d's own repository of owner (and the
+// clear list is sorted, without empty or repeated names). It then sends the
+// writes in order, the community ones and then the one clearing request,
+// and reads every value back. A failure on the first write is returned as
+// it is (GitHub is unchanged by the step); a failed later write, or a value
+// read back that differs from the wanted one, wraps ErrPartial.
+//
+// With clears, it first reads the repository's values (one GET, before any
+// write of the step): a name with no value left is done and not sent; a
+// value that differs from the one Plan saw refuses the whole step, a plain
+// error telling to plan again. The read-back counts a value equal to the
+// property's default_value on GitHub as cleared (stillSet).
+//
+// A clear GitHub refuses with 422 is not failed at once: a property deleted
+// since the plan (the org stack applied first, or someone deleted it)
+// makes GitHub refuse the whole request, 422 "Unexpected property"
+// (verified against the GitHub REST API on 2026-12-05), and
+// deleting a definition removes its values anyway. The read-back decides:
+// when none of the names has a value left the clear is done; otherwise the
+// 422 is returned, as a first or later write.
 func Apply(ctx context.Context, c *ghapi.Client, owner string, d Diff, planFile string) error {
 	if err := d.Matches(planFile); err != nil {
 		return err
@@ -324,16 +456,50 @@ func Apply(ctx context.Context, c *ghapi.Client, owner string, d Diff, planFile 
 			return fmt.Errorf("apistep: repos/%s: the saved API diff's %s write is not the one this step sends; run plan again", d.Repo, ch.Key)
 		}
 	}
-	for i, ch := range d.Changes {
+	for i, cl := range d.ClearProperties {
+		if cl.Name == "" || (i > 0 && d.ClearProperties[i-1].Name >= cl.Name) {
+			return fmt.Errorf("apistep: repos/%s: the saved API diff's custom property clears are not the planned list; run plan again", d.Repo)
+		}
+	}
+	// The values are read before any write of the step, so a refusal
+	// leaves GitHub unchanged.
+	clears := d.ClearProperties
+	if len(clears) > 0 {
+		var err error
+		if clears, err = pendingClears(ctx, c, owner, d.Repo, clears); err != nil {
+			return err
+		}
+	}
+	// failed wraps a write's error: plain for the first write, ErrPartial
+	// after one.
+	writes := 0
+	failed := func(what string, err error) error {
+		if writes == 0 {
+			return fmt.Errorf("apistep: %s: %w", what, err)
+		}
+		return fmt.Errorf("%w: %s: %w", ErrPartial, what, err)
+	}
+	for _, ch := range d.Changes {
 		// The request is rebuilt from the key and the wanted value; the
 		// saved one was only checked against it.
 		s, _ := settingOf(ch.Key)
 		m, p, b := s.write(base, ch.Want)
 		if err := c.Do(ctx, m, p, b, nil); err != nil {
-			if i == 0 {
-				return fmt.Errorf("apistep: community.%s: %w", ch.Key, err)
+			return failed("community."+ch.Key, err)
+		}
+		writes++
+	}
+	var clearErr error
+	if len(clears) > 0 {
+		m, p, b := clearRequest(base, clears)
+		if err := c.Do(ctx, m, p, b, nil); err != nil {
+			var ae *ghapi.APIError
+			if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+				return failed("custom_properties", err)
 			}
-			return fmt.Errorf("%w: community.%s: %w", ErrPartial, ch.Key, err)
+			clearErr = err
+		} else {
+			writes++
 		}
 	}
 	for _, ch := range d.Changes {
@@ -344,6 +510,23 @@ func Apply(ctx context.Context, c *ghapi.Client, owner string, d Diff, planFile 
 		}
 		if !same(live, ch.Want) {
 			return fmt.Errorf("%w: community.%s did not take: GitHub still reports another value", ErrPartial, ch.Key)
+		}
+	}
+	if len(clears) > 0 {
+		left, err := stillSet(ctx, c, owner, d.Repo, clears)
+		switch {
+		case err != nil && clearErr != nil:
+			return failed("custom_properties", clearErr)
+		case err != nil:
+			return fmt.Errorf("%w: custom_properties: reading them back: %w", ErrPartial, err)
+		case len(left) > 0 && clearErr != nil:
+			return failed("custom_properties", clearErr)
+		case len(left) > 0:
+			names := make([]string, len(left))
+			for i, n := range left {
+				names[i] = "custom_properties." + n
+			}
+			return fmt.Errorf("%w: %s not cleared: GitHub still reports a value", ErrPartial, strings.Join(names, ", "))
 		}
 	}
 	return nil

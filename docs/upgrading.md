@@ -177,13 +177,20 @@ and key are optional.
   when the organization has a definition.
 - `custom_properties` in `repos/<repo>.yaml` and `defaults.yaml` (orgs
   only) sets a repository's values: a string, `true`/`false` for
-  `true_false`, a list for `multi_select`. Opted in, a live value of a
-  property the file defines that neither file sets, and that the stack's
-  state does not hold, fails the repo plan (`live custom property values
-  not in the repo file or defaults.yaml`), unless it equals the property's
-  `default_value`. A value the state holds that the YAML dropped is a
-  planned delete (unsafe), not this failure. Export writes the values once
-  opted in.
+  `true_false`, a list for `multi_select`. Opted in, git is the source of
+  truth: a live value of a property the file defines that neither file
+  sets, and that the stack's state does not hold, is cleared by the plan
+  (the API step sends `null` for it after the OpenTofu apply; unsafe,
+  `property-cleared`). Earlier builds of this release failed the repo plan
+  on such a value instead (`live custom property values not in the repo
+  file or defaults.yaml`); the plan now clears it. Run `task accept --
+  <repo>` (or add the value to YAML) before planning to keep a live value.
+  A required property's value cannot be cleared on GitHub: one equal to
+  the property's `default_value` is accepted, and any other still fails
+  the repo plan (`live values of required custom properties not in the
+  repo file or defaults.yaml`; set it in YAML). A value the state holds
+  that the YAML dropped is a planned delete (unsafe), not a clear. Export
+  writes the values once opted in.
 - A `default_value` is allowed only with `required: true`: GitHub refuses
   a default on a definition that is not required (422 `Validation failed:
   Default value must be empty`, verified against the GitHub REST API on
@@ -218,13 +225,19 @@ and key are optional.
   `replace`). `values_editable_by` omitted from the file keeps GitHub's
   value; GitHub always reports it (verified against the GitHub REST API on
   2026-12-05), and export writes it.
+- `--classify` gains `property-cleared`: a repository custom property
+  value the API step clears because the YAML does not set it.
+- Opted in, `export` of a repository fails when the token cannot read the
+  repository's custom property values or the organization's definitions
+  (403/404), naming the repository and the permission, instead of writing
+  no values: the next plan would clear every live value.
 - **Permissions, only when opting in.** The read App or token needs the
   organization "Custom properties" read permission for the definitions
   (`GET /orgs/{org}/properties/schema`); a repository's values
   (`GET /repos/{owner}/{repo}/properties/values`) need only Metadata read.
   The write App also needs organization "Custom properties" admin and
   repository "Custom properties" read and write to apply definitions and
-  values ([docs/ci.md](ci.md#organizations)). Add them before creating the
+  to set and clear values ([docs/ci.md](ci.md#organizations)). Add them before creating the
   file. The names come from GitHub's permission data
   (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); they are not
   verified on a live organization.

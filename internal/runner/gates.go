@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TohaUA/github-yaml/internal/apistep"
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
@@ -445,36 +446,44 @@ func repositoryDestroyed(p planJSON, owner string, s Stack) error {
 	return errors.New(strings.Join(parts, "; "))
 }
 
-// repoUnlistedProperties fails a repo stack whose repository has a live
-// value of a property org/custom-properties.yaml defines that neither the
-// repo file nor defaults.yaml sets and that the stack's state does not hold:
-// custom property values are authoritative, and the root keeps only the
-// names the effective config lists, so the value would stay on GitHub
-// unseen. A value the state holds is not unlisted: the YAML dropped it
-// (removed from the repo file, nulled over defaults.yaml, or left behind by
-// archiving), and the plan deletes it, which is unsafe(delete).
+// repoPropertyClears returns the live custom property values of a repo
+// stack's repository that the API step clears (apistep.Diff
+// ClearProperties), sorted by name: values of a property
+// org/custom-properties.yaml defines that neither the repo file nor
+// defaults.yaml sets and that the stack's state does not hold. Custom
+// property values are authoritative and git is the source of truth; the
+// root keeps only the names the effective config lists, so OpenTofu would
+// leave such a value on GitHub unseen. A value the state holds is not
+// cleared here: the YAML dropped it (removed from the repo file, nulled over
+// defaults.yaml, or left behind by archiving), and the plan deletes it,
+// which is unsafe(delete).
+//
+// GitHub cannot clear the value of a required property (it falls back to
+// the default). A required property's live value equal to its default_value
+// is accepted (whether GitHub reports a value the repository never set, the
+// default, here is not verified live); any other fails the stack before
+// tofu runs, naming the value to set in YAML. Whether a property is
+// required is read from org/custom-properties.yaml, not from GitHub.
 //
 // live is the values resolveImports read (nil when the config repo has not
 // opted in, or the repository does not exist): no second request. Only
-// properties the file defines are checked: an enterprise-level property's
-// value is not managed. A live name is matched to the file's names
-// case-insensitively, as GitHub matches property names (verified against
-// the GitHub REST API on 2026-12-05), so a value reported under another
-// spelling of a defined property is not taken for an enterprise-level one.
-// A live value equal to the property's default_value
-// is accepted: whether GitHub reports a value the repository never set (the
-// default) here is not verified live.
-func (e *engine) repoUnlistedProperties(s Stack, live map[string][]string, st *tfState) error {
+// properties the file defines are considered: an enterprise-level
+// property's value is not managed. A live name is matched to the file's
+// names case-insensitively, as GitHub matches property names (verified
+// against the GitHub REST API on 2026-12-05), so a value reported under
+// another spelling of a defined property is not taken for an
+// enterprise-level one; it is cleared under the name GitHub reported.
+func (e *engine) repoPropertyClears(s Stack, live map[string][]string, st *tfState) ([]apistep.PropertyClear, error) {
 	if len(live) == 0 {
-		return nil
+		return nil, nil
 	}
 	defs, present, err := repofile.CustomProperties(e.dir)
 	if err != nil || !present {
-		return err
+		return nil, err
 	}
 	keys, err := repofile.KeyedKeys(e.dir, s.Repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	inState := map[string]bool{}
 	if st != nil {
@@ -493,7 +502,8 @@ func (e *engine) repoUnlistedProperties(s Stack, live map[string][]string, st *t
 	for n, d := range defs {
 		defLC[strings.ToLower(n)] = d
 	}
-	var bad []string
+	var clears []apistep.PropertyClear
+	var required []string
 	for _, name := range slices.Sorted(maps.Keys(live)) {
 		d, defined := defLC[strings.ToLower(name)]
 		if !defined || inState[name] || slices.Contains(keys["custom_properties"], name) {
@@ -503,15 +513,19 @@ func (e *engine) repoUnlistedProperties(s Stack, live map[string][]string, st *t
 		if d.DefaultValue != nil && len(v) == 1 && v[0] == *d.DefaultValue {
 			continue
 		}
+		if !d.Required {
+			clears = append(clears, apistep.PropertyClear{Name: name, Live: v})
+			continue
+		}
 		val := v[0]
 		if d.ValueType == "multi_select" || len(v) != 1 {
 			val = "[" + strings.Join(v, ", ") + "]"
 		}
-		bad = append(bad, name+"="+val)
+		required = append(required, name+"="+val)
 	}
-	if len(bad) == 0 {
-		return nil
+	if len(required) > 0 {
+		return nil, fmt.Errorf("repos/%s: live values of required custom properties not in the repo file or defaults.yaml: %s (GitHub cannot clear the value of a required property: set it in repos/%s.yaml or defaults.yaml)",
+			s.Repo, strings.Join(required, ", "), s.Repo)
 	}
-	return fmt.Errorf("repos/%s: live custom property values not in the repo file or defaults.yaml: %s (custom property values are authoritative: add them to repos/%s.yaml or clear them on GitHub)",
-		s.Repo, strings.Join(bad, ", "), s.Repo)
+	return clears, nil
 }
