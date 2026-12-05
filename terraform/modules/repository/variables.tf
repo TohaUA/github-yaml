@@ -206,6 +206,10 @@ variable "config" {
     })))
 
     runner_group = optional(string)
+
+    # Orgs only. Property name -> value(s). The root normalises the YAML
+    # value to a list: a scalar is one element, a boolean "true"/"false".
+    custom_properties = optional(map(list(string)), {})
   })
 
   validation {
@@ -328,4 +332,45 @@ variable "config" {
     ])
     error_message = "labels.*.color must be six hex digits without the leading #."
   }
+
+  # --- custom properties (orgs only) ---
+
+  validation {
+    condition     = var.owner_kind == "org" || length(var.config.custom_properties) == 0
+    error_message = "custom_properties is only allowed for org owners."
+  }
+
+  # var.custom_property_types holds every property org/custom-properties.yaml
+  # defines; github_repository_custom_property needs the type to create.
+  # Names are compared exactly: GitHub matches them case-insensitively, but
+  # provider v6.13.0 reads a value back by the exact name.
+  validation {
+    condition     = var.owner_kind != "org" || alltrue([for k in keys(var.config.custom_properties) : contains(keys(var.custom_property_types), k)])
+    error_message = "custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included)."
+  }
+
+  validation {
+    condition = alltrue([
+      for k, v in var.config.custom_properties :
+      length(v) == 1 || lookup(var.custom_property_types, k, "multi_select") == "multi_select"
+    ])
+    error_message = "custom_properties takes one value for a property that is not multi_select."
+  }
+
+  validation {
+    condition = alltrue([
+      for k, v in var.config.custom_properties :
+      lookup(var.custom_property_types, k, "") != "true_false" || alltrue([for x in v : contains(["true", "false"], x)])
+    ])
+    error_message = "custom_properties takes true or false for a true_false property."
+  }
+}
+
+# Property name -> value_type, from org/custom-properties.yaml (the repo root
+# reads it for an org owner; {} for a user).
+variable "custom_property_types" {
+  description = "Custom property name -> value_type (string, single_select, multi_select, true_false, url), from org/custom-properties.yaml."
+  type        = map(string)
+  default     = {}
+  nullable    = false
 }

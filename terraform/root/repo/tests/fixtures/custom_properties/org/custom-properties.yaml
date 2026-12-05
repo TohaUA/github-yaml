@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/custom-properties.schema.json
+tier:
+  value_type: single_select
+  allowed_values: [prod, staging, internal]
+  required: true
+  default_value: internal
+languages:
+  value_type: multi_select
+  allowed_values: [go, dart]
+team:
+  value_type: string
+public_ok:
+  value_type: true_false

@@ -348,6 +348,7 @@ func TestPlanOrg_RemovedMemberPlansDelete(t *testing.T) {
 		{"github_membership", "memberships"},
 		{"github_team", "teams"},
 		{"github_actions_runner_group", "runner_groups"},
+		{"github_organization_custom_properties", "custom_properties"},
 	} {
 		t.Run(c.section, func(t *testing.T) {
 			e := setup(t)
@@ -370,6 +371,7 @@ func TestPlanOrg_UnlistedLiveMemberFails(t *testing.T) {
 		{"memberships", "live members not in org/members.yaml and not managed in state: x (members are authoritative: add them to members.yaml)"},
 		{"teams", "live teams not in org/teams.yaml and not managed in state: x"},
 		{"runner_groups", "live runner groups not in org/runner-groups.yaml and not managed in state: x"},
+		{"custom_properties", "live custom properties not in org/custom-properties.yaml and not managed in state: x (custom properties are authoritative: add them to custom-properties.yaml)"},
 	} {
 		t.Run(c.section, func(t *testing.T) {
 			e := setup(t)
@@ -401,6 +403,10 @@ func TestPlanOrg_CaseOnlyKeyChangeFails(t *testing.T) {
 		{"github_team", "teams.yaml", `["create"]`, `null`},
 		{"github_team_members", "teams.yaml", `["create"]`, `null`},
 		{"github_actions_runner_group", "runner-groups.yaml", `["update"]`, `{"id":"7"}`},
+		// GitHub compares property names case-insensitively (verified
+		// against the GitHub REST API on 2026-12-05); a delete would also
+		// clear the values on every repository.
+		{"github_organization_custom_properties", "custom-properties.yaml", `["create"]`, `null`},
 	} {
 		t.Run(c.typ, func(t *testing.T) {
 			e := setup(t)
@@ -799,5 +805,147 @@ func TestPlan_RepositoryReplaceOrDeleteFails(t *testing.T) {
 				t.Errorf("terraform apply ran %d times", n)
 			}
 		})
+	}
+}
+
+// Custom property values are authoritative while org/custom-properties.yaml
+// exists: a live value of a property the file defines that neither the repo
+// file nor defaults.yaml sets fails the repo plan before tofu runs. A live
+// value that is only the property's default_value passes (how GitHub
+// reports such a value is not verified live), as do a value the YAML sets,
+// an enterprise-level property's value, and any value without the file.
+func TestRepoUnlistedPropertiesGate(t *testing.T) {
+	const defs = "@custom-properties tier:\n  value_type: single_select\n  allowed_values: [prod, internal]\n  required: true\n  default_value: internal\n" +
+		"team:\n  value_type: string\n" +
+		"langs:\n  value_type: multi_select\n  allowed_values: [go, dart]\n"
+	// stateTeam is a repo stack whose state manages the value of team.
+	stateTeam := strings.Replace(stateWithRepo, `"resources":[`,
+		`"resources":[{"mode":"managed","type":"github_repository_custom_property","name":"this","module":"module.repository","instances":[{"index_key":"team","attributes":{"property_name":"team","property_value":["infra"]}}]},`, 1)
+	for _, tc := range []struct {
+		name, live, repoFile, defaults string
+		noOrgFile                      bool
+		state                          string
+		wantErr                        string
+	}{
+		{name: "unlisted live value fails", live: `[{"property_name":"team","value":"infra"},{"property_name":"langs","value":["go","dart"]}]`,
+			wantErr: "repos/demo: live custom property values not in the repo file or defaults.yaml: langs=[go, dart], team=infra (custom property values are authoritative: add them to repos/demo.yaml or clear them on GitHub)"},
+		{name: "default-only value passes", live: `[{"property_name":"tier","value":"internal"}]`},
+		{name: "non-default unlisted value fails", live: `[{"property_name":"tier","value":"prod"}]`,
+			wantErr: "not in the repo file or defaults.yaml: tier=prod ("},
+		{name: "value set in the repo file passes", live: `[{"property_name":"team","value":"infra"}]`, repoFile: "custom_properties: {team: core}\n"},
+		{name: "value set in defaults passes", live: `[{"property_name":"team","value":"infra"}]`, defaults: "@repo custom_properties: {team: core}\n"},
+		{name: "enterprise property passes", live: `[{"property_name":"cost_center","value":"cc-1"}]`},
+		{name: "null value passes", live: `[{"property_name":"team","value":null}]`},
+		{name: "no org file passes", live: `[{"property_name":"team","value":"infra"}]`, noOrgFile: true},
+		// A value the state manages that the YAML no longer sets is the
+		// planned delete (unsafe), not an unlisted value: removed from the
+		// repo file, nulled over defaults.yaml, or dropped by archiving.
+		{name: "value in state, removed from YAML passes (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam},
+		{name: "value in state, nulled over defaults passes (plan deletes it)", live: `[{"property_name":"team","value":"infra"}]`, state: stateTeam,
+			repoFile: "custom_properties: {team: null}\n", defaults: "@repo custom_properties: {team: core}\n"},
+		{name: "value in state does not cover another unlisted value", live: `[{"property_name":"team","value":"infra"},{"property_name":"langs","value":["go"]}]`, state: stateTeam,
+			wantErr: "not in the repo file or defaults.yaml: langs=[go] ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			liveRepo(e, "acme-org", "demo")
+			e.gh.routes["/repos/acme-org/demo/properties/values"] = tc.live
+			files := orgFiles(map[string]string{
+				"org/custom-properties.yaml": defs,
+				"repos/demo.yaml":            "@repo description: d\n" + tc.repoFile,
+			})
+			if tc.defaults != "" {
+				files["defaults.yaml"] = tc.defaults
+			}
+			if tc.noOrgFile {
+				delete(files, "org/custom-properties.yaml")
+			}
+			if tc.state != "" {
+				e.seed(t, "github/acme-org/repos/demo.tfstate", tc.state)
+			}
+			cfg := tree(t, "org", "", files)
+			_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("plan: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("plan err = %v, want %q", err, tc.wantErr)
+			}
+			if n := countSub(t, e, "plan"); n != 0 {
+				t.Errorf("tofu plan ran %d times", n)
+			}
+		})
+	}
+}
+
+// The gate reuses the values the import resolution read: one GET of
+// /repos/{o}/{r}/properties/values per repo plan, also when a live value is
+// a candidate the gate has to look at.
+func TestRepoUnlistedPropertiesGate_ReadsValuesOnce(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "acme-org", "demo")
+	orgRoutes(e)
+	e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"tier","value":"x"}]`
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/custom-properties.yaml": "@custom-properties tier:\n  value_type: string\n  required: true\n  default_value: x\n",
+		"repos/demo.yaml":            "@repo description: d\n",
+	}))
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	var n int
+	for _, h := range e.gh.hitsCopy() {
+		if h == "/repos/acme-org/demo/properties/values" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("properties/values read %d times, want 1: %q", n, e.gh.hitsCopy())
+	}
+}
+
+// Custom properties are opt-in: without org/custom-properties.yaml no plan
+// asks GitHub for definitions or values (the organization "Custom
+// properties" permission is needed only by a config repo that opts in), and
+// no imports file gains a custom_properties section.
+func TestPlan_CustomPropertiesNotOptedInReadsNothing(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	liveRepo(e, "acme-org", "demo")
+	e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"tier","value":"x"}]`
+	files := orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	delete(files, "org/custom-properties.yaml")
+	cfg := tree(t, "org", "", files)
+	for _, s := range []Stack{OrgStack(), RepoStack("demo")} {
+		if _, err := Plan(cfg, s, DefaultOptions()); err != nil {
+			t.Fatalf("plan %s: %v", StackName(s), err)
+		}
+		if f := string(mustRead(t, filepath.Join(cfg.Dir, ImportsFile(s)))); strings.Contains(f, "custom_properties") {
+			t.Errorf("%s imports file has custom_properties:\n%s", StackName(s), f)
+		}
+	}
+	for _, h := range e.gh.hitsCopy() {
+		if strings.Contains(h, "/properties/") {
+			t.Errorf("GitHub asked for %s without org/custom-properties.yaml", h)
+		}
+	}
+}
+
+// GitHub compares property names case-insensitively (verified against the
+// GitHub REST API on 2026-12-05): a live value reported under another
+// spelling of a defined property is that property's value, not an
+// enterprise-level one, so an unlisted one fails the plan.
+func TestRepoUnlistedPropertiesGate_CaseVariantLiveName(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "acme-org", "demo")
+	e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"TIER","value":"infra"}]`
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
+	_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
+	want := "not in the repo file or defaults.yaml: TIER=infra ("
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("plan err = %v, want %q", err, want)
 	}
 }

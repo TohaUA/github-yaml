@@ -71,6 +71,9 @@ var seamOverrides = map[string]string{
   override_resource {
     target = module.repository.github_repository_pages.this
   }
+  override_resource {
+    target = module.repository.github_repository_custom_property.this
+  }
   override_data {
     target = data.github_repository.live
     values = { visibility = "%VISIBILITY%" }
@@ -94,6 +97,9 @@ var seamOverrides = map[string]string{
   }
   override_resource {
     target = module.organization.github_actions_organization_permissions.this
+  }
+  override_resource {
+    target = module.organization.github_organization_custom_properties.this
   }
   override_data {
     target = data.github_repository.runner_group
@@ -175,7 +181,7 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 		vars := fmt.Sprintf("    config_dir   = %q\n    imports_file = %q\n", cfg, imports)
 		want := imports
 		if rootKind == "repo" {
-			want = seamWant(t, imports, filepath.Join(work, "want", name+".json"))
+			want = seamWant(t, imports, cfg, filepath.Join(work, "want", name+".json"))
 		}
 		if rootKind == "repo" {
 			owner, kind := "acme-org", "org"
@@ -252,10 +258,14 @@ func TestExportGoldensSeamTerraform(t *testing.T) {
 }
 
 // seamWant is the import map a repo root must keep for an exported config:
-// the golden without pages. Export always writes pages: null (a live site
-// is reported, not managed), so the root drops the pages entry by design.
-// Every other key must survive. It writes the map to out and returns out.
-func seamWant(t *testing.T, golden, out string) string {
+// the golden without pages, and with only the custom_properties names the
+// exported repo file sets. Export always writes pages: null (a live site
+// is reported, not managed), so the root drops the pages entry by design;
+// export leaves out a custom property value equal to the property's
+// default and an enterprise-level property's value, and the root keeps only
+// the names the effective config lists. Every other key must survive. It
+// writes the map to out and returns out.
+func seamWant(t *testing.T, golden, cfg, out string) string {
 	t.Helper()
 	b, err := os.ReadFile(golden)
 	if err != nil {
@@ -266,6 +276,21 @@ func seamWant(t *testing.T, golden, out string) string {
 		t.Fatalf("%s: %v", golden, err)
 	}
 	delete(m, "pages")
+	if cp, ok := m["custom_properties"].(map[string]any); ok {
+		merged, err := repofile.Merged(cfg, "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		set, _ := merged["custom_properties"].(map[string]any)
+		for k := range cp {
+			if _, ok := set[k]; !ok {
+				delete(cp, k)
+			}
+		}
+		if len(cp) == 0 {
+			delete(m, "custom_properties")
+		}
+	}
 	if b, err = json.Marshal(m); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +305,7 @@ func seamWant(t *testing.T, golden, out string) string {
 
 func seamWantNote(derived bool) string {
 	if derived {
-		return " without pages"
+		return " without pages (custom_properties: the names the file sets)"
 	}
 	return ""
 }

@@ -1,7 +1,7 @@
 # Schema-derived key check, as in terraform/root/repo/checks.tf. Terraform
 # drops object attributes that the module's variable types do not declare,
 # so a typo would otherwise vanish silently. Allowed keys come from
-# schema/{org,members,teams,runner-groups}.schema.json; only "properties",
+# schema/{org,members,teams,runner-groups,custom-properties}.schema.json; only "properties",
 # "additionalProperties" (a schema = map of values), "items" and "$ref" into
 # that file's own "$defs" are read. Types and enums are left to the module's
 # types and validations and to `github-yaml validate`.
@@ -13,10 +13,11 @@
 locals {
   schema_dir = coalesce(var.schema_dir, "${path.module}/../../../schema")
   schemas = {
-    org           = jsondecode(file("${local.schema_dir}/org.schema.json"))
-    members       = jsondecode(file("${local.schema_dir}/members.schema.json"))
-    teams         = jsondecode(file("${local.schema_dir}/teams.schema.json"))
-    runner_groups = jsondecode(file("${local.schema_dir}/runner-groups.schema.json"))
+    org               = jsondecode(file("${local.schema_dir}/org.schema.json"))
+    members           = jsondecode(file("${local.schema_dir}/members.schema.json"))
+    teams             = jsondecode(file("${local.schema_dir}/teams.schema.json"))
+    runner_groups     = jsondecode(file("${local.schema_dir}/runner-groups.schema.json"))
+    custom_properties = jsondecode(file("${local.schema_dir}/custom-properties.schema.json"))
   }
 
   schema_l0 = [
@@ -24,6 +25,7 @@ locals {
     { file = "org/members.yaml", path = "", value = local.members, node = local.schemas.members, defs = lookup(local.schemas.members, "$defs", {}) },
     { file = "org/teams.yaml", path = "", value = local.teams, node = local.schemas.teams, defs = lookup(local.schemas.teams, "$defs", {}) },
     { file = "org/runner-groups.yaml", path = "", value = local.runner_groups, node = local.schemas.runner_groups, defs = lookup(local.schemas.runner_groups, "$defs", {}) },
+    { file = "org/custom-properties.yaml", path = "", value = local.custom_properties, node = local.schemas.custom_properties, defs = lookup(local.schemas.custom_properties, "$defs", {}) },
   ]
 
   schema_l1 = concat(

@@ -151,7 +151,91 @@ var moduleRuleCases = []struct {
 			"repos/unset.yaml:/environment_branch_patterns/prod: environment_branch_patterns is only allowed for environments with branch_policy custom.",
 		},
 	},
+	{
+		"custom_properties for a user owner",
+		map[string]string{
+			"github-yaml.yaml":   cfgKind("user"),
+			"defaults.yaml":      header("repo") + "custom_properties: {team: platform}\n",
+			"repos/inherit.yaml": header("repo") + "description: x\n",
+			"repos/nulled.yaml":  header("repo") + "custom_properties: {team: null}\n",
+		},
+		[]string{
+			"defaults.yaml:/custom_properties: custom_properties is only allowed for org owners.",
+			"repos/inherit.yaml:/custom_properties: custom_properties is only allowed for org owners.",
+		},
+	},
+	{
+		"custom_properties naming an undefined property",
+		map[string]string{
+			"github-yaml.yaml":           cfgKind("org"),
+			"org/custom-properties.yaml": cpDefs,
+			"repos/ok.yaml":              header("repo") + "custom_properties: {team: core, tier: prod, langs: [go], public_ok: true}\n",
+			"repos/bad.yaml":             header("repo") + "custom_properties: {owner: jdoe}\n",
+		},
+		[]string{
+			"repos/bad.yaml:/custom_properties/owner: custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included).",
+		},
+	},
+	{
+		// GitHub matches property names case-insensitively, but provider
+		// v6.13.0 reads a repository's value back by the exact name: a
+		// re-cased name is refused like an undefined one.
+		"custom_properties naming a property in another case",
+		map[string]string{
+			"github-yaml.yaml":           cfgKind("org"),
+			"org/custom-properties.yaml": cpDefs,
+			"repos/bad.yaml":             header("repo") + "custom_properties: {TEAM: core}\n",
+		},
+		[]string{
+			"repos/bad.yaml:/custom_properties/TEAM: custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included).",
+		},
+	},
+	{
+		"custom_properties without org/custom-properties.yaml",
+		map[string]string{
+			"github-yaml.yaml": cfgKind("org"),
+			"repos/a.yaml":     header("repo") + "custom_properties: {team: core}\n",
+		},
+		[]string{
+			"repos/a.yaml:/custom_properties/team: custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included).",
+		},
+	},
+	{
+		"custom_properties with several values for a single-value property",
+		map[string]string{
+			"github-yaml.yaml":           cfgKind("org"),
+			"org/custom-properties.yaml": cpDefs,
+			"defaults.yaml":              header("repo") + "custom_properties: {tier: [prod, internal]}\n",
+			"repos/inherit.yaml":         header("repo") + "description: x\n",
+			"repos/own.yaml":             header("repo") + "custom_properties: {tier: prod, team: [a, b]}\n",
+			"repos/multi.yaml":           header("repo") + "custom_properties: {tier: null, langs: [go, dart]}\n",
+		},
+		[]string{
+			"repos/inherit.yaml:/custom_properties/tier: custom_properties takes one value for a property that is not multi_select.",
+			"repos/own.yaml:/custom_properties/team: custom_properties takes one value for a property that is not multi_select.",
+		},
+	},
+	{
+		"custom_properties true_false not true or false",
+		map[string]string{
+			"github-yaml.yaml":           cfgKind("org"),
+			"org/custom-properties.yaml": cpDefs,
+			"repos/yes.yaml":             header("repo") + "custom_properties: {public_ok: \"yes\"}\n",
+			"repos/bool.yaml":            header("repo") + "custom_properties: {public_ok: false}\n",
+			"repos/str.yaml":             header("repo") + "custom_properties: {public_ok: \"true\"}\n",
+		},
+		[]string{
+			"repos/yes.yaml:/custom_properties/public_ok: custom_properties takes true or false for a true_false property.",
+		},
+	},
 }
+
+// cpDefs is an org/custom-properties.yaml for the custom_properties cases.
+var cpDefs = header("custom-properties") + "tier: {value_type: single_select, allowed_values: [prod, internal]}\n" +
+	"docs: {value_type: url}\n" +
+	"langs: {value_type: multi_select, allowed_values: [go, dart]}\n" +
+	"team: {value_type: string}\n" +
+	"public_ok: {value_type: true_false}\n"
 
 func TestSemantic_ModuleRules(t *testing.T) {
 	for _, tc := range moduleRuleCases {
@@ -178,27 +262,31 @@ func TestSemantic_ModuleRules(t *testing.T) {
 func TestModuleValidationsHaveCounterparts(t *testing.T) {
 	type counterpart struct{ kind, arg string }
 	covered := map[string]counterpart{
-		"name must be 1-100 characters of letters, digits, '-', '_' or '.'.":                                       {"input", "repo file name, checked by config.ValidRepoName"},
-		"owner_kind must be user or org.":                                                                          {"input", "github-yaml.yaml kind, config schema"},
-		"visibility must be private or public.":                                                                    {"schema", "visibility: internal\n"},
-		"merge.squash_title must be PR_TITLE or COMMIT_OR_PR_TITLE.":                                               {"schema", "merge: {squash_title: X}\n"},
-		"merge.squash_message must be PR_BODY, COMMIT_MESSAGES or BLANK.":                                          {"schema", "merge: {squash_message: X}\n"},
-		"merge.merge_title must be PR_TITLE or MERGE_MESSAGE.":                                                     {"schema", "merge: {merge_title: X}\n"},
-		"merge.merge_message must be PR_BODY, PR_TITLE or BLANK.":                                                  {"schema", "merge: {merge_message: X}\n"},
-		"security.secret_scanning and security.secret_scanning_push_protection must be enabled, disabled or null.": {"schema", "security: {secret_scanning: X}\n"},
-		"actions.allowed must be all, local_only or selected.":                                                     {"schema", "actions: {allowed: X}\n"},
-		"actions.selected is only allowed with actions.allowed: selected.":                                         {"semantic", "actions.selected without allowed selected"},
-		"actions.default_token must be read or write.":                                                             {"schema", "actions: {default_token: X}\n"},
-		"pages.build_type must be legacy or workflow.":                                                             {"schema", "pages: {build_type: X}\n"},
-		"pages.source_branch is required when pages.build_type is legacy.":                                         {"semantic", "pages legacy without source_branch"},
-		"pages.source_branch is only allowed when pages.build_type is legacy.":                                     {"semantic", "pages source_branch with the module default build"},
-		"rulesets.*.target must be branch or tag.":                                                                 {"schema", "rulesets: {main: {target: X}}\n"},
-		"rulesets.*.rules.required_checks needs at least one entry in checks.":                                     {"semantic", "required_checks without checks"},
-		"access.teams is only allowed for org owners.":                                                             {"semantic", "access.teams for a user owner"},
-		"environments.*.branch_policy must be protected, custom or none.":                                          {"schema", "environments: {prod: {branch_policy: X}}\n"},
-		"an environment with branch_policy custom needs at least one pattern in environment_branch_patterns.":      {"semantic", "branch_policy custom without patterns"},
-		"environment_branch_patterns is only allowed for environments with branch_policy custom.":                  {"semantic", "patterns for a non-custom environment"},
-		"labels.*.color must be six hex digits without the leading #.":                                             {"schema", "labels: {bug: {color: \"#ffffff\"}}\n"},
+		"name must be 1-100 characters of letters, digits, '-', '_' or '.'.":                                               {"input", "repo file name, checked by config.ValidRepoName"},
+		"owner_kind must be user or org.":                                                                                  {"input", "github-yaml.yaml kind, config schema"},
+		"visibility must be private or public.":                                                                            {"schema", "visibility: internal\n"},
+		"merge.squash_title must be PR_TITLE or COMMIT_OR_PR_TITLE.":                                                       {"schema", "merge: {squash_title: X}\n"},
+		"merge.squash_message must be PR_BODY, COMMIT_MESSAGES or BLANK.":                                                  {"schema", "merge: {squash_message: X}\n"},
+		"merge.merge_title must be PR_TITLE or MERGE_MESSAGE.":                                                             {"schema", "merge: {merge_title: X}\n"},
+		"merge.merge_message must be PR_BODY, PR_TITLE or BLANK.":                                                          {"schema", "merge: {merge_message: X}\n"},
+		"security.secret_scanning and security.secret_scanning_push_protection must be enabled, disabled or null.":         {"schema", "security: {secret_scanning: X}\n"},
+		"actions.allowed must be all, local_only or selected.":                                                             {"schema", "actions: {allowed: X}\n"},
+		"actions.selected is only allowed with actions.allowed: selected.":                                                 {"semantic", "actions.selected without allowed selected"},
+		"actions.default_token must be read or write.":                                                                     {"schema", "actions: {default_token: X}\n"},
+		"pages.build_type must be legacy or workflow.":                                                                     {"schema", "pages: {build_type: X}\n"},
+		"pages.source_branch is required when pages.build_type is legacy.":                                                 {"semantic", "pages legacy without source_branch"},
+		"pages.source_branch is only allowed when pages.build_type is legacy.":                                             {"semantic", "pages source_branch with the module default build"},
+		"rulesets.*.target must be branch or tag.":                                                                         {"schema", "rulesets: {main: {target: X}}\n"},
+		"rulesets.*.rules.required_checks needs at least one entry in checks.":                                             {"semantic", "required_checks without checks"},
+		"access.teams is only allowed for org owners.":                                                                     {"semantic", "access.teams for a user owner"},
+		"environments.*.branch_policy must be protected, custom or none.":                                                  {"schema", "environments: {prod: {branch_policy: X}}\n"},
+		"an environment with branch_policy custom needs at least one pattern in environment_branch_patterns.":              {"semantic", "branch_policy custom without patterns"},
+		"environment_branch_patterns is only allowed for environments with branch_policy custom.":                          {"semantic", "patterns for a non-custom environment"},
+		"labels.*.color must be six hex digits without the leading #.":                                                     {"schema", "labels: {bug: {color: \"#ffffff\"}}\n"},
+		"custom_properties is only allowed for org owners.":                                                                {"semantic", "custom_properties for a user owner"},
+		"custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included).": {"semantic", "custom_properties naming an undefined property"},
+		"custom_properties takes one value for a property that is not multi_select.":                                       {"semantic", "custom_properties with several values for a single-value property"},
+		"custom_properties takes true or false for a true_false property.":                                                 {"semantic", "custom_properties true_false not true or false"},
 	}
 	src, err := os.ReadFile("../../terraform/modules/repository/variables.tf")
 	if err != nil {

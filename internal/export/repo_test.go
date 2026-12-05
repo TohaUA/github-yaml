@@ -32,7 +32,10 @@ var orgRepo = repoCase{"acme-org", "org", "repo_base"}
 func exportRepo(t *testing.T, tc string, rc repoCase) (doc map[string]any, unsupported []string, fake *ghapitest.Fake) {
 	t.Helper()
 	fake, c := newFake(t, loadRoutes(t, rc.base, tc))
-	y, uns, err := Repo(c, rc.owner, rc.kind, "demo")
+	// A fixture holding org/custom-properties.yaml is an opted-in config
+	// repo; any other has not opted in.
+	_, err := os.Stat(filepath.Join("testdata", tc, "org", "custom-properties.yaml"))
+	y, uns, err := Repo(c, rc.owner, rc.kind, "demo", err == nil)
 	if err != nil {
 		t.Fatalf("Repo: %v", err)
 	}
@@ -41,7 +44,14 @@ func exportRepo(t *testing.T, tc string, rc repoCase) (doc map[string]any, unsup
 	if !strings.HasPrefix(string(y), header) {
 		t.Errorf("missing versioned $schema header:\n%s", y)
 	}
-	mustValidate(t, rc.owner, rc.kind, map[string][]byte{"repos/demo.yaml": y})
+	files := map[string][]byte{"repos/demo.yaml": y}
+	// A fixture with custom property values holds the org file the values
+	// are validated against (TestExportRepo_CustomProperties checks it is
+	// the org export of the same API).
+	if b, err := os.ReadFile(filepath.Join("testdata", tc, "org", "custom-properties.yaml")); err == nil {
+		files["org/custom-properties.yaml"] = b
+	}
+	mustValidate(t, rc.owner, rc.kind, files)
 	if err := yaml.Unmarshal(y, &doc); err != nil {
 		t.Fatal(err)
 	}
@@ -462,13 +472,13 @@ func TestEmpty(t *testing.T) {
 
 func TestExportRepo_TransferredRedirect(t *testing.T) {
 	_, c := newFake(t, loadRoutes(t, "repo_base", "transferred"))
-	_, _, err := Repo(c, "acme-org", "org", "demo")
+	_, _, err := Repo(c, "acme-org", "org", "demo", false)
 	if err == nil || !strings.Contains(err.Error(), "resolves to other-org/demo") {
 		t.Fatalf("err = %v, want an error naming the new full_name other-org/demo", err)
 	}
 	// GitHub's owner login differs only in case: still the same owner.
 	_, c = newFake(t, loadRoutes(t, "repo_base", "owner_case"))
-	if _, _, err := Repo(c, "acme-org", "org", "demo"); err != nil {
+	if _, _, err := Repo(c, "acme-org", "org", "demo", false); err != nil {
 		t.Errorf("owner compared case-sensitively: %v", err)
 	}
 }
@@ -499,7 +509,7 @@ func TestExportRepo_EnvSecretsAndRequiredReviewersReported(t *testing.T) {
 // golden: the case only differs from plain by size and the commits probe.
 func TestExportRepo_SizeZeroWithCommitsIsNotEmpty(t *testing.T) {
 	fake, c := newFake(t, loadRoutes(t, "repo_base", "tiny"))
-	y, uns, err := Repo(c, "acme-org", "org", "demo")
+	y, uns, err := Repo(c, "acme-org", "org", "demo", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +531,7 @@ func TestExportRepo_SizeZeroWithCommitsIsNotEmpty(t *testing.T) {
 func TestExportRepo_CommitsProbeErrorIsSurfaced(t *testing.T) {
 	_, c := ghapitest.New(t, loadRoutes(t, "repo_base", "empty_error"),
 		ghapi.WithClock(time.Now, func(context.Context, time.Duration) error { return nil }), ghapi.WithLogger(t.Logf))
-	_, _, err := Repo(c, "acme-org", "org", "demo")
+	_, _, err := Repo(c, "acme-org", "org", "demo", false)
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v, want the HTTP 500 from the commits probe", err)
 	}
@@ -635,7 +645,7 @@ func TestExportRepo_RunnerGroupUnreadableFails(t *testing.T) {
 		routes := loadRoutes(t, "repo_base", "full")
 		routes[tc.path] = json.RawMessage(`{"$status":` + tc.status + `}`)
 		_, c := newFake(t, routes)
-		y, uns, err := Repo(c, "acme-org", "org", "demo")
+		y, uns, err := Repo(c, "acme-org", "org", "demo", false)
 		if err == nil || !strings.Contains(err.Error(), "runner") || !strings.Contains(err.Error(), tc.status) {
 			t.Errorf("%s %s: err %v, want a hard error; file:\n%s\nunsupported %q", tc.path, tc.status, err, y, uns)
 			continue
@@ -660,7 +670,7 @@ func TestExportRepo_MergeKeyStringsQuoted(t *testing.T) {
 	routes["/repos/acme-org/demo/labels"] = json.RawMessage(`[{"id":1,"name":"<<","color":"ededed","description":"<<"}]`)
 	routes["/repos/acme-org/demo/actions/variables"] = json.RawMessage(`{"total_count":1,"variables":[{"name":"MERGE","value":"<<"}]}`)
 	_, c := newFake(t, routes)
-	y, _, err := Repo(c, "acme-org", "org", "demo")
+	y, _, err := Repo(c, "acme-org", "org", "demo", false)
 	if err != nil {
 		t.Fatalf("Repo: %v", err)
 	}
@@ -674,5 +684,60 @@ func TestExportRepo_MergeKeyStringsQuoted(t *testing.T) {
 	}
 	if doc.Labels["<<"]["description"] != "<<" || doc.Variables["MERGE"] != "<<" {
 		t.Errorf("labels %v variables %v; file:\n%s", doc.Labels, doc.Variables, y)
+	}
+}
+
+// Values of organization-level properties are exported: a multi_select as a
+// list, the others as one string. A value equal to the property's default
+// is left out (how GitHub reports a default-only value is not verified
+// live), as is an enterprise-level property's value, which is reported.
+// The fixture's org/custom-properties.yaml is the org export of the same
+// definitions.
+func TestExportRepo_CustomProperties(t *testing.T) {
+	doc, uns, _ := exportRepo(t, "custom_properties", orgRepo)
+	cp, _ := sub(t, doc, "custom_properties").(map[string]any)
+	want := map[string]any{"langs": []any{"go", "dart"}, "team": "core", "public_ok": "false"}
+	if len(cp) != len(want) {
+		t.Fatalf("custom_properties = %v, want %v", cp, want)
+	}
+	for k, v := range want {
+		if !slices.Equal(fmtList(cp[k]), fmtList(v)) {
+			t.Errorf("custom_properties.%s = %v, want %v", k, cp[k], v)
+		}
+	}
+	if w := "custom property cost_center: enterprise-level; its value is not managed"; !contains(uns, w) {
+		t.Errorf("unsupported %q lacks %q", uns, w)
+	}
+
+	_, c := newFake(t, loadRoutes(t, "org_base", "org_members", "custom_properties"))
+	out, _, err := Org(c, "acme-org", []string{"Admin1"}, PropertiesOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "custom_properties", "org/custom-properties.yaml", out["org/custom-properties.yaml"])
+}
+
+// fmtList is v as a list of strings: a list's elements, or v itself.
+func fmtList(v any) []string {
+	if l, ok := v.([]any); ok {
+		out := make([]string, len(l))
+		for i, x := range l {
+			out[i], _ = x.(string)
+		}
+		return out
+	}
+	s, _ := v.(string)
+	return []string{s}
+}
+
+// A user repository has no custom properties (the endpoints are org-only):
+// nothing is read, nothing is written.
+func TestExportRepo_UserReadsNoCustomProperties(t *testing.T) {
+	doc, _, fake := exportRepo(t, "user", repoCase{"jdoe", "user", "user_base"})
+	if has(doc, "custom_properties") {
+		t.Errorf("user repository exports custom_properties: %v", doc["custom_properties"])
+	}
+	if got := fake.Requested("/repos/jdoe/demo/properties"); len(got) != 0 {
+		t.Errorf("user repository read %v", got)
 	}
 }

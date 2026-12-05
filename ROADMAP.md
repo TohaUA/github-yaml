@@ -49,6 +49,11 @@ versions.
 - **Org stack first in `apply-all`:** the org applies before the repo
   stacks, so a new team and its repo access apply in one run; `validate`
   refuses a repo `access.teams` key that `org/teams.yaml` does not list.
+- **Custom properties (next minor release):** organization-level
+  definitions in `org/custom-properties.yaml` and per-repository values
+  under `custom_properties`, both authoritative, with export, import and
+  the `property-changed` classify reason. Organization rulesets and OIDC
+  follow, in that order.
 
 ### After v0.5.0, in this order
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -48,6 +49,10 @@ import (
 //	GET .../hooks                              count only, reported as unsupported
 //	GET /orgs/{o}/actions/runner-groups        runner_group (orgs only; selected groups listing the repo;
 //	                                           403/404 fails the export)
+//	GET .../properties/values                  custom_properties (orgs only, opted in: Repo's props):
+//	GET /orgs/{o}/properties/schema            the values, then, when there is one, which properties
+//	                                           are the organization's, their type and default
+//	                                           (403/404 = unsupported, nothing written)
 //
 // Archived repos omit what the provider never reads back for them:
 // merge.*, allow_forking (and so merge.web_commit_signoff_required), and
@@ -64,6 +69,7 @@ type repoExport struct {
 	f                 fetcher
 	owner, kind, repo string
 	base              string
+	props             bool // opted in to custom properties (org/custom-properties.yaml exists)
 	uns               []string
 }
 
@@ -72,16 +78,19 @@ func (e *repoExport) report(format string, args ...any) {
 }
 
 // Repo exports one repository of owner (kind user|org) as repos/<repo>.yaml
-// content and the list of live settings the contract cannot express. It
-// only reads (REST GET, read-only GraphQL).
-func Repo(c *ghapi.Client, owner, kind, repo string) (yamlDoc []byte, unsupported []string, err error) {
+// content and the list of live settings the contract cannot express. props
+// is whether the config repo has opted in to custom properties
+// (org/custom-properties.yaml exists): only then are the repository's
+// values read and written. It only reads (REST GET, read-only GraphQL).
+func Repo(c *ghapi.Client, owner, kind, repo string, props bool) (yamlDoc []byte, unsupported []string, err error) {
 	if kind != "user" && kind != "org" {
 		return nil, nil, fmt.Errorf("export: kind must be user or org, got %q", kind)
 	}
 	e := &repoExport{
 		f:     fetcher{c: c, ctx: context.Background()},
 		owner: owner, kind: kind, repo: repo,
-		base: "/repos/" + seg(owner) + "/" + seg(repo),
+		base:  "/repos/" + seg(owner) + "/" + seg(repo),
+		props: props,
 	}
 	doc, err := e.build()
 	if err != nil {
@@ -303,6 +312,14 @@ func (e *repoExport) build() (obj, error) {
 		return nil, err
 	}
 	doc.set("runner_group", rg)
+
+	cp, err := e.customProperties()
+	if err != nil {
+		return nil, err
+	}
+	if len(cp) > 0 {
+		doc.set("custom_properties", cp)
+	}
 
 	if err := e.secretsAndHooks(); err != nil {
 		return nil, err
@@ -930,6 +947,69 @@ func (e *repoExport) runnerGroup() (any, error) {
 	}
 	e.report("runner_group: the repo is in several selected runner groups (%s); only %s is exported", strings.Join(in, ", "), in[0])
 	return in[0], nil
+}
+
+// customProperties, opted in, writes the repository's values of
+// organization-level custom properties: a multi_select as a list, any other
+// type as one string. Not opted in (or kind user) it reads nothing. The
+// values are read first (GET .../properties/values needs only Metadata
+// read); the org's definitions (the organization "Custom properties"
+// permission) only when there is a value. A value equal to the property's
+// default_value is left out: the repo plan accepts a live value that is
+// only the default (repoUnlistedProperties), and how GitHub reports a value
+// the repository never set is not verified live. An enterprise-level
+// property's value is reported, not written (its definition is not
+// managed). A token that cannot read the definitions or the values
+// (403/404) is reported and nothing is written; the repo plan then fails on
+// live values the YAML does not set.
+func (e *repoExport) customProperties() (obj, error) {
+	if e.kind != "org" || !e.props {
+		return nil, nil
+	}
+	vals, err := imports.CustomPropertyValues(e.f.ctx, e.f.c, e.owner, e.repo)
+	if err != nil {
+		if optional(err) {
+			e.report("%s", unreadable("custom_properties", err))
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, nil
+	}
+	defs, _, err := imports.OrgCustomProperties(e.f.ctx, e.f.c, e.owner)
+	if err != nil {
+		if optional(err) {
+			e.report("%s", unreadable("custom_properties (org definitions)", err))
+			return nil, nil
+		}
+		return nil, err
+	}
+	byName := map[string]imports.CustomPropertyDef{}
+	for _, d := range defs {
+		byName[d.Name] = d
+	}
+	out := obj{}
+	for _, name := range slices.Sorted(maps.Keys(vals)) {
+		v := vals[name]
+		d, ok := byName[name]
+		if !ok {
+			e.report("custom property %s: enterprise-level; its value is not managed", name)
+			continue
+		}
+		if d.ValueType == "multi_select" {
+			out.set(name, v)
+			continue
+		}
+		if len(v) != 1 {
+			return nil, fmt.Errorf("export: custom property %s: %d values for a %s property", name, len(v), d.ValueType)
+		}
+		if d.DefaultValue != nil && v[0] == *d.DefaultValue {
+			continue
+		}
+		out.set(name, v[0])
+	}
+	return out, nil
 }
 
 func (e *repoExport) secretsAndHooks() error {

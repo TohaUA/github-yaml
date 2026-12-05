@@ -1,7 +1,8 @@
 # Module `organization`
 
-Manages one GitHub organization from `org/{org,members,teams,runner-groups}.yaml`,
-loaded by `terraform/root/org`.
+Manages one GitHub organization from
+`org/{org,members,teams,runner-groups,custom-properties}.yaml`, loaded by
+`terraform/root/org`.
 
 ```hcl
 module "organization" {
@@ -15,6 +16,7 @@ module "organization" {
   teams                       = { core = { name = "Core", members = { admin1 = "maintainer" } } }
   runner_groups               = { ci = { visibility = "selected" } }
   runner_group_repository_ids = { ci = [101] }      # the root derives this from repos/*.yaml
+  custom_properties           = { tier = { value_type = "single_select", allowed_values = ["prod", "internal"] } }
 }
 ```
 
@@ -26,9 +28,11 @@ module "organization" {
 | `github_team_members.this["<slug>"]` | `teams.<slug>.members`, only for teams that list members | team slug or team ID |
 | `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
 | `github_actions_organization_permissions.this` | `actions` | organization name |
+| `github_organization_custom_properties.this["<name>"]` | `custom_properties` | property name |
 | `terraform_data.guard` | plan-time preconditions (below) | none |
 
-Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key).
+Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key),
+`custom_property_names` (sorted list).
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
 The engine's CI workflows install OpenTofu `1.13.11`, the version in
@@ -45,7 +49,8 @@ the provider.
 - a login in `protected_admins` has role `member`;
 - `runner_groups` names the built-in `Default` group (any case);
 - two `teams` slugs differ only in case;
-- two `runner_groups` names differ only in case.
+- two `runner_groups` names differ only in case;
+- two `custom_properties` names differ only in case.
 
 Removing a login that is not protected is allowed and removes the user from
 the organization (see Members).
@@ -155,6 +160,59 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
     from YAML would try to delete the org's Default group.
 
   The schema (`propertyNames`) and the guard therefore reject the name.
+
+## Custom properties
+
+- One `github_organization_custom_properties` per organization-level
+  definition. Create and update are the same PUT.
+- `value_type` cannot change: GitHub answers a PUT with another type with
+  422 `Unable to save '<name>'. Value type cannot be changed.`, with and
+  without repository values (verified against the GitHub REST API on
+  2026-12-05). The provider does not mark it ForceNew
+  (`resource_github_organization_custom_properties.go`), so the module
+  alone would plan an in-place update that fails at apply. The engine
+  passes `-replace` for each definition whose YAML type differs from the
+  live one: the delete clears the property's values on every repository,
+  until the repo stacks set them again. A `replace_triggered_by` on a
+  helper resource is not used: creating the helper counts as a change, so
+  every definition being imported (adoption) would be replaced too.
+- Every argument but one is set, so the YAML is the whole definition and
+  an exported file plans no change: `allowed_values` is `[]` for the
+  non-select types, and `default_value` and `description` are `""` when
+  unset (Create sends `""` and Read stores `""` for a missing value).
+  `values_editable_by` is null when unset: nothing is sent, and the
+  provider (Optional+Computed) keeps GitHub's value. GitHub always reports
+  it, `org_actors` for a definition created without it (verified against
+  the GitHub REST API on 2026-12-05), and export writes it; null is kept,
+  as it is harmless.
+- The variable's validations repeat `schema/custom-properties.schema.json`
+  (value types, `allowed_values` for the select types only, `default_value`
+  when `required` and only then, no `default_value` and no `required: true`
+  for `true_false` and `multi_select`) and add one the schema cannot
+  express: a select default must be one of `allowed_values`. GitHub refuses
+  a default on a definition that is not required (422 `Validation failed:
+  Default value must be empty`, verified against the GitHub REST API on
+  2026-12-05).
+- Names: GitHub matches them case-insensitively (verified against the
+  GitHub REST API on 2026-12-05). Two names that differ only in case fail
+  `terraform_data.guard`; the engine refuses a name that differs from the
+  live one only in case, since repository values must be spelled as GitHub
+  has the name.
+- `true_false` and `multi_select` take no `default_value` (and so cannot be
+  `required`, which GitHub ties to a default): Read sets `default_value`
+  from go-github's `CustomProperty.DefaultValueString`, which returns `""`
+  for every type but `string`, `single_select` and `url`, so such a
+  default would plan an update on every run. A `true_false` with a default
+  is a `single_select` with `allowed_values = ["true", "false"]`. Lift the
+  two validations once the provider reads these defaults back.
+- Removing a definition deletes it on GitHub, which clears its values on
+  every repository (verified against the GitHub REST API on 2026-12-05;
+  a later write of a value for it is refused with 422 `Unexpected property
+  '<name>'`).
+- The provider has no `regex` or `require_explicit_values` arguments. The
+  PUT it sends on create and update omits them; whether GitHub then keeps
+  or clears a live value is not verified live. Export reports a definition
+  that has either in `unsupported.txt`.
 
 ## Actions
 

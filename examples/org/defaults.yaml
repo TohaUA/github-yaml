@@ -22,3 +22,5 @@ actions:
     verified_allowed: false
     patterns_allowed: [example-org/*]
 runner_group: ci            # every non-archived repo may use the ci runners
+custom_properties:
+  team: platform            # every repo's owning team unless it sets its own

@@ -153,6 +153,82 @@ are unchanged.
   org/teams.yaml (teams are authoritative; add it there or remove it here)`.
   Without `org/teams.yaml`, teams are unmanaged and nothing is checked.
 
+### Custom properties
+
+Every existing file stays valid and nothing is migrated: the new file
+and key are optional.
+
+- Custom properties are opt-in: a config repo is opted in while
+  `org/custom-properties.yaml` exists. Without the file nothing changes,
+  and no permission is needed: no plan reads the definitions or the
+  values, no plan or plan output differs, and `export`, `export --check`,
+  `export --check-unsupported` and `unsupported.txt` are as before
+  (`org: org custom properties: <n> (not managed)` stays).
+- `org/custom-properties.yaml` (orgs only, schema `custom-properties`)
+  manages the organization-level custom property definitions. Once it
+  exists, even as `{}`, it is authoritative: a live organization-level
+  definition it does not list fails the org plan (`unmanaged`), and a
+  definition removed from it is deleted on GitHub, which clears that
+  property's values on every repository. Enterprise-level definitions are
+  never managed. To opt in, create the file (`{}` is enough), then run
+  `task accept-org` (it fills the file from GitHub) and `task accept --
+  <repo>` for each repository with values. A first `export --org` into a
+  config repo without `org/org.yaml` (adoption) writes the file itself
+  when the organization has a definition.
+- `custom_properties` in `repos/<repo>.yaml` and `defaults.yaml` (orgs
+  only) sets a repository's values: a string, `true`/`false` for
+  `true_false`, a list for `multi_select`. Opted in, a live value of a
+  property the file defines that neither file sets, and that the stack's
+  state does not hold, fails the repo plan (`live custom property values
+  not in the repo file or defaults.yaml`), unless it equals the property's
+  `default_value`. A value the state holds that the YAML dropped is a
+  planned delete (unsafe), not this failure. Export writes the values once
+  opted in.
+- A `default_value` is allowed only with `required: true`: GitHub refuses
+  a default on a definition that is not required (422 `Validation failed:
+  Default value must be empty`, verified against the GitHub REST API on
+  2026-12-05). `validate`, the schema and the org module refuse it.
+- A `value_type` change replaces the definition: GitHub cannot change a
+  type (422 `Value type cannot be changed`, verified against the GitHub
+  REST API on 2026-12-05), so the org plan passes `-replace` for it. The
+  delete clears the property's value on every repository until the repo
+  stacks set it again after the org stack is applied. The plan is unsafe
+  (`replace`).
+- Property names are matched case-insensitively by GitHub (verified
+  against the GitHub REST API on 2026-12-05) but by exact name by the
+  provider's value reads, so a YAML name that differs from the live one
+  only in case fails the plan (`use the live spelling`).
+- A `true_false` or `multi_select` definition cannot have a
+  `default_value`, and so cannot be `required: true` (GitHub requires a
+  default for a required property): `validate` and the org module refuse
+  it, and an opted-in or adopting `export --org` fails on a live one,
+  naming the property. The provider (integrations/github v6.13.0) reads
+  these defaults back as empty, so they would plan an update on every run.
+  Use `single_select` with `allowed_values: ["true", "false"]` for a
+  `true_false` with a default; leave a `multi_select` default out. Before
+  opting in, remove such a default on GitHub (or redefine the property).
+  The restriction lifts once the provider reads these defaults back.
+- A change to `org/custom-properties.yaml` re-plans every repo stack.
+- A repo stack whose state holds a value of a property the file no longer
+  defines forgets it (planned in a stack root, never destroyed), so the
+  value stays on GitHub.
+- `--classify` gains `property-changed`: a definition update that changes
+  `value_type`, `required`, `default_value` or `values_editable_by`, or
+  removes an allowed value (a `value_type` change is normally a replace,
+  `replace`). `values_editable_by` omitted from the file keeps GitHub's
+  value; GitHub always reports it (verified against the GitHub REST API on
+  2026-12-05), and export writes it.
+- **Permissions, only when opting in.** The read App or token needs the
+  organization "Custom properties" read permission for the definitions
+  (`GET /orgs/{org}/properties/schema`); a repository's values
+  (`GET /repos/{owner}/{repo}/properties/values`) need only Metadata read.
+  The write App also needs organization "Custom properties" admin and
+  repository "Custom properties" read and write to apply definitions and
+  values ([docs/ci.md](ci.md#organizations)). Add them before creating the
+  file. The names come from GitHub's permission data
+  (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); they are not
+  verified on a live organization.
+
 ## v0.4.3 to v0.5.0
 
 v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).

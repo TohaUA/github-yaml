@@ -1,0 +1,3 @@
+team:
+  value_type: string
+  regex: "^[a-z]+$"

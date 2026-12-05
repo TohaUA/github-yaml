@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -602,7 +603,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			removePlanFiles(e.dir, s)
 		}
 	}()
-	ids, err := e.resolveImports(s)
+	ids, props, types, err := e.resolveImports(s)
+	if err != nil {
+		return res, err
+	}
+	replaces, err := e.typeChangeReplaces(s, types)
 	if err != nil {
 		return res, err
 	}
@@ -617,6 +622,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if s.Kind == "repo" {
 		st, err := e.checkRecreated(s, ids, log)
 		if err != nil {
+			return res, err
+		}
+		if err := e.repoUnlistedProperties(s, props, st); err != nil {
 			return res, err
 		}
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
@@ -651,6 +659,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err != nil {
 		return res, err
 	}
+	planArgs = append(planArgs, replaces...)
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, planArgs...)
 	}); err != nil {
@@ -1215,38 +1224,69 @@ func parseVersion(s string) ([3]int, error) {
 
 // resolveImports resolves the stack's import map from live GitHub on the
 // invocation's client (so every job shares its gate and budget), runs the
-// case guard for a repo stack, and writes the map to ImportsFile(s). A
+// case guard (checkCase, and checkPropertyCase for the org stack), and
+// writes the map to ImportsFile(s). A
 // repository GitHub does not have resolves to {}. Any error fails the stack
 // before Terraform runs; nothing is written then.
-func (e *engine) resolveImports(s Stack) (imports.Map, error) {
+//
+// Custom properties are opt-in: only while org/custom-properties.yaml
+// exists (an org config repo) does it read the org's definitions or a
+// repository's values and add the custom_properties section; without the
+// file no such request is made. props is the repository's live values when
+// they were read (nil otherwise), for repoUnlistedProperties; types is the
+// org's live definitions' value_type by name when they were read (nil
+// otherwise), for typeChangeReplaces.
+func (e *engine) resolveImports(s Stack) (ids imports.Map, props map[string][]string, types map[string]string, err error) {
 	if e.gh == nil {
-		return nil, errors.New("runner: no GitHub client to resolve imports with")
+		return nil, nil, nil, errors.New("runner: no GitHub client to resolve imports with")
 	}
 	ctx := e.opt.ctx()
-	var ids imports.Map
-	var err error
+	optedIn := false
+	if e.cfg.Kind == "org" {
+		if _, optedIn, err = repofile.CustomProperties(e.dir); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	found := false
 	if s.Kind == "org" {
 		ids, err = imports.Org(ctx, e.gh, e.cfg.Owner)
+		if err == nil && optedIn {
+			types, err = imports.OrgCustomPropertyImports(ctx, e.gh, e.cfg.Owner, ids)
+		}
 	} else {
-		ids, _, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
+		ids, found, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
+		if err == nil && found && optedIn {
+			props, err = imports.RepoCustomPropertyImports(ctx, e.gh, e.cfg.Owner, s.Repo, ids)
+		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if s.Kind == "repo" {
 		if err := checkCase(e.dir, s.Repo, ids); err != nil {
-			return nil, err
+			return nil, nil, nil, err
+		}
+	} else if optedIn {
+		if err := checkPropertyCase(e.dir, ids); err != nil {
+			return nil, nil, nil, err
 		}
 	}
 	if err := imports.Write(e.importsFile(s), ids); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return ids, nil
+	return ids, props, types, nil
 }
 
 // caseSections are the repo sections whose keys the root compares exactly
-// with the live names (variables are uppercase by schema).
-var caseSections = []string{"rulesets", "deploy_keys", "environments"}
+// with the live names (variables are uppercase by schema). GitHub compares
+// custom property names case-insensitively (verified against the GitHub
+// REST API on 2026-12-05: GET /orgs/{org}/properties/schema/{NAME} in
+// another case returns the property, and a PATCH of repository values
+// under another case writes the existing property), but provider v6.13.0
+// reads a repository's value back by the exact name
+// (resource_github_repository_custom_property.go Read) and property_name is
+// ForceNew: a re-cased key would plan the value again on every run.
+var caseSections = []string{"rulesets", "deploy_keys", "environments", "custom_properties"}
 
 // checkCase fails when a key of an exact-match section in the effective repo
 // YAML equals a live key only when case is ignored: the root would plan a
@@ -1262,19 +1302,74 @@ func checkCase(dir, repo string, ids imports.Map) error {
 		for k := range live {
 			liveKeys = append(liveKeys, k)
 		}
-		slices.Sort(liveKeys)
-		for _, y := range yamlKeys[section] {
-			if _, exact := live[y]; exact {
-				continue
-			}
-			for _, l := range liveKeys {
-				if strings.EqualFold(l, y) {
-					return fmt.Errorf("imports: %s '%s' differs only in case from live '%s'; use the live spelling", section, y, l)
-				}
+		if err := caseVariant(section, yamlKeys[section], live); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// caseVariant fails when a YAML key of section equals a key of live only
+// when case is ignored.
+func caseVariant(section string, yamlKeys []string, live map[string]any) error {
+	liveKeys := slices.Sorted(maps.Keys(live))
+	for _, y := range yamlKeys {
+		if _, exact := live[y]; exact {
+			continue
+		}
+		for _, l := range liveKeys {
+			if strings.EqualFold(l, y) {
+				return fmt.Errorf("imports: %s '%s' differs only in case from live '%s'; use the live spelling", section, y, l)
 			}
 		}
 	}
 	return nil
+}
+
+// checkPropertyCase fails the org stack when an org/custom-properties.yaml
+// name equals a live definition's name only when case is ignored. GitHub
+// matches property names case-insensitively (verified against the GitHub
+// REST API on 2026-12-05), so it is the same property; but the repository
+// values must be spelled as GitHub has the name (caseSections), and whether
+// a PUT under another spelling renames the property is not verified.
+func checkPropertyCase(dir string, ids imports.Map) error {
+	defs, _, err := repofile.CustomProperties(dir)
+	if err != nil {
+		return err
+	}
+	live, _ := ids["custom_properties"].(map[string]any)
+	return caseVariant("custom_properties", slices.Sorted(maps.Keys(defs)), live)
+}
+
+// typeChangeReplaces are the -replace arguments of an org plan: one per
+// org/custom-properties.yaml definition whose value_type differs from the
+// live one (types, from resolveImports). GitHub refuses to change a
+// definition's value_type (verified against the GitHub REST API on
+// 2026-12-05: PUT /orgs/{org}/properties/schema/{name} with another
+// value_type returns 422 "Unable to save '<name>'. Value type cannot be
+// changed.", with and without repository values), and provider v6.13.0
+// plans value_type in place, so the plan would fail at apply. A replace
+// deletes the definition, which clears its value on every repository, and
+// creates it under the new type; the repo stacks then set the values again
+// (their property_type is ForceNew). A replace is unsafe(replace) to
+// ClassifyStack. A lifecycle replace_triggered_by in the module would also
+// replace every definition being imported (adoption), since creating the
+// trigger counts as a change; the live type does not have that problem.
+func (e *engine) typeChangeReplaces(s Stack, types map[string]string) ([]string, error) {
+	if s.Kind != "org" || len(types) == 0 {
+		return nil, nil
+	}
+	defs, _, err := repofile.CustomProperties(e.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(defs)) {
+		if live, ok := types[name]; ok && live != defs[name].ValueType {
+			out = append(out, fmt.Sprintf("-replace=module.organization.github_organization_custom_properties.this[%q]", name))
+		}
+	}
+	return out, nil
 }
 
 // RecreatedError is an object whose ID in state differs from its live ID:
@@ -1423,7 +1518,7 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 			removePlanFiles(e.dir, s)
 		}
 	}()
-	if _, err := e.resolveImports(s); err != nil {
+	if _, _, _, err := e.resolveImports(s); err != nil {
 		return res, err
 	}
 	if res.stateBlob, err = e.stateBlob(s); err != nil {

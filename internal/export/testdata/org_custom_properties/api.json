@@ -1,0 +1,61 @@
+{
+  "/orgs/acme-org/properties/schema": [
+    {
+      "property_name": "tier",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/tier",
+      "source_type": "organization",
+      "value_type": "single_select",
+      "required": true,
+      "default_value": "internal",
+      "description": "Deployment tier",
+      "allowed_values": ["prod", "staging", "internal"],
+      "values_editable_by": "org_actors"
+    },
+    {
+      "property_name": "team",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/team",
+      "source_type": "organization",
+      "value_type": "string",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": null,
+      "values_editable_by": "org_actors",
+      "regex": "^[a-z-]+$"
+    },
+    {
+      "property_name": "langs",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/langs",
+      "source_type": "organization",
+      "value_type": "multi_select",
+      "required": false,
+      "default_value": null,
+      "description": "",
+      "allowed_values": ["go", "dart"],
+      "values_editable_by": "org_and_repo_actors"
+    },
+    {
+      "property_name": "public_ok",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/public_ok",
+      "source_type": "organization",
+      "value_type": "true_false",
+      "required": false,
+      "default_value": null,
+      "description": "Public repository allowed",
+      "allowed_values": null,
+      "values_editable_by": "org_actors",
+      "require_explicit_values": true
+    },
+    {
+      "property_name": "cost_center",
+      "url": "https://api.github.com/orgs/acme-org/properties/schema/cost_center",
+      "source_type": "enterprise",
+      "value_type": "string",
+      "required": false,
+      "default_value": null,
+      "description": null,
+      "allowed_values": null,
+      "values_editable_by": "org_actors"
+    }
+  ]
+}

@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/custom-properties.schema.json",
+  "title": "github-yaml org/custom-properties.yaml",
+  "description": "Orgs only. Custom property name -> definition. The file is optional; when present (even as {}) it is authoritative: a live organization-level definition that it does not list fails the org plan, and a definition removed from it is deleted on GitHub, which clears that property's values on every repository. Enterprise-level definitions are not managed. Names: letters, digits, _, -, $ and #, at most 75 characters (GitHub docs, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, data/reusables/repositories/custom-property-allowed-characters.md and content/organizations/managing-organization-settings/managing-custom-properties-for-repositories-in-your-organization.md; GitHub's REST description, github/rest-api-description@77e13304f13e3fa816cbb535784b439097f16446, gives no pattern). GitHub matches names case-insensitively (verified against the GitHub REST API on 2026-12-05): two names that differ only in case fail the plan (not github-yaml validate), and so does a name that differs from the live one only in case (use GitHub's spelling, as export writes it). A value_type change deletes and recreates the definition (GitHub cannot change a type), which clears its values on every repository until the repo stacks set them again.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[A-Za-z0-9_$#-]{1,75}$"
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/custom_property"
+  },
+  "$defs": {
+    "custom_property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value_type"
+      ],
+      "properties": {
+        "value_type": {
+          "enum": [
+            "string",
+            "single_select",
+            "multi_select",
+            "true_false",
+            "url"
+          ]
+        },
+        "allowed_values": {
+          "description": "single_select and multi_select only, and required for them: the values a repository may take, in order (at most 200).",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        "required": {
+          "description": "Every repository has a value: default_value when the repository sets none. Default false. Needs default_value, which in turn needs required: true. Not allowed (must be false) for true_false and multi_select, which cannot have a default_value here.",
+          "type": "boolean"
+        },
+        "default_value": {
+          "description": "Required when required is true, and allowed only then: GitHub refuses a default for a property that is not required (422 \"Validation failed: Default value must be empty\"; verified against the GitHub REST API on 2026-12-05). One value: one of allowed_values for single_select; any value for string and url. Not allowed for true_false and multi_select: provider integrations/github v6.13.0 reads the default of these types back as empty (go-github's DefaultValueString), so every plan would update it. For a true_false with a default, use single_select with allowed_values [\"true\", \"false\"]. This restriction lifts once the provider reads these defaults back.",
+          "$ref": "#/$defs/value"
+        },
+        "description": {
+          "type": "string"
+        },
+        "values_editable_by": {
+          "description": "Who may set the values on a repository. Omitted, the value GitHub has is kept (org_actors for a new definition); export writes it whenever GitHub reports it.",
+          "enum": [
+            "org_actors",
+            "org_and_repo_actors"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "value_type"
+            ],
+            "properties": {
+              "value_type": {
+                "enum": [
+                  "single_select",
+                  "multi_select"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "allowed_values"
+            ]
+          },
+          "else": {
+            "properties": {
+              "allowed_values": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "required",
+              "value_type"
+            ],
+            "properties": {
+              "required": {
+                "const": true
+              },
+              "value_type": {
+                "enum": [
+                  "string",
+                  "single_select",
+                  "url"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "default_value"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "required"
+            ],
+            "properties": {
+              "required": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "default_value": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "value_type"
+            ],
+            "properties": {
+              "value_type": {
+                "enum": [
+                  "true_false",
+                  "multi_select"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "required": {
+                "const": false
+              },
+              "default_value": false
+            }
+          }
+        }
+      ]
+    },
+    "value": {
+      "description": "A property value: printable ASCII except the double quote (GitHub docs, as for names above).",
+      "type": "string",
+      "pattern": "^[ !#-~]+$"
+    }
+  }
+}

@@ -456,6 +456,113 @@ func TestVariableNamesUppercase(t *testing.T) {
 	}
 }
 
+// org/custom-properties.yaml is checked against the custom-properties
+// schema: a valid file passes, and each broken definition is one problem at
+// the definition's path.
+func TestCustomPropertiesSchema(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	valid := "tier:\n  value_type: single_select\n  allowed_values: [prod, staging, internal]\n  required: true\n  default_value: internal\n  description: Deployment tier\n  values_editable_by: org_actors\n" +
+		"languages: {value_type: multi_select, allowed_values: [go, dart]}\n" +
+		"team: {value_type: string}\n" +
+		"public_ok: {value_type: true_false}\n" +
+		"public_ok_select: {value_type: single_select, allowed_values: [\"true\", \"false\"], required: true, default_value: \"false\"}\n" +
+		"docs_url: {value_type: url, values_editable_by: org_and_repo_actors}\n" +
+		"cost_center$#_-9: {value_type: string, required: false}\n"
+	if probs := tree(t, cp(valid)); len(probs) != 0 {
+		t.Fatalf("valid custom-properties.yaml: %+v", probs)
+	}
+	if probs := tree(t, cp("{}\n")); len(probs) != 0 {
+		t.Fatalf("empty custom-properties.yaml: %+v", probs)
+	}
+	for name, tc := range map[string]struct{ body, path string }{
+		"missing value_type":               {"tier: {description: x}\n", "/tier"},
+		"allowed_values on string":         {"team: {value_type: string, allowed_values: [a]}\n", "/team/allowed_values"},
+		"select without allowed_values":    {"tier: {value_type: single_select}\n", "/tier"},
+		"multi without allowed_values":     {"langs: {value_type: multi_select}\n", "/langs"},
+		"required without default_value":   {"team: {value_type: string, required: true}\n", "/team"},
+		"values_editable_by everyone":      {"team: {value_type: string, values_editable_by: everyone}\n", "/team/values_editable_by"},
+		"unknown key":                      {"team: {value_type: string, regex: x}\n", "/team"},
+		"unknown value_type":               {"team: {value_type: text}\n", "/team/value_type"},
+		"default with several values":      {"langs: {value_type: multi_select, allowed_values: [go], default_value: [go]}\n", "/langs/default_value"},
+		"true_false default not a boolean": {"ok: {value_type: true_false, default_value: \"yes\"}\n", "/ok/default_value"},
+		"true_false with a default":        {"ok: {value_type: true_false, default_value: \"false\"}\n", "/ok/default_value"},
+		"multi_select with a default":      {"langs: {value_type: multi_select, allowed_values: [go], default_value: go}\n", "/langs/default_value"},
+		"required true_false":              {"ok: {value_type: true_false, required: true}\n", "/ok/required"},
+		"required multi_select":            {"langs: {value_type: multi_select, allowed_values: [go], required: true}\n", "/langs/required"},
+		"name with a space":                {"\"cost center\": {value_type: string}\n", ""},
+		"name over 75 characters":          {strings.Repeat("a", 76) + ": {value_type: string}\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(tc.body)))
+			if p.File != "org/custom-properties.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/custom-properties.yaml at %q", p, tc.path)
+			}
+		})
+	}
+}
+
+// GitHub refuses a default_value on a definition that is not required (422
+// "Validation failed: Default value must be empty", verified against the
+// GitHub REST API on 2026-12-05): default_value needs required: true, and
+// validate says so at default_value.
+func TestCustomPropertiesDefaultNeedsRequired(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	for name, body := range map[string]string{
+		"required left out":   "team: {value_type: string, default_value: core}\n",
+		"required false":      "team: {value_type: string, required: false, default_value: core}\n",
+		"single_select":       "tier: {value_type: single_select, allowed_values: [a, b], default_value: a}\n",
+		"url, required false": "docs: {value_type: url, required: false, default_value: \"https://example.test\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(body)))
+			if p.File != "org/custom-properties.yaml" || !strings.HasSuffix(p.Path, "/default_value") || p.Warning {
+				t.Fatalf("got %+v, want an error at default_value", p)
+			}
+			for _, w := range []string{"required: true", "Default value must be empty"} {
+				if !strings.Contains(p.Message, w) {
+					t.Errorf("message %q lacks %q", p.Message, w)
+				}
+			}
+		})
+	}
+}
+
+// A true_false or multi_select definition cannot have a default_value (nor,
+// so, be required): provider v6.13.0 reads such a default back as "" and
+// plans an update on every run. validate says why and what to use instead,
+// not the schema library's generic text.
+func TestCustomPropertiesNoDefaultMessage(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	for name, tc := range map[string]struct{ body, path, typ, workaround string }{
+		"true_false default":   {"ok: {value_type: true_false, default_value: \"false\"}\n", "/ok/default_value", "true_false", `single_select with allowed_values ["true", "false"]`},
+		"multi_select default": {"langs: {value_type: multi_select, allowed_values: [go, dart], default_value: [go, dart]}\n", "/langs/default_value", "multi_select", "single_select"},
+		"true_false required":  {"ok: {value_type: true_false, required: true}\n", "/ok/required", "true_false", `single_select with allowed_values ["true", "false"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(tc.body)))
+			if p.Path != tc.path {
+				t.Fatalf("got %+v, want a problem at %q", p, tc.path)
+			}
+			for _, w := range []string{tc.typ, "v6.13.0", "every", tc.workaround} {
+				if !strings.Contains(p.Message, w) {
+					t.Errorf("message %q lacks %q", p.Message, w)
+				}
+			}
+		})
+	}
+	// Both keys set: one problem each, still with the reason.
+	probs := tree(t, cp("ok: {value_type: true_false, required: true, default_value: \"false\"}\n"))
+	if len(probs) != 2 || probs[0].Path != "/ok/default_value" || probs[1].Path != "/ok/required" {
+		t.Fatalf("got %+v, want problems at /ok/default_value and /ok/required", probs)
+	}
+}
+
 // github-yaml.yaml: state.mode and repos.visibility are accepted; backend is
 // required for s3 (also when state is absent) and refused for git; unknown
 // keys and values under state and repos are problems.

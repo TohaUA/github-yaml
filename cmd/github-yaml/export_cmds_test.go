@@ -224,6 +224,38 @@ func TestExportCommandOrg(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
 		t.Errorf("export wrote imports/: %v", err)
 	}
+	// org_base has no custom property definition: no file.
+	if _, err := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export wrote org/custom-properties.yaml without a definition: %v", err)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+}
+
+// An org with an organization-level custom property definition gets
+// org/custom-properties.yaml, and the tree validates.
+func TestExportCommandOrgCustomProperties(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "org_base", map[string]string{
+		"/orgs/acme-org/properties/schema": `[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["prod","internal"],"required":true,"default_value":"internal"},{"property_name":"cost_center","source_type":"enterprise","value_type":"string"}]`,
+	})
+	dir := writeTree(t, map[string]string{})
+	if code, out, errs := do("export", "--org", "--protected-admins", "Admin1", "--dir", dir); code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	for _, f := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml", "org/custom-properties.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil {
+			t.Error(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "org", "custom-properties.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tier:") || strings.Contains(string(b), "cost_center") {
+		t.Errorf("custom-properties.yaml:\n%s", b)
+	}
 	if code, out, _ := do("validate", "--dir", dir); code != 0 {
 		t.Errorf("exported tree does not validate: %s", out)
 	}
@@ -1405,5 +1437,91 @@ func TestInitCommand_NextStepLine(t *testing.T) {
 		if strings.Contains(out, "then export") {
 			t.Errorf("%q: still says then export: %q", args, out)
 		}
+	}
+}
+
+// cpSchema is an organization with two organization-level definitions and
+// an enterprise-level one; langs (multi_select) has a default, which an
+// opted-in export refuses.
+const cpSchema = `[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["prod","internal"],"required":true,"default_value":"internal","values_editable_by":"org_actors"},` +
+	`{"property_name":"langs","source_type":"organization","value_type":"multi_select","allowed_values":["go","dart"],"default_value":["go","dart"]},` +
+	`{"property_name":"cost_center","source_type":"enterprise","value_type":"string"}]`
+
+// Custom properties are opt-in: a config repo adopted without
+// org/custom-properties.yaml exports, checks and records unsupported items
+// exactly as before custom properties were managed, whatever GitHub has: no
+// custom_properties in repo files, no org file, the old `org custom
+// properties: N (not managed)` line, and never a failure on a definition
+// the YAML could not express.
+func TestExportCustomProperties_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/orgs/acme-org/properties/schema", cpSchema)
+	set("/repos/acme-org/a/properties/values", `[{"property_name":"tier","value":"prod"}]`)
+
+	mustExport(t, "--repo", "a", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "repos", "a.yaml")); strings.Contains(got, "custom_properties") {
+		t.Errorf("repos/a.yaml has custom_properties without the opt-in:\n%s", got)
+	}
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export --org wrote org/custom-properties.yaml without the opt-in: %v", err)
+	}
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "org: org custom properties: 3 (not managed)\n"; got != want {
+		t.Errorf("unsupported.txt %q, want %q", got, want)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check-unsupported: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// Opted in: a fresh adoption (no org/org.yaml yet) writes
+// org/custom-properties.yaml when the organization has definitions, which
+// opts the config repo in, so the repo export that follows writes the
+// values. export --check then
+// compares custom-properties.yaml, also when the organization has no
+// definition left (an opted-in export always writes the file).
+func TestExportCustomProperties_OptedIn(t *testing.T) {
+	none := strings.Replace(cpSchema, `"default_value":["go","dart"]`, `"default_value":null`, 1)
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema":    none,
+		"/repos/acme-org/a/properties/values": `[{"property_name":"tier","value":"prod"},{"property_name":"langs","value":["dart"]}]`,
+	}, "a")
+	cp := readFile(t, filepath.Join(dir, "org", "custom-properties.yaml"))
+	if !strings.Contains(cp, "langs:") || strings.Count(cp, "default_value:") != 1 || strings.Contains(cp, "cost_center") {
+		t.Errorf("org/custom-properties.yaml:\n%s", cp)
+	}
+	a := readFile(t, filepath.Join(dir, "repos", "a.yaml"))
+	if !strings.Contains(a, "custom_properties:") || !strings.Contains(a, "tier: prod") {
+		t.Errorf("repos/a.yaml lacks its values:\n%s", a)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set("/orgs/acme-org/properties/schema", `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/custom-properties.yaml\n") {
+		t.Errorf("definitions gone: code %d out %q, want differs: org/custom-properties.yaml", code, out)
+	}
+}
+
+// Opted in, a multi_select (or true_false) default fails export --org,
+// naming the property and the single_select workaround: provider v6.13.0
+// reads such a default back as empty, so it would plan an update every run.
+func TestExportCustomProperties_OptedInNoDefaultTypeFails(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	if err := os.WriteFile(filepath.Join(dir, "org", "custom-properties.yaml"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set("/orgs/acme-org/properties/schema", cpSchema)
+	code, _, errs := do("export", "--org", "--dir", dir)
+	if code == 0 || !strings.Contains(errs, "custom property langs: a multi_select property with a default_value cannot be managed") || !strings.Contains(errs, "single_select") {
+		t.Errorf("code %d err %q, want a failure naming langs", code, errs)
 	}
 }

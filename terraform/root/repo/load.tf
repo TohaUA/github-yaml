@@ -34,6 +34,7 @@ locals {
   keyed_sections = [
     "rulesets", "branch_protections", "deploy_keys", "variables",
     "environments", "environment_branch_patterns", "labels",
+    "custom_properties",
   ]
   # access: one level deep, its collaborators/teams maps merged by key.
   structured = concat(local.object_sections, local.keyed_sections, ["access"])
@@ -92,7 +93,19 @@ locals {
     if contains(keys(local.d), "access") || contains(keys(local.r), "access")
   }
 
-  effective = merge(local.plain, local.sections, local.keyed, local.access, {
+  # custom_properties values become lists of strings, the module's type: a
+  # scalar is one element, a boolean "true"/"false" (tostring). Whether a
+  # list was given for a single-value property, or a scalar for multi_select,
+  # is checked by `github-yaml validate` on the files; the module checks the
+  # list length.
+  custom_properties = {
+    for k in ["custom_properties"] : k => {
+      for name, v in local.keyed[k] : name => can(tostring(v)) ? [tostring(v)] : [for x in v : tostring(x)]
+    }
+    if contains(keys(local.keyed), k)
+  }
+
+  effective = merge(local.plain, local.sections, local.keyed, local.access, local.custom_properties, {
     for k in ["labels"] : k => merge(jsondecode(var.dependabot_labels_json), local.keyed[k]) if local.labels_managed
   })
 
@@ -114,4 +127,17 @@ locals {
   org_settings = lookup(yamldecode(local.org_yaml), "settings", null)
 
   org_forbids_private_forking = local.org_settings == null ? false : lookup(local.org_settings, "members_can_fork_private_repositories", null) == false
+}
+
+# org/custom-properties.yaml: property name -> value_type, for the module's
+# github_repository_custom_property (create needs the type). Read for an org
+# owner only, as org.yaml above; absent means no property is defined.
+locals {
+  custom_properties_path = "${var.config_dir}/org/custom-properties.yaml"
+  custom_properties_text = var.owner_kind == "org" && fileexists(local.custom_properties_path) ? file(local.custom_properties_path) : ""
+  custom_properties_yaml = trimspace(join("\n", [
+    for l in split("\n", local.custom_properties_text) : l if length(regexall("^\\s*#", l)) == 0
+  ])) == "" ? "{}" : local.custom_properties_text
+
+  custom_property_types = { for name, p in yamldecode(local.custom_properties_yaml) : name => p.value_type }
 }

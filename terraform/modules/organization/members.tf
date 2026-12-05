@@ -9,6 +9,10 @@ locals {
   # be ambiguous.
   team_slug_case_duplicates    = [for lk, slugs in { for k in keys(var.teams) : lower(k) => k... } : lk if length(slugs) > 1]
   runner_group_case_duplicates = [for lk, names in { for k in keys(var.runner_groups) : lower(k) => k... } : lk if length(names) > 1]
+  # GitHub matches custom property names case-insensitively (verified
+  # against the GitHub REST API on 2026-12-05), so two names that differ
+  # only in case would be one property.
+  custom_property_case_duplicates = [for lk, names in { for k in keys(var.custom_properties) : lower(k) => k... } : lk if length(names) > 1]
   team_case_duplicates = flatten([
     for slug, t in var.teams : [
       for lk, roles in { for k, v in t.members : lower(k) => v... } : "${slug}: ${lk}" if length(roles) > 1
@@ -39,6 +43,10 @@ resource "terraform_data" "guard" {
     precondition {
       condition     = length(local.runner_group_case_duplicates) == 0
       error_message = "runner-groups.yaml lists group names that differ only in case: ${join(", ", local.runner_group_case_duplicates)}."
+    }
+    precondition {
+      condition     = length(local.custom_property_case_duplicates) == 0
+      error_message = "custom-properties.yaml lists property names that differ only in case: ${join(", ", local.custom_property_case_duplicates)}."
     }
     precondition {
       condition     = length(local.protected_missing) == 0

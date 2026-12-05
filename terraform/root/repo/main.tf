@@ -5,6 +5,7 @@ module "repository" {
   owner_kind = var.owner_kind
   config     = local.effective
 
+  custom_property_types       = local.custom_property_types
   org_forbids_private_forking = local.org_forbids_private_forking
   keep_security_updates       = local.keep_security_updates
 

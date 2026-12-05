@@ -3,7 +3,9 @@
 # Keyed entries are kept only for instances the module creates: an import
 # into a target that is not configured fails with "Configuration for import
 # target does not exist". Every live member, team or runner group the YAML
-# does not declare is listed in output.unmanaged.
+# does not declare is listed in output.unmanaged, and every live
+# organization-level custom property definition while
+# org/custom-properties.yaml exists (absent, the file is not authoritative).
 #
 # Import IDs (provider v6.13.0):
 #   settings            organization ID (numeric)
@@ -11,6 +13,7 @@
 #   teams               team ID or team slug
 #   team_members        team slug or team ID
 #   runner_groups       runner group ID (numeric)
+#   custom_properties   property name
 #   actions_permissions organization name
 
 locals {
@@ -20,10 +23,11 @@ locals {
   import_single = ["settings", "actions_permissions"]
 
   import_instance_keys = {
-    memberships   = keys(local.members)
-    teams         = keys(local.teams)
-    team_members  = [for slug, t in local.teams : slug if length(merge(lookup(t, "members", null))) > 0]
-    runner_groups = keys(local.runner_groups)
+    memberships       = keys(local.members)
+    teams             = keys(local.teams)
+    team_members      = [for slug, t in local.teams : slug if length(merge(lookup(t, "members", null))) > 0]
+    runner_groups     = keys(local.runner_groups)
+    custom_properties = keys(local.custom_properties)
   }
 
   # Logins and slugs are case-insensitive on GitHub, and a team's or runner
@@ -39,12 +43,19 @@ locals {
     for k, wanted in local.import_instance_keys : k => { for w in wanted : lower(w) => w... }
   }
 
+  # Sections whose entry is left out of import_keys when nothing of it is
+  # imported: custom_properties is opt-in (custom-properties.yaml), and a
+  # config repo that has not opted in must keep the output it had before.
+  import_omit_empty = ["custom_properties"]
+
   import_keys = merge(
     { for k in local.import_single : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) },
     {
       for k, wanted in local.import_instance_keys : k => {
         for name, id in local.imports_raw[k] : name => id if contains(wanted, name)
-      } if contains(keys(local.imports_raw), k) && !contains(local.import_case_insensitive, k)
+        } if contains(keys(local.imports_raw), k) && !contains(local.import_case_insensitive, k) && (
+        !contains(local.import_omit_empty, k) || length(setintersection(keys(local.imports_raw[k]), wanted)) > 0
+      )
     },
     {
       for k in local.import_case_insensitive : k => {
@@ -58,14 +69,29 @@ locals {
   import_one = { for k in local.import_single : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
 
   # Live members, teams and runner groups that the YAML does not declare,
-  # compared on lower(). team_members never appears: a team without a
-  # members key leaves its membership unmanaged by design.
-  unmanaged = sort(flatten([
-    for k in ["memberships", "teams", "runner_groups"] : [
-      for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
-      if !contains(keys(local.import_wanted_lc[k]), lower(name))
-    ]
-  ]))
+  # compared on lower(), and, while custom-properties.yaml exists, live
+  # custom property definitions, compared exactly, as the import above
+  # matches them. GitHub matches property names case-insensitively (verified
+  # against the GitHub REST API on 2026-12-05), but the engine refuses a
+  # YAML name that differs from a live one only in case before this root
+  # runs (checkPropertyCase, internal/runner): repository values must be
+  # spelled as GitHub has the name, since provider v6.13.0 reads them back
+  # by the exact name. A live name the import does not match must not pass
+  # unreported.
+  # team_members never appears: a team without a members key leaves its
+  # membership unmanaged by design.
+  unmanaged = sort(concat(
+    flatten([
+      for k in ["memberships", "teams", "runner_groups"] : [
+        for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
+        if !contains(keys(local.import_wanted_lc[k]), lower(name))
+      ]
+    ]),
+    [
+      for name in keys(lookup(local.imports_raw, "custom_properties", {})) : "custom_properties[${name}]"
+      if local.custom_properties_present && !contains(local.import_instance_keys.custom_properties, name)
+    ],
+  ))
 }
 
 output "import_keys" {
@@ -74,7 +100,7 @@ output "import_keys" {
 }
 
 output "unmanaged" {
-  description = "Sorted <section>[<key>] of every live member, team or runner group that the YAML does not declare (compared case-insensitively)."
+  description = "Sorted <section>[<key>] of every live member, team, runner group or (while custom-properties.yaml exists) custom property definition that the YAML does not declare (compared case-insensitively; custom property names exactly)."
   value       = local.unmanaged
 }
 

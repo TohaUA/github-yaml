@@ -96,3 +96,9 @@ import {
   to       = module.repository.github_repository_environment_deployment_policy.this[each.key]
   id       = each.value
 }
+
+import {
+  for_each = lookup(local.import_keys, "custom_properties", {})
+  to       = module.repository.github_repository_custom_property.this[each.key]
+  id       = each.value
+}

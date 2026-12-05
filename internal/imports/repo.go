@@ -6,7 +6,8 @@
 //
 // It owns the endpoint walk of the keyed sections (rulesets, classic branch
 // protections, deploy keys, variables, environments and their deployment
-// policies, labels; org members, teams, team members and runner groups) together
+// policies, labels, custom property values; org members, teams, team
+// members, runner groups and custom property definitions) together
 // with the skip rules for objects the contract cannot model. The singletons
 // (repository, branch_default, collaborators, actions_permissions,
 // workflow_permissions, dependabot_security_updates and vulnerability_alerts
@@ -578,4 +579,64 @@ func Environments(ctx context.Context, c *ghapi.Client, owner, repo string) ([]E
 		en.Policies = pols
 	}
 	return list, nil
+}
+
+// RepoCustomPropertyImports adds the custom_properties section to the
+// import map of an organization's repository that Repo found: every
+// non-null live value keyed by property name, import ID
+// <owner>:<repo>:<property>; the root keeps the names the effective config
+// lists. It returns the values it read (CustomPropertyValues), which the
+// runner's unlisted-value gate reuses. Custom properties are opt-in: the
+// runner calls it only while org/custom-properties.yaml exists. An archived
+// repository is read like any other: GitHub accepts property value writes
+// on an archived repository (verified against the GitHub REST API on
+// 2026-12-05). An error names the section and leaves ids unchanged.
+func RepoCustomPropertyImports(ctx context.Context, c *ghapi.Client, owner, repo string, ids Map) (map[string][]string, error) {
+	vals, err := CustomPropertyValues(ctx, c, owner, repo)
+	if err != nil {
+		return nil, fmt.Errorf("imports: custom_properties: %w", err)
+	}
+	m := map[string]any{}
+	for name := range vals {
+		m[name] = owner + ":" + repo + ":" + name
+	}
+	if len(m) > 0 {
+		ids["custom_properties"] = m
+	}
+	return vals, nil
+}
+
+// CustomPropertyValues reads GET /repos/{owner}/{repo}/properties/values:
+// property name -> value(s), a single value as a one-element list. Null
+// values are left out. Whether GitHub reports a value that is only the
+// property's default_value here (and so whether it is "set") is not
+// verified live; callers treat a value equal to the default as the default.
+func CustomPropertyValues(ctx context.Context, c *ghapi.Client, owner, repo string) (map[string][]string, error) {
+	var raw []struct {
+		Name  string          `json:"property_name"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := GetJSON(ctx, c, "/repos/"+seg(owner)+"/"+seg(repo)+"/properties/values", &raw); err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, r := range raw {
+		v := bytes.TrimSpace(r.Value)
+		switch {
+		case len(v) == 0 || string(v) == "null":
+		case v[0] == '[':
+			var list []string
+			if err := json.Unmarshal(v, &list); err != nil {
+				return nil, fmt.Errorf("custom property %s: value: %w", r.Name, err)
+			}
+			out[r.Name] = list
+		default:
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, fmt.Errorf("custom property %s: value: %w", r.Name, err)
+			}
+			out[r.Name] = []string{s}
+		}
+	}
+	return out, nil
 }

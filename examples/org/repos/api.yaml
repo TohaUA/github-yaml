@@ -38,3 +38,6 @@ environments:
     branch_policy: protected
 environment_branch_patterns:
   production: [main, release/*]
+custom_properties:          # values of org/custom-properties.yaml properties
+  tier: production
+  languages: [go]

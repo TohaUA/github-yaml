@@ -10,7 +10,7 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `op.env` | `op://` references for the credentials, never values |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
-| `org/` | `org.yaml`, `members.yaml`, `teams.yaml`, `runner-groups.yaml` |
+| `org/` | `org.yaml`, `members.yaml`, `teams.yaml`, `runner-groups.yaml`, and optionally `custom-properties.yaml` (authoritative when present) |
 | `unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
 
