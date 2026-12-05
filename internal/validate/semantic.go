@@ -50,6 +50,11 @@ import (
 //     (repofile.Merged) that teams.yaml does not list, ignoring case, is an
 //     error: teams.yaml is authoritative, and the org stack applies before
 //     the repo stacks, so the repo apply would fail on the missing team.
+//   - custom_properties (repofile.Merged, against org/custom-properties.yaml):
+//     a select value outside the property's allowed_values and a scalar for
+//     a multi_select property are errors (customPropertyProblems). For a
+//     kind user config repo, custom_properties in defaults.yaml and the file
+//     org/custom-properties.yaml are errors (custom properties are org-only).
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 //
@@ -57,6 +62,8 @@ import (
 // are an error on the later one (CaseCollisions).
 func Semantic(dir string, opts Options) []Problem {
 	probs := defaultsProblems(dir)
+	kind := ownerKind(dir)
+	probs = append(probs, userCustomPropertyProblems(dir, kind)...)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
 		return probs
@@ -72,8 +79,8 @@ func Semantic(dir string, opts Options) []Problem {
 		probs = append(probs, Problem{File: "repos/" + c[1] + ".yaml",
 			Message: fmt.Sprintf("file name equals repos/%s.yaml ignoring case; GitHub repository names are case-insensitive, so both files name one repository", c[0])})
 	}
-	kind := ownerKind(dir)
 	teams, teamsManaged := orgTeams(dir, kind)
+	defs := customPropertyDefs(dir)
 	for _, r := range repos {
 		m, err := repofile.Effective(dir, r)
 		if err != nil {
@@ -92,6 +99,9 @@ func Semantic(dir string, opts Options) []Problem {
 		probs = append(probs, moduleRuleProblems(dir, r, file, kind)...)
 		if teamsManaged {
 			probs = append(probs, accessTeamProblems(dir, r, file, teams)...)
+		}
+		if kind == "org" {
+			probs = append(probs, customPropertyProblems(dir, r, file, defs)...)
 		}
 		if m.Archived {
 			alerts, updates := archivedSecuritySet(dir, r)
@@ -309,4 +319,75 @@ func InScope(scope, vis string) bool {
 		return vis != "public"
 	}
 	return true
+}
+
+// userCustomPropertyProblems refuses custom properties for a kind user
+// config repo: GitHub's custom property endpoints are org-only. A repo file
+// that sets or inherits custom_properties is reported by moduleRuleProblems;
+// this covers defaults.yaml itself and org/custom-properties.yaml.
+func userCustomPropertyProblems(dir, kind string) []Problem {
+	if kind != "user" {
+		return nil
+	}
+	var probs []Problem
+	if b, err := os.ReadFile(filepath.Join(dir, "defaults.yaml")); err == nil {
+		var d map[string]any
+		if yaml.Unmarshal(b, &d) == nil {
+			if cp, _ := d["custom_properties"].(map[string]any); len(cp) > 0 {
+				probs = append(probs, Problem{File: "defaults.yaml", Path: "/custom_properties",
+					Message: "custom_properties is only allowed for org owners."})
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml")); err == nil {
+		probs = append(probs, Problem{File: "org/custom-properties.yaml", Message: "custom properties are only allowed for org owners"})
+	}
+	return probs
+}
+
+// customPropertyProblems checks the effective custom_properties of repo
+// against the definitions of org/custom-properties.yaml: a multi_select
+// value must be a list, and a select value must be one of allowed_values.
+// An undefined property, a list for a single-value property and a
+// true_false value are moduleRuleProblems' (the module checks them too).
+func customPropertyProblems(dir, repo, file string, defs map[string]customPropertyDef) []Problem {
+	m, err := repofile.Merged(dir, repo)
+	if err != nil {
+		return nil
+	}
+	cps, _ := m["custom_properties"].(map[string]any)
+	var probs []Problem
+	for _, name := range sortedKeys(cps) {
+		d, ok := defs[name]
+		if !ok {
+			continue
+		}
+		path := ptr("/custom_properties", name)
+		var values []string
+		switch v := cps[name].(type) {
+		case []any:
+			for _, x := range v {
+				if s, ok := x.(string); ok {
+					values = append(values, s)
+				}
+			}
+		case string:
+			if d.ValueType == "multi_select" {
+				probs = append(probs, Problem{File: file, Path: path,
+					Message: fmt.Sprintf("custom_properties.%s: multi_select takes a list", name)})
+				continue
+			}
+			values = []string{v}
+		}
+		if d.ValueType != "single_select" && d.ValueType != "multi_select" {
+			continue
+		}
+		for _, v := range values {
+			if !slices.Contains(d.AllowedValues, v) {
+				probs = append(probs, Problem{File: file, Path: path,
+					Message: fmt.Sprintf("custom_properties.%s: %s is not one of %s", name, v, strings.Join(d.AllowedValues, ", "))})
+			}
+		}
+	}
+	return probs
 }

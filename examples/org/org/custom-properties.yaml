@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/custom-properties.schema.json
+# Org-level custom property definitions; repos set values under
+# custom_properties in their own file or defaults.yaml. The file is
+# authoritative: a definition removed here is deleted on GitHub.
+tier:
+  value_type: single_select
+  allowed_values: [production, internal, experimental]
+  required: true
+  default_value: internal
+  description: How critical the repository is
+team:
+  value_type: string
+  description: Owning team
+languages:
+  value_type: multi_select
+  allowed_values: [go, typescript, python]

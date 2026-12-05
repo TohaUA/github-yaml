@@ -62,7 +62,8 @@
   "/orgs/acme-org/properties/schema": [
     {
       "property_name": "team",
-      "value_type": "string"
+      "value_type": "string",
+      "source_type": "enterprise"
     }
   ],
   "/orgs/acme-org/actions/runner-groups": {

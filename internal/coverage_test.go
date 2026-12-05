@@ -60,6 +60,7 @@ var moduleResources = []moduleResource{
 	{file: "repository/rulesets.tf", typ: "github_repository_ruleset"},
 	{file: "repository/security.tf", typ: "github_repository_dependabot_security_updates"},
 	{file: "repository/vulnerability_alerts.tf", typ: "github_repository_vulnerability_alerts"},
+	{file: "repository/custom_properties.tf", typ: "github_repository_custom_property"},
 	{file: "repository/pages.tf", typ: "github_repository_pages"},
 	{file: "repository/variables_env.tf", typ: "github_actions_variable"},
 	{file: "repository/variables_env.tf", typ: "github_repository_environment"},
@@ -69,6 +70,7 @@ var moduleResources = []moduleResource{
 	{file: "organization/actions.tf", typ: "github_actions_organization_permissions"},
 	{file: "organization/members.tf", typ: "github_membership"},
 	{file: "organization/runner_groups.tf", typ: "github_actions_runner_group"},
+	{file: "organization/custom_properties.tf", typ: "github_organization_custom_properties"},
 	{file: "organization/settings.tf", typ: "github_organization_settings"},
 	{file: "organization/teams.tf", typ: "github_team", left: map[string]string{
 		"create_default_maintainer": "create-time only; import sets false, the unset value (v6.13.0 resource_github_team.go Import)",

@@ -1,0 +1,14 @@
+{
+  "actions_permissions": "acme-org",
+  "custom_properties": {
+    "langs": "langs",
+    "public_ok": "public_ok",
+    "team": "team",
+    "tier": "tier"
+  },
+  "memberships": {
+    "Admin1": "acme-org:Admin1",
+    "user2": "acme-org:user2"
+  },
+  "settings": "1000001"
+}

@@ -222,6 +222,7 @@ const (
 	ReasonPermissionRaised    = "permission-raised"
 	ReasonCommunityLoosened   = "community-loosened"
 	ReasonAlertsDisabled      = "alerts-disabled"
+	ReasonPropertyChanged     = "property-changed"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
 	ReasonUnreadable = "unreadable"
@@ -230,7 +231,7 @@ const (
 var reasonOrder = []string{
 	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
-	ReasonAlertsDisabled, ReasonSelf,
+	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonSelf,
 }
 
 // strictness says, for one object of a plan (a resource or a nested block),
@@ -523,6 +524,14 @@ var forkPRApprovalStrictness = map[string]int{
 //     DisableVulnerabilityAlerts when enabled is false, and an existing
 //     repository without the resource (one being unarchived, or archived on
 //     GitHub only) may have alerts on;
+//   - property-changed: an update of a github_organization_custom_properties
+//     definition that changes (or leaves unknown) value_type, required,
+//     default_value or values_editable_by, or that removes an
+//     allowed_values entry: each can change or clear values on every
+//     repository, or who may set them. Adding an allowed value, reordering
+//     them and changing the description are safe. A value_type change is
+//     normally planned as a replace (typeChangeReplaces), which is replace;
+//     value_type is listed for a plan made without it;
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository names are api.Repo and the
@@ -624,6 +633,10 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				(ch.After["enabled"] != true || anyTrue(ch.AfterUnknown["enabled"])) {
 				found[ReasonAlertsDisabled] = true
 			}
+		case "github_organization_custom_properties":
+			if updates && propertyChanged(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonPropertyChanged] = true
+			}
 		case "github_repository_collaborators":
 			if (deletes || updates) && (lost(ch.Before, ch.After, ch.AfterUnknown, "user", "username") ||
 				lost(ch.Before, ch.After, ch.AfterUnknown, "team", "team_id")) {
@@ -655,6 +668,29 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 		}
 	}
 	return len(reasons) == 0, reasons
+}
+
+// propertyChanged reports a custom property definition update that is not
+// review-free (ClassifyStack's property-changed).
+func propertyChanged(before, after, afterUnknown map[string]any) bool {
+	for _, k := range []string{"value_type", "required", "default_value", "values_editable_by", "allowed_values"} {
+		if anyTrue(afterUnknown[k]) {
+			return true
+		}
+	}
+	for _, k := range []string{"value_type", "required", "default_value", "values_editable_by"} {
+		if !reflect.DeepEqual(before[k], after[k]) {
+			return true
+		}
+	}
+	was, _ := before["allowed_values"].([]any)
+	now, _ := after["allowed_values"].([]any)
+	for _, v := range was {
+		if !slices.Contains(now, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // lost reports whether the set block attribute attr (a list of objects)

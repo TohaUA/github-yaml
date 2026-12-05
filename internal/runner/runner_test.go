@@ -24,10 +24,11 @@ import (
 // orgFiles is a valid org config whose YAML matches orgRoutes.
 func orgFiles(extra map[string]string) map[string]string {
 	f := map[string]string{
-		"org/org.yaml":           "@org protected_admins: [admin1]\n",
-		"org/members.yaml":       "@members admin1: admin\njdoe: member\n",
-		"org/teams.yaml":         "@teams core:\n  name: Core\n",
-		"org/runner-groups.yaml": "@runner-groups ci:\n  visibility: all\n",
+		"org/org.yaml":               "@org protected_admins: [admin1]\n",
+		"org/members.yaml":           "@members admin1: admin\njdoe: member\n",
+		"org/teams.yaml":             "@teams core:\n  name: Core\n",
+		"org/runner-groups.yaml":     "@runner-groups ci:\n  visibility: all\n",
+		"org/custom-properties.yaml": "@custom-properties tier:\n  value_type: string\n",
 	}
 	for k, v := range extra {
 		f[k] = v
@@ -40,6 +41,7 @@ func orgRoutes(e *env) {
 	e.gh.routes["/orgs/acme-org/teams"] = `[{"slug":"Core","name":"Core"}]`
 	e.gh.routes["/orgs/acme-org/actions/runner-groups"] = `{"total_count":2,"runner_groups":[{"name":"Default","default":true},{"name":"CI"}]}`
 	e.gh.routes["/orgs/acme-org"] = `{"login":"acme-org","id":1000001,"plan":{"name":"team","seats":10,"filled_seats":2}}`
+	e.gh.routes["/orgs/acme-org/properties/schema"] = `[{"property_name":"tier","source_type":"organization","value_type":"string"},{"property_name":"cost_center","source_type":"enterprise","value_type":"string"}]`
 	e.gh.routes["/graphql"] = graphQLEmpty // the org's import walk reads team members
 }
 

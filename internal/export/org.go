@@ -9,6 +9,7 @@ import (
 
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
 // Organization export: endpoint -> file and key.
@@ -22,11 +23,15 @@ import (
 //	GET /orgs/{org}/actions/runner-groups          runner-groups.yaml (Default and inherited skipped)
 //	GET /orgs/{org}/actions/permissions            org.yaml actions.enabled_repositories, allowed_actions
 //	GET /orgs/{org}/actions/permissions/selected-actions  org.yaml actions.selected (allowed_actions: selected)
-//	GET /orgs/{org}/rulesets, /hooks, /actions/variables, /actions/secrets, /properties/schema
+//	GET /orgs/{org}/properties/schema              opted in (Properties): custom-properties.yaml
+//	                                               (organization-level definitions; enterprise-
+//	                                               level ones counted); otherwise a count only
+//	GET /orgs/{org}/rulesets, /hooks, /actions/variables, /actions/secrets
 //	                                               counts only, reported as unsupported
 //
-// Members, teams, team members and runner groups come from internal/imports'
-// endpoint walk, the one `plan` resolves the org's import map from.
+// Members, teams, team members, runner groups and custom properties come
+// from internal/imports' endpoint walk, the one `plan` resolves the org's
+// import map from.
 //
 // org.yaml settings: github_organization_settings argument <- GET /orgs/{org}
 // field. The provider's Read (resource_github_organization_settings.go,
@@ -71,22 +76,45 @@ var orgSettingFields = []struct {
 }
 
 type orgExport struct {
-	f    fetcher
-	org  string
-	base string
-	uns  []string
+	f     fetcher
+	org   string
+	base  string
+	props Properties
+	uns   []string
 }
+
+// Properties is how an org export treats custom property definitions.
+// Custom properties are opt-in (README "Export, init and upgrade"): a
+// config repo is opted in while org/custom-properties.yaml exists, and the
+// caller (cmd/github-yaml) decides from that.
+type Properties int
+
+const (
+	// PropertiesOff: not opted in. The definitions are only counted, in the
+	// unsupported line `org custom properties: N (not managed)`, as before
+	// custom properties were managed; no file is written, and no definition
+	// fails the export.
+	PropertiesOff Properties = iota
+	// PropertiesAdopt: the first export of an org (no org/org.yaml yet).
+	// org/custom-properties.yaml is written when the organization has an
+	// organization-level definition, which opts the config repo in.
+	PropertiesAdopt
+	// PropertiesOn: opted in. org/custom-properties.yaml is always written
+	// ({} without a definition), so export --check compares it.
+	PropertiesOn
+)
 
 func (e *orgExport) report(format string, args ...any) {
 	e.uns = append(e.uns, fmt.Sprintf(format, args...))
 }
 
-// Org exports an organization as org/{org,members,teams,runner-groups}.yaml
-// (keys are those paths) and the unsupported list. Every login in
-// protectedAdmins must be an org admin; it is written with GitHub's casing.
-// It only reads (REST GET, read-only GraphQL).
-func Org(c *ghapi.Client, org string, protectedAdmins []string) (files map[string][]byte, unsupported []string, err error) {
-	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org)}
+// Org exports an organization as org/{org,members,teams,runner-groups}.yaml,
+// plus org/custom-properties.yaml as props says (keys are those paths), and
+// the unsupported list. Every login in protectedAdmins must be an org
+// admin; it is written with GitHub's casing. It only reads (REST GET,
+// read-only GraphQL).
+func Org(c *ghapi.Client, org string, protectedAdmins []string, props Properties) (files map[string][]byte, unsupported []string, err error) {
+	e := &orgExport{f: fetcher{c: c, ctx: context.Background()}, org: org, base: "/orgs/" + seg(org), props: props}
 	files, err = e.build(protectedAdmins)
 	if err != nil {
 		return nil, nil, err
@@ -164,16 +192,107 @@ func (e *orgExport) build(protectedAdmins []string) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var props obj
+	readable := false
+	if e.props != PropertiesOff {
+		if props, readable, err = e.customProperties(); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.unmodeled(); err != nil {
 		return nil, err
 	}
 
-	return map[string][]byte{
+	files := map[string][]byte{
 		"org/org.yaml":           render("org", obj{{"protected_admins", pa}, {"settings", settings}, {"actions", actions}}),
 		"org/members.yaml":       render("members", sortedObj(members, caseless)),
 		"org/teams.yaml":         render("teams", teams),
 		"org/runner-groups.yaml": render("runner-groups", groups),
-	}, nil
+	}
+	// The file is authoritative once it exists: adoption writes it only for
+	// an org with a definition, so an org without one stays unchecked until
+	// the owner opts in; opted in, it is always written. Definitions the
+	// token cannot read write nothing (reported), which leaves the
+	// committed file as it is.
+	if readable && (len(props) > 0 || e.props == PropertiesOn) {
+		files["org/custom-properties.yaml"] = render("custom-properties", props)
+	}
+	return files, nil
+}
+
+// customProperties (opted in, or adopting) writes each organization-level
+// definition as the org module sends it
+// (terraform/modules/organization/custom_properties.tf), so adoption plans
+// imports only: keys at the module's unset value (no allowed_values,
+// required false, no default, description "") are left out, and so is a
+// values_editable_by GitHub does not report (the module then sends none and
+// keeps GitHub's). A true_false or multi_select definition with a default
+// fails the export (repofile.NoDefault): provider v6.13.0 reads such a
+// default back as "", so the file would plan an update on every run. Not
+// opted in, customProperties is not called, so it never fails. A token
+// that cannot read the definitions (403/404) is reported and readable is
+// false: no file is written, which leaves the org's definitions unchecked
+// rather than planned away.
+func (e *orgExport) customProperties() (out obj, readable bool, err error) {
+	defs, enterprise, err := imports.OrgCustomProperties(e.f.ctx, e.f.c, e.org)
+	switch {
+	case err != nil && optional(err):
+		e.report("%s", unreadable("org custom properties", err))
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	if enterprise > 0 {
+		e.report("org custom properties (enterprise): %d (not managed)", enterprise)
+	}
+	out = obj{}
+	for _, d := range defs {
+		// An empty default ("" or []) is none: the module sends "" for it,
+		// which the provider reads back unchanged.
+		hasDefault := d.DefaultValue != nil && *d.DefaultValue != "" || len(d.DefaultValues) > 0
+		switch {
+		case hasDefault && repofile.NoDefault(d.ValueType):
+			return nil, false, fmt.Errorf("export: custom property %s: a %s property with a default_value cannot be managed: %s; remove the default on GitHub, or %s",
+				d.Name, d.ValueType, repofile.NoDefaultReason(d.ValueType), repofile.NoDefaultInstead(d.ValueType))
+		case len(d.DefaultValues) > 0:
+			// A list default for a type that takes one value: the YAML
+			// holds one string.
+			return nil, false, fmt.Errorf("export: custom property %s: GitHub reports a list default for a %s property, which the YAML cannot express", d.Name, d.ValueType)
+		}
+		o := obj{{"value_type", d.ValueType}}
+		if len(d.AllowedValues) > 0 {
+			o.set("allowed_values", d.AllowedValues)
+		}
+		if d.Required {
+			o.set("required", true)
+		}
+		// GitHub keeps a default only on a required definition (it refuses
+		// one otherwise: 422 "Default value must be empty", verified against
+		// the GitHub REST API on 2026-12-05), which the schema also asks.
+		if d.DefaultValue != nil && *d.DefaultValue != "" {
+			o.set("default_value", *d.DefaultValue)
+		}
+		if d.Description != "" {
+			o.set("description", d.Description)
+		}
+		// Written whenever GitHub reports it, so a change on GitHub shows
+		// in the plan. GitHub always reports it (org_actors for a definition
+		// created without it; verified against the GitHub REST API on
+		// 2026-12-05); "" is still left out, harmlessly: the module then
+		// sends none, and the provider (Optional+Computed) keeps what GitHub
+		// has.
+		if d.ValuesEditableBy != "" {
+			o.set("values_editable_by", d.ValuesEditableBy)
+		}
+		if d.Regex != "" {
+			e.report("custom property %s: regex is not managed (provider v6.13.0 has no argument for it)", d.Name)
+		}
+		if d.RequireExplicitValues {
+			e.report("custom property %s: require_explicit_values is not managed (provider v6.13.0 has no argument for it)", d.Name)
+		}
+		out.set(d.Name, o)
+	}
+	return out, true, nil
 }
 
 func (e *orgExport) members() (map[string]string, error) {
@@ -269,7 +388,10 @@ func (e *orgExport) unmodeled() error {
 	lists := []struct{ path, what string }{
 		{"/rulesets", "org rulesets"},
 		{"/hooks", "org webhooks"},
-		{"/properties/schema", "org custom properties"},
+	}
+	if e.props == PropertiesOff {
+		// Not opted in: counted as before custom properties were managed.
+		lists = append(lists, struct{ path, what string }{"/properties/schema", "org custom properties"})
 	}
 	for _, l := range lists {
 		items, err := list[json.RawMessage](e.f, e.base+l.path)

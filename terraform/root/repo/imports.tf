@@ -27,7 +27,15 @@ locals {
     deployment_policies = flatten([
       for env, patterns in lookup(local.effective, "environment_branch_patterns", {}) : [for p in patterns : "${env}/${p}"]
     ])
+    # ID <owner>:<repo>:<property>, built by internal/imports.
+    custom_properties = keys(lookup(local.effective, "custom_properties", {}))
   }
+
+  # Keyed sections whose live objects the YAML does not declare are not
+  # listed in unmanaged: a live custom property value is checked by the
+  # engine (repoUnlistedProperties, internal/runner), which accepts a value
+  # that is only the property's default.
+  unmanaged_exempt = ["custom_properties"]
 
   import_keys = merge(
     # Dependabot security updates: an archived repository has no security
@@ -41,10 +49,15 @@ locals {
     { for k in ["vulnerability_alerts"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && !local.archived },
     # pages = null leaves Pages unmanaged (no instance).
     { for k in ["pages"] : k => local.imports_raw[k] if contains(keys(local.imports_raw), k) && lookup(local.effective, "pages", null) != null },
+    # custom_properties is left out when nothing of it is imported: it is
+    # opt-in (org/custom-properties.yaml), and a config repo that has not
+    # opted in must keep the output it had before.
     {
       for k, wanted in local.import_instance_keys : k => {
         for name, id in local.imports_raw[k] : name => id if contains(wanted, name)
-      } if contains(keys(local.imports_raw), k)
+        } if contains(keys(local.imports_raw), k) && (
+        k != "custom_properties" || length(setintersection(keys(local.imports_raw[k]), wanted)) > 0
+      )
     },
   )
 
@@ -67,7 +80,7 @@ locals {
 
   # Live objects of the keyed sections that the YAML does not declare.
   unmanaged = sort(flatten([
-    for k in keys(local.import_instance_keys) : [
+    for k in setsubtract(keys(local.import_instance_keys), local.unmanaged_exempt) : [
       for name in keys(lookup(local.imports_raw, k, {})) : "${k}[${name}]"
       if !contains(keys(lookup(local.import_keys, k, {})), name) && (
         local.pages_env_declared ||

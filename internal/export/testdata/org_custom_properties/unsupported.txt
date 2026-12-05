@@ -1,0 +1,3 @@
+org custom properties (enterprise): 1 (not managed)
+custom property public_ok: require_explicit_values is not managed (provider v6.13.0 has no argument for it)
+custom property team: regex is not managed (provider v6.13.0 has no argument for it)

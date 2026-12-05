@@ -42,3 +42,9 @@ import {
   to       = module.organization.github_actions_runner_group.this[each.key]
   id       = each.value
 }
+
+import {
+  for_each = lookup(local.import_keys, "custom_properties", {})
+  to       = module.organization.github_organization_custom_properties.this[each.key]
+  id       = each.value
+}

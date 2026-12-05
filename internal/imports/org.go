@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,7 +17,8 @@ import (
 // each team with immediate members), runner_groups (group ID; the Default
 // and inherited groups are left out) and actions_permissions (the org
 // login). IDs use GitHub's spelling of the org login. An error from any
-// section names it and gives no map.
+// section names it and gives no map. custom_properties is added by
+// OrgCustomPropertyImports, for a config repo that has opted in.
 func Org(ctx context.Context, c *ghapi.Client, org string) (Map, error) {
 	var o map[string]any
 	if err := GetJSON(ctx, c, "/orgs/"+seg(org), &o); err != nil {
@@ -79,6 +81,32 @@ func Org(ctx context.Context, c *ghapi.Client, org string) (Map, error) {
 	}
 	keyed("runner_groups", m)
 	return ids, nil
+}
+
+// OrgCustomPropertyImports adds the custom_properties section to an org
+// import map from Org: each organization-level definition by name (import
+// ID: the name); enterprise-level ones are left out. Custom properties are
+// opt-in: the runner calls it only while org/custom-properties.yaml exists,
+// so an org that has not opted in is never asked for its definitions (GET
+// /orgs/{org}/properties/schema needs the organization "Custom properties"
+// read permission). It returns each definition's value_type by name, which
+// the runner compares with the YAML (a type change is planned as a
+// replace). An error names the section and leaves ids unchanged.
+func OrgCustomPropertyImports(ctx context.Context, c *ghapi.Client, org string, ids Map) (types map[string]string, err error) {
+	defs, _, err := OrgCustomProperties(ctx, c, org)
+	if err != nil {
+		return nil, fmt.Errorf("imports: custom_properties: %w", err)
+	}
+	m := map[string]any{}
+	types = map[string]string{}
+	for _, d := range defs {
+		m[d.Name] = d.Name
+		types[d.Name] = d.ValueType
+	}
+	if len(m) > 0 {
+		ids["custom_properties"] = m
+	}
+	return types, nil
 }
 
 // Members maps every org member's login to its role (admin or member).
@@ -223,4 +251,92 @@ func RunnerGroups(ctx context.Context, c *ghapi.Client, org string) ([]RunnerGro
 		}
 	}
 	return gs, nil
+}
+
+// CustomPropertyDef is one organization-level custom property definition,
+// in org/custom-properties.yaml's terms (Name is the YAML key). Description
+// and ValuesEditableBy are "" when GitHub reports none.
+type CustomPropertyDef struct {
+	Name             string
+	ValueType        string
+	AllowedValues    []string
+	Required         bool
+	DefaultValue     *string
+	Description      string
+	ValuesEditableBy string
+
+	// DefaultValues is set when GitHub reports default_value as a list
+	// (a multi_select default). DefaultValue is then nil. Export refuses
+	// any multi_select or true_false default (repofile.NoDefault).
+	DefaultValues []string
+	// Regex and RequireExplicitValues are settings provider v6.13.0 does
+	// not model; export reports a definition that has them.
+	Regex                 string
+	RequireExplicitValues bool
+}
+
+// OrgCustomProperties lists the organization's custom property definitions
+// (GET /orgs/{org}/properties/schema), sorted by name, and counts the
+// enterprise-level ones it leaves out. The source_type field
+// ("organization" | "enterprise") is from GitHub's REST description
+// (github/rest-api-description@77e13304f13e3fa816cbb535784b439097f16446,
+// components/schemas/custom-property); it is not a required field there, so
+// a definition without it is taken as the organization's. Not verified
+// live.
+func OrgCustomProperties(ctx context.Context, c *ghapi.Client, org string) (defs []CustomPropertyDef, enterprise int, err error) {
+	var raw []struct {
+		Name                  string          `json:"property_name"`
+		SourceType            string          `json:"source_type"`
+		ValueType             string          `json:"value_type"`
+		Required              bool            `json:"required"`
+		DefaultValue          json.RawMessage `json:"default_value"`
+		Description           *string         `json:"description"`
+		AllowedValues         []string        `json:"allowed_values"`
+		ValuesEditableBy      *string         `json:"values_editable_by"`
+		Regex                 *string         `json:"regex"`
+		RequireExplicitValues bool            `json:"require_explicit_values"`
+	}
+	// A JSON array that GitHub does not paginate (no per_page in the REST
+	// description); a plain GET.
+	if err := GetJSON(ctx, c, "/orgs/"+seg(org)+"/properties/schema", &raw); err != nil {
+		return nil, 0, err
+	}
+	for _, r := range raw {
+		if r.SourceType == "enterprise" {
+			enterprise++
+			continue
+		}
+		d := CustomPropertyDef{
+			Name:                  r.Name,
+			ValueType:             r.ValueType,
+			AllowedValues:         r.AllowedValues,
+			Required:              r.Required,
+			RequireExplicitValues: r.RequireExplicitValues,
+		}
+		if r.Description != nil {
+			d.Description = *r.Description
+		}
+		if r.ValuesEditableBy != nil {
+			d.ValuesEditableBy = *r.ValuesEditableBy
+		}
+		if r.Regex != nil {
+			d.Regex = *r.Regex
+		}
+		switch v := bytes.TrimSpace(r.DefaultValue); {
+		case len(v) == 0 || string(v) == "null":
+		case v[0] == '[':
+			if err := json.Unmarshal(v, &d.DefaultValues); err != nil {
+				return nil, 0, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
+			}
+		default:
+			var str string
+			if err := json.Unmarshal(v, &str); err != nil {
+				return nil, 0, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
+			}
+			d.DefaultValue = &str
+		}
+		defs = append(defs, d)
+	}
+	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
+	return defs, enterprise, nil
 }

@@ -31,6 +31,10 @@ var leaf = []string{
 var invisible = map[string][]string{
 	"org":           {"if", "then"},
 	"runner-groups": {"propertyNames", "not"},
+	// propertyNames: GitHub's name rule, a pure name constraint. allOf holds
+	// only if/then/else rules, checked key-neutral against the definition's
+	// properties below.
+	"custom-properties": {"propertyNames", "allOf", "if", "then", "else"},
 	// variables.propertyNames: the uppercase-name pattern only constrains
 	// the key text, so the walk misses no key.
 	"repo": {"propertyNames"},
@@ -38,7 +42,7 @@ var invisible = map[string][]string{
 
 // maxLevel is the deepest value level whose object keys the HCL walk checks.
 var maxLevel = map[string]int{
-	"repo": 6, "org": 2, "members": 2, "teams": 2, "runner-groups": 2,
+	"repo": 6, "org": 2, "members": 2, "teams": 2, "runner-groups": 2, "custom-properties": 2,
 }
 
 func rawSchemas(t *testing.T) map[string]map[string]any {
@@ -63,7 +67,12 @@ func rawSchemas(t *testing.T) map[string]map[string]any {
 }
 
 // subschemas returns the schema-valued children of n, by keyword.
-func subschemas(n map[string]any) (kids []map[string]any) {
+func subschemas(n map[string]any) []map[string]any {
+	return append(direct(n), allOf(n)...)
+}
+
+// direct is subschemas without the allOf entries.
+func direct(n map[string]any) (kids []map[string]any) {
 	for _, k := range []string{"additionalProperties", "items", "if", "then", "else", "not", "propertyNames"} {
 		if m, ok := n[k].(map[string]any); ok {
 			kids = append(kids, m)
@@ -79,6 +88,17 @@ func subschemas(n map[string]any) (kids []map[string]any) {
 		}
 	}
 	return kids
+}
+
+// allOf returns the schema entries of n's allOf.
+func allOf(n map[string]any) (out []map[string]any) {
+	all, _ := n["allOf"].([]any)
+	for _, a := range all {
+		if m, ok := a.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func TestSchemaKeywordsAreWalkable(t *testing.T) {
@@ -109,19 +129,30 @@ func TestInvisibleApplicatorsAreKeyNeutral(t *testing.T) {
 		var visit func(n map[string]any)
 		visit = func(n map[string]any) {
 			declared, _ := n["properties"].(map[string]any)
-			for _, k := range []string{"if", "then", "else"} {
-				sub, ok := n[k].(map[string]any)
-				if !ok {
-					continue
-				}
-				props, _ := sub["properties"].(map[string]any)
-				for p := range props {
-					if _, ok := declared[p]; !ok {
-						t.Errorf("%s: %s declares property %q that the parent does not", name, k, p)
+			// An allOf entry is part of n: its own keys and its if/then/else
+			// are checked against n's properties.
+			for _, a := range allOf(n) {
+				for k := range a {
+					if k != "if" && k != "then" && k != "else" {
+						t.Errorf("%s: allOf entry uses %q; only if/then/else are reviewed", name, k)
 					}
 				}
-				if _, ok := sub["additionalProperties"]; ok {
-					t.Errorf("%s: %s uses additionalProperties, which the HCL walk cannot see", name, k)
+			}
+			for _, branch := range append([]map[string]any{n}, allOf(n)...) {
+				for _, k := range []string{"if", "then", "else"} {
+					sub, ok := branch[k].(map[string]any)
+					if !ok {
+						continue
+					}
+					props, _ := sub["properties"].(map[string]any)
+					for p := range props {
+						if _, ok := declared[p]; !ok {
+							t.Errorf("%s: %s declares property %q that the parent does not", name, k, p)
+						}
+					}
+					if _, ok := sub["additionalProperties"]; ok {
+						t.Errorf("%s: %s uses additionalProperties, which the HCL walk cannot see", name, k)
+					}
 				}
 			}
 			if pn, ok := n["propertyNames"].(map[string]any); ok {
@@ -131,8 +162,15 @@ func TestInvisibleApplicatorsAreKeyNeutral(t *testing.T) {
 					}
 				}
 			}
-			for _, kid := range subschemas(n) {
+			for _, kid := range direct(n) {
 				visit(kid)
+			}
+			for _, a := range allOf(n) { // checked above as part of n
+				for _, k := range []string{"if", "then", "else"} {
+					if sub, ok := a[k].(map[string]any); ok {
+						visit(sub)
+					}
+				}
 			}
 		}
 		visit(s)

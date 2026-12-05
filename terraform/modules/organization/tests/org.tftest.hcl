@@ -479,3 +479,248 @@ run "runner_group_case_duplicates_rejected" {
 
   expect_failures = [terraform_data.guard]
 }
+
+run "custom_properties_map" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = {
+        value_type         = "single_select"
+        allowed_values     = ["prod", "staging", "internal"]
+        required           = true
+        default_value      = "internal"
+        description        = "Deployment tier"
+        values_editable_by = "org_and_repo_actors"
+      }
+      team = { value_type = "string" }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_organization_custom_properties.this)) == toset(["team", "tier"])
+    error_message = "one definition per property"
+  }
+  assert {
+    condition = (
+      github_organization_custom_properties.this["tier"].property_name == "tier" &&
+      github_organization_custom_properties.this["tier"].value_type == "single_select" &&
+      github_organization_custom_properties.this["tier"].allowed_values == tolist(["prod", "staging", "internal"]) &&
+      github_organization_custom_properties.this["tier"].required == true &&
+      github_organization_custom_properties.this["tier"].default_value == "internal" &&
+      github_organization_custom_properties.this["tier"].description == "Deployment tier" &&
+      github_organization_custom_properties.this["tier"].values_editable_by == "org_and_repo_actors"
+    )
+    error_message = "tier sets every argument from YAML"
+  }
+  # Omitted arguments are sent as export writes them: what GitHub reports
+  # for a definition that never set them (adoption plans imports only).
+  assert {
+    condition = (
+      github_organization_custom_properties.this["team"].value_type == "string" &&
+      length(github_organization_custom_properties.this["team"].allowed_values) == 0 &&
+      github_organization_custom_properties.this["team"].required == false &&
+      github_organization_custom_properties.this["team"].default_value == "" &&
+      github_organization_custom_properties.this["team"].description == ""
+    )
+    error_message = "team sets every argument, with the omitted ones at their unset values"
+  }
+}
+
+# values_editable_by omitted is sent as null: the provider argument is
+# Optional+Computed, so the value in state (GitHub's) is kept, here the
+# overridden computed value (an override of a configured value is refused,
+# so with a module default this run fails). Read may store "" when GitHub
+# omits the field, which a module default (org_actors) would plan to change.
+# A values_editable_by in the YAML is sent (custom_properties_map).
+run "custom_property_values_editable_by_omitted_keeps_live" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string" } }
+  }
+
+  override_resource {
+    target = github_organization_custom_properties.this
+    values = { values_editable_by = "live-value" }
+  }
+
+  assert {
+    condition     = github_organization_custom_properties.this["team"].values_editable_by == "live-value"
+    error_message = "an omitted values_editable_by must be left to the provider, not set to org_actors"
+  }
+}
+
+run "custom_property_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = { value_type = "string" }
+      Tier = { value_type = "string" }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "custom_property_value_type_unknown_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "text" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_select_needs_allowed_values" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_allowed_values_only_for_select" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", allowed_values = ["a"] } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_required_needs_default" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# GitHub refuses a default_value on a definition that is not required (422
+# "Validation failed: Default value must be empty", verified against the
+# GitHub REST API on 2026-12-05).
+run "custom_property_default_without_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", default_value = "core" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_default_with_required_false_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select", allowed_values = ["prod"], required = false, default_value = "prod" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_default_outside_allowed_values_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select", allowed_values = ["prod"], required = true, default_value = "dev" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_true_false_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", default_value = "yes" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# A true_false or multi_select default is refused, even a well-formed one:
+# provider v6.13.0 reads it back as "" (go-github DefaultValueString), so it
+# would plan an update on every run.
+run "custom_property_true_false_valid_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", default_value = "false" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_multi_select_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { langs = { value_type = "multi_select", allowed_values = ["go", "dart"], default_value = "go" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_true_false_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_multi_select_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { langs = { value_type = "multi_select", allowed_values = ["go"], required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# The workaround for a true_false with a default: single_select with
+# allowed_values ["true", "false"]. true_false and multi_select without a
+# default send "", which the provider reads back unchanged.
+run "custom_property_no_default_types" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      ok        = { value_type = "single_select", allowed_values = ["true", "false"], required = true, default_value = "false" }
+      public_ok = { value_type = "true_false" }
+      langs     = { value_type = "multi_select", allowed_values = ["go", "dart"] }
+    }
+  }
+
+  assert {
+    condition = (
+      github_organization_custom_properties.this["ok"].default_value == "false" &&
+      github_organization_custom_properties.this["public_ok"].default_value == "" &&
+      github_organization_custom_properties.this["public_ok"].required == false &&
+      github_organization_custom_properties.this["langs"].default_value == ""
+    )
+    error_message = "single_select true/false keeps its default; true_false and multi_select send none"
+  }
+}
+
+run "custom_property_values_editable_by_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", values_editable_by = "everyone" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}

@@ -380,12 +380,13 @@ func TestClassify_ReasonOrder(t *testing.T) {
 	parts = append(parts,
 		`{"address":"module.repository.github_branch_protection.this[\"main\"]","mode":"managed","type":"github_branch_protection","name":"this","change":{"actions":["update"],"before":{"enforce_admins":true},"after":{"enforce_admins":false}}}`,
 		`{"address":"module.organization.github_membership.this[\"u\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["update"],"before":{"role":"member"},"after":{"role":"admin"}}}`,
-		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""))
+		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""),
+		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
 	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
 	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "protection-weakened", "archive",
-		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "self")
+		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed", "self")
 }
 
 func TestClassify_UnparseableIsUnsafe(t *testing.T) {
@@ -632,6 +633,67 @@ func TestClassify_AlertsDisabled(t *testing.T) {
 		{"forget", `["forget"]`, on, `null`, `{}`, "", []string{"forget"}},
 	} {
 		safe, r := ClassifyStack(planOf(resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", c.actions, c.before, c.after, c.unknown, c.importing)), noAPI("demo"), nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
+}
+
+// customPropertyDefAddress is one org custom property definition.
+const customPropertyDefAddress = `module.organization.github_organization_custom_properties.this[\"tier\"]`
+
+// A definition update that can change or clear repository values, or who
+// may set them, is held for review: value_type, required, default_value,
+// values_editable_by, or an allowed value removed. Adding an allowed value,
+// a description change and a create are safe.
+func TestClassify_PropertyChanged(t *testing.T) {
+	def := func(over string) string {
+		m := map[string]any{"property_name": "tier", "value_type": "single_select", "required": false, "default_value": "",
+			"description": "", "allowed_values": []any{"prod", "internal"}, "values_editable_by": "org_actors"}
+		if over != "" {
+			var o map[string]any
+			if err := json.Unmarshal([]byte(over), &o); err != nil {
+				t.Fatal(err)
+			}
+			maps.Copy(m, o)
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, c := range []struct {
+		name, actions, before, after, unknown string
+		want                                  []string
+	}{
+		{"value_type", `["update"]`, def(""), def(`{"value_type":"multi_select"}`), `{}`, []string{"property-changed"}},
+		{"required", `["update"]`, def(""), def(`{"required":true,"default_value":"prod"}`), `{}`, []string{"property-changed"}},
+		{"default_value", `["update"]`, def(`{"default_value":"prod"}`), def(`{"default_value":"internal"}`), `{}`, []string{"property-changed"}},
+		{"values_editable_by", `["update"]`, def(""), def(`{"values_editable_by":"org_and_repo_actors"}`), `{}`, []string{"property-changed"}},
+		{"allowed value removed", `["update"]`, def(""), def(`{"allowed_values":["prod"]}`), `{}`, []string{"property-changed"}},
+		{"allowed value renamed", `["update"]`, def(""), def(`{"allowed_values":["prod","staging"]}`), `{}`, []string{"property-changed"}},
+		{"unknown default", `["update"]`, def(""), def(""), `{"default_value":true}`, []string{"property-changed"}},
+		{"allowed value added", `["update"]`, def(""), def(`{"allowed_values":["prod","internal","staging"]}`), `{}`, nil},
+		{"allowed values reordered", `["update"]`, def(""), def(`{"allowed_values":["internal","prod"]}`), `{}`, nil},
+		{"description only", `["update"]`, def(""), def(`{"description":"Deploy tier"}`), `{}`, nil},
+		// values_editable_by null in config (YAML omits it): the provider
+		// (Optional+Computed) keeps the state value; only an explicit change
+		// is property-changed. GitHub always returns the field (org_actors
+		// for a definition created without it; verified against the GitHub
+		// REST API on 2026-12-05), so "" in state is not expected; the cases
+		// stay, as they cost nothing.
+		{"values_editable_by kept from state", `["update"]`, def(""), def(`{"description":"Deploy tier"}`), `{}`, nil},
+		{"values_editable_by empty kept from state", `["update"]`, def(`{"values_editable_by":""}`), def(`{"values_editable_by":"","description":"Deploy tier"}`), `{}`, nil},
+		{"values_editable_by set over empty", `["update"]`, def(`{"values_editable_by":""}`), def(""), `{}`, []string{"property-changed"}},
+		{"create", `["create"]`, `null`, def(""), `{}`, nil},
+		{"delete", `["delete"]`, def(""), `null`, `{}`, []string{"delete"}},
+		// A value_type change is planned as a replace (the engine passes
+		// -replace, typeChangeReplaces): the delete clears the property's
+		// values on every repository.
+		{"value_type replaced", `["delete","create"]`, def(""), def(`{"value_type":"string","allowed_values":[]}`), `{}`, []string{"replace"}},
+	} {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", c.actions, c.before, c.after, c.unknown, "")), apistep.Diff{}, nil)
 		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
 			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
 		}

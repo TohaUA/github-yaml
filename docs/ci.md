@@ -455,7 +455,10 @@ Actions read, Contents: read and write (GitHub shows merge settings only to
 contents:write, so a plan without it reads every merge setting as unset;
 git clones the state branch with it), Issues read, Variables read, Pages
 read. Organization: Administration read, Members read, Self-hosted runners
-read. Install it on all repositories. With Contents write, the read App can
+read; and Custom properties read only once the config repo opts in to
+custom properties (`org/custom-properties.yaml` exists): it reads the
+property definitions (a repository's values need only Metadata read).
+Install it on all repositories. With Contents write, the read App can
 still push to the organization's repositories; it cannot administer them
 or the organization.
 
@@ -463,7 +466,14 @@ or the organization.
 and write, Contents: read and write (it pushes the state branch of the
 config repository), Issues read and write, Pages read and write, Variables
 read and write, Metadata read. Organization: Administration read and
-write, Members read and write, Self-hosted runners read and write. It must
+write, Members read and write, Self-hosted runners read and write. Once
+the config repo opts in to custom properties (`org/custom-properties.yaml`
+exists), also organization Custom properties admin (creating, updating and
+deleting a property definition needs admin; read and write is not enough)
+and repository Custom properties read and write, for setting a
+repository's values. The names and
+levels are GitHub's permission data for fine-grained tokens and Apps, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, `src/github-apps/data/fpt-2022-11-28/` (`fine-grained-pat-permissions.json`,
+`server-to-server-permissions.json`); not verified live. It must
 be installed on the config repository.
 
 **Preflight.** Besides the checks every run makes (a pull request from this

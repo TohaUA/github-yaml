@@ -484,3 +484,79 @@ func TestSemantic_AccessTeamsNotInTeamsYAML(t *testing.T) {
 		})
 	}
 }
+
+// custom_properties values are checked against org/custom-properties.yaml
+// on the effective config: a select value outside allowed_values, a scalar
+// for multi_select and an empty value are errors at the key's path. A
+// defaults.yaml value nulled by the repo file is gone; a list of one for a
+// single-value property is refused (the YAML must say what it means).
+func TestSemantic_CustomPropertyValues(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  []string
+	}{
+		"allowed": {map[string]string{
+			"defaults.yaml":  header("repo") + "custom_properties: {tier: internal, team: platform}\n",
+			"repos/ok.yaml":  header("repo") + "custom_properties: {tier: prod, langs: [go, dart], public_ok: false, docs: \"https://example.test\", team: null}\n",
+			"repos/inh.yaml": header("repo") + "description: x\n",
+		}, nil},
+		"select value not allowed": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {tier: dev}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties.tier: dev is not one of prod, internal"}},
+		"multi value not allowed": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {langs: [go, rust]}\n",
+		}, []string{"repos/a.yaml:/custom_properties/langs: custom_properties.langs: rust is not one of go, dart"}},
+		"inherited value not allowed": {map[string]string{
+			"defaults.yaml": header("repo") + "custom_properties: {tier: dev}\n",
+			"repos/a.yaml":  header("repo") + "description: x\n",
+			"repos/b.yaml":  header("repo") + "custom_properties: {tier: null}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties.tier: dev is not one of prod, internal"}},
+		"multi_select scalar": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {langs: go}\n",
+		}, []string{"repos/a.yaml:/custom_properties/langs: custom_properties.langs: multi_select takes a list"}},
+		"single list of one": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {tier: [prod]}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties takes one value for a property that is not multi_select."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := withCfg(tc.files)
+			files["org/custom-properties.yaml"] = cpDefs
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An empty value is refused by the schema (GitHub requires non-empty
+// values; provider v6.13.0 validates StringIsNotEmpty).
+func TestCustomPropertyEmptyValueRefused(t *testing.T) {
+	for _, body := range []string{"custom_properties: {team: \"\"}\n", "custom_properties: {langs: []}\n", "custom_properties: {langs: [go, \"\"]}\n"} {
+		files := repo(body)
+		files["org/custom-properties.yaml"] = cpDefs
+		probs := tree(t, files)
+		if len(probs) == 0 || !strings.HasPrefix(probs[0].Path, "/custom_properties/") || probs[0].Warning {
+			t.Errorf("%q: problems %+v, want an error under /custom_properties", body, probs)
+		}
+	}
+}
+
+// Custom properties are org-only: for a kind user config repo,
+// custom_properties in defaults.yaml (with or without a repo file) and
+// org/custom-properties.yaml are errors.
+func TestSemantic_CustomPropertiesUserOwner(t *testing.T) {
+	dir := writeDir(t, map[string]string{
+		"github-yaml.yaml":           cfgKind("user"),
+		"defaults.yaml":              header("repo") + "custom_properties: {team: platform}\n",
+		"org/custom-properties.yaml": header("custom-properties") + "team: {value_type: string}\n",
+	})
+	got, _ := problemStrings(t, dir)
+	want := []string{
+		"defaults.yaml:/custom_properties: custom_properties is only allowed for org owners.",
+		"org/custom-properties.yaml:: custom properties are only allowed for org owners",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+}

@@ -96,6 +96,8 @@
       }
     ]
   },
+  "/repos/acme-org/demo/properties/values": [],
+  "/orgs/acme-org/properties/schema": [],
   "graphql BranchProtectionRules {\"cursor\":null,\"name\":\"demo\",\"owner\":\"acme-org\"}": {
     "repository": {
       "branchProtectionRules": {

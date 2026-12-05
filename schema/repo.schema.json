@@ -144,9 +144,35 @@
         "string",
         "null"
       ]
+    },
+    "custom_properties": {
+      "description": "Orgs only. Custom property name (defined in org/custom-properties.yaml) -> value. Merged by key: defaults.yaml, then the repo file; null removes a defaults.yaml value. A string, url, single_select or true_false property takes one value; multi_select always takes a list, even of one. true_false takes the strings \"true\"/\"false\" or the YAML booleans true/false. Authoritative while org/custom-properties.yaml exists: a live value of a property it defines that is neither set here nor only the property's default fails the plan.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_$#-]{1,75}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/custom_property_value"
+      }
     }
   },
   "$defs": {
+    "custom_property_value": {
+      "description": "One value (a string or a boolean), a list of values (multi_select), or null. Values: printable ASCII except the double quote (GitHub docs, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, data/reusables/repositories/custom-property-allowed-characters.md).",
+      "type": [
+        "string",
+        "boolean",
+        "array",
+        "null"
+      ],
+      "pattern": "^[ !#-~]+$",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[ !#-~]+$"
+      }
+    },
     "community": {
       "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply (the API step). Merged one level deep with defaults.yaml. Absent or null key = not managed (a repo-file null opts out of defaults.yaml); community: null = none managed. Ignored for an archived repository.",
       "type": [

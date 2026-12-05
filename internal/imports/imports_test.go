@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,7 @@ var repoCases = map[string][3]string{
 	"archived":            {"acme-org", "org", "repo_base"},
 	"archived_children":   {"acme-org", "org", "repo_base"},
 	"community":           {"acme-org", "org", "repo_base"},
+	"custom_properties":   {"acme-org", "org", "repo_base"},
 	"deployment_policies": {"acme-org", "org", "repo_base"},
 	"empty":               {"acme-org", "org", "repo_base"},
 	"fork":                {"acme-org", "org", "repo_base"},
@@ -119,7 +121,7 @@ var repoCases = map[string][3]string{
 	"wildcard_protection": {"acme-org", "org", "repo_base"},
 }
 
-var orgCases = []string{"org_actions_selected", "org_members", "org_unmodeled"}
+var orgCases = []string{"org_actions_selected", "org_custom_properties", "org_members", "org_unmodeled"}
 
 func TestRepo_Goldens(t *testing.T) {
 	union := map[string]bool{}
@@ -130,6 +132,13 @@ func TestRepo_Goldens(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("Repo: found=%v err=%v", found, err)
 			}
+			// The goldens are the opted-in map (org/custom-properties.yaml
+			// exists): an org repository's values are added.
+			if rc[1] == "org" {
+				if _, err := RepoCustomPropertyImports(context.Background(), c, rc[0], "demo", ids); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for k := range ids {
 				union[k] = true
 			}
@@ -137,7 +146,7 @@ func TestRepo_Goldens(t *testing.T) {
 		})
 	}
 	want := []string{"actions_permissions", "branch_default", "branch_protections", "collaborators",
-		"dependabot_security_updates", "deploy_keys", "deployment_policies", "environments",
+		"custom_properties", "dependabot_security_updates", "deploy_keys", "deployment_policies", "environments",
 		"labels", "pages", "repository", "rulesets", "variables", "vulnerability_alerts", "workflow_permissions"}
 	var got []string
 	for k := range union {
@@ -145,7 +154,7 @@ func TestRepo_Goldens(t *testing.T) {
 	}
 	sort.Strings(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("top-level keys across the goldens = %v, want the 15 Import-map keys %v", got, want)
+		t.Errorf("top-level keys across the goldens = %v, want the 16 Import-map keys %v", got, want)
 	}
 }
 
@@ -173,8 +182,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 23 {
-		t.Errorf("%d golden cases, want 23", len(got))
+	if len(got) != 25 {
+		t.Errorf("%d golden cases, want 25", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {
@@ -195,7 +204,29 @@ func TestOrg_Goldens(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The opted-in map, as for the repo goldens.
+			types, err := OrgCustomPropertyImports(context.Background(), c, "acme-org", ids)
+			if err != nil {
+				t.Fatal(err)
+			}
 			golden(t, tc, "org.json", written(t, ids))
+			switch tc {
+			case "org_custom_properties":
+				// Organization-level definitions by name; the enterprise-level
+				// cost_center is left out.
+				want := map[string]any{"langs": "langs", "public_ok": "public_ok", "team": "team", "tier": "tier"}
+				if cp, _ := ids["custom_properties"].(map[string]any); !maps.Equal(cp, want) {
+					t.Errorf("custom_properties = %v, want %v", ids["custom_properties"], want)
+				}
+				wantTypes := map[string]string{"langs": "multi_select", "public_ok": "true_false", "team": "string", "tier": "single_select"}
+				if !maps.Equal(types, wantTypes) {
+					t.Errorf("types = %v, want %v", types, wantTypes)
+				}
+			case "org_unmodeled":
+				if _, ok := ids["custom_properties"]; ok {
+					t.Errorf("org_unmodeled: enterprise-level definition imported: %v", ids["custom_properties"])
+				}
+			}
 			if tc != "org_members" {
 				return
 			}
@@ -224,6 +255,8 @@ func minimal(owner, repo string) map[string]json.RawMessage {
 		b + "/actions/variables": json.RawMessage(`{"total_count":0,"variables":[]}`),
 		b + "/environments":      json.RawMessage(`{"total_count":0,"environments":[]}`),
 		b + "/labels":            json.RawMessage(`[]`),
+		// Read for an org repository only, when opted in.
+		b + "/properties/values": json.RawMessage(`[]`),
 	}
 }
 
@@ -533,5 +566,104 @@ func TestWrite_Deterministic(t *testing.T) {
 		if got := written(t, empty); string(got) != "{}\n" {
 			t.Errorf("empty map wrote %q, want {}\\n", got)
 		}
+	}
+}
+
+// Custom property values (kind org only, opted in): every non-null live
+// value is keyed by property name with the import ID
+// <owner>:<repo>:<property>, and the values read are returned for the
+// runner's gate; the root keeps the names the YAML lists. A user repository
+// is not read.
+func TestImportsRepo_CustomProperties(t *testing.T) {
+	routes := minimal("acme-org", "demo")
+	routes["/repos/acme-org/demo/properties/values"] = json.RawMessage(`[{"property_name":"tier","value":"prod"},{"property_name":"langs","value":["go","dart"]},{"property_name":"team","value":null}]`)
+	resolve := func(c *ghapi.Client, owner, kind string) (Map, map[string][]string, error) {
+		ids, _, err := Repo(context.Background(), c, owner, kind, "demo")
+		if err != nil || kind != "org" {
+			return ids, nil, err
+		}
+		vals, err := RepoCustomPropertyImports(context.Background(), c, owner, "demo", ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		return ids, vals, nil
+	}
+	_, c := newFake(t, routes)
+	ids, vals, err := resolve(c, "acme-org", "org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"tier": "acme-org:demo:tier", "langs": "acme-org:demo:langs"}
+	if cp, _ := ids["custom_properties"].(map[string]any); !maps.Equal(cp, want) {
+		t.Errorf("custom_properties = %v, want %v", ids["custom_properties"], want)
+	}
+	if len(vals) != 2 || !slices.Equal(vals["tier"], []string{"prod"}) || !slices.Equal(vals["langs"], []string{"go", "dart"}) {
+		t.Errorf("values = %v, want tier [prod] and langs [go dart]", vals)
+	}
+
+	// Archived repositories are imported like any other (GitHub accepts
+	// property value writes on them, verified against the GitHub REST API
+	// on 2026-12-05).
+	routes["/repos/acme-org/demo"] = json.RawMessage(`{"name":"demo","full_name":"acme-org/demo","owner":{"login":"acme-org"},"archived":true}`)
+	_, c = newFake(t, routes)
+	if ids, _, err = resolve(c, "acme-org", "org"); err != nil {
+		t.Fatal(err)
+	}
+	if cp, _ := ids["custom_properties"].(map[string]any); !maps.Equal(cp, want) {
+		t.Errorf("archived: custom_properties = %v, want %v", ids["custom_properties"], want)
+	}
+
+	routes["/repos/acme-org/demo/properties/values"] = json.RawMessage(`{"$status":403}`)
+	_, c = newFake(t, routes)
+	if ids, _, err = resolve(c, "acme-org", "org"); err == nil || !strings.Contains(err.Error(), "imports: custom_properties:") || ids != nil {
+		t.Errorf("ids=%v err=%v, want nil ids and an error naming custom_properties", ids, err)
+	}
+
+	// kind user: the endpoint is org-only and is not read.
+	user := minimal("jdoe", "demo")
+	f, c := newFake(t, user)
+	if ids, _, err = resolve(c, "jdoe", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ids["custom_properties"]; ok {
+		t.Errorf("user repository has custom_properties: %v", ids["custom_properties"])
+	}
+	if got := f.Requested("/repos/jdoe/demo/properties"); len(got) != 0 {
+		t.Errorf("user repository read %v", got)
+	}
+}
+
+// Custom properties are opt-in (org/custom-properties.yaml): the import walk
+// itself reads neither /orgs/{o}/properties/schema (which needs the
+// organization "Custom properties" permission) nor
+// /repos/{o}/{r}/properties/values, and its map has no custom_properties
+// section, so a config repo that has not opted in resolves the same map, with
+// the same requests, as before custom properties existed. The runner adds
+// the section with OrgCustomPropertyImports / RepoCustomPropertyImports
+// when the config repo has opted in.
+func TestImports_CustomPropertiesNotReadByTheWalk(t *testing.T) {
+	f, c := newFake(t, exportRoutes(t, "org_base", "org_custom_properties"))
+	ids, err := Org(context.Background(), c, "acme-org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Requested("/orgs/acme-org/properties"); len(got) != 0 {
+		t.Errorf("Org read %v", got)
+	}
+	if _, ok := ids["custom_properties"]; ok {
+		t.Errorf("Org: custom_properties = %v", ids["custom_properties"])
+	}
+
+	routes := minimal("acme-org", "demo")
+	routes["/repos/acme-org/demo/properties/values"] = json.RawMessage(`[{"property_name":"tier","value":"prod"}]`)
+	f, c = newFake(t, routes)
+	if ids, _, err = Repo(context.Background(), c, "acme-org", "org", "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Requested("/repos/acme-org/demo/properties"); len(got) != 0 {
+		t.Errorf("Repo read %v", got)
+	}
+	if _, ok := ids["custom_properties"]; ok {
+		t.Errorf("Repo: custom_properties = %v", ids["custom_properties"])
 	}
 }

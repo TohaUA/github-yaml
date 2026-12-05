@@ -1,0 +1,5 @@
+custom_properties:
+  tier: prod
+  languages: [go]
+  public_ok: false
+  team: null

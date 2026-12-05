@@ -624,3 +624,111 @@ run "labels_bad_color_rejected" {
 
   expect_failures = [var.config]
 }
+
+# The root normalises every value to a list (a scalar is one element, a
+# boolean "true"/"false"); property_type comes from custom_property_types.
+run "custom_properties_values" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config = {
+      custom_properties = {
+        tier      = ["prod"]
+        languages = ["go", "dart"]
+        public_ok = ["false"]
+      }
+    }
+    custom_property_types = {
+      tier      = "single_select"
+      languages = "multi_select"
+      public_ok = "true_false"
+      unused    = "string"
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_repository_custom_property.this)) == toset(["languages", "public_ok", "tier"])
+    error_message = "one value resource per property set in the config"
+  }
+  assert {
+    condition = (
+      github_repository_custom_property.this["tier"].repository == "demo" &&
+      github_repository_custom_property.this["tier"].property_name == "tier" &&
+      github_repository_custom_property.this["tier"].property_type == "single_select" &&
+      github_repository_custom_property.this["tier"].property_value == toset(["prod"])
+    )
+    error_message = "tier must be a single_select with the value prod"
+  }
+  assert {
+    condition = (
+      github_repository_custom_property.this["languages"].property_type == "multi_select" &&
+      github_repository_custom_property.this["languages"].property_value == toset(["dart", "go"])
+    )
+    error_message = "languages must be a multi_select with both values"
+  }
+  assert {
+    condition     = github_repository_custom_property.this["public_ok"].property_value == toset(["false"])
+    error_message = "a true_false value is the string false"
+  }
+}
+
+run "custom_properties_none_by_default" {
+  command = plan
+
+  variables {
+    config = {}
+  }
+
+  assert {
+    condition     = length(github_repository_custom_property.this) == 0
+    error_message = "no custom_properties, no value resources"
+  }
+}
+
+run "custom_properties_user_refused" {
+  command = plan
+
+  variables {
+    owner_kind            = "user"
+    config                = { custom_properties = { tier = ["prod"] } }
+    custom_property_types = { tier = "single_select" }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "custom_properties_undefined_refused" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    config     = { custom_properties = { tier = ["prod"] } }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "custom_properties_several_values_for_single_refused" {
+  command = plan
+
+  variables {
+    owner_kind            = "org"
+    config                = { custom_properties = { tier = ["prod", "staging"] } }
+    custom_property_types = { tier = "single_select" }
+  }
+
+  expect_failures = [var.config]
+}
+
+run "custom_properties_true_false_refused" {
+  command = plan
+
+  variables {
+    owner_kind            = "org"
+    config                = { custom_properties = { public_ok = ["yes"] } }
+    custom_property_types = { public_ok = "true_false" }
+  }
+
+  expect_failures = [var.config]
+}

@@ -22,7 +22,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/repofile"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 	"gopkg.in/yaml.v3"
@@ -80,7 +82,7 @@ func SchemaRef(engineVersion string) string {
 
 // Header is the first line of every config file: the yaml-language-server
 // $schema comment for schema name (config, repo, org, members, teams,
-// runner-groups) at engineVersion. No trailing newline.
+// runner-groups, custom-properties) at engineVersion. No trailing newline.
 func Header(name, engineVersion string) string {
 	return "# yaml-language-server: $schema=" + schemaURLBase + SchemaRef(engineVersion) + "/schema/" + name + ".schema.json"
 }
@@ -165,7 +167,7 @@ func locate(dir string) ([]target, error) {
 	if exists("defaults.yaml") {
 		ts = append(ts, target{"defaults.yaml", "repo"})
 	}
-	for _, n := range []string{"org", "members", "teams", "runner-groups"} {
+	for _, n := range []string{"org", "members", "teams", "runner-groups", "custom-properties"} {
 		if rel := "org/" + n + ".yaml"; exists(rel) {
 			ts = append(ts, target{rel, n})
 		}
@@ -220,7 +222,7 @@ func loadSchemas(fsys fs.FS) (map[string]*jsonschema.Schema, error) {
 		}
 		out[name] = s
 	}
-	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups"} {
+	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups", "custom-properties"} {
 		if out[need] == nil {
 			return nil, fmt.Errorf("validate: schema %q is missing", need)
 		}
@@ -266,7 +268,11 @@ func checkFile(t target, b []byte, schema *jsonschema.Schema, opts Options) []Pr
 	if err := schema.Validate(doc); err != nil {
 		var ve *jsonschema.ValidationError
 		if errors.As(err, &ve) {
-			for _, l := range leaves(ve) {
+			ls := leaves(ve)
+			if t.schema == "custom-properties" {
+				ls = noDefaultFindings(doc, ls)
+			}
+			for _, l := range ls {
 				probs = append(probs, prob(l.path, l.msg))
 			}
 		} else {
@@ -528,7 +534,13 @@ func leaves(ve *jsonschema.ValidationError) []finding {
 				}
 				p = sb.String()
 			}
-			f := finding{p, e.ErrorKind.LocalizedString(printer)}
+			msg := e.ErrorKind.LocalizedString(printer)
+			if _, ok := e.ErrorKind.(*kind.FalseSchema); ok {
+				// A key a conditional forbids ("allowed_values": false); the
+				// library's text is "false schema".
+				msg = "not allowed here (see the schema description)"
+			}
+			f := finding{p, msg}
 			if !seen[f] {
 				seen[f] = true
 				out = append(out, f)
@@ -541,6 +553,50 @@ func leaves(ve *jsonschema.ValidationError) []finding {
 	}
 	walk(ve)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].path < out[j].path })
+	return out
+}
+
+// noDefaultFindings replaces the schema's findings at default_value and
+// required of a true_false or multi_select definition (a false schema, a
+// const false, or a list default's type error) with one finding per key
+// that says why the key is refused and what to use instead
+// (repofile.NoDefaultReason, repofile.NoDefaultInstead). For the other
+// types, a default_value refused because required is not true says that
+// GitHub refuses it.
+func noDefaultFindings(doc any, ls []finding) []finding {
+	defs, _ := doc.(map[string]any)
+	var out []finding
+	done := map[string]bool{}
+	for _, l := range ls {
+		i := strings.LastIndexByte(l.path, '/')
+		if i <= 0 {
+			out = append(out, l)
+			continue
+		}
+		key := l.path[i+1:]
+		def, _ := defs[strings.ReplaceAll(strings.ReplaceAll(l.path[1:i], "~1", "/"), "~0", "~")].(map[string]any)
+		typ, _ := def["value_type"].(string)
+		if key == "default_value" && !repofile.NoDefault(typ) && def["required"] != true {
+			out = append(out, finding{l.path, "default_value is allowed only with required: true: GitHub refuses a default for a property " +
+				"that is not required (422 \"Validation failed: Default value must be empty\"); set required: true, or leave default_value out"})
+			continue
+		}
+		if (key != "default_value" && key != "required") || !repofile.NoDefault(typ) {
+			out = append(out, l)
+			continue
+		}
+		if done[l.path] {
+			continue
+		}
+		done[l.path] = true
+		msg := fmt.Sprintf("default_value is not allowed for a %s property: %s; leave it out, or %s",
+			typ, repofile.NoDefaultReason(typ), repofile.NoDefaultInstead(typ))
+		if key == "required" {
+			msg = fmt.Sprintf("required: true is not allowed for a %s property, since GitHub needs a default_value for it: %s; leave required out, or %s",
+				typ, repofile.NoDefaultReason(typ), repofile.NoDefaultInstead(typ))
+		}
+		out = append(out, finding{l.path, msg})
+	}
 	return out
 }
 

@@ -134,10 +134,10 @@ version:
 # yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/<version>/schema/repo.schema.json
 ```
 
-The schema name is one of `config`, `repo`, `org`, `members`, `teams` or
-`runner-groups`. `validate` warns when a header's version differs from the
-running engine's version. `validate` uses the schemas embedded in the
-engine, so it needs no network.
+The schema name is one of `config`, `repo`, `org`, `members`, `teams`,
+`runner-groups` or `custom-properties`. `validate` warns when a header's
+version differs from the running engine's version. `validate` uses the
+schemas embedded in the engine, so it needs no network.
 
 ## Commands
 
@@ -177,6 +177,55 @@ reads a secret value.
 - `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`.
   Each protected admin must be an org admin; without the flag they are read
   from the committed `org/org.yaml`.
+- Custom properties are opt-in. A config repo is opted in while
+  `org/custom-properties.yaml` exists (an org config repo); `plan` uses the
+  same rule. Opted in, `export --org` always writes that file (`{}` without
+  a definition; enterprise-level definitions are reported, not written),
+  a repository export writes `custom_properties` (its values of
+  organization-level properties, leaving out a value equal to the
+  property's default), and `export --check` compares both. Not opted in,
+  every export, `--check` and `--check-unsupported` are as before custom
+  properties were managed: no `custom_properties`, no file, and the
+  definitions only counted in `org: org custom properties: <n> (not
+  managed)`; a definition the YAML could not express (a `true_false` or
+  `multi_select` default) fails nothing. The one exception is adoption: an
+  `export --org` into a config repo with no `org/org.yaml` yet writes
+  `org/custom-properties.yaml` when the organization has an
+  organization-level definition, which opts it in, so the `export
+  --missing` of `task adopt` that follows writes the values. To opt in
+  later, create the file (`{}` is enough) and run `task accept-org` and
+  `task accept -- <repo>` (or a full `export --overwrite`). Opted in (or
+  adopting), a `true_false` or `multi_select` definition with a default
+  fails `export --org`, naming the property (see below).
+- A custom property's `default_value` is allowed only with `required:
+  true`, and `required: true` needs a `default_value`: GitHub refuses a
+  default on a property that is not required (`422 Validation failed:
+  Default value must be empty`, verified against the GitHub REST API on
+  2026-12-05). `validate`, the schema and the org module refuse it.
+- A custom property's `value_type` cannot change on GitHub (`422 Unable to
+  save '<name>'. Value type cannot be changed.`, with or without repository
+  values; verified against the GitHub REST API on 2026-12-05), and the
+  provider would plan the change in place. So an org plan replaces every
+  definition whose `value_type` in `org/custom-properties.yaml` differs from
+  the live one (`tofu plan -replace`): the delete clears that property's
+  value on every repository until the repo stacks, applied after the org
+  stack, set them again under the new type (their values are replaced too,
+  as `property_type` cannot change in place). The plan is unsafe
+  (`replace`).
+- Archived repositories keep their custom property values managed: GitHub
+  accepts value writes on an archived repository (verified against the
+  GitHub REST API on 2026-12-05).
+- A `true_false` or `multi_select` custom property cannot have a
+  `default_value`, and so cannot be `required: true` (GitHub needs a
+  default for a required property); `validate`, the schema and the org
+  module refuse both. The provider (integrations/github v6.13.0) reads the
+  default back through go-github's `DefaultValueString`, which is empty
+  for every type but `string`, `single_select` and `url`, so such a
+  default would plan an update on every run. For a `true_false` with a
+  default, use `single_select` with `allowed_values: ["true", "false"]`;
+  for a `multi_select`, leave the default out (or use `single_select` if
+  one value is enough). The restriction lifts once the provider reads
+  these defaults back.
 - Every writing export (all but `--check`, and `--check-unsupported` without
   `--update`) writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
   full export replaces its `repos/` lines; `--repo`, `--org` and `--missing`
@@ -195,8 +244,9 @@ reads a secret value.
 - Export writes no import IDs: `plan` resolves them on every run (see
   "Import resolution").
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
-  contract cannot express (webhooks, Actions secrets, org rulesets, custom
-  properties, unmodeled ruleset rules, environment reviewers, the built-in
+  contract cannot express (webhooks, Actions secrets, org rulesets,
+  enterprise-level custom properties and their values, a custom property's
+  `regex` or `require_explicit_values`, unmodeled ruleset rules, environment reviewers, the built-in
   `Default` runner group when it is not at GitHub's defaults, the fork
   source of a non-public fork (`fork` is for public repositories only), settings
   the token cannot read, and so on). Settle each before the first apply.
@@ -430,7 +480,16 @@ running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
 `read:org`. Exporting an organization's repositories also reads its runner
 groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
-a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
+a fine-grained token or GitHub App. A config repo that has opted in to
+custom properties (`org/custom-properties.yaml` exists) also needs the
+organization "Custom properties" read permission on a fine-grained token or
+GitHub App, for the definitions (GitHub's permission data,
+github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); which classic scope
+covers it is not verified. A repository's values need only Metadata read.
+Opted in, a plan fails when the token cannot read the definitions; an export
+reports them as unreadable and writes no `org/custom-properties.yaml`.
+Without the file nothing asks for them (an `export --org` counts them, as
+it always has). The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
 mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
@@ -474,11 +533,22 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
 - A repository whose live owner or name differs from the file name (a
   rename or transfer that GitHub answers with a redirect, or a case-only
   difference) fails with `imports: <owner>/<repo> resolves to <full_name>; …`.
-- A ruleset, deploy key or environment whose YAML key matches a live key only
-  when case is ignored fails with `imports: <section> '<yaml>' differs only
-  in case from live '<live>'; use the live spelling`. Variable names must be
-  uppercase (schema). Org members, teams and runner groups are imported
-  case-insensitively and re-keyed to the YAML spelling.
+- A ruleset, deploy key, environment or custom property value whose YAML
+  key matches a live key only when case is ignored fails with `imports:
+  <section> '<yaml>' differs only in case from live '<live>'; use the live
+  spelling`, and so does an `org/custom-properties.yaml` name that matches
+  a live definition only when case is ignored (org plan). Variable names
+  must be uppercase (schema). Org members, teams and runner groups are
+  imported case-insensitively and re-keyed to the YAML spelling. GitHub
+  matches custom property names case-insensitively too (verified against
+  the GitHub REST API on 2026-12-05: a definition read or a repository value
+  written under another case reaches the existing property), but the
+  provider (integrations/github v6.13.0) reads a repository's value back by
+  the exact name, so a re-cased name would plan the value again on every
+  run: spell every property name as GitHub has it (export does). A
+  repository file must spell a name as `org/custom-properties.yaml` does
+  (`validate`); two names in that file that differ only in case fail the
+  org plan, and so does a key re-cased against the state.
 - A ruleset or deploy key whose state ID differs from its live ID (deleted
   and re-created on GitHub) fails with `<section>[<key>] was recreated on
   GitHub (state <old>, live <new>); run: task refresh -- <stack flag>, then
@@ -979,7 +1049,12 @@ repository whose access grants `admin` or `maintain` is held for review
 turned off (`alerts-disabled`: an update of
 `github_repository_vulnerability_alerts` whose `enabled` was true, an
 import included, or a create of it whose `enabled` is not true, unless the
-plan creates the repository too); any change to the config repository or the state repository,
+plan creates the repository too); a custom property definition updated in
+a way that can change or clear repository values or who may set them:
+`value_type`, `required`, `default_value` or `values_editable_by` changed,
+or an allowed value removed (`property-changed`; adding an allowed value or
+changing the description is safe; a `value_type` change is normally
+planned as a replace, which is `replace`); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

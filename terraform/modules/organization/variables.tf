@@ -143,3 +143,64 @@ variable "runner_group_repository_ids" {
   default     = {}
   nullable    = false
 }
+
+variable "custom_properties" {
+  description = "custom-properties.yaml: property name -> definition (organization-level custom properties). The schema's rules are repeated here, since the root's schema walk checks keys only."
+  type = map(object({
+    value_type     = string
+    allowed_values = optional(list(string))
+    required       = optional(bool, false)
+    default_value  = optional(string)
+    # "" is what GitHub reports for a definition without a description, so
+    # an exported file that omits it plans no change.
+    description = optional(string, "")
+    # null sends none: the provider argument is Optional+Computed, so the
+    # value GitHub has is kept. GitHub always reports it, org_actors for a
+    # definition created without it (verified against the GitHub REST API
+    # on 2026-12-05), and export writes it; a module default would work as
+    # well, but null is kept, as it is harmless.
+    values_editable_by = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : contains(["string", "single_select", "multi_select", "true_false", "url"], p.value_type)])
+    error_message = "custom property value_type must be string, single_select, multi_select, true_false or url."
+  }
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : contains(["single_select", "multi_select"], p.value_type) == (length(coalesce(p.allowed_values, [])) > 0)])
+    error_message = "custom property allowed_values is required for single_select and multi_select, and only allowed for them."
+  }
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : !p.required || p.default_value != null || contains(["true_false", "multi_select"], p.value_type)])
+    error_message = "custom property default_value is required when required is true."
+  }
+  # GitHub refuses a default for a property that is not required (verified
+  # against the GitHub REST API on 2026-12-05: 422 "Validation failed:
+  # Default value must be empty").
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : p.default_value == null || p.required])
+    error_message = "custom property default_value is allowed only with required: true (GitHub refuses a default for a property that is not required: 422 \"Default value must be empty\")."
+  }
+  # Provider v6.13.0 reads a true_false or multi_select default back as ""
+  # (go-github CustomProperty.DefaultValueString), so such a default would
+  # plan an update on every run; and GitHub ties required to a default.
+  # Lift both once the provider reads these defaults back.
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : p.default_value == null || !contains(["true_false", "multi_select"], p.value_type)])
+    error_message = "custom property default_value is not allowed for true_false or multi_select: provider integrations/github v6.13.0 reads such a default back as empty, so every plan would update it. For a true_false with a default, use single_select with allowed_values [\"true\", \"false\"]."
+  }
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : !p.required || !contains(["true_false", "multi_select"], p.value_type)])
+    error_message = "custom property required is not allowed for true_false or multi_select, which cannot have the default_value GitHub needs for it. For a required true_false, use single_select with allowed_values [\"true\", \"false\"]."
+  }
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : p.default_value == null || !contains(["single_select", "multi_select"], p.value_type) || contains(coalesce(p.allowed_values, []), coalesce(p.default_value, "-"))])
+    error_message = "custom property default_value must be one of allowed_values."
+  }
+  validation {
+    condition     = alltrue([for p in values(var.custom_properties) : p.values_editable_by == null || contains(["org_actors", "org_and_repo_actors"], coalesce(p.values_editable_by, "-"))])
+    error_message = "custom property values_editable_by must be org_actors or org_and_repo_actors."
+  }
+}

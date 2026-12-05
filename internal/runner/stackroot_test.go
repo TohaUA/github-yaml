@@ -149,7 +149,8 @@ func TestStackRoot_Validates(t *testing.T) {
 		t.Skip("tofu not on PATH")
 	}
 	plugins := t.TempDir()
-	for _, parts := range [][]string{{"labels"}, {"pages"}, {"vulnerability_alerts"}, {"dependabot_security_updates"}, {"vulnerability_alerts", "dependabot_security_updates"}} {
+	for _, parts := range [][]string{{"labels"}, {"pages"}, {"vulnerability_alerts"}, {"dependabot_security_updates"}, {"vulnerability_alerts", "dependabot_security_updates"},
+		{"custom_property:legacy"}, {"labels", "custom_property:legacy", "custom_property:old$1"}} {
 		t.Run(strings.Join(parts, "+"), func(t *testing.T) {
 			e := stackEngine(t)
 			root, err := e.stackRoot(RepoStack("a"), parts)
@@ -601,5 +602,116 @@ func TestPlan_ArchivedOnGitHubWithoutAlertsInStatePlans(t *testing.T) {
 	cfg := tree(t, "user", "", map[string]string{"repos/a.yaml": "@repo archived: true\n"})
 	if _, err := Plan(cfg, RepoStack("a"), DefaultOptions()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A custom property value whose property org/custom-properties.yaml no
+// longer defines leaves state without being destroyed (destroying it would
+// clear the value on GitHub): the stack root moves each such instance to
+// github_repository_custom_property.forgotten and one removed block forgets
+// that address. A removed block cannot name one instance, and the module
+// keeps the resource for the defined properties, so nothing is cut from the
+// module or the import blocks. The form was planned locally on OpenTofu
+// 1.13.11 (moved and removed in the root, addresses in module.repository:
+// "1 to forget").
+func TestStackRoot_ForgetsUndefinedCustomProperty(t *testing.T) {
+	e := stackEngine(t)
+	s := RepoStack("a")
+	got, err := e.stackRoot(s, []string{"custom_property:legacy", "custom_property:old$1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := string(mustRead(t, filepath.Join(got, "removed.tf")))
+	for _, want := range []string{
+		"moved {\n  from = module.repository.github_repository_custom_property.this[\"legacy\"]\n  to   = module.repository.github_repository_custom_property.forgotten[\"legacy\"]\n}\n",
+		"moved {\n  from = module.repository.github_repository_custom_property.this[\"old$1\"]\n  to   = module.repository.github_repository_custom_property.forgotten[\"old$1\"]\n}\n",
+		removedBlock("module.repository.github_repository_custom_property.forgotten"),
+	} {
+		if strings.Count(removed, want) != 1 {
+			t.Errorf("removed.tf lacks, once,\n%s\nin\n%s", want, removed)
+		}
+	}
+	if strings.Count(removed, "removed {") != 1 || strings.Count(removed, "\nmoved {") != 2 { // "removed {" holds "moved {"
+		t.Errorf("removed.tf: want 2 moved and 1 removed block:\n%s", removed)
+	}
+	src, dst := regularFiles(t, e.rootDir(s)), regularFiles(t, got)
+	for name, body := range src {
+		if dst[name] != body {
+			t.Errorf("root file %s differs from the extracted root", name)
+		}
+	}
+	msrc, mdst := regularFiles(t, filepath.Join(e.root, "terraform", "modules", "repository")), regularFiles(t, filepath.Join(got, "..", "..", "modules", "repository"))
+	if len(msrc) != len(mdst) {
+		t.Errorf("copied module has %d files, extracted %d", len(mdst), len(msrc))
+	}
+	for name, body := range msrc {
+		if mdst[name] != body {
+			t.Errorf("module file %s differs from the extracted module", name)
+		}
+	}
+
+	// With a table part, both forget.
+	got, err = e.stackRoot(s, []string{"labels", "custom_property:legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed = string(mustRead(t, filepath.Join(got, "removed.tf")))
+	if strings.Count(removed, "removed {") != 2 || !strings.Contains(removed, removedBlock("module.repository.github_issue_labels.this")) || strings.Count(removed, "\nmoved {") != 1 {
+		t.Errorf("labels + custom property removed.tf:\n%s", removed)
+	}
+
+	for _, bad := range []string{"custom_property:", "custom_property:a\"b"} {
+		if _, err := e.stackRoot(s, []string{bad}); err == nil {
+			t.Errorf("stackRoot(%q): want an error", bad)
+		}
+	}
+}
+
+// cpState is a repo stack state that holds custom property values tier and
+// legacy.
+const cpState = `{"version":4,"terraform_version":"1.13.9","serial":5,"lineage":"lin-r","outputs":{},"resources":[` +
+	`{"mode":"managed","type":"github_repository","name":"this","module":"module.repository","instances":[{"attributes":{"name":"a","repo_id":4242}}]},` +
+	`{"mode":"managed","type":"github_repository_custom_property","name":"this","module":"module.repository","instances":[` +
+	`{"index_key":"tier","attributes":{"id":"acme-org:a:tier"}},{"index_key":"legacy","attributes":{"id":"acme-org:a:legacy"}}]}]}`
+
+// unmanagedParts lists custom_property:<name> for each state key whose
+// property org/custom-properties.yaml does not define (an absent file
+// defines none), after the table parts.
+func TestUnmanagedParts_CustomProperties(t *testing.T) {
+	for _, tc := range []struct {
+		name, orgFile, file string
+		want                []string
+	}{
+		{"legacy undefined", "tier: {value_type: string}\n", "custom_properties: {tier: a}\n", []string{"custom_property:legacy"}},
+		{"all defined", "tier: {value_type: string}\nlegacy: {value_type: string}\n", "custom_properties: {tier: a, legacy: b}\n", nil},
+		{"empty org file", "{}\n", "description: a\n", []string{"custom_property:legacy", "custom_property:tier"}},
+		{"no org file", "", "description: a\n", []string{"custom_property:legacy", "custom_property:tier"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &engine{dir: t.TempDir()}
+			files := map[string]string{"repos/a.yaml": tc.file}
+			if tc.orgFile != "" {
+				files["org/custom-properties.yaml"] = tc.orgFile
+			}
+			for p, c := range files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(e.dir, p)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(e.dir, p), []byte(c), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := parseState([]byte(cpState))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.unmanagedParts(RepoStack("a"), st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("unmanagedParts = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

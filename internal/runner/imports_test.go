@@ -28,6 +28,7 @@ func liveRepo(e *env, owner, repo string) {
 	e.gh.routes[b+"/actions/variables"] = `{"total_count":0,"variables":[]}`
 	e.gh.routes[b+"/environments"] = `{"total_count":0,"environments":[]}`
 	e.gh.routes[b+"/labels"] = `[]`
+	e.gh.routes[b+"/properties/values"] = `[]` // read for an org repository only
 	e.gh.routes["/graphql"] = graphQLEmpty
 }
 
@@ -175,6 +176,7 @@ func TestPlanAll_ResolvesImportsPerStack(t *testing.T) {
 		"memberships":         map[string]any{"Admin1": "acme-org:Admin1", "jdoe": "acme-org:jdoe"},
 		"teams":               map[string]any{"Core": "7001"},
 		"runner_groups":       map[string]any{"CI": "11"},
+		"custom_properties":   map[string]any{"tier": "tier"},
 	}
 	if f, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(OrgStack()))), writtenMap(t, wantOrg); string(f) != string(w) {
 		t.Errorf("org imports file\n%s\nwant\n%s", f, w)
@@ -502,5 +504,81 @@ func TestRefresh_PlansRefreshOnly(t *testing.T) {
 	}
 	if countSub(t, e, "state") != 0 {
 		t.Error("refresh ran the recreated-object guard")
+	}
+}
+
+// GitHub compares custom property names case-insensitively (verified
+// against the GitHub REST API on 2026-12-05), but provider v6.13.0 matches
+// a repository's value by the exact name and its property_name is ForceNew:
+// a YAML name that differs from the live one only in case is refused before
+// Terraform runs, for a definition (org stack) and for a value (repo stack).
+func TestPlan_CustomPropertyCaseVariantFailsStack(t *testing.T) {
+	t.Run("definition", func(t *testing.T) {
+		e := setup(t)
+		orgRoutes(e)
+		e.gh.routes["/orgs/acme-org/properties/schema"] = `[{"property_name":"Tier","source_type":"organization","value_type":"string"}]`
+		cfg := tree(t, "org", "", orgFiles(nil))
+		_, err := Plan(cfg, OrgStack(), DefaultOptions())
+		want := "org: imports: custom_properties 'tier' differs only in case from live 'Tier'; use the live spelling"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+			t.Errorf("terraform init ran: %q", seq)
+		}
+	})
+	t.Run("value", func(t *testing.T) {
+		e := setup(t)
+		liveRepo(e, "acme-org", "demo")
+		e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"Tier","value":"x"}]`
+		cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo custom_properties: {tier: x}\n"}))
+		_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
+		want := "repos/demo: imports: custom_properties 'tier' differs only in case from live 'Tier'; use the live spelling"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+			t.Errorf("terraform init ran: %q", seq)
+		}
+	})
+}
+
+// GitHub refuses to change a definition's value_type (422 "Value type
+// cannot be changed", verified against the GitHub REST API on 2026-12-05),
+// and provider v6.13.0 plans the change in place. The org plan asks for a
+// replace of every definition whose YAML value_type differs from the live
+// one (-replace), and of no other.
+func TestPlan_CustomPropertyTypeChangeReplaces(t *testing.T) {
+	const addr = `-replace=module.organization.github_organization_custom_properties.this["tier"]`
+	for name, tc := range map[string]struct {
+		live string
+		want bool
+	}{
+		"type changed":  {`[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["a"]}]`, true},
+		"type the same": {`[{"property_name":"tier","source_type":"organization","value_type":"string"}]`, false},
+		"not live":      {`[]`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			e.gh.routes["/orgs/acme-org/properties/schema"] = tc.live
+			cfg := tree(t, "org", "", orgFiles(nil))
+			if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err != nil {
+				t.Fatal(err)
+			}
+			calls := planCalls(t, e)
+			if len(calls) != 1 {
+				t.Fatalf("%d plan calls, want 1", len(calls))
+			}
+			var replaces []string
+			for _, a := range calls[0].args {
+				if strings.HasPrefix(a, "-replace=") {
+					replaces = append(replaces, a)
+				}
+			}
+			if got := slices.Equal(replaces, []string{addr}); got != tc.want || (!tc.want && len(replaces) > 0) {
+				t.Errorf("replace args %q, want %v", replaces, tc.want)
+			}
+		})
 	}
 }
