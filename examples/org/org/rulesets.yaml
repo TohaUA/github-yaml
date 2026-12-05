@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/org-rulesets.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.7.0/schema/org-rulesets.schema.json
 # Organization rulesets (branch and tag targets). The file is
 # authoritative over the rulesets github-yaml can manage: a live branch or
 # tag org ruleset not listed here fails the org plan. Repositories are

@@ -16,7 +16,7 @@ Two complete config repositories with made-up owners. Both pass
 | `op.env` | `op://` references only, never values; each line is commented until filled in. Committed here as placeholders; a real public config repo git-ignores it |
 | `defaults.yaml` | keys every `repos/<repo>.yaml` inherits (archived repos ignore it) |
 | `repos/<repo>.yaml` | one file per repository; the file name is the repository name |
-| `org/org.yaml` | org settings, Actions policy and `protected_admins` (orgs only) |
+| `org/org.yaml` | org settings, Actions policy, `protected_admins` and `oidc` (custom property claims and the subject template, each opt-in) (orgs only) |
 | `org/members.yaml` | `login: admin \| member`; authoritative |
 | `org/teams.yaml` | teams and their direct members; authoritative |
 | `org/runner-groups.yaml` | self-hosted runner groups |

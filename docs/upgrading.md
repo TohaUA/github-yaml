@@ -128,12 +128,16 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
-## Next release
+## v0.6.0 to v0.7.0
 
-No migration: every existing file stays valid, and plans held under the
-previous release stay valid, because the plan digest covers the plans, not
-the apply order. `plan-all` order, `.plans/summary.txt` and `changes.txt`
-are unchanged.
+A minor release with no migration. Every new file and key is optional: a
+config repo that adds none of them plans as before, makes no new GitHub
+request and needs no new permission. Plans held under the previous release
+stay valid, because the plan digest covers the plans, not the apply order.
+`plan-all` order and `.plans/summary.txt` are unchanged, and so is
+`changes.txt` for a config repo that does not opt in to `oidc` (an opted-in
+org's lists the inclusion changes). One `validate` check is new (below); it
+refuses only a config whose apply could not succeed under this release.
 
 - **`apply-all` applies the org stack first**, then the repo stacks (it
   applied the repo stacks first). It still stops at the first failure, so
@@ -152,6 +156,22 @@ are unchanged.
   list, ignoring case, is an error: `access.teams.<slug>: team not in
   org/teams.yaml (teams are authoritative; add it there or remove it here)`.
   Without `org/teams.yaml`, teams are unmanaged and nothing is checked.
+  Such a config did not plan clean before either: a team that exists on
+  GitHub but not in `teams.yaml` already fails the org plan (`unmanaged`),
+  and a grant to a team that does not exist fails the repo apply.
+- **Deleting an opt-in file is not an opt-out.** Once
+  `org/custom-properties.yaml` or `org/rulesets.yaml` exists, deleting it
+  (or emptying it) plans the deletion of everything it managed: every
+  definition (which clears that property on every repository) or every
+  ruleset. The plan is held as `unsafe(delete)`; do not approve it unless
+  the deletion is meant. `forget` retires repositories only, so there is
+  no command that stops managing these without deleting them: keep the
+  file. Removing an `oidc` key, by contrast, only stops managing it.
+- **Adoption can opt in to a permission.** An adoption `export --org` run
+  with a token that can read org rulesets writes `org/rulesets.yaml` when
+  the organization has `branch` or `tag` rulesets. From then on, the token
+  CI plans with needs organization Administration (read and write, per
+  GitHub's permission data), or the org plan fails.
 
 ### Custom properties
 
@@ -181,9 +201,7 @@ and key are optional.
   truth: a live value of a property the file defines that neither file
   sets, and that the stack's state does not hold, is cleared by the plan
   (the API step sends `null` for it after the OpenTofu apply; unsafe,
-  `property-cleared`). Earlier builds of this release failed the repo plan
-  on such a value instead (`live custom property values not in the repo
-  file or defaults.yaml`); the plan now clears it. Run `task accept --
+  `property-cleared`). Run `task accept --
   <repo>` (or add the value to YAML) before planning to keep a live value.
   A required property's value cannot be cleared on GitHub: one equal to
   the property's `default_value` is accepted, and any other still fails

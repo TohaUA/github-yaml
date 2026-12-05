@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/custom-properties.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.7.0/schema/custom-properties.schema.json
 # Org-level custom property definitions; repos set values under
 # custom_properties in their own file or defaults.yaml. The file is
 # authoritative: a definition removed here is deleted on GitHub.

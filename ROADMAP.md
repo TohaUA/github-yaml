@@ -41,27 +41,13 @@ versions.
   to their own resources (imported by the first plan, no change on GitHub);
   `has_downloads` is no longer managed and `upgrade` removes
   `features.downloads`.
+- **v0.7.0:** custom properties (`org/custom-properties.yaml` and
+  repository `custom_properties`), organization rulesets selecting
+  repositories by property or name (`org/rulesets.yaml`), Actions OIDC
+  claims (`oidc` in `org/org.yaml`), each opt-in; `apply-all` applies the
+  org stack before the repo stacks.
 
 ## Next
-
-### Next release
-
-- **Org stack first in `apply-all`:** the org applies before the repo
-  stacks, so a new team and its repo access apply in one run; `validate`
-  refuses a repo `access.teams` key that `org/teams.yaml` does not list.
-- **Custom properties (next minor release):** organization-level
-  definitions in `org/custom-properties.yaml` and per-repository values
-  under `custom_properties`, both authoritative, with export, import and
-  the `property-changed` classify reason.
-- **Organization rulesets (next minor release):** `branch` and `tag`
-  rulesets in `org/rulesets.yaml`, opt-in and authoritative, selecting
-  repositories by custom property or name, with export, import and the
-  `ruleset-narrowed` classify reason.
-- **Actions OIDC claims (next minor release):** `org/org.yaml` `oidc`,
-  opt-in per key: the custom property inclusion list
-  (`repo_property_<name>` claims, applied by the API step, now also run
-  for the org stack) and the org's subject claim template, with export,
-  import and the `oidc-claims-changed` classify reason.
 
 ### After v0.5.0, in this order
 
