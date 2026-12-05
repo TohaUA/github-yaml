@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.7.0/schema/repo.schema.json
 # A public site with a protected default branch.
 description: Personal website
 homepage: https://www.example.test
