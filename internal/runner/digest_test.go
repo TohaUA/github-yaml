@@ -468,3 +468,20 @@ func TestPlanAll_PrintsDigestLine(t *testing.T) {
 		t.Fatalf("plan stdout has a plan-all line:\n%s", out)
 	}
 }
+
+// Each org API-step inclusion change is its own line, keyed by the
+// property name: POST for an add, DELETE for a remove.
+func TestChangeLines_OIDCInclusions(t *testing.T) {
+	d := apistep.Diff{Changes: []apistep.Change{}, OIDCCustomProperties: &apistep.OIDCInclusion{Add: []string{"tier"}, Delete: []string{"legacy"}}}
+	lines, err := changeLines("org", []byte(`{"resource_changes":[]}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"org api:oidc.custom_properties.legacy DELETE want=" + hashHex([]byte("null")),
+		"org api:oidc.custom_properties.tier POST want=" + hashHex([]byte("true")),
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines %q, want %q", lines, want)
+	}
+}

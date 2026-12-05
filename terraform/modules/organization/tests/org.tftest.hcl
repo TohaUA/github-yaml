@@ -977,3 +977,62 @@ run "ruleset_required_checks_without_checks_rejected" {
 
   expect_failures = [var.rulesets]
 }
+
+# oidc.subject_claims: one template while the key is set, none without it
+# (the org's template is then not managed). oidc.custom_properties is the
+# engine's API step, not the module's: the variable has no such attribute.
+run "oidc_subject_claims_absent_manages_no_template" {
+  command = plan
+
+  assert {
+    condition     = length(github_actions_organization_oidc_subject_claim_customization_template.this) == 0
+    error_message = "no oidc.subject_claims must manage no subject template"
+  }
+}
+
+run "oidc_subject_claims_set_the_template" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "context", "repo_property_tier"] }
+  }
+
+  assert {
+    condition     = length(github_actions_organization_oidc_subject_claim_customization_template.this) == 1
+    error_message = "oidc.subject_claims must manage the subject template"
+  }
+  assert {
+    condition     = github_actions_organization_oidc_subject_claim_customization_template.this[0].include_claim_keys == tolist(["repo", "context", "repo_property_tier"])
+    error_message = "include_claim_keys must be oidc.subject_claims, in order"
+  }
+}
+
+run "oidc_subject_claims_empty_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = [] }
+  }
+
+  expect_failures = [var.oidc]
+}
+
+run "oidc_subject_claims_charset_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "job-workflow-ref"] }
+  }
+
+  expect_failures = [var.oidc]
+}
+
+run "oidc_subject_claims_duplicate_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "repo"] }
+  }
+
+  expect_failures = [var.oidc]
+}

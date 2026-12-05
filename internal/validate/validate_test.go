@@ -708,3 +708,43 @@ func TestOrgRulesetsSchema(t *testing.T) {
 		})
 	}
 }
+
+// org.yaml oidc: two optional lists. A claim key takes only alphanumerics
+// and underscores (GitHub's REST description,
+// oidc/update-oidc-custom-sub-template-for-org), and the provider requires
+// at least one (include_claim_keys MinItems 1).
+func TestOIDCSchema(t *testing.T) {
+	org := func(body string) map[string]string {
+		return withCfg(map[string]string{
+			"org/custom-properties.yaml": cpDefs,
+			"org/org.yaml":               header("org") + body,
+		})
+	}
+	for name, body := range map[string]string{
+		"both":           "oidc:\n  custom_properties: [tier, team]\n  subject_claims: [repo, context, repo_property_tier]\n",
+		"empty list":     "oidc:\n  custom_properties: []\n",
+		"subject only":   "oidc:\n  subject_claims: [repository_owner_id]\n",
+		"empty oidc map": "oidc: {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if probs := tree(t, org(body)); len(probs) != 0 {
+				t.Fatalf("valid org.yaml: %+v", probs)
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ body, path string }{
+		"unknown key":            {"oidc:\n  use_immutable_subject: true\n", "/oidc"},
+		"subject_claims empty":   {"oidc:\n  subject_claims: []\n", "/oidc/subject_claims"},
+		"claim key charset":      {"oidc:\n  subject_claims: [repo, job-workflow-ref]\n", "/oidc/subject_claims/1"},
+		"property not string":    {"oidc:\n  custom_properties: [{tier: x}]\n", "/oidc/custom_properties/0"},
+		"property empty":         {"oidc:\n  custom_properties: [\"\"]\n", "/oidc/custom_properties/0"},
+		"custom_properties null": {"oidc:\n  custom_properties: null\n", "/oidc/custom_properties"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, org(tc.body)))
+			if p.File != "org/org.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/org.yaml at %q", p, tc.path)
+			}
+		})
+	}
+}

@@ -540,14 +540,14 @@ type CustomPropertyDef struct {
 }
 
 // OrgCustomProperties lists the organization's custom property definitions
-// (GET /orgs/{org}/properties/schema), sorted by name, and counts the
-// enterprise-level ones it leaves out. The source_type field
+// (GET /orgs/{org}/properties/schema), sorted by name, and the names of the
+// enterprise-level ones it leaves out (sorted). The source_type field
 // ("organization" | "enterprise") is from GitHub's REST description
 // (github/rest-api-description@77e13304f13e3fa816cbb535784b439097f16446,
 // components/schemas/custom-property); it is not a required field there, so
 // a definition without it is taken as the organization's. Not verified
 // live.
-func OrgCustomProperties(ctx context.Context, c *ghapi.Client, org string) (defs []CustomPropertyDef, enterprise int, err error) {
+func OrgCustomProperties(ctx context.Context, c *ghapi.Client, org string) (defs []CustomPropertyDef, enterprise []string, err error) {
 	var raw []struct {
 		Name                  string          `json:"property_name"`
 		SourceType            string          `json:"source_type"`
@@ -563,11 +563,11 @@ func OrgCustomProperties(ctx context.Context, c *ghapi.Client, org string) (defs
 	// A JSON array that GitHub does not paginate (no per_page in the REST
 	// description); a plain GET.
 	if err := GetJSON(ctx, c, "/orgs/"+seg(org)+"/properties/schema", &raw); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	for _, r := range raw {
 		if r.SourceType == "enterprise" {
-			enterprise++
+			enterprise = append(enterprise, r.Name)
 			continue
 		}
 		d := CustomPropertyDef{
@@ -590,17 +590,18 @@ func OrgCustomProperties(ctx context.Context, c *ghapi.Client, org string) (defs
 		case len(v) == 0 || string(v) == "null":
 		case v[0] == '[':
 			if err := json.Unmarshal(v, &d.DefaultValues); err != nil {
-				return nil, 0, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
+				return nil, nil, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
 			}
 		default:
 			var str string
 			if err := json.Unmarshal(v, &str); err != nil {
-				return nil, 0, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
+				return nil, nil, fmt.Errorf("custom property %s: default_value: %w", r.Name, err)
 			}
 			d.DefaultValue = &str
 		}
 		defs = append(defs, d)
 	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
+	sort.Strings(enterprise)
 	return defs, enterprise, nil
 }

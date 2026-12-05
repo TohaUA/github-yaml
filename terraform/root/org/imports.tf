@@ -18,6 +18,8 @@
 #   custom_properties   property name
 #   rulesets            ruleset ID (numeric)
 #   actions_permissions organization name
+#   oidc_subject_claims organization name (ImportStatePassthroughContext;
+#                       Read ignores the ID and reads the provider's org)
 
 locals {
   imports_raw = jsondecode(file(var.imports_file))
@@ -62,6 +64,7 @@ locals {
         !contains(local.import_omit_empty, k) || length(setintersection(keys(local.imports_raw[k]), wanted)) > 0
       )
     },
+    { for k, id in local.import_oidc_subject : "oidc_subject_claims" => id },
     {
       for k in local.import_case_insensitive : k => {
         for name, id in local.imports_raw[k] : local.import_wanted_lc[k][lower(name)][0] => id
@@ -72,6 +75,16 @@ locals {
 
   # 0/1 maps for the singular targets.
   import_one = { for k in local.import_single : k => { for id in compact([lookup(local.import_keys, k, "")]) : k => id } }
+
+  # The org's OIDC subject template: imported only while org.yaml sets
+  # oidc.subject_claims (the module has an instance only then). The engine
+  # resolves the entry only then too, and only when GitHub has a custom
+  # template (GET .../oidc/customization/sub answers 404 without one,
+  # verified against the GitHub REST API on 2026-12-05).
+  import_oidc_subject = {
+    for id in compact([lookup(local.imports_raw, "oidc_subject_claims", "")]) : "this" => id
+    if local.oidc.subject_claims != null
+  }
 
   # Live members, teams and runner groups that the YAML does not declare,
   # compared on lower(), and, while custom-properties.yaml exists, live

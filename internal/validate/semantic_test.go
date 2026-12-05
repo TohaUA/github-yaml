@@ -643,3 +643,56 @@ func TestSemantic_OrgRulesets(t *testing.T) {
 		})
 	}
 }
+
+// org.yaml oidc: every custom_properties name is defined in
+// org/custom-properties.yaml, spelled exactly as it spells it (a missing
+// file is refused), and listed once; a subject claim key is listed once,
+// and a repo_property_<name> key names a property oidc.custom_properties
+// includes (GitHub puts only included properties in the token). Orgs only.
+func TestSemantic_OIDC(t *testing.T) {
+	const at = "org/org.yaml:/oidc/"
+	for name, tc := range map[string]struct {
+		body   string
+		noDefs bool
+		kind   string
+		want   []string
+	}{
+		"valid":                             {body: "oidc:\n  custom_properties: [tier, team]\n  subject_claims: [repo, repo_property_tier, context]\n"},
+		"subject without custom_properties": {body: "oidc:\n  subject_claims: [repo, context]\n", noDefs: true},
+		"empty inclusion list":              {body: "oidc:\n  custom_properties: []\n"},
+		"undefined property": {body: "oidc:\n  custom_properties: [tier, owner]\n",
+			want: []string{at + "custom_properties/1: owner is not defined in org/custom-properties.yaml"}},
+		"property in another case": {body: "oidc:\n  custom_properties: [Tier]\n",
+			want: []string{at + "custom_properties/0: Tier differs only in case from tier; spell it as in org/custom-properties.yaml"}},
+		"duplicate property": {body: "oidc:\n  custom_properties: [tier, team, tier]\n",
+			want: []string{at + "custom_properties/2: tier is listed more than once"}},
+		"no custom-properties.yaml": {body: "oidc:\n  custom_properties: [tier]\n", noDefs: true,
+			want: []string{at + "custom_properties: oidc.custom_properties needs org/custom-properties.yaml, which defines the properties it names"}},
+		"duplicate claim key": {body: "oidc:\n  subject_claims: [repo, context, repo]\n",
+			want: []string{at + "subject_claims/2: repo is listed more than once"}},
+		"repo_property not included": {body: "oidc:\n  custom_properties: [team]\n  subject_claims: [repo, repo_property_tier]\n",
+			want: []string{at + "subject_claims/1: repo_property_tier names tier, which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet"}},
+		"repo_property without custom_properties": {body: "oidc:\n  subject_claims: [repo_property_tier]\n",
+			want: []string{at + "subject_claims/0: repo_property_tier names tier, which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet"}},
+		"kind user": {body: "oidc:\n  subject_claims: [repo]\n", kind: "user", noDefs: true,
+			want: []string{"org/org.yaml:/oidc: oidc is only allowed for org owners"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "org"
+			}
+			files := map[string]string{
+				"github-yaml.yaml": cfgKind(kind),
+				"org/org.yaml":     header("org") + tc.body,
+			}
+			if !tc.noDefs {
+				files["org/custom-properties.yaml"] = cpDefs
+			}
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}

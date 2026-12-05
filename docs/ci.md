@@ -463,6 +463,10 @@ organization Administration read and write instead of read: GitHub's
 permission data lists Administration write even for reading org rulesets
 (`GET /orgs/{org}/rulesets`, `GET /orgs/{org}/rulesets/{id}`), so the read
 App can then also change the organization's settings; not verified live.
+An `org/org.yaml` `oidc` key (the Actions OIDC claims) needs no more than
+the organization Administration read the read App already has: GitHub's
+permission data lists Administration read for reading the OIDC custom
+property inclusion list and the subject claim template; not verified live.
 Install it on all repositories. With Contents write, the read App can
 still push to the organization's repositories; it cannot administer them
 or the organization.
@@ -478,7 +482,11 @@ deleting a property definition needs admin; read and write is not enough)
 and repository Custom properties read and write, for setting a
 repository's values and clearing the ones the YAML does not set (the API
 step after the OpenTofu apply). Org rulesets need no more than the
-organization Administration read and write it already has. The names and
+organization Administration read and write it already has, and neither do
+the Actions OIDC claims of an `org/org.yaml` `oidc` key: Administration
+write covers adding and removing a property in the OIDC inclusion list
+(the API step after the OpenTofu apply) and setting the subject claim
+template. The names and
 levels are GitHub's permission data for fine-grained tokens and Apps, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, `src/github-apps/data/fpt-2022-11-28/` (`fine-grained-pat-permissions.json`,
 `server-to-server-permissions.json`); not verified live. It must
 be installed on the config repository.

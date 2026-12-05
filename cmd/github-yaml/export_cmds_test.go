@@ -1584,3 +1584,80 @@ func TestExportOrgRulesets_OptedIn(t *testing.T) {
 		t.Errorf("rulesets gone: code %d out %q, want differs: org/rulesets.yaml", code, out)
 	}
 }
+
+const (
+	oidcInclusionsPath = "/orgs/acme-org/actions/oidc/customization/properties/repo"
+	oidcSubjectPath    = "/orgs/acme-org/actions/oidc/customization/sub"
+	oidcTierDef        = `[{"property_name":"tier","source_type":"organization","value_type":"string","required":false,"default_value":null,"description":null,"allowed_values":null,"values_editable_by":"org_actors"}]`
+)
+
+// org.yaml oidc is opt-in per key: an adoption of an org with neither an
+// inclusion nor a custom subject template (org_base: [] and 404) writes no
+// oidc key and no unsupported line, and an export --org of a config repo
+// without the key never reads the OIDC settings, whatever GitHub has.
+func TestExportOrgOIDC_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	if strings.Contains(readFile(t, filepath.Join(dir, "org", "org.yaml")), "oidc") {
+		t.Errorf("adoption wrote oidc without anything to adopt:\n%s", readFile(t, filepath.Join(dir, "org", "org.yaml")))
+	}
+	set(oidcInclusionsPath, `[{"custom_property_name":"tier","inclusion_source":"organization"}]`)
+	set(oidcSubjectPath, `{"include_claim_keys":["repo"]}`)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if strings.Contains(readFile(t, filepath.Join(dir, "org", "org.yaml")), "oidc") {
+		t.Error("export --org wrote oidc without the opt-in")
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); strings.Contains(got, "oidc") {
+		t.Errorf("unsupported.txt mentions oidc without the opt-in: %q", got)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// An adoption of an org with an inclusion and a custom subject template
+// writes both oidc keys, which opts the config repo in: export --check then
+// compares them, and the tree validates.
+func TestExportOrgOIDC_Adopted(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema": oidcTierDef,
+		oidcInclusionsPath:                 `[{"custom_property_name":"tier","inclusion_source":"organization"}]`,
+		oidcSubjectPath:                    `{"include_claim_keys":["repo","repo_property_tier"],"use_immutable_subject":false}`,
+	}, "a")
+	org := readFile(t, filepath.Join(dir, "org", "org.yaml"))
+	if !strings.Contains(org, "oidc:\n  custom_properties: [tier]\n  subject_claims: [repo, repo_property_tier]\n") {
+		t.Fatalf("org/org.yaml:\n%s", org)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set(oidcInclusionsPath, `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/org.yaml\n") {
+		t.Errorf("inclusion removed: code %d out %q, want differs: org/org.yaml", code, out)
+	}
+}
+
+// Opted in to oidc.subject_claims, an export --org while GitHub has no
+// template (404) keeps the committed value: an org.yaml without the key
+// would opt the config repo out. A plan then creates the template.
+func TestExportOrgOIDC_SubjectTemplateGoneKeepsCommitted(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema": oidcTierDef,
+		oidcInclusionsPath:                 `[{"custom_property_name":"tier","inclusion_source":"organization"}]`,
+		oidcSubjectPath:                    `{"include_claim_keys":["repo","repo_property_tier"],"use_immutable_subject":false}`,
+	}, "a")
+	set(oidcSubjectPath, `{"$status":404,"$message":"No Actions OIDC custom sub claim template found for the organization"}`)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if org := readFile(t, filepath.Join(dir, "org", "org.yaml")); !strings.Contains(org, "  subject_claims: [repo, repo_property_tier]\n") {
+		t.Fatalf("subject_claims dropped on a 404:\n%s", org)
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, "oidc.subject_claims kept as committed (a plan creates the template)") {
+		t.Errorf("unsupported.txt lacks the kept line: %q", got)
+	}
+}

@@ -225,6 +225,7 @@ const (
 	ReasonAlertsDisabled      = "alerts-disabled"
 	ReasonPropertyChanged     = "property-changed"
 	ReasonPropertyCleared     = "property-cleared"
+	ReasonOIDCClaimsChanged   = "oidc-claims-changed"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
 	ReasonUnreadable = "unreadable"
@@ -233,7 +234,7 @@ const (
 var reasonOrder = []string{
 	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonRulesetNarrowed, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
-	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonSelf,
+	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonOIDCClaimsChanged, ReasonSelf,
 }
 
 // strictness says, for one object of a plan (a resource or a nested block),
@@ -627,6 +628,15 @@ var forkPRApprovalStrictness = map[string]int{
 //   - property-cleared: an API-step clear of a custom property value the
 //     YAML does not set (api.ClearProperties): it removes data from the
 //     repository;
+//   - oidc-claims-changed: a create, update or delete of the organization's
+//     OIDC subject template (github_actions_organization_oidc_subject_claim_customization_template,
+//     any include_claim_keys change, a reorder too; a create replaces
+//     GitHub's default sub for every repository of the org), or an org
+//     API-step removal from the OIDC custom property inclusion list
+//     (api.OIDCCustomProperties.Delete): cloud trust policies match on the
+//     sub claim and on repo_property_<name> claims, so either can lock
+//     workflows out. Forgetting the template (oidc.subject_claims removed)
+//     is forget only: GitHub keeps it. Adding an inclusion is safe;
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository names are api.Repo and the
@@ -744,6 +754,12 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 			if updates && propertyChanged(ch.Before, ch.After, ch.AfterUnknown) {
 				found[ReasonPropertyChanged] = true
 			}
+		case "github_actions_organization_oidc_subject_claim_customization_template":
+			// A forget (oidc.subject_claims removed: the stack root's
+			// removed block) leaves GitHub's template as it is.
+			if !slices.Contains(acts, "forget") {
+				found[ReasonOIDCClaimsChanged] = true
+			}
 		case "github_repository_collaborators":
 			if (deletes || updates) && (lost(ch.Before, ch.After, ch.AfterUnknown, "user", "username") ||
 				lost(ch.Before, ch.After, ch.AfterUnknown, "team", "team_id")) {
@@ -760,6 +776,12 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	if len(api.ClearProperties) > 0 {
 		changed = true
 		found[ReasonPropertyCleared] = true
+	}
+	if o := api.OIDCCustomProperties; o != nil && len(o.Add)+len(o.Delete) > 0 {
+		changed = true
+		if len(o.Delete) > 0 {
+			found[ReasonOIDCClaimsChanged] = true
+		}
 	}
 	for _, c := range api.Changes {
 		changed = true

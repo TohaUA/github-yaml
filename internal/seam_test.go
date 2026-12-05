@@ -105,6 +105,9 @@ var seamOverrides = map[string]string{
   override_resource {
     target = module.organization.github_organization_ruleset.this
   }
+  override_resource {
+    target = module.organization.github_actions_organization_oidc_subject_claim_customization_template.this
+  }
   override_data {
     target = data.github_repository.runner_group
     values = { repo_id = 555 }

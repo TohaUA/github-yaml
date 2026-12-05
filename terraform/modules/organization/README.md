@@ -18,6 +18,7 @@ module "organization" {
   runner_group_repository_ids = { ci = [101] }      # the root derives this from repos/*.yaml
   custom_properties           = { tier = { value_type = "single_select", allowed_values = ["prod", "internal"] } }
   rulesets                    = { prod = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }] } }, rules = { deletion = true } } }
+  oidc                        = { subject_claims = ["repo", "repo_property_tier"] }
 }
 ```
 
@@ -31,10 +32,12 @@ module "organization" {
 | `github_actions_organization_permissions.this` | `actions` | organization name |
 | `github_organization_custom_properties.this["<name>"]` | `custom_properties` | property name |
 | `github_organization_ruleset.this["<name>"]` | `rulesets` (branch and tag targets) | ruleset ID (numeric) |
+| `github_actions_organization_oidc_subject_claim_customization_template.this[0]` | `oidc.subject_claims`, only when set | organization name |
 | `terraform_data.guard` | plan-time preconditions (below) | none |
 
 Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key),
-`custom_property_names` and `ruleset_names` (sorted lists).
+`custom_property_names` and `ruleset_names` (sorted lists), and
+`oidc_subject_claims` (the template's claim keys, null without one).
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
 The engine's CI workflows install OpenTofu `1.13.11`, the version in
@@ -283,6 +286,32 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
   Read fills `allowed_actions_config` from the live org, so leaving it out
   would plan it away.
 - `sha_pinning_required` is Optional+Computed and is not managed.
+
+## OIDC
+
+- `oidc.subject_claims` is the organization's Actions OIDC subject claim
+  template, in order:
+  `github_actions_organization_oidc_subject_claim_customization_template`
+  with `include_claim_keys`, created only when the list is set (null: no
+  resource, the template stays as GitHub has it). The module refuses an
+  empty list (the provider requires at least one key), a key with a
+  character other than a letter, digit or underscore (GitHub's REST
+  description: "Each claim key can only contain alphanumeric characters
+  and underscores") and a key listed twice.
+- The provider's delete does not remove the template: it sets it to
+  `repo, context`. The engine never plans it: when `org.yaml` drops
+  `oidc.subject_claims`, the org stack plans in a copy of the root whose
+  module has no `oidc.tf` (and no `oidc_subject_claims` output) and
+  forgets the resource with a `removed` block (`destroy = false`). GitHub answers 404 when an organization has no custom
+  template (verified against the GitHub REST API on 2026-12-05); the
+  provider's Read turns that 404 into an error, so a template removed on
+  GitHub fails the next refresh until the resource is forgotten (not
+  verified live).
+- `use_immutable_subject` is not managed: provider v6.13.0 does not send
+  it, and what its `PUT` does to the setting is not verified.
+- The OIDC custom property inclusion list (`oidc.custom_properties` in
+  `org/org.yaml`) has no resource in provider v6.13.0; the engine's API
+  step manages it outside this module.
 
 No `github_app_installation_repositories`: it needs a user token, and org
 stacks authenticate only as the org's App.

@@ -217,6 +217,11 @@ func repoRoot(t *testing.T) string {
 // schema has them and var.config must not.
 var apiStepSections = []string{"community", "dependabot"}
 
+// orgAPIStepPaths are org.yaml paths that the org stack's API step applies
+// through the REST API, not the module (provider v6.13.0 has no resource
+// for the OIDC custom property inclusion list).
+var orgAPIStepPaths = []string{"oidc.custom_properties"}
+
 func TestRepoSchemaMatchesModuleConfig(t *testing.T) {
 	root := repoRoot(t)
 	schema := schemaShape(t, filepath.Join(root, "schema", "repo.schema.json"))
@@ -248,16 +253,26 @@ func TestOrgSchemasMatchModuleVariables(t *testing.T) {
 	sch := func(n string) map[string]bool {
 		return schemaShape(t, filepath.Join(root, "schema", n+".schema.json"))
 	}
-	// org.yaml holds protected_admins, settings and actions, each one module
-	// variable; members/teams/runner-groups/custom-properties.yaml and
+	// org.yaml holds protected_admins, settings, actions and oidc, each one
+	// module variable; members/teams/runner-groups/custom-properties.yaml and
 	// rulesets.yaml (schema org-rulesets) are one variable each.
 	module := map[string]bool{"": false}
-	for _, v := range []string{"protected_admins", "settings", "actions"} {
+	for _, v := range []string{"protected_admins", "settings", "actions", "oidc"} {
 		for k, leaf := range prefix(v, tfShape(t, vars, v)) {
 			module[k] = leaf
 		}
 	}
-	compareShapes(t, "schema/org.schema.json", sch("org"), module, "modules/organization variables")
+	org := sch("org")
+	for _, p := range orgAPIStepPaths {
+		if _, ok := org[p]; !ok {
+			t.Errorf("schema/org.schema.json has no %s (orgAPIStepPaths is stale)", p)
+		}
+		delete(org, p)
+		if _, ok := module[p]; ok {
+			t.Errorf("modules/organization has %s, which the API step applies, not the module", p)
+		}
+	}
+	compareShapes(t, "schema/org.schema.json", org, module, "modules/organization variables")
 
 	for _, c := range []struct{ schema, variable string }{
 		{"members", "members"}, {"teams", "teams"}, {"runner-groups", "runner_groups"},

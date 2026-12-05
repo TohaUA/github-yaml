@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/org.schema.json",
   "title": "github-yaml org/org.yaml",
-  "description": "Organization settings, protected admins and Actions policy. billing_email is not in this file: it comes from TF_VAR_billing_email.",
+  "description": "Organization settings, protected admins, Actions policy and Actions OIDC claims. billing_email is not in this file: it comes from TF_VAR_billing_email.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -18,6 +18,9 @@
     },
     "actions": {
       "$ref": "#/$defs/actions"
+    },
+    "oidc": {
+      "$ref": "#/$defs/oidc"
     }
   },
   "$defs": {
@@ -173,6 +176,30 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        }
+      }
+    },
+    "oidc": {
+      "description": "Actions OIDC token claims. Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "custom_properties": {
+          "description": "Custom properties included in every Actions OIDC token as repo_property_<name> claims (the organization's inclusion list, applied by the REST step after OpenTofu). Each must be defined in org/custom-properties.yaml, spelled as there. [] removes every organization inclusion.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "subject_claims": {
+          "description": "The organization's OIDC subject (sub) claim template, in order (github_actions_organization_oidc_subject_claim_customization_template include_claim_keys). A repo_property_<name> key must name a property custom_properties lists (properties included only at the enterprise level are not supported here yet). Removing the key forgets the template: GitHub keeps it as it is.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_]+$"
           }
         }
       }

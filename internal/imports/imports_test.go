@@ -121,7 +121,7 @@ var repoCases = map[string][3]string{
 	"wildcard_protection": {"acme-org", "org", "repo_base"},
 }
 
-var orgCases = []string{"org_actions_selected", "org_custom_properties", "org_members", "org_rulesets", "org_unmodeled"}
+var orgCases = []string{"org_actions_selected", "org_custom_properties", "org_members", "org_oidc", "org_rulesets", "org_unmodeled"}
 
 func TestRepo_Goldens(t *testing.T) {
 	union := map[string]bool{}
@@ -182,8 +182,8 @@ func TestGoldens_CaseSet(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("imports goldens %v, want one per exporter fixture that writes repos/ or org/ %v", got, want)
 	}
-	if len(got) != 26 {
-		t.Errorf("%d golden cases, want 26", len(got))
+	if len(got) != 27 {
+		t.Errorf("%d golden cases, want 27", len(got))
 	}
 	var tables []string
 	for tc := range repoCases {
@@ -221,8 +221,19 @@ func TestOrg_Goldens(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The OIDC subject template: opted in for a fixture whose export
+			// goldens' org/org.yaml sets oidc.subject_claims.
+			if b, err := os.ReadFile(filepath.Join(exportData, tc, "org", "org.yaml")); err == nil && strings.Contains(string(b), "\n  subject_claims:") {
+				if _, _, err := OrgOIDCSubjectImport(context.Background(), c, "acme-org", ids); err != nil {
+					t.Fatal(err)
+				}
+			}
 			golden(t, tc, "org.json", written(t, ids))
 			switch tc {
+			case "org_oidc":
+				if ids["oidc_subject_claims"] != "acme-org" {
+					t.Errorf("oidc_subject_claims = %v, want acme-org", ids["oidc_subject_claims"])
+				}
 			case "org_rulesets":
 				// Branch and tag rulesets by name, ID as the import ID; the push
 				// ruleset, the enterprise-level one and the one selecting
@@ -963,5 +974,59 @@ func TestImports_OrgRulesetsNotReadByTheWalk(t *testing.T) {
 	}
 	if _, ok := ids["rulesets"]; ok {
 		t.Errorf("Org: rulesets = %v", ids["rulesets"])
+	}
+}
+
+// The OIDC custom property inclusion list: organization-sourced names are
+// returned (sorted), enterprise-sourced ones only counted; [] is empty.
+// Response shape verified against the GitHub REST API on 2026-12-05
+// ({"custom_property_name", "inclusion_source"}).
+func TestOrgOIDCInclusions(t *testing.T) {
+	routes := map[string]json.RawMessage{
+		"/orgs/acme-org/actions/oidc/customization/properties/repo": json.RawMessage(`[
+			{"custom_property_name":"tier","inclusion_source":"organization"},
+			{"custom_property_name":"cost_center","inclusion_source":"enterprise"},
+			{"custom_property_name":"area","inclusion_source":"organization"}]`),
+	}
+	_, c := newFake(t, routes)
+	names, enterprise, err := OrgOIDCInclusions(context.Background(), c, "acme-org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"area", "tier"}) || !slices.Equal(enterprise, []string{"cost_center"}) {
+		t.Fatalf("names %q enterprise %q", names, enterprise)
+	}
+	routes["/orgs/acme-org/actions/oidc/customization/properties/repo"] = json.RawMessage(`[]`)
+	_, c = newFake(t, routes)
+	if names, enterprise, err = OrgOIDCInclusions(context.Background(), c, "acme-org"); err != nil || names == nil || len(names) != 0 || len(enterprise) != 0 {
+		t.Fatalf("empty list: %q %q %v", names, enterprise, err)
+	}
+}
+
+// The org's subject template: 404 is no custom template (verified against
+// the GitHub REST API on 2026-12-05: "No Actions OIDC custom sub claim
+// template found for the organization"), not an error. OrgOIDCSubjectImport
+// adds oidc_subject_claims (import ID: the org login) only when it exists.
+func TestOrgOIDCSubject(t *testing.T) {
+	_, c := newFake(t, map[string]json.RawMessage{
+		"/orgs/acme-org/actions/oidc/customization/sub": json.RawMessage(`{"$status":404,"$message":"No Actions OIDC custom sub claim template found for the organization"}`),
+	})
+	ids := Map{}
+	keys, found, err := OrgOIDCSubjectImport(context.Background(), c, "acme-org", ids)
+	if err != nil || found || keys != nil || len(ids) != 0 {
+		t.Fatalf("no template: keys %q found %v err %v ids %v", keys, found, err, ids)
+	}
+	_, c = newFake(t, map[string]json.RawMessage{
+		"/orgs/acme-org/actions/oidc/customization/sub": json.RawMessage(`{"include_claim_keys":["repo","repo_property_tier"],"use_immutable_subject":false}`),
+	})
+	keys, found, err = OrgOIDCSubjectImport(context.Background(), c, "acme-org", ids)
+	if err != nil || !found || !slices.Equal(keys, []string{"repo", "repo_property_tier"}) || ids["oidc_subject_claims"] != "acme-org" {
+		t.Fatalf("template: keys %q found %v err %v ids %v", keys, found, err, ids)
+	}
+	_, c = newFake(t, map[string]json.RawMessage{
+		"/orgs/acme-org/actions/oidc/customization/sub": json.RawMessage(`{"$status":403,"message":"Forbidden"}`),
+	})
+	if _, _, err = OrgOIDCSubjectImport(context.Background(), c, "acme-org", Map{}); err == nil || !strings.Contains(err.Error(), "oidc_subject_claims") {
+		t.Fatalf("403 must fail naming the section: %v", err)
 	}
 }

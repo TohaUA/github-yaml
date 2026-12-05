@@ -80,6 +80,31 @@ variable "actions" {
   }
 }
 
+variable "oidc" {
+  description = "org.yaml oidc. Only subject_claims is the module's (null: the subject template is not managed); custom_properties is applied by the engine's API step."
+  type = object({
+    subject_claims = optional(list(string))
+  })
+  default  = {}
+  nullable = false
+
+  # Provider v6.13.0 requires at least one key (include_claim_keys
+  # MinItems 1); GitHub's REST description asks for unique keys of
+  # alphanumerics and underscores (oidc/update-oidc-custom-sub-template-for-org).
+  validation {
+    condition     = var.oidc.subject_claims == null || length(coalesce(var.oidc.subject_claims, [])) > 0
+    error_message = "oidc.subject_claims needs at least one claim key."
+  }
+  validation {
+    condition     = alltrue([for k in coalesce(var.oidc.subject_claims, []) : can(regex("^[A-Za-z0-9_]+$", k))])
+    error_message = "oidc.subject_claims keys may contain only alphanumerics and underscores."
+  }
+  validation {
+    condition     = length(distinct(coalesce(var.oidc.subject_claims, []))) == length(coalesce(var.oidc.subject_claims, []))
+    error_message = "oidc.subject_claims lists a claim key more than once."
+  }
+}
+
 variable "members" {
   description = "members.yaml: login -> admin | member. Authoritative."
   type        = map(string)

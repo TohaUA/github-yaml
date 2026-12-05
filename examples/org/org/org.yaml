@@ -33,3 +33,10 @@ actions:
     github_owned_allowed: true
     verified_allowed: false
     patterns_allowed: [example-org/*]
+# Actions OIDC claims, opt-in per key. custom_properties puts each listed
+# property (defined in custom-properties.yaml, spelled as there) in every
+# OIDC token as repo_property_<name>; subject_claims is the org's sub claim
+# template. A key left out is not managed.
+oidc:
+  custom_properties: [tier]
+  subject_claims: [repo, context, repo_property_tier]

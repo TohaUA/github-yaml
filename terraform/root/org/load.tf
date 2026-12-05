@@ -62,6 +62,13 @@ locals {
   # merge(null) is {}: an absent or null section takes the module defaults.
   settings = merge(lookup(local.org_doc, "settings", null))
   actions  = merge(lookup(local.org_doc, "actions", null))
+  # oidc: each key is opt-in (null when absent). subject_claims goes to the
+  # module; custom_properties is applied by the engine's API step
+  # (internal/apistep) and is read here only for the tests.
+  oidc = {
+    custom_properties = lookup(merge(lookup(local.org_doc, "oidc", null)), "custom_properties", null)
+    subject_claims    = lookup(merge(lookup(local.org_doc, "oidc", null)), "subject_claims", null)
+  }
 
   # repo name -> {runner_group, archived}. Only these two keys are read; the
   # repo stacks check the rest of each file. runner_group is layered as in

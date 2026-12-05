@@ -298,6 +298,63 @@ and key are optional.
   ([docs/ci.md](ci.md#organizations)). Not verified on a live
   organization.
 
+### Actions OIDC claims
+
+- `org/org.yaml` takes a new optional key, `oidc`, with two optional
+  lists, each opt-in on its own: `custom_properties` (the custom
+  properties included in every Actions OIDC token of the org as
+  `repo_property_<name>` claims) and `subject_claims` (the org's OIDC
+  subject claim template). Without the key nothing changes: no plan or
+  export reads the OIDC settings, the org plan saves no API diff, and
+  `export`, `export --check`, `export --check-unsupported` and
+  `unsupported.txt` are as before. A present key is authoritative:
+  `custom_properties: []` removes every organization inclusion. An absent
+  key is not managed, and removing a key changes nothing on GitHub:
+  removing `subject_claims` forgets the template from state (planned in a
+  stack root, never the provider's delete), and removing
+  `custom_properties` leaves the live inclusions as they are.
+- `custom_properties` is applied by the API step, which now runs for the
+  org stack too (provider v6.13.0 has no resource for the inclusion list):
+  the org plan saves the diff in `.plans/api/org.json`, the plan text, the
+  summary (` api-changes=<n>`), `changes.txt` and the digest list each
+  add or delete, and the step writes after the OpenTofu apply and reads
+  the list back (a failure after the first write is exit 75). `apply-all`
+  applies an org stack whose OpenTofu plan says `No changes.` but whose
+  API step has changes. Every name must be defined in
+  `org/custom-properties.yaml`, spelled as there (`validate`). An
+  organization inclusion of a property defined at the enterprise level is
+  never deleted, and export reports it as `org oidc custom property
+  <name>: enterprise-level (not managed)`.
+- `subject_claims` manages
+  `github_actions_organization_oidc_subject_claim_customization_template`;
+  a live template is imported. Removing the key forgets the template
+  (`unsafe(forget)`); GitHub keeps it. A `repo_property_<name>` key must
+  name a property `custom_properties` lists: properties included only at
+  the enterprise level are not supported in `subject_claims` yet. Opted
+  in, `export --org` keeps the committed `subject_claims` when GitHub has
+  no template (the plan creates it).
+- `--classify` gains `oidc-claims-changed`: a removal from the inclusion
+  list, or any create, update or delete of the subject template (a create
+  replaces GitHub's default `sub` for every repository). Adding an
+  inclusion is safe.
+- To opt in, add the key (`custom_properties: []` or the subject claims
+  you want) and run `task accept-org`: it fills each opted-in key from
+  GitHub. A first `export --org` into a config repo without `org/org.yaml`
+  (adoption) writes a key itself when the organization has an inclusion or
+  a custom subject template that plans no change.
+- Verified against the GitHub REST API on 2026-12-05: inclusion names are
+  matched case-insensitively, deleting a property definition leaves its
+  inclusion in place (remove it from `oidc.custom_properties` in the same
+  change; `validate` makes you), and the subject template endpoint answers
+  404 when the org has none.
+- **Permissions, only when opting in.** GitHub's permission data
+  (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+  `src/github-apps/data/fpt-2022-11-28/`) lists organization
+  "Administration" read for reading both settings and Administration
+  write for changing them, which the read and write Apps already have
+  ([docs/ci.md](ci.md#organizations)). Not verified on a live
+  organization.
+
 ## v0.4.3 to v0.5.0
 
 v0.5.0 is a minor release ([docs/releases/v0.5.0.md](releases/v0.5.0.md)).

@@ -1,0 +1,2 @@
+oidc:
+  use_immutable_subject: true

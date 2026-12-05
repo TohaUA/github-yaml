@@ -5,6 +5,7 @@ module "organization" {
   protected_admins            = lookup(local.org_doc, "protected_admins", [])
   settings                    = local.settings
   actions                     = local.actions
+  oidc                        = { subject_claims = local.oidc.subject_claims }
   members                     = local.members
   teams                       = local.teams
   runner_groups               = local.runner_groups

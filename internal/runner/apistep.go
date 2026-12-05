@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/apistep"
@@ -22,23 +23,34 @@ import (
 // OpenTofu apply.
 // Every repo stack's plan writes the file, empty when nothing differs, and
 // apply refuses a repo stack without it, like the .tfplan.
+//
+// The org stack has the step too, for org.yaml oidc.custom_properties (the
+// Actions OIDC custom property inclusion list): its plan writes the file
+// only while org.yaml sets that key, so an org that has not opted in makes
+// the same calls and writes the same files as before; while the key is set,
+// apply refuses the org stack without the file.
 
-// APIFile is where plan saves a repo stack's API diff, relative to the config
+// APIFile is where plan saves a stack's API diff, relative to the config
 // dir.
-func APIFile(s Stack) string { return filepath.Join(".plans", "api", "repos", s.Repo+".json") }
+func APIFile(s Stack) string {
+	if s.Kind == "org" {
+		return filepath.Join(".plans", "api", "org.json")
+	}
+	return filepath.Join(".plans", "api", "repos", s.Repo+".json")
+}
 
 func (e *engine) apiFile(s Stack) string { return filepath.Join(e.dir, APIFile(s)) }
 
 // removePlanFiles removes everything a stack's plan saved for apply: the
-// .tfplan, the UnmanageFile record (and a v0.4 .unmanage-labels one) and,
-// for a repo stack, the API diff. Missing files are fine.
+// .tfplan, the API diff, the UnmanageFile record and, for a repo stack, a
+// v0.4 .unmanage-labels one. Missing files are fine.
 func removePlanFiles(dir string, s Stack) {
 	_ = os.Remove(filepath.Join(dir, PlanFile(s)))
 	_ = os.Remove(filepath.Join(dir, NoChangesFile(s)))
+	_ = os.Remove(filepath.Join(dir, APIFile(s)))
+	_ = os.Remove(filepath.Join(dir, UnmanageFile(s)))
 	if s.Kind == "repo" {
-		_ = os.Remove(filepath.Join(dir, UnmanageFile(s)))
 		_ = os.Remove(filepath.Join(dir, legacyUnmanageLabelsFile(s)))
-		_ = os.Remove(filepath.Join(dir, APIFile(s)))
 	}
 }
 
@@ -135,6 +147,88 @@ func (e *engine) planAPI(s Stack, res *Result, pf string, clears []apistep.Prope
 	return d, nil
 }
 
+// planOrgAPI is planAPI for the org stack: while org.yaml sets
+// oidc.custom_properties, it reads the live inclusion list (on the
+// invocation's client) after the .tfplan (pf) is written, saves the diff
+// with pf's hash, sets res.APIChanges (`oidc.custom_properties.<name>`, the
+// adds and then the deletes) and appends ` api-changes=<n>` to the summary
+// and one line per change to the plan text. Without the key it reads and
+// writes nothing and returns an empty diff.
+func (e *engine) planOrgAPI(res *Result, pf string) (apistep.Diff, error) {
+	d := apistep.Diff{Changes: []apistep.Change{}}
+	o, err := repofile.OrgOIDC(e.dir)
+	if err != nil || !o.CustomPropertiesSet {
+		return d, err
+	}
+	if e.gh == nil {
+		return d, errors.New("runner: no GitHub client to plan the API step with")
+	}
+	if d, err = apistep.PlanOrg(e.opt.ctx(), e.gh, e.cfg.Owner, o.CustomProperties); err != nil {
+		return d, err
+	}
+	if d.PlanSHA256, err = apistep.FileSHA256(pf); err != nil {
+		return d, err
+	}
+	if err := apistep.Save(e.apiFile(OrgStack()), d); err != nil {
+		return d, err
+	}
+	if !d.HasChanges() {
+		return d, nil
+	}
+	var text strings.Builder
+	text.WriteString("\nAPI step (applied after OpenTofu):\n")
+	for _, n := range d.OIDCCustomProperties.Add {
+		res.APIChanges = append(res.APIChanges, "oidc.custom_properties."+n)
+		fmt.Fprintf(&text, "  + oidc.custom_properties.%s\n", n)
+	}
+	for _, n := range d.OIDCCustomProperties.Delete {
+		res.APIChanges = append(res.APIChanges, "oidc.custom_properties."+n)
+		fmt.Fprintf(&text, "  - oidc.custom_properties.%s\n", n)
+	}
+	res.Text += text.String()
+	res.Summary += fmt.Sprintf(" api-changes=%d", len(res.APIChanges))
+	res.AdoptClean = false
+	return d, nil
+}
+
+// stackAPIDiff is the saved API diff apply takes for s, and whether there
+// is one: a repo stack's always (loadAPIDiff); the org stack's only while
+// org.yaml sets oidc.custom_properties or a diff was saved. An org diff is
+// refused, telling to plan again, when the YAML has moved past it: a name
+// it adds is no longer listed, a name it deletes is listed again, or the
+// key is gone while it holds changes (names compared case-insensitively,
+// as GitHub compares them).
+func (e *engine) stackAPIDiff(s Stack) (apistep.Diff, bool, error) {
+	if s.Kind != "org" {
+		d, err := e.loadAPIDiff(s)
+		return d, err == nil, err
+	}
+	o, err := repofile.OrgOIDC(e.dir)
+	if err != nil {
+		return apistep.Diff{}, false, stackErr(s, err)
+	}
+	d, err := apistep.Load(e.apiFile(s))
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !o.CustomPropertiesSet:
+		return apistep.Diff{}, false, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return d, false, fmt.Errorf("%s: no saved API diff at %s; run plan first", StackName(s), APIFile(s))
+	case err != nil:
+		return d, false, stackErr(s, err)
+	}
+	if oc := d.OIDCCustomProperties; oc != nil && d.HasChanges() {
+		fold := func(n string) bool {
+			return slices.ContainsFunc(o.CustomProperties, func(y string) bool { return strings.EqualFold(y, n) })
+		}
+		stale := !o.CustomPropertiesSet || slices.ContainsFunc(oc.Delete, fold) ||
+			slices.ContainsFunc(oc.Add, func(n string) bool { return !fold(n) })
+		if stale {
+			return d, false, fmt.Errorf("%s: oidc.custom_properties changed since plan; run plan again", StackName(s))
+		}
+	}
+	return d, true, nil
+}
+
 // loadAPIDiff reads a repo stack's saved API diff; a missing one is the
 // same refusal as a missing .tfplan. A diff the YAML has moved past since
 // plan (its Dependabot policy changed, or a custom property it clears is
@@ -220,7 +314,11 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 	if err != nil {
 		return stackErr(s, err)
 	}
-	err = apistep.Apply(e.opt.ctx(), c, e.cfg.Owner, d, pf)
+	if s.Kind == "org" {
+		err = apistep.ApplyOrg(e.opt.ctx(), c, e.cfg.Owner, d, pf)
+	} else {
+		err = apistep.Apply(e.opt.ctx(), c, e.cfg.Owner, d, pf)
+	}
 	if err == nil && d.Dependabot != nil {
 		if err = dependabot.Apply(e.opt.ctx(), c, e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
 			if len(d.Changes) > 0 || len(d.ClearProperties) > 0 || errors.Is(err, dependabot.ErrPartial) {

@@ -430,3 +430,78 @@ run "rulesets_absent_file_not_authoritative" {
     error_message = "nothing may be reported without the file: ${jsonencode(output.unmanaged)}"
   }
 }
+
+# org.yaml oidc: subject_claims reaches the module (in order);
+# custom_properties is the engine's API step and stays out of the module.
+run "oidc_loaded" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/oidc"
+  }
+
+  assert {
+    condition     = jsonencode(module.organization.oidc_subject_claims) == jsonencode(["repo", "context", "repo_property_tier"])
+    error_message = "oidc.subject_claims must reach the module in order: ${jsonencode(module.organization.oidc_subject_claims)}"
+  }
+  assert {
+    condition     = local.oidc.custom_properties == ["tier"]
+    error_message = "oidc.custom_properties must be read: ${jsonencode(local.oidc)}"
+  }
+}
+
+run "oidc_absent_manages_no_template" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/comment_only"
+  }
+
+  assert {
+    condition     = module.organization.oidc_subject_claims == null
+    error_message = "without oidc.subject_claims no template may be managed"
+  }
+}
+
+# The live template is imported (import ID: the org login, provider v6.13.0
+# ImportStatePassthroughContext; Read ignores the ID) while
+# oidc.subject_claims is set.
+run "oidc_subject_template_imported" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/oidc"
+    imports_file = "tests/fixtures/oidc/imports.json"
+  }
+
+  assert {
+    condition     = jsonencode(output.import_keys) == jsonencode({ oidc_subject_claims = "acme-org" })
+    error_message = "the subject template must be imported: ${jsonencode(output.import_keys)}"
+  }
+}
+
+# Without oidc.subject_claims the template is not imported, and import_keys
+# has no such key (the output stays as it was).
+run "oidc_subject_template_not_imported_without_the_key" {
+  command = plan
+
+  variables {
+    config_dir   = "tests/fixtures/comment_only"
+    imports_file = "tests/fixtures/oidc/imports.json"
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "oidc_subject_claims")
+    error_message = "import_keys must have no oidc_subject_claims key without the YAML key: ${jsonencode(output.import_keys)}"
+  }
+}
+
+run "unknown_oidc_key_fails" {
+  command = plan
+
+  variables {
+    config_dir = "tests/fixtures/unknown_oidc"
+  }
+
+  expect_failures = [terraform_data.schema]
+}

@@ -42,6 +42,14 @@
 // the GitHub REST API on 2026-12-05: a null value clears it, and a request
 // naming a property the organization does not define is refused whole, 422
 // "Unexpected property '<name>'", leaving the other values unchanged).
+//
+// The org stack has a step too (oidc.go): org/org.yaml oidc.custom_properties,
+// the organization's Actions OIDC custom property inclusion list, which the
+// provider has no resource for. PlanOrg records a Diff without a Repo whose
+// OIDCCustomProperties holds the inclusions to add and delete, and ApplyOrg
+// sends POST /orgs/{org}/actions/oidc/customization/properties/repo and
+// DELETE .../repo/{name}, then reads the list back. Apply refuses an org
+// diff and ApplyOrg a repo one.
 package apistep
 
 import (
@@ -115,10 +123,21 @@ type Diff struct {
 	Changes         []Change         `json:"changes"`
 	ClearProperties []PropertyClear  `json:"clear_properties,omitempty"`
 	Dependabot      *dependabot.Plan `json:"dependabot,omitempty"`
+	// OIDCCustomProperties is the org stack's only change (oidc.go): an org
+	// diff has Repo "" and nothing else. Nil when the list needs no change.
+	OIDCCustomProperties *OIDCInclusion `json:"oidc_custom_properties,omitempty"`
 }
 
 func (d Diff) HasChanges() bool {
-	return len(d.Changes) > 0 || len(d.ClearProperties) > 0 || d.Dependabot != nil
+	return len(d.Changes) > 0 || len(d.ClearProperties) > 0 || d.Dependabot != nil || d.OIDCCustomProperties.hasChanges()
+}
+
+// stack names d's stack in messages: repos/<repo>, or org for an org diff.
+func (d Diff) stack() string {
+	if d.Repo == "" {
+		return "org"
+	}
+	return "repos/" + d.Repo
 }
 
 // clearRequest is the one write that clears every name of d.ClearProperties.
@@ -382,7 +401,7 @@ func (d Diff) Matches(planFile string) error {
 		return err
 	}
 	if d.PlanSHA256 == "" || sum != d.PlanSHA256 {
-		return fmt.Errorf("apistep: repos/%s: the saved API diff was not planned with %s; run plan again", d.Repo, filepath.Base(planFile))
+		return fmt.Errorf("apistep: %s: the saved API diff was not planned with %s; run plan again", d.stack(), filepath.Base(planFile))
 	}
 	return nil
 }
@@ -444,6 +463,9 @@ func Load(path string) (Diff, error) {
 func Apply(ctx context.Context, c *ghapi.Client, owner string, d Diff, planFile string) error {
 	if err := d.Matches(planFile); err != nil {
 		return err
+	}
+	if d.Repo == "" || d.OIDCCustomProperties != nil {
+		return fmt.Errorf("apistep: %s: the saved API diff is not a repo stack's; run plan again", d.stack())
 	}
 	base := repoBase(owner, d.Repo)
 	for _, ch := range d.Changes {
