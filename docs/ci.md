@@ -471,6 +471,19 @@ Install it on all repositories. With Contents write, the read App can
 still push to the organization's repositories; it cannot administer them
 or the organization.
 
+**Ruleset bypass actors.** GitHub returns a ruleset's `bypass_actors` only to
+a token with write access to the ruleset, so the read App reads them back as
+empty. A plan whose only change to a ruleset (repository or organization) is
+adding the `bypass:` list of its YAML would then show an update on every run,
+which applying never clears. The engine asks GitHub for the ruleset
+(`GET /repos/{owner}/{repo}/rulesets/{id}`, `GET /orgs/{org}/rulesets/{id}`);
+when the answer has no `bypass_actors` at all, it plans again with that ruleset
+excluded (`-exclude`, OpenTofu 1.9 or later) and prints `warning:
+rulesets[<name>]: bypass actors not compared: ...`. Such a ruleset's bypass
+actors are not verified by plan, and a change to them in the YAML alone is not
+in the plan. Any other change to the ruleset, or a token that can read them,
+plans as usual.
+
 **Write App permissions.** Repository: Actions read, Administration read
 and write, Contents: read and write (it pushes the state branch of the
 config repository), Issues read and write, Pages read and write, Variables
