@@ -22,16 +22,29 @@ ecosystems:
     - directory: /
       schedule: {interval: weekly}
       labels: [dependencies, ci]
-repositories:
-  demo:
-    ecosystems:
-      gomod:
-        - directories: [/service, /tools]
-          schedule: {interval: weekly}
-          labels: [dependencies]
 ```
 
-Each ecosystem contains an ordered list of Dependabot update blocks. The engine supplies `package-ecosystem` from the selection. A repository override replaces the shared list for that ecosystem. Dependabot options such as `groups`, `ignore`, `target-branch` and `commit-message` pass through. Top-level `registries` and `multi-ecosystem-groups` can also be shared or overridden by name. Use Dependabot secret references for registry credentials. Only referenced registries and groups appear in the generated file. Repository-specific label definitions override shared metadata.
+A repository that needs different update blocks has its own file, `dependabot/demo.yaml`, next to `repos/demo.yaml`.
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/<version>/schema/dependabot-repo.schema.json
+ecosystems:
+  gomod:
+    - directories: [/service, /tools]
+      schedule: {interval: weekly}
+      labels: [dependencies]
+```
+
+Each ecosystem contains an ordered list of Dependabot update blocks. The engine supplies `package-ecosystem` from the selection. A repository's override file replaces the shared list for that ecosystem; ecosystems it does not name keep the shared list. Dependabot options such as `groups`, `ignore`, `target-branch` and `commit-message` pass through. Top-level `registries` and `multi-ecosystem-groups` can also be shared or overridden by name. Use Dependabot secret references for registry credentials. Only referenced registries and groups appear in the generated file. Repository-specific label definitions override shared metadata.
+
+## Per-repository files
+
+- The file is `dependabot/<repo>.yaml`, a direct child of `dependabot/` at the config root, with the `.yaml` extension. Its name must equal the repository file's name exactly, case included: `dependabot/Demo.yaml` does not belong to `repos/demo.yaml`. It takes `labels`, `ecosystems`, `registries` and `multi-ecosystem-groups`, and starts with a `dependabot-repo` `$schema` header. An empty file means no override.
+- `validate` fails on an orphan: a `dependabot/<repo>.yaml` without a `repos/<repo>.yaml`, or one whose name differs only in case. `dependabot` must be a directory.
+- Keep an override in one place. A repository that has both `dependabot/<repo>.yaml` and an entry under `repositories:` in `dependabot-policy.yaml` is refused.
+- `repositories:` in `dependabot-policy.yaml` is deprecated since v0.8.0 and will be removed in a later release. It still works; `validate` warns about it. `github-yaml upgrade` moves each entry, with its comments, into `dependabot/<repo>.yaml` and removes an empty `repositories` key. It refuses a key that is not a plain repository name or that equals another key ignoring case, and an existing override file whose content differs. It notes an entry that has no `repos/` file or matches one only in case. The new files are untracked: commit them with `git add -A`.
+- A pull request plans only the stacks its files feed. `dependabot/<repo>.yaml` feeds that repository's stack only; `dependabot-policy.yaml` feeds every repository stack.
+- `rename` moves `dependabot/<from>.yaml` with `git mv`. It refuses when the override is untracked (`git add` it first), when `dependabot-policy.yaml` still has a `repositories` entry for either name, or when a different file already sits at the target. `forget` removes the override and stages its deletion; it leaves a `repositories` entry alone.
 
 Run `github-yaml validate`, then preview the generated YAML with `github-yaml dependabot --repo demo`. Normal `plan` and `plan-all` include file drift and required labels. For a repository with an authoritative `labels` map, the OpenTofu plan adds policy labels to that map. An existing label declaration wins for its name, case, color and description. When labels are unmanaged, the API step creates just the missing names and leaves existing labels alone.
 

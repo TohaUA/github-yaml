@@ -31,7 +31,9 @@ the result to `plan-all --only`. The summary lists only those stacks. A pull
 request that touches only files no stack reads plans nothing and says so in
 a notice. A diff `changed` refuses (a deleted repo file without a tombstone,
 a rename without a marker) fails the job with its message. Pushes,
-dispatches and the daily run still plan every stack.
+dispatches and the daily run still plan every stack. A change to
+`dependabot/<repo>.yaml` feeds that repository's stack only; a change to
+`dependabot-policy.yaml` feeds every repository stack.
 
 Known limitation: a kind `user` pull request that only forgets a repository
 (a tombstone and nothing else) feeds no stack, so it plans nothing and its

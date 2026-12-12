@@ -59,7 +59,12 @@ versions.
 
 ### In this order
 
-1. **Faster CI for large configs** (#40). Measured on an 83-stack
+1. **v0.8.0: per-repository Dependabot files.** An override moves from
+   `repositories:` in `dependabot-policy.yaml` to `dependabot/<repo>.yaml`,
+   with a `dependabot-repo` schema. `upgrade` moves the entries; `validate`
+   warns while `repositories:` is still read; `changed`, `rename` and
+   `forget` follow the file.
+2. **Faster CI for large configs** (#40). Measured on an 83-stack
    organization config, a push to `main` takes about 40 min: the plan job
    plans every stack, and the apply job plans every stack again before it
    applies. Next release:
@@ -78,16 +83,18 @@ versions.
    they point to (a `tofu show` less per unchanged stack, `init` without
    the registry), plus a warning when a user-kind read token's remaining
    budget is below what a full plan needs.
-2. **Documentation sources of truth** (#48): `help [command]`, a
+3. **Documentation sources of truth** (#48): `help [command]`, a
    description for every schema key, reference pages generated from the
    code, doc tests that prove they can fail, and `AGENTS.md` for
    contributors.
-3. **Human documentation:** a landing README, tutorials, how-to pages, and
+4. **Human documentation:** a landing README, tutorials, how-to pages, and
    a short config repo README that `upgrade` owns, with owner text moved to
    `NOTES.md`.
 
 ## Later
 
+- **Remove `repositories:`** from `dependabot-policy.yaml`: deprecated in
+  v0.8.0, removed in the release after it.
 - **Operator agent pack:** `AGENTS.md` rendered into config repos, opt-in
   skills (`agents:` config key), and evaluations run before each release.
 - **Merge settings with a read-only token:** a module variant that leaves
