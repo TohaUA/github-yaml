@@ -355,7 +355,7 @@ and key are optional.
   ruleset whose repository selection may now leave out a repository it
   held (a value or pattern removed from `include`, one added to `exclude`,
   `protected` changed, the selector switched, a property condition added
-  or removed).
+  to or removed from `include`).
 - **Permissions, only when opting in.** GitHub's permission data
   (github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
   `src/github-apps/data/fpt-2022-11-28/`) lists organization
