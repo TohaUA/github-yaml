@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
@@ -871,6 +872,38 @@ func initNext(state, scope string) string {
 	return push + ", fill in op.env, then run task adopt"
 }
 
+// staleOverrideNotes names each dependabot/<n>.yaml that upgrade created
+// (in changed, not in prior) from dependabot-policy.yaml repositories.<n>
+// with no repos/<n>.yaml by exact name: validate fails on it, and the
+// upgrade pull request, which edits dependabot-policy.yaml, plans every
+// stack.
+func staleOverrideNotes(dir string, changed, prior []string) []string {
+	var repos []string
+	entries, _ := os.ReadDir(filepath.Join(dir, "repos")) // missing: every override is stale
+	for _, e := range entries {
+		if n, ok := strings.CutSuffix(e.Name(), ".yaml"); ok && !e.IsDir() {
+			repos = append(repos, n)
+		}
+	}
+	var notes []string
+	for _, c := range changed {
+		n, inDir := strings.CutPrefix(c, dependabot.OverrideDir+"/")
+		n, isYAML := strings.CutSuffix(n, ".yaml")
+		if !inDir || !isYAML || slices.Contains(prior, n) || slices.Contains(repos, n) {
+			continue
+		}
+		note := fmt.Sprintf("%s: no repos/%s.yaml (moved from dependabot-policy.yaml repositories.%s); delete it, or validate fails", c, n, n)
+		for _, r := range repos {
+			if strings.EqualFold(r, n) {
+				note = fmt.Sprintf("%s: name differs only in case from repos/%s.yaml; rename it to %s/%s.yaml, or validate fails", c, r, dependabot.OverrideDir, r)
+				break
+			}
+		}
+		notes = append(notes, note)
+	}
+	return notes
+}
+
 func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	fl, dir := newFlags("upgrade", stderr)
 	from := fl.String("from", "", "engine version the config was written for (default: read from the $schema headers)")
@@ -907,6 +940,11 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return exitError
 	}
+	prior, err := dependabot.OverrideNames(*dir)
+	if err != nil && !errors.Is(err, dependabot.ErrNotDir) {
+		fmt.Fprintln(stderr, "upgrade:", err)
+		return exitError
+	}
 	changed, err := migrate.Run(*dir, f, to)
 	if err != nil {
 		fmt.Fprintln(stderr, "upgrade:", err)
@@ -914,6 +952,9 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, c := range changed {
 		fmt.Fprintln(stdout, "updated", c)
+	}
+	for _, n := range staleOverrideNotes(*dir, changed, prior) {
+		fmt.Fprintln(stdout, "note:", n)
 	}
 	// The managed files (the CI callers and dependabot.yml) of a config
 	// repo with callers, re-rendered from the migrated github-yaml.yaml.

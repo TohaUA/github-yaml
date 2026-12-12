@@ -390,6 +390,48 @@ func TestUpgradeCommand(t *testing.T) {
 	}
 }
 
+// upgrade names every moved dependabot/<n>.yaml that has no repos/<n>.yaml,
+// or one that matches only in case: validate fails on each, and the owner
+// would otherwise learn of it from red CI.
+func TestUpgrade_NotesStaleDependabotKeys(t *testing.T) {
+	setEngineVersion(t, "v0.8.0")
+	old := strings.Replace(hdr, "/main/", "/v0.7.1/", 1)
+	rule := "    labels: {deps: {color: \"aaaaaa\"}}\n"
+	dir := writeTree(t, map[string]string{
+		"repos/demo.yaml":  fmt.Sprintf(old, "repo") + "description: demo\n",
+		"repos/demo2.yaml": fmt.Sprintf(old, "repo") + "description: demo2\n",
+		"dependabot-policy.yaml": fmt.Sprintf(old, "dependabot-policy") +
+			"repositories:\n  demo:\n" + rule + "  ghost:\n" + rule + "  Demo2:\n" + rule,
+		// Not moved by this upgrade (only its header changes): no note.
+		"dependabot/old.yaml": fmt.Sprintf(old, "dependabot-repo"),
+	})
+	cfg := filepath.Join(dir, "github-yaml.yaml")
+	b, _ := os.ReadFile(cfg)
+	os.WriteFile(cfg, []byte(strings.Replace(string(b), "/main/", "/v0.7.1/", 1)), 0o644)
+
+	code, out, errs := do("upgrade", "--dir", dir)
+	if code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	for _, want := range []string{
+		"updated dependabot/demo.yaml\n",
+		"note: dependabot/ghost.yaml: no repos/ghost.yaml (moved from dependabot-policy.yaml repositories.ghost); delete it, or validate fails\n",
+		"note: dependabot/Demo2.yaml: name differs only in case from repos/demo2.yaml; rename it to dependabot/demo2.yaml, or validate fails\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("out lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "updated dependabot/old.yaml\n") {
+		t.Errorf("dependabot/old.yaml header not rewritten:\n%s", out)
+	}
+	for _, n := range []string{"demo", "old"} {
+		if strings.Contains(out, "note: dependabot/"+n+".yaml") {
+			t.Errorf("note for dependabot/%s.yaml:\n%s", n, out)
+		}
+	}
+}
+
 // copyTree copies the files under src into a new temp dir.
 func copyTree(t *testing.T, src string) string {
 	t.Helper()
