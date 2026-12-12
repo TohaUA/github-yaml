@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.8.0/schema/dependabot-policy.schema.json
+labels:
+  dependencies: {color: "0366d6", description: Dependency updates}
+ecosystems:
+  gomod:
+    - directory: /
+      schedule: {interval: weekly}
+      labels: [dependencies]
+  github-actions:
+    - directory: /
+      schedule: {interval: monthly}

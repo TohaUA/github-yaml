@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.8.0/schema/dependabot-repo.schema.json
+ecosystems:
+  gomod:
+    - directories: [/, /tools]
+      schedule: {interval: weekly}
+      labels: [dependencies]

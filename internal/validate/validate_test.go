@@ -371,6 +371,10 @@ func TestShippedYAMLHasNoErrors(t *testing.T) {
 			return "org-rulesets" // as validate's locate: repo files have rulesets
 		case filepath.Base(filepath.Dir(p)) == "org":
 			return base
+		case base == "dependabot-policy":
+			return "dependabot-policy"
+		case filepath.Base(filepath.Dir(p)) == "dependabot":
+			return "dependabot-repo"
 		}
 		return ""
 	}
