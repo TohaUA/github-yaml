@@ -86,7 +86,7 @@ func splitDependabot(files map[string][]byte, toVersion string) (map[string][]by
 				continue
 			}
 			if f != rel || !bytes.Equal(rewriteHeader(existing, "dependabot-repo", toVersion), b) {
-				return nil, fmt.Errorf("migrate: %s already exists with other content; merge it with %s repositories.%s by hand, then rerun github-yaml upgrade --from %s", rel, policyFile, k.Value, from)
+				return nil, fmt.Errorf("migrate: %s already exists with other content; merge it with %s repositories.%s by hand, then rerun github-yaml upgrade --from %s", f, policyFile, k.Value, from)
 			}
 		}
 		if _, exists := files[rel]; !exists {

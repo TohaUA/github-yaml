@@ -787,7 +787,7 @@ func TestMigrate_SplitRefusesExistingDifferentFile(t *testing.T) {
 		})
 		before := snapshotTree(t, dir)
 		_, err := Run(dir, "v0.7.1", "v0.8.0")
-		if err == nil || !strings.Contains(err.Error(), "dependabot/demo.yaml already exists with other content") || !strings.Contains(err.Error(), "upgrade --from v0.7.1") {
+		if err == nil || !strings.Contains(err.Error(), "dependabot/"+name+".yaml already exists with other content") || !strings.Contains(err.Error(), "upgrade --from v0.7.1") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 		if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
