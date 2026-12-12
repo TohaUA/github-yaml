@@ -150,6 +150,10 @@ What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
   `state moved since plan`. Start a new run instead.
 - A change made on GitHub between the plan and apply jobs is no longer
   re-checked before apply.
+- A pull request plans only the stacks its changed files feed
+  (`changed --base`), and its summary lists only those; one that touches
+  only files no stack reads plans nothing. Pushes, dispatches and the daily
+  run still plan every stack.
 
 ## v0.6.0 to v0.7.0
 

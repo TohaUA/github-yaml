@@ -24,6 +24,18 @@ from `plan` to `apply`, as an artifact sealed with the state key ([One plan
 per run](#one-plan-per-run)); in scope `public` or a public repository,
 `apply` plans again and applies only a plan with the plan job's digest.
 
+A pull request plans only the stacks its changed files feed: the plan job
+runs `github-yaml changed --base HEAD^1` against the merge commit and passes
+the result to `plan-all --only`. The summary lists only those stacks. A pull
+request that touches only files no stack reads plans nothing and says so in
+a notice. A diff `changed` refuses (a deleted repo file without a tombstone,
+a rename without a marker) fails the job with its message. Pushes,
+dispatches and the daily run still plan every stack.
+
+Known limitation: a kind `user` pull request that only forgets a repository
+(a tombstone and nothing else) feeds no stack, so it plans nothing and its
+orphan check moves to the push run.
+
 The config repository keeps only the callers. `init` writes them and
 `upgrade` owns them, together with `.github/dependabot.yml`: each managed
 file starts with a `# Managed by github-yaml <version> (render sha256:…)`

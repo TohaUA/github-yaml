@@ -395,6 +395,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's checkout is the merge commit; its first parent
+          # is the base tip, which `changed --base HEAD^1` diffs against.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -413,6 +416,22 @@ jobs:
           KIND: ${{ inputs.kind }}
           UNSAFE: ${{ inputs.unsafe }}
         run: go tool github-yaml validate --ci-scope "$SCOPE" --ci-kind "$KIND" --ci-unsafe "$UNSAFE"
+      # A pull request plans only the stacks its changed files feed. `changed`
+      # exits 1 on a diff it refuses (a deleted repo file without a tombstone,
+      # a rename without a marker), which fails the job with its message.
+      - name: Stacks
+        id: stacks
+        if: github.event_name == 'pull_request' && needs.preflight.outputs.validate_only != 'true'
+        run: |
+          set -euo pipefail
+          only=$(go tool github-yaml changed --base HEAD^1 | jq -r 'map(if .kind == "org" then "org" else "repos/" + .repo end) | join(",")')
+          echo "only=$only" >> "$GITHUB_OUTPUT"
+          if [ -z "$only" ]; then
+            echo "none=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::this pull request changes no file a stack reads; nothing is planned"
+          else
+            echo "stacks: $only"
+          fi
       - name: Secrets present
         if: needs.preflight.outputs.validate_only != 'true'
         env:
@@ -482,7 +501,7 @@ jobs:
       # token git clones the state branch with.
       - name: Plan
         id: plan
-        if: needs.preflight.outputs.validate_only != 'true'
+        if: needs.preflight.outputs.validate_only != 'true' && steps.stacks.outputs.none != 'true'
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
@@ -492,9 +511,11 @@ jobs:
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
           EVENT: ${{ github.event_name }}
+          ONLY: ${{ steps.stacks.outputs.only }}
         run: |
           set -euo pipefail
           args=(--secrets env --log summary --classify)
+          if [ -n "${ONLY:-}" ]; then args+=(--only "$ONLY"); fi
           # The daily run is the drift check: any change fails it.
           if [ "$EVENT" = schedule ]; then args+=(--require no-changes); fi
           go tool github-yaml plan-all "${args[@]}"
@@ -562,7 +583,7 @@ jobs:
       # fresh runner, so it gets the file as the job output changes_txt.
       - name: Held changes
         id: held
-        if: needs.preflight.outputs.validate_only != 'true' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        if: needs.preflight.outputs.validate_only != 'true' && steps.stacks.outputs.none != 'true' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
         run: |
           set -euo pipefail
           f=.plans/changes.txt

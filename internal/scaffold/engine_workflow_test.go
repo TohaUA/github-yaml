@@ -5679,3 +5679,91 @@ func TestEngine_AppClientIDNotAppID(t *testing.T) {
 		}
 	}
 }
+
+// A pull request plans only the stacks `changed --base HEAD^1` lists. The
+// fake go prints CHANGED_JSON (or fails with CHANGED_EXIT and CHANGED_ERR)
+// for `tool github-yaml changed`, and is the fake plan-all otherwise.
+func TestEngine_PRPlanScope(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
+	}
+	f := engineWorkflow(t, planApplyFile)
+	j := f.w.Jobs["plan"]
+
+	const wantIf = "github.event_name == 'pull_request' && needs.preflight.outputs.validate_only != 'true'"
+	stacks := stepByName(t, f.w, "plan", "Stacks")
+	if stacks.ID != "stacks" || strings.TrimSpace(stacks.If) != wantIf {
+		t.Errorf("Stacks id %q if %q, want stacks and %q", stacks.ID, stacks.If, wantIf)
+	}
+	if v, p := stepIndex(j, "Validate"), stepIndex(j, "Stacks"); p != v+1 {
+		t.Errorf("Stacks at %d, want right after Validate (%d)", p, v)
+	}
+	co := j.Steps[0]
+	if !strings.HasPrefix(co.Uses, "actions/checkout@") || co.With["fetch-depth"] != "${{ github.event_name == 'pull_request' && 2 || 1 }}" {
+		t.Errorf("plan checkout fetch-depth = %v, want the pull_request ? 2 : 1 expression", co.With["fetch-depth"])
+	}
+	plan := stepByName(t, f.w, "plan", "Plan")
+	held := stepByName(t, f.w, "plan", "Held changes")
+	const none = "steps.stacks.outputs.none != 'true'"
+	for _, s := range []wfStep{plan, held} {
+		if !strings.Contains(s.If, none) {
+			t.Errorf("%s if %q lacks %q", s.Name, s.If, none)
+		}
+	}
+	if plan.Env["ONLY"] != "${{ steps.stacks.outputs.only }}" {
+		t.Errorf("Plan env ONLY = %q", plan.Env["ONLY"])
+	}
+
+	changedGo := `if [ "$1 $2 $3 $4 $5" = "tool github-yaml changed --base HEAD^1" ]; then
+  if [ -n "${CHANGED_EXIT:-}" ]; then echo "$CHANGED_ERR" >&2; exit "$CHANGED_EXIT"; fi
+  printf '%s\n' "$CHANGED_JSON"; exit 0
+fi
+` + fakePlanGo
+	fakes := func() map[string]string {
+		return map[string]string{"go": changedGo, "jq": `exec "` + jq + `" "$@"`}
+	}
+	runStacks := func(t *testing.T, env map[string]string) (map[string]string, string, int) {
+		t.Helper()
+		dir := t.TempDir()
+		out := filepath.Join(dir, "github_output")
+		if err := os.WriteFile(out, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e := map[string]string{"GITHUB_OUTPUT": out}
+		for k, v := range env {
+			e[k] = v
+		}
+		text, code := runStepScript(t, stacks, dir, e, fakes())
+		return readOutputs(t, out), text, code
+	}
+
+	t.Run("two stacks", func(t *testing.T) {
+		o, text, code := runStacks(t, map[string]string{"CHANGED_JSON": `[{"kind":"repo","repo":"web"},{"kind":"org"}]`})
+		if code != 0 || o["only"] != "repos/web,org" || o["none"] != "" {
+			t.Fatalf("code %d outputs %v\n%s", code, o, text)
+		}
+		outs, _, args, code, text := planRun(t, plan, "pull_request", "# digest: sha256:"+strings.Repeat("a", 64)+"\nrepos/web: No changes.\n", "", map[string]string{"ONLY": o["only"]})
+		if code != 0 || !strings.Contains(args, "--only repos/web,org") {
+			t.Fatalf("plan code %d outputs %v args %q\n%s", code, outs, args, text)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		o, text, code := runStacks(t, map[string]string{"CHANGED_JSON": `[]`})
+		if code != 0 || o["only"] != "" || o["none"] != "true" || !strings.Contains(text, "::notice::") {
+			t.Fatalf("code %d outputs %v\n%s", code, o, text)
+		}
+	})
+	t.Run("changed fails", func(t *testing.T) {
+		_, text, code := runStacks(t, map[string]string{"CHANGED_EXIT": "1", "CHANGED_ERR": "repos/web.yaml deleted without a tombstone"})
+		if code == 0 || !strings.Contains(text, "repos/web.yaml deleted without a tombstone") {
+			t.Fatalf("code %d, want non-zero with the stderr text\n%s", code, text)
+		}
+	})
+	t.Run("push", func(t *testing.T) {
+		_, _, args, code, text := planRun(t, plan, "push", "# digest: sha256:"+strings.Repeat("a", 64)+"\nrepos/web: No changes.\n", "", map[string]string{"ONLY": ""})
+		if code != 0 || args == "" || strings.Contains(args, "--only") {
+			t.Fatalf("code %d args %q, want plan-all without --only\n%s", code, args, text)
+		}
+	})
+}
