@@ -617,3 +617,111 @@ run "dependabot_labels_join_authoritative_map" {
     error_message = "configured labels win and generated labels join the authoritative map"
   }
 }
+
+# custom_properties merge by key: defaults.yaml sets team and tier, demo
+# overrides tier, drops team with null and adds languages and public_ok.
+# Every value reaches the module as a list (a boolean as "true"/"false"),
+# with its type from org/custom-properties.yaml.
+run "custom_properties_merge_and_normalise" {
+  command = plan
+
+  variables {
+    owner_kind   = "org"
+    config_dir   = "tests/fixtures/custom_properties"
+    imports_file = "tests/fixtures/custom_properties/imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_resource {
+    target = module.repository.github_repository_custom_property.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = jsonencode(local.effective.custom_properties) == jsonencode({ languages = ["go"], public_ok = ["false"], tier = ["prod"] })
+    error_message = "custom_properties must merge by key, drop nulls and normalise to lists: ${jsonencode(local.effective.custom_properties)}"
+  }
+  assert {
+    condition     = local.custom_property_types == { languages = "multi_select", public_ok = "true_false", team = "string", tier = "single_select" }
+    error_message = "the types must come from org/custom-properties.yaml"
+  }
+  assert {
+    condition     = toset(keys(module.repository.custom_property_names)) == toset(["languages", "public_ok", "tier"])
+    error_message = "the module must manage the three effective values"
+  }
+  assert {
+    condition     = jsonencode(output.import_keys.custom_properties) == jsonencode({ tier = "acme-org:demo:tier" })
+    error_message = "only tier is in the YAML and live: ${jsonencode(output.import_keys)}"
+  }
+  # Live values the YAML does not set are checked by the engine
+  # (repoUnlistedProperties), which knows each property's default.
+  assert {
+    condition     = length([for e in output.unmanaged : e if startswith(e, "custom_properties[")]) == 0
+    error_message = "custom_properties must not be reported in unmanaged: ${jsonencode(output.unmanaged)}"
+  }
+}
+
+run "custom_properties_inherited_from_defaults" {
+  command = plan
+
+  variables {
+    owner_kind = "org"
+    repo       = "inherit"
+    config_dir = "tests/fixtures/custom_properties"
+  }
+
+  assert {
+    condition     = jsonencode(local.effective.custom_properties) == jsonencode({ team = ["platform"], tier = ["internal"] })
+    error_message = "defaults.yaml values must apply: ${jsonencode(local.effective.custom_properties)}"
+  }
+}
+
+# A user owner never reads org/custom-properties.yaml (the module refuses
+# custom_properties for a user; validate names the files first).
+run "user_owner_reads_no_custom_property_types" {
+  command = plan
+
+  variables {
+    owner_kind = "user"
+    repo       = "empty"
+    config_dir = "tests/fixtures/custom_properties_user"
+  }
+
+  assert {
+    condition     = local.custom_property_types == {}
+    error_message = "a user owner must not read org/custom-properties.yaml"
+  }
+}
+
+# A repository whose effective config sets no custom property gets no
+# custom_properties key in import_keys, even when the import map has live
+# values: the output stays as it was before custom properties, so a config
+# repo that has not opted in plans no output change.
+run "custom_properties_absent_no_import_keys_entry" {
+  command = plan
+
+  variables {
+    owner_kind   = "org"
+    repo         = "empty"
+    config_dir   = "tests/fixtures/empty"
+    imports_file = "tests/fixtures/custom_properties/imports.json"
+  }
+
+  override_resource {
+    target = module.repository.github_repository.this
+  }
+  override_data {
+    target = data.github_repository.live
+    values = { visibility = "private" }
+  }
+
+  assert {
+    condition     = !contains(keys(output.import_keys), "custom_properties")
+    error_message = "import_keys must have no custom_properties key: ${jsonencode(output.import_keys)}"
+  }
+}

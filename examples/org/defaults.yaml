@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.6.0/schema/repo.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.7.1/schema/repo.schema.json
 # Every repos/<repo>.yaml inherits these keys unless it sets them itself.
 visibility: private
 features:
@@ -22,3 +22,5 @@ actions:
     verified_allowed: false
     patterns_allowed: [example-org/*]
 runner_group: ci            # every non-archived repo may use the ci runners
+custom_properties:
+  team: platform            # every repo's owning team unless it sets its own

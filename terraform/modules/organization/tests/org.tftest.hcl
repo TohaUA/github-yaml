@@ -479,3 +479,560 @@ run "runner_group_case_duplicates_rejected" {
 
   expect_failures = [terraform_data.guard]
 }
+
+run "custom_properties_map" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = {
+        value_type         = "single_select"
+        allowed_values     = ["prod", "staging", "internal"]
+        required           = true
+        default_value      = "internal"
+        description        = "Deployment tier"
+        values_editable_by = "org_and_repo_actors"
+      }
+      team = { value_type = "string" }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_organization_custom_properties.this)) == toset(["team", "tier"])
+    error_message = "one definition per property"
+  }
+  assert {
+    condition = (
+      github_organization_custom_properties.this["tier"].property_name == "tier" &&
+      github_organization_custom_properties.this["tier"].value_type == "single_select" &&
+      github_organization_custom_properties.this["tier"].allowed_values == tolist(["prod", "staging", "internal"]) &&
+      github_organization_custom_properties.this["tier"].required == true &&
+      github_organization_custom_properties.this["tier"].default_value == "internal" &&
+      github_organization_custom_properties.this["tier"].description == "Deployment tier" &&
+      github_organization_custom_properties.this["tier"].values_editable_by == "org_and_repo_actors"
+    )
+    error_message = "tier sets every argument from YAML"
+  }
+  # Omitted arguments are sent as export writes them: what GitHub reports
+  # for a definition that never set them (adoption plans imports only).
+  assert {
+    condition = (
+      github_organization_custom_properties.this["team"].value_type == "string" &&
+      length(github_organization_custom_properties.this["team"].allowed_values) == 0 &&
+      github_organization_custom_properties.this["team"].required == false &&
+      github_organization_custom_properties.this["team"].default_value == "" &&
+      github_organization_custom_properties.this["team"].description == ""
+    )
+    error_message = "team sets every argument, with the omitted ones at their unset values"
+  }
+}
+
+# values_editable_by omitted is sent as null: the provider argument is
+# Optional+Computed, so the value in state (GitHub's) is kept, here the
+# overridden computed value (an override of a configured value is refused,
+# so with a module default this run fails). Read may store "" when GitHub
+# omits the field, which a module default (org_actors) would plan to change.
+# A values_editable_by in the YAML is sent (custom_properties_map).
+run "custom_property_values_editable_by_omitted_keeps_live" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string" } }
+  }
+
+  override_resource {
+    target = github_organization_custom_properties.this
+    values = { values_editable_by = "live-value" }
+  }
+
+  assert {
+    condition     = github_organization_custom_properties.this["team"].values_editable_by == "live-value"
+    error_message = "an omitted values_editable_by must be left to the provider, not set to org_actors"
+  }
+}
+
+run "custom_property_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = { value_type = "string" }
+      Tier = { value_type = "string" }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+run "custom_property_value_type_unknown_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "text" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_select_needs_allowed_values" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_allowed_values_only_for_select" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", allowed_values = ["a"] } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_required_needs_default" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# GitHub refuses a default_value on a definition that is not required (422
+# "Validation failed: Default value must be empty", verified against the
+# GitHub REST API on 2026-12-05).
+run "custom_property_default_without_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", default_value = "core" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_default_with_required_false_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select", allowed_values = ["prod"], required = false, default_value = "prod" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_default_outside_allowed_values_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "single_select", allowed_values = ["prod"], required = true, default_value = "dev" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_true_false_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", default_value = "yes" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# A true_false or multi_select default is refused, even a well-formed one:
+# provider v6.13.0 reads it back as "" (go-github DefaultValueString), so it
+# would plan an update on every run.
+run "custom_property_true_false_valid_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", default_value = "false" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_multi_select_default_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { langs = { value_type = "multi_select", allowed_values = ["go", "dart"], default_value = "go" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_true_false_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { ok = { value_type = "true_false", required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+run "custom_property_multi_select_required_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { langs = { value_type = "multi_select", allowed_values = ["go"], required = true } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# The workaround for a true_false with a default: single_select with
+# allowed_values ["true", "false"]. true_false and multi_select without a
+# default send "", which the provider reads back unchanged.
+run "custom_property_no_default_types" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      ok        = { value_type = "single_select", allowed_values = ["true", "false"], required = true, default_value = "false" }
+      public_ok = { value_type = "true_false" }
+      langs     = { value_type = "multi_select", allowed_values = ["go", "dart"] }
+    }
+  }
+
+  assert {
+    condition = (
+      github_organization_custom_properties.this["ok"].default_value == "false" &&
+      github_organization_custom_properties.this["public_ok"].default_value == "" &&
+      github_organization_custom_properties.this["public_ok"].required == false &&
+      github_organization_custom_properties.this["langs"].default_value == ""
+    )
+    error_message = "single_select true/false keeps its default; true_false and multi_select send none"
+  }
+}
+
+run "custom_property_values_editable_by_rejected" {
+  command = plan
+
+  variables {
+    custom_properties = { team = { value_type = "string", values_editable_by = "everyone" } }
+  }
+
+  expect_failures = [var.custom_properties]
+}
+
+# Organization rulesets (rulesets.yaml). A property selection is sent as a
+# repository_property condition (source custom), each property name as
+# written (validate refuses one spelled otherwise than custom-properties.yaml:
+# GitHub matches a condition's property name exactly, verified against the
+# GitHub REST API on 2026-12-05); the defaults match the YAML contract:
+# target branch, enforcement active, include ["~DEFAULT_BRANCH"],
+# exclude [], no bypass.
+run "ruleset_property_selection" {
+  command = plan
+
+  variables {
+    custom_properties = {
+      tier = { value_type = "single_select", allowed_values = ["prod", "internal"] }
+      team = { value_type = "string" }
+    }
+    rulesets = {
+      prod = {
+        repositories = { properties = { include = [{ name = "tier", values = ["prod"] }], exclude = [{ name = "team", values = ["sandbox"] }] } }
+        bypass       = [{ actor_type = "OrganizationAdmin", mode = "always" }, { actor_type = "Team", actor_id = 42, mode = "pull_request" }]
+        rules = {
+          deletion        = true
+          pull_request    = { required_approvals = 1 }
+          required_checks = { strict = true, checks = [{ context = "ci" }] }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(github_organization_ruleset.this)) == toset(["prod"])
+    error_message = "one ruleset per key"
+  }
+  assert {
+    condition = (
+      github_organization_ruleset.this["prod"].name == "prod" &&
+      github_organization_ruleset.this["prod"].target == "branch" &&
+      github_organization_ruleset.this["prod"].enforcement == "active" &&
+      github_organization_ruleset.this["prod"].conditions[0].ref_name[0].include == tolist(["~DEFAULT_BRANCH"]) &&
+      length(github_organization_ruleset.this["prod"].conditions[0].ref_name[0].exclude) == 0 &&
+      length(github_organization_ruleset.this["prod"].conditions[0].repository_name) == 0
+    )
+    error_message = "defaults: target branch, enforcement active, include [~DEFAULT_BRANCH], exclude [], no name condition"
+  }
+  assert {
+    condition = (
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include) == jsonencode([{ name = "tier", property_values = ["prod"], source = "custom" }]) &&
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].exclude) == jsonencode([{ name = "team", property_values = ["sandbox"], source = "custom" }])
+    )
+    error_message = "property conditions as written, source custom: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+  assert {
+    condition = (
+      length(github_organization_ruleset.this["prod"].bypass_actors) == 2 &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].actor_type == "OrganizationAdmin" &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].actor_id == null &&
+      github_organization_ruleset.this["prod"].bypass_actors[0].bypass_mode == "always" &&
+      github_organization_ruleset.this["prod"].bypass_actors[1].actor_id == 42 &&
+      github_organization_ruleset.this["prod"].bypass_actors[1].bypass_mode == "pull_request"
+    )
+    error_message = "bypass actors pass through, actor_id null for OrganizationAdmin"
+  }
+  assert {
+    condition = (
+      github_organization_ruleset.this["prod"].rules[0].deletion == true &&
+      github_organization_ruleset.this["prod"].rules[0].creation == null &&
+      github_organization_ruleset.this["prod"].rules[0].pull_request[0].required_approving_review_count == 1 &&
+      github_organization_ruleset.this["prod"].rules[0].required_status_checks[0].strict_required_status_checks_policy == true &&
+      length(github_organization_ruleset.this["prod"].rules[0].required_status_checks[0].required_check) == 1
+    )
+    error_message = "rules map as in the repository module"
+  }
+}
+
+run "ruleset_name_selection" {
+  command = plan
+
+  variables {
+    rulesets = {
+      tags = {
+        target       = "tag"
+        enforcement  = "evaluate"
+        include      = ["~ALL"]
+        repositories = { names = { include = ["~ALL"], exclude = ["sandbox-*"], protected = true } }
+        rules        = { deletion = true }
+      }
+      plain = { repositories = { names = { include = ["api"] } } }
+    }
+  }
+
+  assert {
+    condition = (
+      github_organization_ruleset.this["tags"].target == "tag" &&
+      github_organization_ruleset.this["tags"].enforcement == "evaluate" &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].include == tolist(["~ALL"]) &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].exclude == tolist(["sandbox-*"]) &&
+      github_organization_ruleset.this["tags"].conditions[0].repository_name[0].protected == true &&
+      length(github_organization_ruleset.this["tags"].conditions[0].repository_property) == 0
+    )
+    error_message = "a name selection is a repository_name condition"
+  }
+  # exclude [] and protected false are what GitHub reports for a name
+  # condition that never set them (adoption plans imports only).
+  assert {
+    condition = (
+      length(github_organization_ruleset.this["plain"].conditions[0].repository_name[0].exclude) == 0 &&
+      github_organization_ruleset.this["plain"].conditions[0].repository_name[0].protected == false &&
+      length(github_organization_ruleset.this["plain"].bypass_actors) == 0
+    )
+    error_message = "name selection defaults: exclude [], protected false, no bypass"
+  }
+}
+
+# GitHub refuses a second org ruleset whose name differs only in case
+# (verified against the GitHub REST API on 2026-12-05: 422 "Name must be
+# unique"), so two such names fail the guard before anything is planned.
+run "ruleset_name_case_duplicates_rejected" {
+  command = plan
+
+  variables {
+    rulesets = {
+      prod = { repositories = { names = { include = ["~ALL"] } } }
+      Prod = { repositories = { names = { include = ["~ALL"] } } }
+    }
+  }
+
+  expect_failures = [terraform_data.guard]
+}
+
+# A property condition is sent as written, not re-cased to the definition's
+# spelling (validate refuses a case variant before the module runs).
+run "ruleset_property_name_sent_as_written" {
+  command = plan
+
+  variables {
+    custom_properties = { tier = { value_type = "string" } }
+    rulesets = {
+      prod = { repositories = { properties = { include = [{ name = "TIER", values = ["prod"] }] } } }
+    }
+  }
+
+  assert {
+    condition     = github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include[0].name == "TIER"
+    error_message = "the condition must keep its own spelling: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+}
+
+# Property conditions and their values are sent in YAML order, not sorted:
+# GitHub keeps the order sent (verified against the GitHub REST API on
+# 2026-12-05) and export writes GitHub's order, so an adopted ruleset whose
+# conditions are not in name order plans no reorder.
+run "ruleset_property_order_as_written" {
+  command = plan
+
+  variables {
+    rulesets = {
+      prod = {
+        repositories = {
+          properties = {
+            include = [{ name = "tier", values = ["prod"] }, { name = "area", values = ["payments", "core"] }]
+            exclude = [{ name = "stage", values = ["sunset"] }, { name = "owner", values = ["b", "a"] }]
+          }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].include) == jsonencode([
+        { name = "tier", property_values = ["prod"], source = "custom" },
+        { name = "area", property_values = ["payments", "core"], source = "custom" },
+      ]) &&
+      jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property[0].exclude) == jsonencode([
+        { name = "stage", property_values = ["sunset"], source = "custom" },
+        { name = "owner", property_values = ["b", "a"], source = "custom" },
+      ])
+    )
+    error_message = "property conditions in YAML order: ${jsonencode(github_organization_ruleset.this["prod"].conditions[0].repository_property)}"
+  }
+}
+
+# A property listed twice in include (or in exclude) is refused, as validate
+# refuses it.
+run "ruleset_property_duplicate_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }, { name = "tier", values = ["internal"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_property_duplicate_in_exclude_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }], exclude = [{ name = "team", values = ["a"] }, { name = "team", values = ["b"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_both_selectors_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { names = { include = ["a"] }, properties = { include = [{ name = "tier", values = ["prod"] }] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_no_selector_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = {} } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_push_target_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { target = "push", repositories = { names = { include = ["a"] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_enforcement_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { enforcement = "on", repositories = { names = { include = ["a"] } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+run "ruleset_required_checks_without_checks_rejected" {
+  command = plan
+
+  variables {
+    rulesets = { main = { repositories = { names = { include = ["a"] } }, rules = { required_checks = { strict = true } } } }
+  }
+
+  expect_failures = [var.rulesets]
+}
+
+# oidc.subject_claims: one template while the key is set, none without it
+# (the org's template is then not managed). oidc.custom_properties is the
+# engine's API step, not the module's: the variable has no such attribute.
+run "oidc_subject_claims_absent_manages_no_template" {
+  command = plan
+
+  assert {
+    condition     = length(github_actions_organization_oidc_subject_claim_customization_template.this) == 0
+    error_message = "no oidc.subject_claims must manage no subject template"
+  }
+}
+
+run "oidc_subject_claims_set_the_template" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "context", "repo_property_tier"] }
+  }
+
+  assert {
+    condition     = length(github_actions_organization_oidc_subject_claim_customization_template.this) == 1
+    error_message = "oidc.subject_claims must manage the subject template"
+  }
+  assert {
+    condition     = github_actions_organization_oidc_subject_claim_customization_template.this[0].include_claim_keys == tolist(["repo", "context", "repo_property_tier"])
+    error_message = "include_claim_keys must be oidc.subject_claims, in order"
+  }
+}
+
+run "oidc_subject_claims_empty_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = [] }
+  }
+
+  expect_failures = [var.oidc]
+}
+
+run "oidc_subject_claims_charset_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "job-workflow-ref"] }
+  }
+
+  expect_failures = [var.oidc]
+}
+
+run "oidc_subject_claims_duplicate_fails" {
+  command = plan
+
+  variables {
+    oidc = { subject_claims = ["repo", "repo"] }
+  }
+
+  expect_failures = [var.oidc]
+}

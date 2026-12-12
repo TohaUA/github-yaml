@@ -1,0 +1,3 @@
+main:
+  repositories:
+    names: {include: [a], protect: true}

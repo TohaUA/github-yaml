@@ -17,6 +17,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
 	"github.com/TohaUA/github-yaml/internal/migrate"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
 	"github.com/TohaUA/github-yaml/internal/statestore"
@@ -183,7 +184,20 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	case *checkUns:
 		return x.pushBaseline(x.checkUnsupported(true))
 	case *org:
-		files, uns, err := export.Org(client, cfg.Owner, protected)
+		props, err := x.orgProperties(true)
+		var rulesets export.Properties
+		var oidc export.OIDC
+		if err == nil {
+			rulesets, err = x.orgMode("rulesets.yaml", true)
+		}
+		if err == nil {
+			oidc, err = x.oidcModes(true)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "export:", x.errText(err))
+			return x.pushBaseline(exitError)
+		}
+		files, uns, err := export.OrgWith(client, cfg.Owner, protected, props, rulesets, oidc)
 		if err == nil {
 			err = writeFiles(*dir, files, stdout)
 		}
@@ -388,7 +402,7 @@ func (x exporter) repos(names []string, full, named bool) int {
 			code = exitError
 			continue
 		}
-		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		y, uns, err := x.exportRepo(r)
 		if err == nil && slices.Contains(uns, export.EmptyRepository) {
 			// Nothing to adopt yet: no file, and its unsupported lines
 			// stay as they were.
@@ -427,6 +441,105 @@ func (x exporter) repos(names []string, full, named bool) int {
 		code = exitError
 	}
 	return code
+}
+
+// optedIn reports whether the config repo has opted in to custom
+// properties: org/custom-properties.yaml exists (an org config repo). It is
+// the predicate plan uses too (internal/runner resolveImports).
+func (x exporter) optedIn() (bool, error) {
+	return x.optedInTo("custom-properties.yaml")
+}
+
+// optedInTo reports whether the org config repo has org/<file>: the opt-in
+// of custom properties (custom-properties.yaml) and of org rulesets
+// (rulesets.yaml), as plan decides it (internal/runner resolveImports).
+func (x exporter) optedInTo(file string) (bool, error) {
+	if x.cfg.Kind != "org" {
+		return false, nil
+	}
+	_, err := os.Stat(filepath.Join(x.dir, "org", file))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	}
+	return false, err
+}
+
+// exportRepo exports repository r, with its custom property values only
+// while the config repo has opted in.
+func (x exporter) exportRepo(r string) ([]byte, []string, error) {
+	props, err := x.optedIn()
+	if err != nil {
+		return nil, nil, err
+	}
+	return export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r, props)
+}
+
+// orgProperties is how an org export treats custom property definitions:
+// On while the config repo has opted in; otherwise Off, except for a
+// writing export --org (writing) of a config repo that has no org/org.yaml
+// yet, the first export of the org (adoption), which writes
+// org/custom-properties.yaml when the org has definitions and so opts the
+// config repo in, before export --missing writes the repositories' values.
+func (x exporter) orgProperties(writing bool) (export.Properties, error) {
+	return x.orgMode("custom-properties.yaml", writing)
+}
+
+// orgMode is orgProperties for the opt-in file org/<file>: org rulesets
+// (rulesets.yaml) follow the same rule, so adoption writes
+// org/rulesets.yaml when the org has a branch or tag ruleset.
+func (x exporter) orgMode(file string, writing bool) (export.Properties, error) {
+	in, err := x.optedInTo(file)
+	if err != nil || in {
+		return export.PropertiesOn, err
+	}
+	if writing {
+		_, has, err := committedAdmins(x.dir)
+		if err != nil {
+			return export.PropertiesOff, err
+		}
+		if !has {
+			return export.PropertiesAdopt, nil
+		}
+	}
+	return export.PropertiesOff, nil
+}
+
+// oidcModes is how an org export treats each key of org.yaml oidc: On while
+// the committed org/org.yaml sets the key (the predicate plan uses,
+// internal/runner); otherwise Off, except for a writing export --org of a
+// config repo that has no org/org.yaml yet (adoption), which writes the key
+// when the org has something to adopt and so opts the config repo in.
+func (x exporter) oidcModes(writing bool) (export.OIDC, error) {
+	var m export.OIDC
+	if x.cfg.Kind != "org" {
+		return m, nil
+	}
+	o, err := repofile.OrgOIDC(x.dir)
+	if err != nil {
+		return m, err
+	}
+	off := export.PropertiesOff
+	if writing {
+		_, has, err := committedAdmins(x.dir)
+		if err != nil {
+			return m, err
+		}
+		if !has {
+			off = export.PropertiesAdopt
+		}
+	}
+	m.CustomProperties, m.SubjectClaims = off, off
+	if o.CustomPropertiesSet {
+		m.CustomProperties = export.PropertiesOn
+	}
+	if o.SubjectClaimsSet {
+		m.SubjectClaims = export.PropertiesOn
+		m.SubjectClaimsCommitted = o.SubjectClaims
+	}
+	return m, nil
 }
 
 // mergeUnsupported rewrites unsupported.txt: the lines of every stack in got
@@ -470,7 +583,7 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 	var base []string
 	baseRead := false
 	for _, r := range repos {
-		y, uns, err := export.Repo(x.c, x.cfg.Owner, x.cfg.Kind, r)
+		y, uns, err := x.exportRepo(r)
 		if err == nil && yamlToo && !slices.Contains(uns, export.EmptyRepository) {
 			y, err = retainDependabot(x.dir, r, y)
 		}
@@ -514,7 +627,20 @@ func (x exporter) render(yamlToo bool) (files map[string][]byte, lines []string,
 		}
 		admins = a
 	}
-	of, uns, err := export.Org(x.c, x.cfg.Owner, admins)
+	props, err := x.orgProperties(false)
+	var rulesets export.Properties
+	var oidc export.OIDC
+	if err == nil {
+		rulesets, err = x.orgMode("rulesets.yaml", false)
+	}
+	if err == nil {
+		oidc, err = x.oidcModes(false)
+	}
+	if err != nil {
+		fmt.Fprintln(x.stderr, "export:", x.errText(err))
+		return nil, nil, exitError
+	}
+	of, uns, err := export.OrgWith(x.c, x.cfg.Owner, admins, props, rulesets, oidc)
 	if err != nil {
 		fmt.Fprintln(x.stderr, "export: org:", x.errText(err))
 		return nil, nil, exitError

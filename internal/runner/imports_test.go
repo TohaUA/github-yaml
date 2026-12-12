@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TohaUA/github-yaml/internal/config"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/imports"
 )
@@ -28,6 +29,7 @@ func liveRepo(e *env, owner, repo string) {
 	e.gh.routes[b+"/actions/variables"] = `{"total_count":0,"variables":[]}`
 	e.gh.routes[b+"/environments"] = `{"total_count":0,"environments":[]}`
 	e.gh.routes[b+"/labels"] = `[]`
+	e.gh.routes[b+"/properties/values"] = `[]` // read for an org repository only
 	e.gh.routes["/graphql"] = graphQLEmpty
 }
 
@@ -175,6 +177,7 @@ func TestPlanAll_ResolvesImportsPerStack(t *testing.T) {
 		"memberships":         map[string]any{"Admin1": "acme-org:Admin1", "jdoe": "acme-org:jdoe"},
 		"teams":               map[string]any{"Core": "7001"},
 		"runner_groups":       map[string]any{"CI": "11"},
+		"custom_properties":   map[string]any{"tier": "tier"},
 	}
 	if f, w := mustRead(t, filepath.Join(cfg.Dir, ImportsFile(OrgStack()))), writtenMap(t, wantOrg); string(f) != string(w) {
 		t.Errorf("org imports file\n%s\nwant\n%s", f, w)
@@ -502,5 +505,189 @@ func TestRefresh_PlansRefreshOnly(t *testing.T) {
 	}
 	if countSub(t, e, "state") != 0 {
 		t.Error("refresh ran the recreated-object guard")
+	}
+}
+
+// GitHub compares custom property names case-insensitively (verified
+// against the GitHub REST API on 2026-12-05), but provider v6.13.0 matches
+// a repository's value by the exact name and its property_name is ForceNew:
+// a YAML name that differs from the live one only in case is refused before
+// Terraform runs, for a definition (org stack) and for a value (repo stack).
+func TestPlan_CustomPropertyCaseVariantFailsStack(t *testing.T) {
+	t.Run("definition", func(t *testing.T) {
+		e := setup(t)
+		orgRoutes(e)
+		e.gh.routes["/orgs/acme-org/properties/schema"] = `[{"property_name":"Tier","source_type":"organization","value_type":"string"}]`
+		cfg := tree(t, "org", "", orgFiles(nil))
+		_, err := Plan(cfg, OrgStack(), DefaultOptions())
+		want := "org: imports: custom_properties 'tier' differs only in case from live 'Tier'; use the live spelling"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+			t.Errorf("terraform init ran: %q", seq)
+		}
+	})
+	t.Run("value", func(t *testing.T) {
+		e := setup(t)
+		liveRepo(e, "acme-org", "demo")
+		e.gh.routes["/repos/acme-org/demo/properties/values"] = `[{"property_name":"Tier","value":"x"}]`
+		cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo custom_properties: {tier: x}\n"}))
+		_, err := Plan(cfg, RepoStack("demo"), DefaultOptions())
+		want := "repos/demo: imports: custom_properties 'tier' differs only in case from live 'Tier'; use the live spelling"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+			t.Errorf("terraform init ran: %q", seq)
+		}
+	})
+}
+
+// GitHub refuses to change a definition's value_type (422 "Value type
+// cannot be changed", verified against the GitHub REST API on 2026-12-05),
+// and provider v6.13.0 plans the change in place. The org plan asks for a
+// replace of every definition whose YAML value_type differs from the live
+// one (-replace), and of no other.
+func TestPlan_CustomPropertyTypeChangeReplaces(t *testing.T) {
+	const addr = `-replace=module.organization.github_organization_custom_properties.this["tier"]`
+	for name, tc := range map[string]struct {
+		live string
+		want bool
+	}{
+		"type changed":  {`[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["a"]}]`, true},
+		"type the same": {`[{"property_name":"tier","source_type":"organization","value_type":"string"}]`, false},
+		"not live":      {`[]`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			e.gh.routes["/orgs/acme-org/properties/schema"] = tc.live
+			cfg := tree(t, "org", "", orgFiles(nil))
+			if _, err := Plan(cfg, OrgStack(), DefaultOptions()); err != nil {
+				t.Fatal(err)
+			}
+			calls := planCalls(t, e)
+			if len(calls) != 1 {
+				t.Fatalf("%d plan calls, want 1", len(calls))
+			}
+			var replaces []string
+			for _, a := range calls[0].args {
+				if strings.HasPrefix(a, "-replace=") {
+					replaces = append(replaces, a)
+				}
+			}
+			if got := slices.Equal(replaces, []string{addr}); got != tc.want || (!tc.want && len(replaces) > 0) {
+				t.Errorf("replace args %q, want %v", replaces, tc.want)
+			}
+		})
+	}
+}
+
+// GitHub requires org ruleset names to be unique ignoring case (verified
+// against the GitHub REST API on 2026-12-05: 422 "Name must be unique"),
+// and the org root matches them exactly: an org/rulesets.yaml name that
+// differs from a live one only in case is refused before Terraform runs, as
+// a custom property definition is.
+func TestPlan_OrgRulesetCaseVariantFailsStack(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/rulesets"] = `[{"id":202,"name":"Prod","target":"branch","source_type":"Organization"}]`
+	e.gh.routes["/orgs/acme-org/rulesets/202"] = `{"id":202,"name":"Prod","target":"branch","source_type":"Organization","conditions":{"ref_name":{"include":[],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}},"rules":[]}`
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/rulesets.yaml": "@org-rulesets prod:\n  repositories:\n    names: {include: [\"~ALL\"]}\n",
+	}))
+	_, err := Plan(cfg, OrgStack(), DefaultOptions())
+	want := "org: imports: rulesets 'prod' differs only in case from live 'Prod'; use the live spelling"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+	if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+		t.Errorf("terraform init ran: %q", seq)
+	}
+}
+
+// An org ruleset deleted and re-created on GitHub under the same name (a
+// new ruleset ID) fails the org plan as a repository ruleset does: the
+// provider would read the state ID as gone and plan a second ruleset of
+// that name.
+func TestPlan_RecreatedOrgRulesetFailsWithRefreshHint(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	e.gh.routes["/orgs/acme-org/rulesets"] = `[{"id":202,"name":"prod","target":"branch","source_type":"Organization"}]`
+	e.gh.routes["/orgs/acme-org/rulesets/202"] = `{"id":202,"name":"prod","target":"branch","source_type":"Organization","conditions":{"ref_name":{"include":[],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}},"rules":[]}`
+	e.seed(t, "github/acme-org/org.tfstate", `{"version":4,"terraform_version":"1.17.2","serial":5,"lineage":"lin-o","outputs":{},"resources":[`+
+		`{"mode":"managed","type":"github_organization_ruleset","name":"this","module":"module.organization","instances":[{"index_key":"prod","attributes":{"ruleset_id":101,"name":"prod"}}]}]}`)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/rulesets.yaml": "@org-rulesets prod:\n  repositories:\n    names: {include: [\"~ALL\"]}\n",
+	}))
+	_, err := Plan(cfg, OrgStack(), DefaultOptions())
+	var re *RecreatedError
+	if !errors.As(err, &re) {
+		t.Fatalf("err %T %v, want a RecreatedError", err, err)
+	}
+	want := "rulesets[prod] was recreated on GitHub (state 101, live 202); run: task refresh -- --org, then (owner go) task apply -- --org"
+	if re.Error() != want {
+		t.Errorf("error\n %q\nwant\n %q", re.Error(), want)
+	}
+	if countSub(t, e, "plan") != 0 {
+		t.Error("terraform plan ran for a recreated object")
+	}
+}
+
+// A YAML org ruleset name equal, ignoring case, to a live org ruleset that
+// is not in the import map (a push or enterprise-level ruleset, or one
+// github-yaml cannot manage) fails the org plan before Terraform runs:
+// GitHub requires names to be unique ignoring case, so the create would
+// fail at apply, and the live ruleset must not be imported over.
+func TestPlan_OrgRulesetNameOfUnmanagedLiveFailsStack(t *testing.T) {
+	names := `"conditions":{"ref_name":{"include":[],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}}`
+	for _, c := range []struct{ yamlName, want string }{
+		{"push-guard", "rulesets 'push-guard': a live org ruleset 'Push-Guard' exists that github-yaml does not manage (a push ruleset); rename this one or remove that one on GitHub"},
+		{"ent", "rulesets 'ent': a live org ruleset 'ent' exists that github-yaml does not manage (an enterprise-level ruleset); rename this one or remove that one on GitHub"},
+		{"MQ", "rulesets 'MQ': a live org ruleset 'mq' exists that github-yaml does not manage (merge_queue: provider v6.13.0 cannot keep it); rename this one or remove that one on GitHub"},
+	} {
+		t.Run(c.yamlName, func(t *testing.T) {
+			e := setup(t)
+			orgRoutes(e)
+			e.gh.routes["/orgs/acme-org/rulesets"] = `[{"id":301,"name":"Push-Guard","target":"push","source_type":"Organization"},` +
+				`{"id":302,"name":"ent","target":"branch","source_type":"Enterprise"},{"id":303,"name":"mq","target":"branch","source_type":"Organization"}]`
+			e.gh.routes["/orgs/acme-org/rulesets/303"] = `{"id":303,"name":"mq","target":"branch","source_type":"Organization",` + names + `,"rules":[{"type":"merge_queue","parameters":{}}]}`
+			cfg := tree(t, "org", "", orgFiles(map[string]string{
+				"org/rulesets.yaml": "@org-rulesets " + c.yamlName + ":\n  repositories:\n    names: {include: [\"~ALL\"]}\n",
+			}))
+			_, err := Plan(cfg, OrgStack(), DefaultOptions())
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			if seq := readSeq(t, e.tfLog); hasTF(seq, "init") {
+				t.Errorf("terraform init ran: %q", seq)
+			}
+		})
+	}
+}
+
+// org/rulesets.yaml belongs to the org stack: a repo stack's import
+// resolution never reads it (a file it cannot read does not fail the repo
+// stack).
+func TestResolveImports_RepoStackIgnoresOrgRulesets(t *testing.T) {
+	e := setup(t)
+	dir := t.TempDir()
+	// A directory where the file should be: reading it fails.
+	if err := os.MkdirAll(filepath.Join(dir, "org", "rulesets.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "repos"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "repos", "demo.yaml"), []byte("description: d\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng := &engine{cfg: config.Config{Owner: "acme-org", Kind: "org"}, dir: dir, gh: testClient(e)}
+	if _, _, _, err := eng.resolveImports(RepoStack("demo")); err != nil {
+		t.Fatalf("repo stack: %v", err)
+	}
+	if _, _, _, err := eng.resolveImports(OrgStack()); err == nil || !strings.Contains(err.Error(), "rulesets.yaml") {
+		t.Errorf("org stack: err = %v, want the read error", err)
 	}
 }

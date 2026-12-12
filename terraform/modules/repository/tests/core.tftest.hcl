@@ -296,6 +296,28 @@ run "pages_and_secret_scanning" {
   }
 }
 
+# GitHub turns secret scanning push protection off when a repository is
+# archived, and the provider's Update returns early for an archived
+# repository, so a security_and_analysis block would plan the same update on
+# every run (issue #47). The module leaves the block out for an archived
+# repository; the attribute is Optional+Computed, so the state's value stays
+# and no change is planned.
+run "archived_repo_security_and_analysis_not_managed" {
+  command = plan
+
+  variables {
+    config = {
+      archived = true
+      security = { secret_scanning = "enabled", secret_scanning_push_protection = "enabled" }
+    }
+  }
+
+  assert {
+    condition     = length(github_repository.this.security_and_analysis) == 0
+    error_message = "an archived repository must not manage security_and_analysis"
+  }
+}
+
 run "vulnerability_alerts_pass_through" {
   command = plan
 

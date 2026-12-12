@@ -136,9 +136,10 @@ version:
 # yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/<version>/schema/repo.schema.json
 ```
 
-The schema name is one of `config`, `repo`, `org`, `members`, `teams` or
-`runner-groups`. `validate` warns when a header's version differs from the
-running engine's version. `validate` uses the schemas embedded in the
+The schema name is one of `config`, `repo`, `org`, `members`, `teams`,
+`runner-groups`, `custom-properties` or `org-rulesets` (for
+`org/rulesets.yaml`). `validate` warns when a header's version differs from
+the running engine's version. `validate` uses the schemas embedded in the
 engine, so it needs no network.
 
 ## Commands
@@ -147,11 +148,11 @@ Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](
 
 | Command | Does |
 |---|---|
-| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
+| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case; a repo's `access.teams` must name teams in `org/teams.yaml` when that file exists); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
-| `plan-all [--jobs N]` / `apply-all` | every repo then the org (N repo stacks at once, default 4); `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
+| `plan-all [--jobs N]` / `apply-all` | plan-all: every repo then the org (N repo stacks at once, default 4); apply-all: the org, then every repo; `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
@@ -178,9 +179,231 @@ reads a secret value.
   every repository the owner has, but refuses to overwrite an existing
   `repos/*.yaml` unless `--overwrite` is given; `--missing` writes only the
   repositories that have no file yet.
-- `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`.
-  Each protected admin must be an org admin; without the flag they are read
+- `export --org [--protected-admins a,b]` writes `org/{org,members,teams,runner-groups}.yaml`,
+  and `org/custom-properties.yaml` and `org/rulesets.yaml` once opted in
+  (below). Each protected admin must be an org admin; without the flag they are read
   from the committed `org/org.yaml`.
+- Custom properties are opt-in. A config repo is opted in while
+  `org/custom-properties.yaml` exists (an org config repo); `plan` uses the
+  same rule. Opted in, `export --org` always writes that file (`{}` without
+  a definition; enterprise-level definitions are reported, not written),
+  a repository export writes `custom_properties` (its values of
+  organization-level properties, leaving out a value equal to the
+  property's default), and `export --check` compares both. Not opted in,
+  every export, `--check` and `--check-unsupported` are as before custom
+  properties were managed: no `custom_properties`, no file, and the
+  definitions only counted in `org: org custom properties: <n> (not
+  managed)`; a definition the YAML could not express (a `true_false` or
+  `multi_select` default) fails nothing. The one exception is adoption: an
+  `export --org` into a config repo with no `org/org.yaml` yet writes
+  `org/custom-properties.yaml` when the organization has an
+  organization-level definition, which opts it in, so the `export
+  --missing` of `task adopt` that follows writes the values. To opt in
+  later, create the file (`{}` is enough) and run `task accept-org` and
+  `task accept -- <repo>` (or a full `export --overwrite`). Opted in (or
+  adopting), a `true_false` or `multi_select` definition with a default
+  fails `export --org`, naming the property (see below).
+- Organization rulesets are opt-in by the same rule: a config repo is opted
+  in while `org/rulesets.yaml` exists (schema `org-rulesets`), and `plan`
+  uses the same rule. The file maps a ruleset name to a `branch` or `tag`
+  ruleset in the repository ruleset contract (`target`, `enforcement`,
+  `include`, `exclude`, `bypass`, `rules`, without
+  `update_allows_fetch_and_merge`) plus the required `repositories`: exactly
+  one of `properties` (`include` and `exclude`, each an ordered list of
+  `{name, values}`: a property `org/custom-properties.yaml` defines and the
+  values to match, sent to GitHub in that order; `validate` refuses an
+  undefined property, a property listed twice in one list, a value outside
+  a select property's `allowed_values` and a missing
+  `org/custom-properties.yaml`) or `names` (`include` and `exclude`
+  patterns, `protected`). GitHub keeps the order sent (verified against the
+  GitHub REST API on 2026-12-05) and `export` writes GitHub's order, so
+  adoption plans no reorder; a list reordered by hand plans one, which
+  `--classify` judges safe. Kind `user` refuses the file. Once it exists it
+  is authoritative over the rulesets github-yaml can manage: a live
+  `branch` or `tag` org ruleset that is in neither the file nor the state
+  fails the org plan (`live org rulesets not in org/rulesets.yaml and not
+  managed in state`). Push rulesets, enterprise-level rulesets and a
+  ruleset github-yaml cannot manage are never listed, imported or changed,
+  and `export --org` reports each in `unsupported.txt`. Cannot manage
+  means: one selecting repositories by ID, by a system property, by a
+  property `org/custom-properties.yaml` cannot hold (not an
+  organization-level definition, a value outside its `allowed_values`, or
+  no `org/custom-properties.yaml`) or by no repository condition; one with
+  a bypass actor type the schema does not take (`User`); one with a
+  `required_status_checks` rule without checks; and one with a rule
+  provider v6.13.0 cannot keep in state (`merge_queue`,
+  `required_deployments`, an `update` rule with
+  `update_allows_fetch_and_merge`, or a rule type its org ruleset schema has
+  no field for, such as `code_quality`), which any in-place update would
+  delete on GitHub (`org ruleset <name>: <rule> (not managed: provider
+  v6.13.0 cannot keep it; the whole ruleset is left unmanaged)`). A name in
+  the file equal, ignoring case, to one of these unmanaged rulesets fails
+  the org plan before OpenTofu runs (`rulesets '<name>': a live org ruleset
+  '<live>' exists that github-yaml does not manage (<reason>); rename this
+  one or remove that one on GitHub`). Opted in, `export --org` always
+  writes the file (`{}` without a ruleset) and reports each live rule or
+  rule parameter the contract has no key for (`org ruleset <name>: <rule>
+  (not managed)`; the module leaves those as GitHub has them). Not opted
+  in, nothing reads org rulesets in full and `export --org` only counts
+  them, as before (`org: org rulesets: <n> (not managed)`). Adoption (an
+  `export --org` with no `org/org.yaml` yet) writes the file when the
+  organization has a `branch` or `tag` ruleset, which opts it in. To opt in
+  later, create the file (`{}` is enough) and run `task accept-org`. GitHub
+  requires org ruleset names to be unique ignoring case (verified against
+  the GitHub REST API on 2026-12-05: 422 `Name must be unique`): two names
+  in the file that differ only in case fail the org plan, and so does a
+  name that differs from a live ruleset's only in case (use the live
+  spelling). A property condition must spell each property name exactly as
+  `org/custom-properties.yaml` does: GitHub matches it exactly (verified
+  against the GitHub REST API on 2026-12-05: 422 `Invalid property
+  'PROJECT' with source 'custom'`), and `validate` refuses another case.
+- Actions OIDC claims (orgs only) are opt-in per key of `org/org.yaml`
+  `oidc`; `plan` and `export` use the same rule. A key that is absent is
+  not managed: neither read nor changed. A present one is authoritative.
+  Removing a key stops managing it and changes nothing on GitHub: removing
+  `subject_claims` forgets the template from state, and removing
+  `custom_properties` leaves the live inclusions as they are:
+
+  ```yaml
+  oidc:
+    custom_properties: [tier, project]          # repo_property_<name> claims
+    subject_claims: [repo, repo_property_tier]  # the org's sub claim template
+  ```
+
+  `custom_properties` is the organization's OIDC custom property inclusion
+  list: each property is put in every Actions OIDC token of the org as a
+  `repo_property_<name>` claim, which cloud trust policies (AWS, Azure,
+  GCP) can match on. Provider v6.13.0 has no resource for it, so the org
+  stack's API step manages it, as the repo stacks' API step manages
+  `community`: the org plan reads the live list after the OpenTofu plan and
+  saves the adds and deletes in `.plans/api/org.json`, bound to the hash of
+  `org.tfplan`; after the OpenTofu apply the step sends `POST
+  /orgs/{org}/actions/oidc/customization/properties/repo` for each add and
+  `DELETE …/repo/{name}` for each delete, then reads the list back (a
+  failure after the first write is an interrupted apply, exit 75). The plan
+  text lists each as `+ oidc.custom_properties.<name>` or `-
+  oidc.custom_properties.<name>`, the summary counts them in `
+  api-changes=<n>`, `changes.txt` (and so the plan digest) has a line for
+  each, and `apply-all` applies an org stack whose OpenTofu plan says `No
+  changes.` but whose API step has changes. `[]` removes every
+  organization inclusion. Every name must be defined in
+  `org/custom-properties.yaml`, spelled as there, and listed once
+  (`validate`; a missing file is refused). GitHub matches inclusion names
+  case-insensitively (verified against the GitHub REST API on 2026-12-05:
+  including a name already included, in any case, returns 422 `Custom
+  property name has already been taken`), so a live inclusion spelled in
+  another case is no change. Deleting a property definition does not remove
+  its inclusion on GitHub (verified on 2026-12-05): remove the name from
+  `oidc.custom_properties` in the same change (`validate` makes you), and
+  the step deletes the inclusion after the OpenTofu apply deleted the
+  definition; a live inclusion whose definition is already gone is not in
+  the YAML, so the plan deletes it. Enterprise-level inclusions are never
+  changed: one the YAML names counts as included, and export reports them.
+  An organization inclusion of a property defined at the enterprise level
+  (`GET /orgs/{org}/properties/schema` lists it with `source_type`
+  `enterprise`) is not dangling either: the YAML cannot name it
+  (`validate` wants a definition in `org/custom-properties.yaml`), the
+  plan never deletes it, and export reports it as `org oidc custom
+  property <name>: enterprise-level (not managed)`. Only an inclusion whose
+  property exists nowhere is deleted.
+  A step write that finds its change already made (422 on an add, 404 on a
+  delete) is done when the read-back agrees.
+
+  `subject_claims` is the organization's OIDC subject (`sub`) claim
+  template, in order:
+  `github_actions_organization_oidc_subject_claim_customization_template`
+  with `include_claim_keys`. A live template is imported (ID: the org
+  login); GitHub answers 404 when the org has none (verified against the
+  GitHub REST API on 2026-12-05), and the plan creates it. Removing the key
+  forgets the resource: the org stack plans in a copy of its root whose
+  module has no `oidc.tf` and whose `removed` block (`destroy = false`)
+  drops the template from state, so GitHub keeps the template as it is.
+  The plan never runs the provider's delete, which would set the template
+  to `repo, context` and change `sub` for every repository. Keys take only
+  letters, digits and underscores, are listed once, and a
+  `repo_property_<name>` key must name a property `oidc.custom_properties`
+  includes (`validate`); a property included only at the enterprise level
+  is not supported in `subject_claims` yet (`validate` cannot see GitHub's
+  enterprise inclusions, so it refuses the key). `use_immutable_subject`
+  is not managed; export reports it when `true`, and whether the
+  provider's write changes it is not verified.
+
+  `--classify` marks a removal from the inclusion list and any create,
+  update or delete of the subject template `oidc-claims-changed` (trust
+  policies match on these claims; a create replaces GitHub's default `sub`
+  for every repository of the org); an addition to the list is safe, and
+  forgetting the template (the key removed) is `forget`. Opted in to a
+  key, `export --org` always writes it (the list from GitHub, as `[]` when
+  empty; the template from GitHub, or the committed value, reported, when
+  GitHub has none, which the plan then creates) and `export --check`
+  compares it; a read error fails the export. Both because an
+  `org/org.yaml` without the key would opt out. An inclusion whose
+  definition is gone is left out and reported (the plan removes it).
+  Adoption (an `export --org` with no `org/org.yaml` yet) writes each key
+  only when it adopts something with no change to plan: a non-empty list
+  in which every name has an organization-level definition, and a template
+  whose `repo_property_<name>` keys name included properties; anything
+  else is reported and stays unmanaged. Not opted in, nothing reads the
+  OIDC settings and `unsupported.txt` has no line for them: a line there
+  would change `export --check-unsupported` for every config repo of an
+  org that has them. Kind `user` refuses `oidc`. Out of scope: the
+  per-repository subject template and the enterprise inclusion list.
+- A custom property's `default_value` is allowed only with `required:
+  true`, and `required: true` needs a `default_value`: GitHub refuses a
+  default on a property that is not required (`422 Validation failed:
+  Default value must be empty`, verified against the GitHub REST API on
+  2026-12-05). `validate`, the schema and the org module refuse it.
+- A custom property's `value_type` cannot change on GitHub (`422 Unable to
+  save '<name>'. Value type cannot be changed.`, with or without repository
+  values; verified against the GitHub REST API on 2026-12-05), and the
+  provider would plan the change in place. So an org plan replaces every
+  definition whose `value_type` in `org/custom-properties.yaml` differs from
+  the live one (`tofu plan -replace`): the delete clears that property's
+  value on every repository until the repo stacks, applied after the org
+  stack, set them again under the new type (their values are replaced too,
+  as `property_type` cannot change in place). The plan is unsafe
+  (`replace`).
+- Archived repositories keep their custom property values managed: GitHub
+  accepts value writes on an archived repository (verified against the
+  GitHub REST API on 2026-12-05).
+- Opted in, repository values are authoritative and git is the source of
+  truth. A live value of a property `org/custom-properties.yaml` defines
+  that neither the repo file nor `defaults.yaml` sets, and that the repo
+  stack's state does not hold, is cleared: the repo plan adds it to the API
+  step, which after the OpenTofu apply sends one `PATCH
+  /repos/{owner}/{repo}/properties/values` with `"value": null` for every
+  such property and reads the values back (a value left is an interrupted
+  apply, exit 75; a value equal to the property's `default_value` on
+  GitHub counts as cleared, as GitHub falls back to a required property's
+  default). Apply refuses a stale clear, telling to plan again: one of a
+  property the YAML now sets, and, read before any write of the step, one
+  whose live value changed since plan; a value already gone is left out of
+  the request. The plan text lists each as `- custom_properties.<name>:
+  <live> -> (cleared)`, the summary counts it in ` api-changes=<n>`,
+  `changes.txt` (and so the plan digest) has a line for it, and
+  `--classify` marks it `property-cleared`. A value the state holds that
+  the YAML dropped is a planned delete instead (`delete`), never cleared
+  twice. GitHub cannot clear the value of a required property: a live value
+  equal to its `default_value` is accepted, and any other fails the repo
+  plan before OpenTofu runs (`live values of required custom properties not
+  in the repo file or defaults.yaml: <name>=<value>`): set it in YAML.
+  Enterprise-level properties' values are never touched. A property deleted
+  between plan and apply makes GitHub refuse the clear with `422`; the step
+  then reads the values back and counts the clear as done only when none of
+  its properties has a value left, and fails otherwise. GitHub refuses
+  such a request whole (`422 Unexpected property`, verified on
+  2026-12-05), so the other clears are retried by the next plan.
+- A `true_false` or `multi_select` custom property cannot have a
+  `default_value`, and so cannot be `required: true` (GitHub needs a
+  default for a required property); `validate`, the schema and the org
+  module refuse both. The provider (integrations/github v6.13.0) reads the
+  default back through go-github's `DefaultValueString`, which is empty
+  for every type but `string`, `single_select` and `url`, so such a
+  default would plan an update on every run. For a `true_false` with a
+  default, use `single_select` with `allowed_values: ["true", "false"]`;
+  for a `multi_select`, leave the default out (or use `single_select` if
+  one value is enough). The restriction lifts once the provider reads
+  these defaults back.
 - Every writing export (all but `--check`, and `--check-unsupported` without
   `--update`) writes `unsupported.txt`: sorted `<stack>: <item>` lines. A
   full export replaces its `repos/` lines; `--repo`, `--org` and `--missing`
@@ -199,8 +422,10 @@ reads a secret value.
 - Export writes no import IDs: `plan` resolves them on every run (see
   "Import resolution").
 - Each run prints `unsupported: <stack>: <item>` for live settings the YAML
-  contract cannot express (webhooks, Actions secrets, org rulesets, custom
-  properties, unmodeled ruleset rules, environment reviewers, the built-in
+  contract cannot express (webhooks, Actions secrets, org rulesets of a
+  config repo without `org/rulesets.yaml`, and push or enterprise-level org
+  rulesets, enterprise-level custom properties and their values, a custom property's
+  `regex` or `require_explicit_values`, unmodeled ruleset rules, environment reviewers, the built-in
   `Default` runner group when it is not at GitHub's defaults, the fork
   source of a non-public fork (`fork` is for public repositories only), settings
   the token cannot read, and so on). Settle each before the first apply.
@@ -214,7 +439,7 @@ reads a secret value.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
   when GitHub returns both keys and no `advanced_security` (otherwise null
-  and reported). A repository that now resolves under another owner
+  and reported; always null, unreported, for an archived repository). A repository that now resolves under another owner
   or name (transferred, renamed, or a name that differs only in case) is an
   error containing `resolves to`; an empty repository is skipped by
   `export` (no file) and reported by `export --check` and
@@ -377,8 +602,10 @@ step, leaves no plan file.
 error or one of those stacks has no saved plan, and then decides from each
 plan file itself: it runs `tofu show` on every `.tfplan` with that
 stack's environment and applies, one at a time, those that are not
-`No changes.` (an outputs-only plan is applied), repo stacks first and the
-org stack last. A plan whose `tofu show` said `No changes.` at plan time
+`No changes.` (an outputs-only plan is applied), the org stack first, then
+the repo stacks: repo stacks reference the teams, settings and Actions policy
+the org stack manages. It stops at the first failure, so a
+failed org apply applies no repo. A plan whose `tofu show` said `No changes.` at plan time
 leaves `<plan>.tfplan.nochanges`, the plan file's SHA-256; `apply-all`
 skips that stack without `tofu init` or `tofu show` while the plan file
 still has that hash, so applying one stack of many does not open the
@@ -432,7 +659,37 @@ running, e.g. `GH_TOKEN=$(env -u GITHUB_TOKEN gh auth token)`; it needs
 `read:org`. Exporting an organization's repositories also reads its runner
 groups, which needs `admin:org` on a classic PAT or OAuth token (as `gh auth
 login` issues), or the organization "Self-hosted runners" read permission on
-a fine-grained token or GitHub App. The scaffolded Taskfile always passes the operator's gh token to
+a fine-grained token or GitHub App. A config repo that has opted in to
+custom properties (`org/custom-properties.yaml` exists) also needs the
+organization "Custom properties" read permission on a fine-grained token or
+GitHub App, for the definitions (GitHub's permission data,
+github/docs@65078419f0c9041fbb2540a2d561b490af7d558c); which classic scope
+covers it is not verified. A repository's values need only Metadata read.
+Opted in, a plan fails when the token cannot read the definitions; an
+`export --org` reports them as unreadable and writes no
+`org/custom-properties.yaml`. A repository export fails when it cannot read
+the repository's values (repository "Custom properties" read or Metadata
+read) or the definitions (organization "Custom properties" read), naming
+the repository and the permission: an export without the values would make
+the next plan clear every live value.
+Without the file nothing asks for them (an `export --org` counts them, as
+it always has). A config repo that has opted in to org rulesets
+(`org/rulesets.yaml` exists) also needs the organization "Administration"
+permission on a fine-grained token or GitHub App: GitHub's permission data
+(github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+`src/github-apps/data/fpt-2022-11-28/`) lists Administration write for every
+`/orgs/{org}/rulesets` endpoint, the GET ones included; not verified live.
+Without the file nothing asks for them. A config repo that has opted in to
+an `org/org.yaml` `oidc` key also needs the organization "Administration"
+permission: GitHub's permission data
+(github/docs@65078419f0c9041fbb2540a2d561b490af7d558c,
+`src/github-apps/data/fpt-2022-11-28/`) lists Administration read for `GET
+/orgs/{org}/actions/oidc/customization/properties/repo` and `GET
+…/customization/sub`, and Administration write for the `POST`, `DELETE`
+and `PUT` that change them; a classic token needs `read:org` to read and
+`admin:org` (the inclusion list) or `write:org` (the subject template) to
+write, per GitHub's REST description. Not verified live. Without the key
+nothing asks for them. The scaffolded Taskfile always passes the operator's gh token to
 `export`, `unmanaged` and `new`, and for an organization also to `plan`,
 `plan-all`, `refresh`, `forget` and `untaint`; for an organization in state
 mode git it passes it as `GITHUB_TOKEN` (and removes `GH_TOKEN`) to those five
@@ -476,13 +733,24 @@ section in `output "unmanaged"` (`<section>[<key>]`, sorted).
 - A repository whose live owner or name differs from the file name (a
   rename or transfer that GitHub answers with a redirect, or a case-only
   difference) fails with `imports: <owner>/<repo> resolves to <full_name>; …`.
-- A ruleset, deploy key or environment whose YAML key matches a live key only
-  when case is ignored fails with `imports: <section> '<yaml>' differs only
-  in case from live '<live>'; use the live spelling`. Variable names must be
-  uppercase (schema). Org members, teams and runner groups are imported
-  case-insensitively and re-keyed to the YAML spelling.
-- A ruleset or deploy key whose state ID differs from its live ID (deleted
-  and re-created on GitHub) fails with `<section>[<key>] was recreated on
+- A ruleset, deploy key, environment or custom property value whose YAML
+  key matches a live key only when case is ignored fails with `imports:
+  <section> '<yaml>' differs only in case from live '<live>'; use the live
+  spelling`, and so does an `org/custom-properties.yaml` name that matches
+  a live definition only when case is ignored (org plan). Variable names
+  must be uppercase (schema). Org members, teams and runner groups are
+  imported case-insensitively and re-keyed to the YAML spelling. GitHub
+  matches custom property names case-insensitively too (verified against
+  the GitHub REST API on 2026-12-05: a definition read or a repository value
+  written under another case reaches the existing property), but the
+  provider (integrations/github v6.13.0) reads a repository's value back by
+  the exact name, so a re-cased name would plan the value again on every
+  run: spell every property name as GitHub has it (export does). A
+  repository file must spell a name as `org/custom-properties.yaml` does
+  (`validate`); two names in that file that differ only in case fail the
+  org plan, and so does a key re-cased against the state.
+- A ruleset (an org ruleset too) or deploy key whose state ID differs from
+  its live ID (deleted and re-created on GitHub) fails with `<section>[<key>] was recreated on
   GitHub (state <old>, live <new>); run: task refresh -- <stack flag>, then
   (owner go) task apply -- <stack flag>`. `refresh` plans
   `tofu plan -refresh-only` into the stack's plan file and prints
@@ -576,7 +844,10 @@ the repository, retire the state with `forget --reason other
 by setting `archived: true` in its YAML: the apply archives it and forgets
 its Dependabot alerts and security updates resources in one step (GitHub
 turns security updates off on archive; neither setting is managed on an
-archived repository, and `validate` warns when its YAML sets one). Archived on GitHub while the
+archived repository, and `validate` warns when its YAML sets one). Secret
+scanning and push protection are not managed on an archived repository either
+(GitHub turns push protection off on archive), so `security.secret_scanning*`
+plans no change there and `validate` warns when the YAML sets them. Archived on GitHub while the
 stack's state still holds that resource, the repository cannot be planned:
 the provider's Read of the resource fails on an archived repository. `plan`
 refuses such a stack before OpenTofu runs (`<owner>/R is archived on
@@ -971,7 +1242,12 @@ token is the exception: GitHub answers 200 without the merge settings.
 `class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
 label set; a ruleset removed or its enforcement lowered, or, while it stays
 active, a rule removed or loosened, a condition narrowed or a bypass actor
-added (`ruleset-weakened`); a branch protection loosened in place: a
+added (`ruleset-weakened`, for repository and organization rulesets); an
+active organization ruleset whose repository selection may now leave out a
+repository it held: a property value or name pattern removed from
+`include`, one added to `exclude`, `protected` changed, the selector
+switched, or a property condition added or removed (`ruleset-narrowed`;
+adding a value or pattern to `include` is safe); a branch protection loosened in place: a
 required setting turned off, deletions or force pushes allowed, fewer
 required approvals, a status check or review block removed, any other
 protection field changed (`protection-weakened`); `archived` turned on; a
@@ -983,7 +1259,22 @@ repository whose access grants `admin` or `maintain` is held for review
 turned off (`alerts-disabled`: an update of
 `github_repository_vulnerability_alerts` whose `enabled` was true, an
 import included, or a create of it whose `enabled` is not true, unless the
-plan creates the repository too); any change to the config repository or the state repository,
+plan creates the repository too); a custom property definition updated in
+a way that can change or clear repository values or who may set them:
+`value_type`, `required`, `default_value` or `values_editable_by` changed,
+or an allowed value removed (`property-changed`; adding an allowed value or
+changing the description is safe; a `value_type` change is normally
+planned as a replace, which is `replace`); a repository's custom property
+value changed, or set on a repository the plan does not create (also
+`property-changed`: a value decides which organization rulesets select the
+repository and its `repo_property_<name>` OIDC claims; a value set on a
+new repository, or imported unchanged, is safe); a repository's custom
+property value cleared by the API step because the YAML does not set it
+(`property-cleared`); a custom property removed from the organization's
+OIDC inclusion list, or any create, update or delete of its OIDC subject
+template (`oidc-claims-changed`; a create replaces GitHub's default `sub`;
+adding an inclusion is safe, and removing `oidc.subject_claims`, which
+forgets the template, is `forget`); any change to the config repository or the state repository,
 renaming either included. Plans
 are never removed for being unsafe.
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -602,7 +603,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			removePlanFiles(e.dir, s)
 		}
 	}()
-	ids, err := e.resolveImports(s)
+	ids, props, types, err := e.resolveImports(s)
+	if err != nil {
+		return res, err
+	}
+	replaces, err := e.typeChangeReplaces(s, types)
 	if err != nil {
 		return res, err
 	}
@@ -614,9 +619,13 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}); err != nil {
 		return res, err
 	}
+	var clears []apistep.PropertyClear
+	var st *tfState
 	if s.Kind == "repo" {
-		st, err := e.checkRecreated(s, ids, log)
-		if err != nil {
+		if st, err = e.checkRecreated(s, ids, log); err != nil {
+			return res, err
+		}
+		if clears, err = e.repoPropertyClears(s, props, st); err != nil {
 			return res, err
 		}
 		if err := e.dropUnheldSecurityUpdates(s, ids, st); err != nil {
@@ -625,32 +634,47 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if err := e.archivedOnGitHubWithAlerts(s, ids, st); err != nil {
 			return res, err
 		}
-		// Leaving a part (labels, Pages, alerts): plan in the stack root
-		// (stackRoot), initialised like the shared one, and record the
-		// parts for apply.
-		parts, err := e.unmanagedParts(s, st)
+	} else {
+		// The org state is pulled only for org rulesets (opted in, with a
+		// live branch or tag ruleset) and while org.yaml has no
+		// oidc.subject_claims (a template in state must then be forgotten,
+		// never deleted: unmanagedParts).
+		oidc, err := repofile.OrgOIDC(e.dir)
 		if err != nil {
 			return res, err
 		}
-		if len(parts) > 0 {
-			if chdir, err = e.stackRoot(s, parts); err != nil {
+		if _, ok := ids["rulesets"]; ok || !oidc.SubjectClaimsSet {
+			if st, err = e.checkRecreated(s, ids, log); err != nil {
 				return res, err
 			}
-			if err := e.retryStack(s, "init", func() (string, error) {
-				return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
-			}); err != nil {
-				return res, err
-			}
-			if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
-				return res, err
-			}
-			logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 		}
+	}
+	// Leaving a part (repo: labels, Pages, alerts; org: the OIDC subject
+	// template): plan in the stack root (stackRoot), initialised like the
+	// shared one, and record the parts for apply.
+	parts, err := e.unmanagedParts(s, st)
+	if err != nil {
+		return res, err
+	}
+	if len(parts) > 0 {
+		if chdir, err = e.stackRoot(s, parts); err != nil {
+			return res, err
+		}
+		if err := e.retryStack(s, "init", func() (string, error) {
+			return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
+		}); err != nil {
+			return res, err
+		}
+		if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
+			return res, err
+		}
+		logf("stack %s: %s no longer managed; planned in a stack root that forgets them", name, strings.Join(parts, ", "))
 	}
 	planArgs, err := e.withDependabotLabels(s, e.planArgs(s))
 	if err != nil {
 		return res, err
 	}
+	planArgs = append(planArgs, replaces...)
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, planArgs...)
 	}); err != nil {
@@ -660,13 +684,20 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err != nil {
 		return res, err
 	}
-	res.Text = string(text)
-	res.Summary = summaryLine(res.Text)
-	noChanges := res.Summary == "No changes."
 	js, err := e.tfOut(chdir, dd, log, "show", "-json", pf)
 	if err != nil {
 		return res, err
 	}
+	// A ruleset whose only change is bypass actors GitHub hides from this
+	// token is planned again without it (bypass.go); everything below reads
+	// the final plan file.
+	res.Text = string(text)
+	res.Text, js, err = e.excludeUnreadableBypass(s, chdir, dd, planArgs, res.Text, js, &res, log)
+	if err != nil {
+		return res, err
+	}
+	res.Summary = summaryLine(res.Text)
+	noChanges := res.Summary == "No changes."
 	pc, err := parsePlan(js)
 	if err != nil {
 		return res, fmt.Errorf("tofu show -json: %w", err)
@@ -715,9 +746,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	}
 	var api apistep.Diff
 	if s.Kind == "repo" {
-		if api, err = e.planAPI(s, &res, pf); err != nil {
+		if api, err = e.planAPI(s, &res, pf, clears); err != nil {
 			return res, err
 		}
+	} else if api, err = e.planOrgAPI(&res, pf); err != nil {
+		return res, err
 	}
 	if res.ChangeLines, err = changeLines(name, js, api); err != nil {
 		return res, err
@@ -1065,13 +1098,13 @@ func (e *engine) apply(s Stack) error {
 	if err != nil {
 		return stackErr(s, err)
 	}
-	// A repo stack's API diff must be the one planned with this plan file,
-	// and its writer must exist, before OpenTofu writes anything.
-	var diff apistep.Diff
-	if s.Kind == "repo" {
-		if diff, err = e.loadAPIDiff(s); err != nil {
-			return err
-		}
+	// A stack's API diff must be the one planned with this plan file, and
+	// its writer must exist, before OpenTofu writes anything.
+	diff, hasDiff, err := e.stackAPIDiff(s)
+	if err != nil {
+		return err
+	}
+	if hasDiff {
 		if err := diff.Matches(pf); err != nil {
 			return stackErr(s, err)
 		}
@@ -1215,38 +1248,117 @@ func parseVersion(s string) ([3]int, error) {
 
 // resolveImports resolves the stack's import map from live GitHub on the
 // invocation's client (so every job shares its gate and budget), runs the
-// case guard for a repo stack, and writes the map to ImportsFile(s). A
+// case guard (checkCase, and for the org stack checkPropertyCase and the
+// org ruleset names through caseVariant), and
+// writes the map to ImportsFile(s). A
 // repository GitHub does not have resolves to {}. Any error fails the stack
 // before Terraform runs; nothing is written then.
-func (e *engine) resolveImports(s Stack) (imports.Map, error) {
+//
+// Custom properties are opt-in: only while org/custom-properties.yaml
+// exists (an org config repo) does it read the org's definitions or a
+// repository's values and add the custom_properties section; without the
+// file no such request is made. props is the repository's live values when
+// they were read (nil otherwise), for repoPropertyClears; types is the
+// org's live definitions' value_type by name when they were read (nil
+// otherwise), for typeChangeReplaces.
+func (e *engine) resolveImports(s Stack) (ids imports.Map, props map[string][]string, types map[string]string, err error) {
 	if e.gh == nil {
-		return nil, errors.New("runner: no GitHub client to resolve imports with")
+		return nil, nil, nil, errors.New("runner: no GitHub client to resolve imports with")
 	}
 	ctx := e.opt.ctx()
-	var ids imports.Map
-	var err error
+	optedIn, rulesetsOptedIn := false, false
+	var rulesetNames []string
+	var unmanagedRulesets map[string]string
+	if e.cfg.Kind == "org" {
+		if _, optedIn, err = repofile.CustomProperties(e.dir); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if s.Kind == "org" {
+		// Org rulesets are opt-in too: only while org/rulesets.yaml exists
+		// is GitHub asked for them (terraform/root/org imports.tf lists an
+		// unlisted one only then). The file is the org stack's alone.
+		if rulesetNames, rulesetsOptedIn, err = repofile.OrgRulesetNames(e.dir); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	found := false
 	if s.Kind == "org" {
 		ids, err = imports.Org(ctx, e.gh, e.cfg.Owner)
+		var defs map[string]imports.CustomPropertyDef
+		if err == nil && optedIn {
+			if defs, err = imports.OrgCustomPropertyImports(ctx, e.gh, e.cfg.Owner, ids); err == nil {
+				types = map[string]string{}
+				for n, d := range defs {
+					types[n] = d.ValueType
+				}
+			}
+		}
+		if err == nil && rulesetsOptedIn {
+			unmanagedRulesets, err = imports.OrgRulesetImports(ctx, e.gh, e.cfg.Owner, defs, ids)
+		}
+		// The OIDC subject template is opt-in too (org.yaml
+		// oidc.subject_claims): only then is GitHub asked for it.
+		if err == nil {
+			var oidc repofile.OIDC
+			if oidc, err = repofile.OrgOIDC(e.dir); err == nil && oidc.SubjectClaimsSet {
+				_, _, err = imports.OrgOIDCSubjectImport(ctx, e.gh, e.cfg.Owner, ids)
+			}
+		}
 	} else {
-		ids, _, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
+		ids, found, err = imports.Repo(ctx, e.gh, e.cfg.Owner, e.cfg.Kind, s.Repo)
+		if err == nil && found && optedIn {
+			props, err = imports.RepoCustomPropertyImports(ctx, e.gh, e.cfg.Owner, s.Repo, ids)
+		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if s.Kind == "repo" {
 		if err := checkCase(e.dir, s.Repo, ids); err != nil {
-			return nil, err
+			return nil, nil, nil, err
+		}
+	} else {
+		if optedIn {
+			if err := checkPropertyCase(e.dir, ids); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		// GitHub requires org ruleset names to be unique ignoring case
+		// (verified against the GitHub REST API on 2026-12-05: creating
+		// "GHYAML-PROBE" next to "ghyaml-probe" returned 422 "Name must be
+		// unique"), and the org root matches them exactly: a YAML name that
+		// differs from a live one only in case would plan a create that
+		// fails at apply.
+		// A live ruleset left out of the map (push, enterprise-level, or one
+		// github-yaml cannot manage) counts too: a YAML name equal to its
+		// name ignoring case would plan a create GitHub refuses.
+		if rulesetsOptedIn {
+			if err := unmanagedRulesetCollision(rulesetNames, unmanagedRulesets); err != nil {
+				return nil, nil, nil, err
+			}
+			live, _ := ids["rulesets"].(map[string]any)
+			if err := caseVariant("rulesets", rulesetNames, live); err != nil {
+				return nil, nil, nil, err
+			}
 		}
 	}
 	if err := imports.Write(e.importsFile(s), ids); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return ids, nil
+	return ids, props, types, nil
 }
 
 // caseSections are the repo sections whose keys the root compares exactly
-// with the live names (variables are uppercase by schema).
-var caseSections = []string{"rulesets", "deploy_keys", "environments"}
+// with the live names (variables are uppercase by schema). GitHub compares
+// custom property names case-insensitively (verified against the GitHub
+// REST API on 2026-12-05: GET /orgs/{org}/properties/schema/{NAME} in
+// another case returns the property, and a PATCH of repository values
+// under another case writes the existing property), but provider v6.13.0
+// reads a repository's value back by the exact name
+// (resource_github_repository_custom_property.go Read) and property_name is
+// ForceNew: a re-cased key would plan the value again on every run.
+var caseSections = []string{"rulesets", "deploy_keys", "environments", "custom_properties"}
 
 // checkCase fails when a key of an exact-match section in the effective repo
 // YAML equals a live key only when case is ignored: the root would plan a
@@ -1262,19 +1374,92 @@ func checkCase(dir, repo string, ids imports.Map) error {
 		for k := range live {
 			liveKeys = append(liveKeys, k)
 		}
-		slices.Sort(liveKeys)
-		for _, y := range yamlKeys[section] {
-			if _, exact := live[y]; exact {
-				continue
-			}
-			for _, l := range liveKeys {
-				if strings.EqualFold(l, y) {
-					return fmt.Errorf("imports: %s '%s' differs only in case from live '%s'; use the live spelling", section, y, l)
-				}
+		if err := caseVariant(section, yamlKeys[section], live); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// caseVariant fails when a YAML key of section equals a key of live only
+// when case is ignored.
+func caseVariant(section string, yamlKeys []string, live map[string]any) error {
+	liveKeys := slices.Sorted(maps.Keys(live))
+	for _, y := range yamlKeys {
+		if _, exact := live[y]; exact {
+			continue
+		}
+		for _, l := range liveKeys {
+			if strings.EqualFold(l, y) {
+				return fmt.Errorf("imports: %s '%s' differs only in case from live '%s'; use the live spelling", section, y, l)
 			}
 		}
 	}
 	return nil
+}
+
+// unmanagedRulesetCollision fails when an org/rulesets.yaml name equals,
+// ignoring case, the name of a live org ruleset that is not in the import
+// map (unmanaged: live name -> why, from imports.OrgRulesetImports). Such a
+// ruleset is exempt from the authoritative check (it is reported in
+// unsupported.txt), but GitHub requires org ruleset names to be unique
+// ignoring case, so the YAML one could never be created.
+func unmanagedRulesetCollision(yamlNames []string, unmanaged map[string]string) error {
+	live := slices.Sorted(maps.Keys(unmanaged))
+	for _, y := range yamlNames {
+		for _, l := range live {
+			if strings.EqualFold(l, y) {
+				return fmt.Errorf("rulesets '%s': a live org ruleset '%s' exists that github-yaml does not manage (%s); rename this one or remove that one on GitHub", y, l, unmanaged[l])
+			}
+		}
+	}
+	return nil
+}
+
+// checkPropertyCase fails the org stack when an org/custom-properties.yaml
+// name equals a live definition's name only when case is ignored. GitHub
+// matches property names case-insensitively (verified against the GitHub
+// REST API on 2026-12-05), so it is the same property; but the repository
+// values must be spelled as GitHub has the name (caseSections), and whether
+// a PUT under another spelling renames the property is not verified.
+func checkPropertyCase(dir string, ids imports.Map) error {
+	defs, _, err := repofile.CustomProperties(dir)
+	if err != nil {
+		return err
+	}
+	live, _ := ids["custom_properties"].(map[string]any)
+	return caseVariant("custom_properties", slices.Sorted(maps.Keys(defs)), live)
+}
+
+// typeChangeReplaces are the -replace arguments of an org plan: one per
+// org/custom-properties.yaml definition whose value_type differs from the
+// live one (types, from resolveImports). GitHub refuses to change a
+// definition's value_type (verified against the GitHub REST API on
+// 2026-12-05: PUT /orgs/{org}/properties/schema/{name} with another
+// value_type returns 422 "Unable to save '<name>'. Value type cannot be
+// changed.", with and without repository values), and provider v6.13.0
+// plans value_type in place, so the plan would fail at apply. A replace
+// deletes the definition, which clears its value on every repository, and
+// creates it under the new type; the repo stacks then set the values again
+// (their property_type is ForceNew). A replace is unsafe(replace) to
+// ClassifyStack. A lifecycle replace_triggered_by in the module would also
+// replace every definition being imported (adoption), since creating the
+// trigger counts as a change; the live type does not have that problem.
+func (e *engine) typeChangeReplaces(s Stack, types map[string]string) ([]string, error) {
+	if s.Kind != "org" || len(types) == 0 {
+		return nil, nil
+	}
+	defs, _, err := repofile.CustomProperties(e.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(defs)) {
+		if live, ok := types[name]; ok && live != defs[name].ValueType {
+			out = append(out, fmt.Sprintf("-replace=module.organization.github_organization_custom_properties.this[%q]", name))
+		}
+	}
+	return out, nil
 }
 
 // RecreatedError is an object whose ID in state differs from its live ID:
@@ -1292,27 +1477,32 @@ func (e *RecreatedError) Error() string {
 		e.Section, e.Key, e.StateID, e.LiveID, f, f)
 }
 
-// recreatedSections are the repo sections whose state IDs can be compared
-// with the import map: a ruleset's ruleset_id with the number after the last
-// ':' of <repo>:<id>, a deploy key's id (<repo>:<id>, the provider's
+// recreatedSections are the sections whose state IDs can be compared
+// with the import map, by stack module: a ruleset's ruleset_id with the
+// number after the last ':' of <repo>:<id> (an org ruleset's import ID is
+// the number alone), a deploy key's id (<repo>:<id>, the provider's
 // buildTwoPartID) with the map ID. Only the number after the last ':' is
 // compared (objectNum): a repo renamed on GitHub and moved with task rename
 // keeps <old>:<id> in state, and the provider still reads that key through
 // GitHub's redirect, so a different repo prefix is not a recreation. Classic
 // branch protections store a node ID and are not covered.
 var recreatedSections = []struct {
-	section, typ string
-	stateID      func(attrs map[string]any) (string, bool)
-	liveID       func(id string) string
+	module, section, typ string
+	stateID              func(attrs map[string]any) (string, bool)
+	liveID               func(id string) string
 }{
-	{"rulesets", "github_repository_ruleset", func(a map[string]any) (string, bool) {
-		f, ok := a["ruleset_id"].(float64)
-		return strconv.FormatInt(int64(f), 10), ok
-	}, objectNum},
-	{"deploy_keys", "github_repository_deploy_key", func(a map[string]any) (string, bool) {
+	{"module.repository", "rulesets", "github_repository_ruleset", rulesetID, objectNum},
+	{"module.organization", "rulesets", "github_organization_ruleset", rulesetID, objectNum},
+	{"module.repository", "deploy_keys", "github_repository_deploy_key", func(a map[string]any) (string, bool) {
 		s, ok := a["id"].(string)
 		return s, ok
 	}, func(id string) string { return id }},
+}
+
+// rulesetID is a ruleset's ruleset_id in state.
+func rulesetID(a map[string]any) (string, bool) {
+	f, ok := a["ruleset_id"].(float64)
+	return strconv.FormatInt(int64(f), 10), ok
 }
 
 // objectNum is the text after the last ':' of an ID: the numeric object
@@ -1342,7 +1532,7 @@ func (e *engine) checkRecreated(s Stack, ids imports.Map, log io.Writer) (*tfSta
 		live, _ := ids[sec.section].(map[string]any)
 		var found []*RecreatedError
 		for _, r := range st.Resources {
-			if r.Mode != "managed" || r.Module != "module.repository" || r.Type != sec.typ || r.Name != "this" {
+			if r.Mode != "managed" || r.Module != sec.module || r.Type != sec.typ || r.Name != "this" {
 				continue
 			}
 			for _, in := range r.Instances {
@@ -1423,7 +1613,7 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 			removePlanFiles(e.dir, s)
 		}
 	}()
-	if _, err := e.resolveImports(s); err != nil {
+	if _, _, _, err := e.resolveImports(s); err != nil {
 		return res, err
 	}
 	if res.stateBlob, err = e.stateBlob(s); err != nil {
@@ -1460,8 +1650,17 @@ func (e *engine) refreshStack(s Stack, log *bytes.Buffer) (res Result, err error
 		return res, fmt.Errorf("tofu show -json: %w", err)
 	}
 	res.Summary = fmt.Sprintf("Refresh-only: %d changed outside OpenTofu", len(drift.ResourceDrift))
-	if s.Kind == "repo" {
-		// apply needs a repo stack's API diff: an empty one, bound to this plan.
+	// apply needs a repo stack's API diff, and an opted-in org stack's: an
+	// empty one, bound to this plan. Only the org stack reads org.yaml oidc.
+	saveDiff := s.Kind == "repo"
+	if s.Kind == "org" {
+		oidc, err := repofile.OrgOIDC(e.dir)
+		if err != nil {
+			return res, err
+		}
+		saveDiff = oidc.CustomPropertiesSet
+	}
+	if saveDiff {
 		sum, err := apistep.FileSHA256(pf)
 		if err != nil {
 			return res, err

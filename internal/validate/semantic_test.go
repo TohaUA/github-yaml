@@ -155,6 +155,51 @@ func TestSemantic_LabelNamesCaseInsensitiveUnique(t *testing.T) {
 	}
 }
 
+// An archived repository's secret scanning settings are not managed (issue
+// #47): GitHub turns push protection off on archive and refuses changes to
+// an archived repository, so a set value would plan the same update on every
+// run. An archived repo file that sets either key is a warning per key.
+func TestSemantic_ArchivedSecretScanningIgnored(t *testing.T) {
+	const msg = "ignored: an archived repository's secret scanning settings are not managed"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"archived", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning: enabled, secret_scanning_push_protection: enabled}\n",
+		}, []string{
+			"repos/a.yaml:/security/secret_scanning: " + msg,
+			"repos/a.yaml:/security/secret_scanning_push_protection: " + msg,
+		}},
+		{"archived push protection only", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning_push_protection: disabled}\n",
+		}, []string{"repos/a.yaml:/security/secret_scanning_push_protection: " + msg}},
+		{"archived null values", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning: null, secret_scanning_push_protection: null}\n",
+		}, nil},
+		{"not archived", map[string]string{
+			"repos/a.yaml": header("repo") + "security: {secret_scanning: enabled, secret_scanning_push_protection: enabled}\n",
+		}, nil},
+		{"defaults only", map[string]string{
+			"defaults.yaml": header("repo") + "security: {secret_scanning: enabled}\n",
+			"repos/a.yaml":  header("repo") + "archived: true\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if !p.Warning {
+					t.Errorf("%s: an error, want a warning", p)
+				}
+			}
+		})
+	}
+}
+
 // An archived repository has no github_repository_vulnerability_alerts (the
 // provider refuses to create one and its Read errors on one whose alerts are
 // off), so an archived repo file that sets security.vulnerability_alerts is a
@@ -409,6 +454,289 @@ func TestSemantic_ArchivedSecurityUpdatesIgnored(t *testing.T) {
 				if !p.Warning {
 					t.Errorf("%s: an error, want a warning", p)
 				}
+			}
+		})
+	}
+}
+
+// When org/teams.yaml exists it is authoritative, so a repo's effective
+// access.teams key it does not list is an error (under org-first apply the
+// repo apply would fail on the missing team). Slugs compare ignoring case;
+// without teams.yaml teams are unmanaged and nothing is checked. An archived
+// repo ignores defaults.yaml, so it does not inherit a defaults team.
+func TestSemantic_AccessTeamsNotInTeamsYAML(t *testing.T) {
+	const msg = "team not in org/teams.yaml (teams are authoritative; add it there or remove it here)"
+	teams := header("teams") + "platform:\n  name: Platform\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"team listed", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {platform: push}}\n",
+		}, nil},
+		{"team missing from teams.yaml", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {platform: push, ghost: pull}}\n",
+		}, []string{"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"teams.yaml empty manages no teams", map[string]string{
+			"org/teams.yaml": header("teams") + "{}\n",
+			"repos/a.yaml":   header("repo") + "access: {teams: {ghost: pull}}\n",
+		}, []string{"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"teams.yaml absent", map[string]string{
+			"repos/a.yaml": header("repo") + "access: {teams: {ghost: pull}}\n",
+		}, nil},
+		{"case differs only", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/a.yaml":   header("repo") + "access: {teams: {Platform: push}}\n",
+		}, nil},
+		{"team only in defaults.yaml", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/a.yaml":   header("repo") + "description: a\n",
+			"repos/b.yaml":   header("repo") + "description: b\n",
+			"repos/c.yaml":   header("repo") + "archived: true\n",
+		}, []string{
+			"repos/a.yaml:/access/teams/ghost: access.teams.ghost: " + msg,
+			"repos/b.yaml:/access/teams/ghost: access.teams.ghost: " + msg,
+		}},
+		{"archived repo", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/c.yaml":   header("repo") + "archived: true\n",
+		}, nil},
+		{"archived repo, team in its own file", map[string]string{
+			"org/teams.yaml": teams,
+			"repos/c.yaml":   header("repo") + "archived: true\naccess: {teams: {ghost: pull}}\n",
+		}, []string{"repos/c.yaml:/access/teams/ghost: access.teams.ghost: " + msg}},
+		{"repo null drops a defaults team", map[string]string{
+			"org/teams.yaml": teams,
+			"defaults.yaml":  header("repo") + "access: {teams: {ghost: pull}}\n",
+			"repos/a.yaml":   header("repo") + "access: {teams: {ghost: null}}\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if p.Warning {
+					t.Errorf("%s: a warning, want an error", p)
+				}
+			}
+		})
+	}
+}
+
+// custom_properties values are checked against org/custom-properties.yaml
+// on the effective config: a select value outside allowed_values, a scalar
+// for multi_select and an empty value are errors at the key's path. A
+// defaults.yaml value nulled by the repo file is gone; a list of one for a
+// single-value property is refused (the YAML must say what it means).
+func TestSemantic_CustomPropertyValues(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  []string
+	}{
+		"allowed": {map[string]string{
+			"defaults.yaml":  header("repo") + "custom_properties: {tier: internal, team: platform}\n",
+			"repos/ok.yaml":  header("repo") + "custom_properties: {tier: prod, langs: [go, dart], public_ok: false, docs: \"https://example.test\", team: null}\n",
+			"repos/inh.yaml": header("repo") + "description: x\n",
+		}, nil},
+		"select value not allowed": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {tier: dev}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties.tier: dev is not one of prod, internal"}},
+		"multi value not allowed": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {langs: [go, rust]}\n",
+		}, []string{"repos/a.yaml:/custom_properties/langs: custom_properties.langs: rust is not one of go, dart"}},
+		"inherited value not allowed": {map[string]string{
+			"defaults.yaml": header("repo") + "custom_properties: {tier: dev}\n",
+			"repos/a.yaml":  header("repo") + "description: x\n",
+			"repos/b.yaml":  header("repo") + "custom_properties: {tier: null}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties.tier: dev is not one of prod, internal"}},
+		"multi_select scalar": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {langs: go}\n",
+		}, []string{"repos/a.yaml:/custom_properties/langs: custom_properties.langs: multi_select takes a list"}},
+		"single list of one": {map[string]string{
+			"repos/a.yaml": header("repo") + "custom_properties: {tier: [prod]}\n",
+		}, []string{"repos/a.yaml:/custom_properties/tier: custom_properties takes one value for a property that is not multi_select."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := withCfg(tc.files)
+			files["org/custom-properties.yaml"] = cpDefs
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// An empty value is refused by the schema (GitHub requires non-empty
+// values; provider v6.13.0 validates StringIsNotEmpty).
+func TestCustomPropertyEmptyValueRefused(t *testing.T) {
+	for _, body := range []string{"custom_properties: {team: \"\"}\n", "custom_properties: {langs: []}\n", "custom_properties: {langs: [go, \"\"]}\n"} {
+		files := repo(body)
+		files["org/custom-properties.yaml"] = cpDefs
+		probs := tree(t, files)
+		if len(probs) == 0 || !strings.HasPrefix(probs[0].Path, "/custom_properties/") || probs[0].Warning {
+			t.Errorf("%q: problems %+v, want an error under /custom_properties", body, probs)
+		}
+	}
+}
+
+// Custom properties are org-only: for a kind user config repo,
+// custom_properties in defaults.yaml (with or without a repo file) and
+// org/custom-properties.yaml are errors.
+func TestSemantic_CustomPropertiesUserOwner(t *testing.T) {
+	dir := writeDir(t, map[string]string{
+		"github-yaml.yaml":           cfgKind("user"),
+		"defaults.yaml":              header("repo") + "custom_properties: {team: platform}\n",
+		"org/custom-properties.yaml": header("custom-properties") + "team: {value_type: string}\n",
+	})
+	got, _ := problemStrings(t, dir)
+	want := []string{
+		"defaults.yaml:/custom_properties: custom_properties is only allowed for org owners.",
+		"org/custom-properties.yaml:: custom properties are only allowed for org owners",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems\n %q\nwant\n %q", got, want)
+	}
+}
+
+// org/rulesets.yaml (orgs only): repositories takes exactly one of
+// properties or names, and a property condition names only properties
+// org/custom-properties.yaml defines, spelled exactly as the file spells
+// them (GitHub matches a condition's property name exactly: verified against
+// the GitHub REST API on 2026-12-05, a condition naming "PROJECT" for a
+// property defined as "project" returned 422 "Invalid property 'PROJECT'
+// with source 'custom'"), with values a select or true_false property
+// allows. Each problem is at the key's path.
+func TestSemantic_OrgRulesets(t *testing.T) {
+	ok := "  repositories: {properties: {include: [{name: tier, values: [prod]}]}}\n"
+	sel := func(include, exclude string) string {
+		s := "main:\n  repositories: {properties: {include: [" + include + "]"
+		if exclude != "" {
+			s += ", exclude: [" + exclude + "]"
+		}
+		return s + "}}\n"
+	}
+	const at = "org/rulesets.yaml:/main/repositories/properties/"
+	for name, tc := range map[string]struct {
+		body   string
+		noDefs bool
+		kind   string
+		want   []string
+	}{
+		"property selection":          {body: "main:\n" + ok},
+		"name selection":              {body: "main:\n  repositories: {names: {include: [\"~ALL\"]}}\n"},
+		"string and url any value":    {body: sel(`{name: team, values: [anything]}, {name: docs, values: ["https://example.test"]}`, "")},
+		"multi_select and true_false": {body: sel(`{name: langs, values: [go]}, {name: public_ok, values: ["true"]}`, "")},
+		// A list in the order GitHub keeps: not sorted, and not refused.
+		"any order": {body: sel("{name: tier, values: [internal, prod]}, {name: langs, values: [go]}", "{name: team, values: [b, a]}")},
+		"both selectors": {body: "main:\n  repositories: {properties: {include: [{name: tier, values: [prod]}]}, names: {include: [a]}}\n",
+			want: []string{"org/rulesets.yaml:/main/repositories: repositories takes exactly one of properties or names"}},
+		"neither selector": {body: "main:\n  repositories: {}\n",
+			want: []string{"org/rulesets.yaml:/main/repositories: repositories takes exactly one of properties or names"}},
+		"property in another case": {body: sel("{name: TIER, values: [prod]}", "{name: Team, values: [x]}"),
+			want: []string{
+				at + "exclude/0/name: Team differs only in case from team; spell it as in org/custom-properties.yaml",
+				at + "include/0/name: TIER differs only in case from tier; spell it as in org/custom-properties.yaml",
+			}},
+		"undefined property": {body: sel("{name: owner, values: [jdoe]}", ""),
+			want: []string{at + "include/0/name: owner is not defined in org/custom-properties.yaml"}},
+		"undefined property in exclude": {body: sel("{name: tier, values: [prod]}", "{name: owner, values: [jdoe]}"),
+			want: []string{at + "exclude/0/name: owner is not defined in org/custom-properties.yaml"}},
+		"value outside allowed_values": {body: sel("{name: tier, values: [prod, dev]}, {name: langs, values: [rust]}", ""),
+			want: []string{
+				at + "include/0/values: dev is not one of prod, internal",
+				at + "include/1/values: rust is not one of go, dart",
+			}},
+		"true_false value": {body: sel(`{name: public_ok, values: ["yes"]}`, ""),
+			want: []string{at + "include/0/values: yes is not one of true, false"}},
+		"duplicate property": {body: sel("{name: tier, values: [prod]}, {name: langs, values: [go]}, {name: tier, values: [internal]}", "{name: team, values: [a]}, {name: team, values: [b]}"),
+			want: []string{
+				at + "exclude/1/name: team is listed more than once in exclude",
+				at + "include/2/name: tier is listed more than once in include",
+			}},
+		"no custom-properties.yaml": {body: "main:\n" + ok, noDefs: true,
+			want: []string{"org/rulesets.yaml:/main/repositories/properties: a property condition needs org/custom-properties.yaml, which defines the properties it names"}},
+		"no custom-properties.yaml, name selection": {body: "main:\n  repositories: {names: {include: [a]}}\n", noDefs: true},
+		"required_checks without checks": {body: "main:\n" + ok + "  rules: {required_checks: {strict: true}}\n",
+			want: []string{"org/rulesets.yaml:/main/rules/required_checks: rules.required_checks needs at least one entry in checks"}},
+		"kind user": {body: "main:\n" + ok, kind: "user",
+			want: []string{"org/rulesets.yaml:: org rulesets are only allowed for org owners"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "org"
+			}
+			files := map[string]string{
+				"github-yaml.yaml":  cfgKind(kind),
+				"org/rulesets.yaml": header("org-rulesets") + tc.body,
+			}
+			if !tc.noDefs && kind == "org" {
+				files["org/custom-properties.yaml"] = cpDefs
+			}
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// org.yaml oidc: every custom_properties name is defined in
+// org/custom-properties.yaml, spelled exactly as it spells it (a missing
+// file is refused), and listed once; a subject claim key is listed once,
+// and a repo_property_<name> key names a property oidc.custom_properties
+// includes (GitHub puts only included properties in the token). Orgs only.
+func TestSemantic_OIDC(t *testing.T) {
+	const at = "org/org.yaml:/oidc/"
+	for name, tc := range map[string]struct {
+		body   string
+		noDefs bool
+		kind   string
+		want   []string
+	}{
+		"valid":                             {body: "oidc:\n  custom_properties: [tier, team]\n  subject_claims: [repo, repo_property_tier, context]\n"},
+		"subject without custom_properties": {body: "oidc:\n  subject_claims: [repo, context]\n", noDefs: true},
+		"empty inclusion list":              {body: "oidc:\n  custom_properties: []\n"},
+		"undefined property": {body: "oidc:\n  custom_properties: [tier, owner]\n",
+			want: []string{at + "custom_properties/1: owner is not defined in org/custom-properties.yaml"}},
+		"property in another case": {body: "oidc:\n  custom_properties: [Tier]\n",
+			want: []string{at + "custom_properties/0: Tier differs only in case from tier; spell it as in org/custom-properties.yaml"}},
+		"duplicate property": {body: "oidc:\n  custom_properties: [tier, team, tier]\n",
+			want: []string{at + "custom_properties/2: tier is listed more than once"}},
+		"no custom-properties.yaml": {body: "oidc:\n  custom_properties: [tier]\n", noDefs: true,
+			want: []string{at + "custom_properties: oidc.custom_properties needs org/custom-properties.yaml, which defines the properties it names"}},
+		"duplicate claim key": {body: "oidc:\n  subject_claims: [repo, context, repo]\n",
+			want: []string{at + "subject_claims/2: repo is listed more than once"}},
+		"repo_property not included": {body: "oidc:\n  custom_properties: [team]\n  subject_claims: [repo, repo_property_tier]\n",
+			want: []string{at + "subject_claims/1: repo_property_tier names tier, which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet"}},
+		"repo_property without custom_properties": {body: "oidc:\n  subject_claims: [repo_property_tier]\n",
+			want: []string{at + "subject_claims/0: repo_property_tier names tier, which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet"}},
+		"kind user": {body: "oidc:\n  subject_claims: [repo]\n", kind: "user", noDefs: true,
+			want: []string{"org/org.yaml:/oidc: oidc is only allowed for org owners"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "org"
+			}
+			files := map[string]string{
+				"github-yaml.yaml": cfgKind(kind),
+				"org/org.yaml":     header("org") + tc.body,
+			}
+			if !tc.noDefs {
+				files["org/custom-properties.yaml"] = cpDefs
+			}
+			got, _ := problemStrings(t, writeDir(t, files))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
 			}
 		})
 	}

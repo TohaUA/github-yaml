@@ -30,9 +30,25 @@ module "repository" {
 | `github_issue_labels.this[0]` | `labels` (authoritative); absent when `labels` is null |
 | `github_repository_vulnerability_alerts.this[0]` | `security.vulnerability_alerts`; absent when `archived` |
 | `github_repository_pages.this[0]` | `pages`; absent when `pages` is null |
+| `github_repository_custom_property.this["<name>"]` | `custom_properties` (orgs only); `property_type` from `var.custom_property_types`, the repo root's map of `org/custom-properties.yaml` names to `value_type` |
 
 Outputs: `repo_id` (number), `node_id`, `name`, `archived` (bool),
-`dependabot_security_updates_managed` (bool).
+`dependabot_security_updates_managed` (bool), `custom_property_names`
+(name to `property_type`).
+
+`custom_properties` takes, per property, a list of strings (the repo root
+turns a single value into a one-element list). Validations refuse it for a
+user owner, for a name `var.custom_property_types` lacks, more than one
+value for a property that is not `multi_select`, and a `true_false` value
+other than `true` or `false`. Values are authoritative: a key removed from
+the YAML destroys the instance, which clears the value on GitHub. A value
+whose property `org/custom-properties.yaml` no longer defines is forgotten,
+not destroyed: the engine moves it to `forgotten` and a `removed` block
+drops it from state (`internal/runner/stackroot.go`). Archived repositories
+are managed like any other: GitHub accepts property value writes on an
+archived repository (verified against the GitHub REST API on 2026-12-05).
+A name must be spelled as GitHub has it: GitHub matches names
+case-insensitively, but the provider reads a value back by the exact name.
 
 `community` (fork-PR approval, private vulnerability reporting, pull request
 creation, code scanning default setup) has no provider 6.13.0 resource and is
@@ -210,7 +226,7 @@ Actions permissions, workflow permissions, issue labels, Dependabot alerts and
 Pages `<repo>`; deploy key
 `<repo>:<key_id>`; variable `<repo>:<name>`; environment `<repo>:<env>`;
 deployment policy `<repo>:<env>:<policy_id>` (a `:` in an environment name is
-escaped as `??`).
+escaped as `??`); custom property value `<owner>:<repo>:<property>`.
 
 ## Archived repositories
 

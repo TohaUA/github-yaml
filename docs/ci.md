@@ -457,15 +457,53 @@ Actions read, Contents: read and write (GitHub shows merge settings only to
 contents:write, so a plan without it reads every merge setting as unset;
 git clones the state branch with it), Issues read, Variables read, Pages
 read. Organization: Administration read, Members read, Self-hosted runners
-read. Install it on all repositories. With Contents write, the read App can
+read; and Custom properties read only once the config repo opts in to
+custom properties (`org/custom-properties.yaml` exists): it reads the
+property definitions (a repository's values need only Metadata read).
+Once the config repo opts in to org rulesets (`org/rulesets.yaml` exists),
+organization Administration read and write instead of read: GitHub's
+permission data lists Administration write even for reading org rulesets
+(`GET /orgs/{org}/rulesets`, `GET /orgs/{org}/rulesets/{id}`), so the read
+App can then also change the organization's settings; not verified live.
+An `org/org.yaml` `oidc` key (the Actions OIDC claims) needs no more than
+the organization Administration read the read App already has: GitHub's
+permission data lists Administration read for reading the OIDC custom
+property inclusion list and the subject claim template; not verified live.
+Install it on all repositories. With Contents write, the read App can
 still push to the organization's repositories; it cannot administer them
 or the organization.
+
+**Ruleset bypass actors.** GitHub returns a ruleset's `bypass_actors` only to
+a token with write access to the ruleset, so the read App reads them back as
+empty. A plan whose only change to a ruleset (repository or organization) is
+adding the `bypass:` list of its YAML would then show an update on every run,
+which applying never clears. The engine asks GitHub for the ruleset
+(`GET /repos/{owner}/{repo}/rulesets/{id}`, `GET /orgs/{org}/rulesets/{id}`);
+when the answer has no `bypass_actors` at all, it plans again with that ruleset
+excluded (`-exclude`, OpenTofu 1.9 or later) and prints `warning:
+rulesets[<name>]: bypass actors not compared: ...`. Such a ruleset's bypass
+actors are not verified by plan, and a change to them in the YAML alone is not
+in the plan. Any other change to the ruleset, or a token that can read them,
+plans as usual.
 
 **Write App permissions.** Repository: Actions read, Administration read
 and write, Contents: read and write (it pushes the state branch of the
 config repository), Issues read and write, Pages read and write, Variables
 read and write, Metadata read. Organization: Administration read and
-write, Members read and write, Self-hosted runners read and write. It must
+write, Members read and write, Self-hosted runners read and write. Once
+the config repo opts in to custom properties (`org/custom-properties.yaml`
+exists), also organization Custom properties admin (creating, updating and
+deleting a property definition needs admin; read and write is not enough)
+and repository Custom properties read and write, for setting a
+repository's values and clearing the ones the YAML does not set (the API
+step after the OpenTofu apply). Org rulesets need no more than the
+organization Administration read and write it already has, and neither do
+the Actions OIDC claims of an `org/org.yaml` `oidc` key: Administration
+write covers adding and removing a property in the OIDC inclusion list
+(the API step after the OpenTofu apply) and setting the subject claim
+template. The names and
+levels are GitHub's permission data for fine-grained tokens and Apps, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, `src/github-apps/data/fpt-2022-11-28/` (`fine-grained-pat-permissions.json`,
+`server-to-server-permissions.json`); not verified live. It must
 be installed on the config repository.
 
 **Preflight.** Besides the checks every run makes (a pull request from this

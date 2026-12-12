@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -227,5 +229,238 @@ func TestGate_NoChangesCountsAPIChanges(t *testing.T) {
 		if exists(filepath.Join(cfg.Dir, p)) {
 			t.Errorf("%s left after a failed gate", p)
 		}
+	}
+}
+
+// propsFake answers acme-org/demo's custom property values: GET lists them
+// (null included, as GitHub does) and PATCH sets them; patches lists the
+// PATCH bodies. sticky makes a PATCH succeed without changing anything.
+type propsFake struct {
+	mu      sync.Mutex
+	values  map[string]any
+	patches []string
+	sticky  bool
+}
+
+func (f *propsFake) install(e *env) {
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	e.gh.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/repos/acme-org/demo/properties/values" {
+			return false
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			var out []map[string]any
+			for _, n := range sorted(slices.Collect(maps.Keys(f.values))) {
+				out = append(out, map[string]any{"property_name": n, "value": f.values[n]})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case http.MethodPatch:
+			b, _ := io.ReadAll(r.Body)
+			f.patches = append(f.patches, strings.TrimSpace(string(b)))
+			var body struct {
+				Properties []struct {
+					Name  string `json:"property_name"`
+					Value any    `json:"value"`
+				} `json:"properties"`
+			}
+			_ = json.Unmarshal(b, &body)
+			if !f.sticky {
+				for _, p := range body.Properties {
+					f.values[p.Name] = p.Value
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+		return true
+	}
+}
+
+// A live value the YAML does not set (and the state does not hold) is
+// planned as an API-step clear: listed in the plan text, counted in
+// api-changes, classified property-cleared, and in changes.txt (so the
+// digest of a held plan covers it). Apply sends one PATCH with a null per
+// name after the OpenTofu apply, and reads the values back.
+func TestPlanAll_ClearsUnlistedPropertyValues(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	liveRepo(e, "acme-org", "demo")
+	f := &propsFake{values: map[string]any{"team": "infra", "tier": "x"}}
+	f.install(e)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{
+		"org/custom-properties.yaml": "@custom-properties tier:\n  value_type: string\nteam:\n  value_type: string\n",
+		"repos/demo.yaml":            "@repo description: d\ncustom_properties: {tier: x}\n",
+	}))
+	opt := DefaultOptions()
+	opt.Classify = true
+	res, err := PlanAll(cfg, 1, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := res[RepoStack("demo")]
+	if !strings.Contains(r.Summary, " api-changes=1") || !slices.Equal(r.APIChanges, []string{"custom_properties.team"}) || r.AdoptClean {
+		t.Fatalf("demo result %+v", r)
+	}
+	if !strings.Contains(r.Summary, "class=unsafe(property-cleared)") || !slices.Equal(r.Unsafe, []string{"property-cleared"}) {
+		t.Fatalf("demo class: summary %q unsafe %q", r.Summary, r.Unsafe)
+	}
+	if !strings.Contains(r.Text, "  - custom_properties.team: infra -> (cleared)\n") {
+		t.Errorf("plan text lacks the clear:\n%s", r.Text)
+	}
+	changes := string(mustRead(t, filepath.Join(cfg.Dir, ChangesFile)))
+	if !strings.Contains(changes, "repos/demo api:custom_properties.team PATCH want="+hashHex([]byte("null"))+"\n") {
+		t.Fatalf("changes.txt lacks the clear:\n%s", changes)
+	}
+	sum := mustRead(t, filepath.Join(cfg.Dir, SummaryFile))
+	sl := strings.Split(strings.TrimSuffix(string(sum), "\n"), "\n")
+	m := digestTrailer.FindStringSubmatch(sl[len(sl)-1])
+	blobs, err := readStateBlobs(cfg.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m == nil || m[1] != PlanDigest(sum, []byte(changes), blobs) {
+		t.Fatalf("digest trailer does not bind changes.txt:\n%s", sum)
+	}
+	// Without the clear line the digest differs: the approval covers it.
+	var kept []string
+	for _, l := range strings.SplitAfter(changes, "\n") {
+		if !strings.Contains(l, "api:custom_properties.team") {
+			kept = append(kept, l)
+		}
+	}
+	if PlanDigest(sum, []byte(strings.Join(kept, "")), blobs) == m[1] {
+		t.Fatal("digest does not change without the clear line")
+	}
+	if n := countGET(e, "/repos/acme-org/demo/properties/values"); n != 1 {
+		t.Fatalf("plan read properties/values %d times, want 1", n)
+	}
+
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"properties":[{"property_name":"team","value":null}]}`
+	if !slices.Equal(f.patches, []string{want}) {
+		t.Fatalf("PATCH bodies %q, want [%s]", f.patches, want)
+	}
+	if f.values["team"] != nil || f.values["tier"] != "x" {
+		t.Fatalf("live after apply %v", f.values)
+	}
+	seq := readSeq(t, e.tfLog)
+	tfApply, write := -1, -1
+	for i, l := range seq {
+		if strings.HasPrefix(l, "TF apply") {
+			tfApply = i
+		}
+		if l == "GH /repos/acme-org/demo/properties/values" {
+			write = i // the last hit: the read-back after the write
+		}
+	}
+	if tfApply < 0 || write < tfApply {
+		t.Fatalf("sequence %q: the clear must follow tofu apply", seq)
+	}
+}
+
+// A clear GitHub accepts without clearing fails the read-back: an
+// interrupted apply (exit 75).
+func TestApply_PropertyClearNotTakenIsInterrupted(t *testing.T) {
+	e := setup(t)
+	liveRepo(e, "acme-org", "demo")
+	f := &propsFake{values: map[string]any{"tier": "infra"}, sticky: true}
+	f.install(e)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	err := Apply(cfg, RepoStack("demo"), DefaultOptions())
+	var ai *ApplyInterruptedError
+	if !errors.As(err, &ai) || ai.Stack != RepoStack("demo") {
+		t.Fatalf("err %v, want *ApplyInterruptedError", err)
+	}
+	if len(f.patches) != 1 {
+		t.Fatalf("patches %q", f.patches)
+	}
+}
+
+// countGET counts the GETs of path the fake GitHub answered (a handled
+// request is recorded as "<METHOD> <path>").
+func countGET(e *env, path string) int {
+	n := 0
+	for _, h := range e.gh.hitsCopy() {
+		if h == path || h == "GET "+path {
+			n++
+		}
+	}
+	return n
+}
+
+// A saved clear whose property the effective YAML now sets (matched
+// case-insensitively: GitHub reported Team, the file says team) is stale:
+// apply refuses it before the OpenTofu apply or any write, telling to plan
+// again, instead of clearing the value OpenTofu is to set.
+func TestApply_RefusesClearOfPropertyNowSetInYAML(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	liveRepo(e, "acme-org", "demo")
+	f := &propsFake{values: map[string]any{"Team": "infra"}}
+	f.install(e)
+	files := orgFiles(map[string]string{
+		"org/custom-properties.yaml": "@custom-properties team:\n  value_type: string\n",
+		"repos/demo.yaml":            "@repo description: d\n",
+	})
+	cfg := tree(t, "org", "", files)
+	if _, err := Plan(cfg, RepoStack("demo"), DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	d, err := apistep.Load(filepath.Join(cfg.Dir, APIFile(RepoStack("demo"))))
+	if err != nil || len(d.ClearProperties) != 1 || d.ClearProperties[0].Name != "Team" {
+		t.Fatalf("saved diff %+v %v, want a clear of Team", d, err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.Dir, "repos", "demo.yaml"), []byte(fmt.Sprintf(hdr, "repo")+"description: d\ncustom_properties: {team: core}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = Apply(cfg, RepoStack("demo"), DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), "custom_properties.Team") || !strings.Contains(err.Error(), "run plan again") {
+		t.Fatalf("err %v, want a refusal naming custom_properties.Team, run plan again", err)
+	}
+	if got := applied(t, e); len(got) != 0 || len(f.patches) != 0 {
+		t.Fatalf("applied %q, patches %q", got, f.patches)
+	}
+}
+
+// A repo stack whose OpenTofu plan is "No changes." (so plan records
+// NoChangesFile) but whose API diff clears a value is still applied by
+// apply-all: the record lets apply-all skip `tofu show`, never the API
+// step (planHasChanges reads the API diff first).
+func TestApplyAll_NoChangesPlanStillClearsProperties(t *testing.T) {
+	e := setup(t)
+	orgRoutes(e)
+	liveRepo(e, "acme-org", "demo")
+	f := &propsFake{values: map[string]any{"tier": "x"}}
+	f.install(e)
+	cfg := tree(t, "org", "", orgFiles(map[string]string{"repos/demo.yaml": "@repo description: d\n"}))
+	res, err := PlanAll(cfg, 1, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := res[RepoStack("demo")]; r.Summary != "No changes. api-changes=1" || !slices.Equal(r.APIChanges, []string{"custom_properties.tier"}) {
+		t.Fatalf("demo result %+v", r)
+	}
+	if !recordedNoChanges(filepath.Join(cfg.Dir, NoChangesFile(RepoStack("demo"))), filepath.Join(cfg.Dir, PlanFile(RepoStack("demo")))) {
+		t.Fatal("plan did not record the OpenTofu plan as No changes.")
+	}
+	if err := ApplyAll(cfg, DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"properties":[{"property_name":"tier","value":null}]}`
+	if !slices.Equal(f.patches, []string{want}) || f.values["tier"] != nil {
+		t.Fatalf("PATCH bodies %q (want [%s]), tier = %v", f.patches, want, f.values["tier"])
+	}
+	if exists(filepath.Join(cfg.Dir, APIFile(RepoStack("demo")))) {
+		t.Error("API diff left after apply")
 	}
 }

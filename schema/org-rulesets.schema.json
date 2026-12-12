@@ -1,0 +1,258 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/org-rulesets.schema.json",
+  "title": "github-yaml org/rulesets.yaml",
+  "description": "Orgs only. Organization ruleset name -> ruleset, for branch and tag rulesets. The file is optional; when present (even as {}) it is authoritative over the rulesets github-yaml can manage: a live branch or tag organization ruleset that it does not list fails the org plan, and a ruleset removed from it is deleted on GitHub. Push and enterprise-level rulesets, and branch or tag rulesets github-yaml cannot manage (see ruleset_rules), are not managed (reported in unsupported.txt), and a name here may not equal one of theirs ignoring case. Each ruleset selects repositories with exactly one of repositories.properties (custom property values; the properties must be defined in org/custom-properties.yaml) or repositories.names (name patterns). GitHub requires org ruleset names to be unique ignoring case (verified against the GitHub REST API on 2026-12-05): two names that differ only in case fail the org plan, and so does a name that differs from a live ruleset's only in case (use the live spelling).",
+  "type": "object",
+  "additionalProperties": {
+    "$ref": "#/$defs/ruleset"
+  },
+  "$defs": {
+    "ruleset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repositories"
+      ],
+      "properties": {
+        "target": {
+          "description": "Default branch.",
+          "enum": [
+            "branch",
+            "tag"
+          ]
+        },
+        "enforcement": {
+          "description": "Default active.",
+          "enum": [
+            "active",
+            "evaluate",
+            "disabled"
+          ]
+        },
+        "include": {
+          "description": "Ref name patterns. Default [\"~DEFAULT_BRANCH\"].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude": {
+          "description": "Ref name patterns. Default [].",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bypass": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bypass_actor"
+          }
+        },
+        "rules": {
+          "$ref": "#/$defs/ruleset_rules"
+        },
+        "repositories": {
+          "$ref": "#/$defs/repositories"
+        }
+      }
+    },
+    "repositories": {
+      "description": "Exactly one of properties or names (github-yaml validate and the org module check it).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "properties": {
+          "$ref": "#/$defs/property_selection"
+        },
+        "names": {
+          "$ref": "#/$defs/name_selection"
+        }
+      }
+    },
+    "property_selection": {
+      "description": "Repositories by custom property value (source custom). include: every property must match; exclude: any property matching leaves the repository out. Each is an ordered list, sent to GitHub in this order: GitHub keeps the order sent (verified against the GitHub REST API on 2026-12-05), and export writes GitHub's order, so a list in another order plans a reorder. A property is listed at most once in include and once in exclude (github-yaml validate checks it). Property names must be spelled exactly as in org/custom-properties.yaml: GitHub matches a condition's property name exactly (verified against the GitHub REST API on 2026-12-05).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "include"
+      ],
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/property_condition"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/property_condition"
+          }
+        }
+      }
+    },
+    "property_condition": {
+      "description": "One property and the values to match (any of them), in the order sent to GitHub.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "values"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "name_selection": {
+      "description": "Repositories by name pattern (~ALL is every repository). exclude defaults to []; protected (prevent renaming the selected repositories) to false.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "include"
+      ],
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "protected": {
+          "type": "boolean"
+        }
+      }
+    },
+    "bypass_actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actor_type": {
+          "enum": [
+            "RepositoryRole",
+            "Team",
+            "Integration",
+            "OrganizationAdmin",
+            "DeployKey",
+            "EnterpriseOwner"
+          ]
+        },
+        "actor_id": {
+          "type": "integer"
+        },
+        "mode": {
+          "enum": [
+            "always",
+            "pull_request",
+            "exempt"
+          ]
+        }
+      },
+      "required": [
+        "actor_type",
+        "mode"
+      ],
+      "description": "Written as GitHub lists them. actor_id is left out for OrganizationAdmin, DeployKey and EnterpriseOwner, which have none (provider integrations/github v6.13.0 sends 0 as no ID). User is not an org ruleset actor type in provider v6.13.0."
+    },
+    "ruleset_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "creation": {
+          "type": "boolean"
+        },
+        "update": {
+          "type": "boolean"
+        },
+        "deletion": {
+          "type": "boolean"
+        },
+        "non_fast_forward": {
+          "type": "boolean"
+        },
+        "required_linear_history": {
+          "type": "boolean"
+        },
+        "required_signatures": {
+          "type": "boolean"
+        },
+        "pull_request": {
+          "$ref": "#/$defs/ruleset_pull_request"
+        },
+        "required_checks": {
+          "$ref": "#/$defs/ruleset_required_checks"
+        }
+      },
+      "description": "The rules provider integrations/github v6.13.0 supports in github_organization_ruleset.rules that the repository contract has keys for. There is no update_allows_fetch_and_merge (provider v6.13.0 does not keep it for an org ruleset). Rule blocks the contract does not model but the provider keeps (code scanning, Copilot review, required workflows, pattern and file rules, required reviewers) are kept as GitHub has them; export reports each live one. A live ruleset with a rule the provider cannot keep (merge queue, required deployments, update_allows_fetch_and_merge, or a rule type it has no field for) is not managed at all: an update would delete that rule on GitHub, so export leaves the whole ruleset out and reports it."
+    },
+    "ruleset_pull_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required_approvals": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dismiss_stale": {
+          "type": "boolean"
+        },
+        "code_owner_review": {
+          "type": "boolean"
+        },
+        "last_push_approval": {
+          "type": "boolean"
+        },
+        "resolve_threads": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ruleset_required_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "strict": {
+          "type": "boolean"
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/status_check"
+          }
+        }
+      }
+    },
+    "status_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "type": "string"
+        },
+        "integration_id": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "context"
+      ]
+    }
+  }
+}

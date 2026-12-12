@@ -4,15 +4,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/TohaUA/github-yaml/internal/apistep"
+	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
 // unmanagedAddresses pairs each keyed section of the roots' `unmanaged`
 // output with its resource address prefix (the import blocks in
-// terraform/root/*/imports.blocks.hcl).
+// terraform/root/*/imports.blocks.hcl). A section name may be in both roots
+// (rulesets): unmanagedAddress picks the one of the stack's module.
 var unmanagedAddresses = [][2]string{
 	{"rulesets", "module.repository.github_repository_ruleset.this"},
 	{"branch_protections", "module.repository.github_branch_protection.this"},
@@ -23,11 +28,19 @@ var unmanagedAddresses = [][2]string{
 	{"memberships", "module.organization.github_membership.this"},
 	{"teams", "module.organization.github_team.this"},
 	{"runner_groups", "module.organization.github_actions_runner_group.this"},
+	{"custom_properties", "module.organization.github_organization_custom_properties.this"},
+	{"rulesets", "module.organization.github_organization_ruleset.this"},
 }
 
-func unmanagedAddress(section string) (string, bool) {
+// unmanagedAddress is section's address prefix in a stack of kind (org or
+// repo): the entry under module.organization or module.repository.
+func unmanagedAddress(kind, section string) (string, bool) {
+	module := "module.repository."
+	if kind == "org" {
+		module = "module.organization."
+	}
 	for _, p := range unmanagedAddresses {
-		if p[0] == section {
+		if p[0] == section && strings.HasPrefix(p[1], module) {
 			return p[1], true
 		}
 	}
@@ -71,7 +84,7 @@ func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
 	}
 	fold := s.Kind == "org"
 	deleted := func(section, key string) bool {
-		base, ok := unmanagedAddress(section)
+		base, ok := unmanagedAddress(s.Kind, section)
 		if !ok {
 			return false
 		}
@@ -104,10 +117,15 @@ func Unmanaged(showJSON []byte, s Stack) ([]string, error) {
 	return res, nil
 }
 
-// orgUnlisted fails the org stack for a live member, team or runner group
-// that is in neither the YAML nor the state: what Unmanaged keeps after the
-// planned deletes. Members are authoritative, and a team or group left out
-// would be orphaned, so the stack fails with or without --require.
+// orgUnlisted fails the org stack for a live member, team, runner group,
+// custom property definition or org ruleset that is in neither the YAML nor
+// the state: what Unmanaged keeps after the planned deletes. Members are
+// authoritative, and a team or group left out would be orphaned, so the
+// stack fails with or without --require. Custom properties are listed by
+// the root only while org/custom-properties.yaml exists (terraform/root/org
+// imports.tf), and enterprise-level definitions never (internal/imports
+// OrgCustomProperties). Org rulesets likewise only while org/rulesets.yaml
+// exists, and push rulesets never (internal/imports OrgRulesets).
 func orgUnlisted(unmanaged []string) error {
 	type section struct{ key, what, file string }
 	var parts []string
@@ -115,6 +133,8 @@ func orgUnlisted(unmanaged []string) error {
 		{"memberships", "members", "members.yaml"},
 		{"teams", "teams", "teams.yaml"},
 		{"runner_groups", "runner groups", "runner-groups.yaml"},
+		{"custom_properties", "custom properties", "custom-properties.yaml"},
+		{"rulesets", "org rulesets", "rulesets.yaml"},
 	} {
 		var keys []string
 		for _, e := range unmanaged {
@@ -140,6 +160,10 @@ var caseKeyedFiles = map[string]string{
 	"module.organization.github_team.this":                 "teams.yaml",
 	"module.organization.github_team_members.this":         "teams.yaml",
 	"module.organization.github_actions_runner_group.this": "runner-groups.yaml",
+	// GitHub compares custom property names case-insensitively (verified
+	// against the GitHub REST API on 2026-12-05); a case-only rename would
+	// also delete the definition, clearing its values on every repository.
+	"module.organization.github_organization_custom_properties.this": "custom-properties.yaml",
 }
 
 // caseOnlyRekeys fails an org plan that deletes an instance of a
@@ -431,4 +455,88 @@ func repositoryDestroyed(p planJSON, owner string, s Stack) error {
 		return nil
 	}
 	return errors.New(strings.Join(parts, "; "))
+}
+
+// repoPropertyClears returns the live custom property values of a repo
+// stack's repository that the API step clears (apistep.Diff
+// ClearProperties), sorted by name: values of a property
+// org/custom-properties.yaml defines that neither the repo file nor
+// defaults.yaml sets and that the stack's state does not hold. Custom
+// property values are authoritative and git is the source of truth; the
+// root keeps only the names the effective config lists, so OpenTofu would
+// leave such a value on GitHub unseen. A value the state holds is not
+// cleared here: the YAML dropped it (removed from the repo file, nulled over
+// defaults.yaml, or left behind by archiving), and the plan deletes it,
+// which is unsafe(delete).
+//
+// GitHub cannot clear the value of a required property (it falls back to
+// the default). A required property's live value equal to its default_value
+// is accepted (whether GitHub reports a value the repository never set, the
+// default, here is not verified live); any other fails the stack before
+// tofu runs, naming the value to set in YAML. Whether a property is
+// required is read from org/custom-properties.yaml, not from GitHub.
+//
+// live is the values resolveImports read (nil when the config repo has not
+// opted in, or the repository does not exist): no second request. Only
+// properties the file defines are considered: an enterprise-level
+// property's value is not managed. A live name is matched to the file's
+// names case-insensitively, as GitHub matches property names (verified
+// against the GitHub REST API on 2026-12-05), so a value reported under
+// another spelling of a defined property is not taken for an
+// enterprise-level one; it is cleared under the name GitHub reported.
+func (e *engine) repoPropertyClears(s Stack, live map[string][]string, st *tfState) ([]apistep.PropertyClear, error) {
+	if len(live) == 0 {
+		return nil, nil
+	}
+	defs, present, err := repofile.CustomProperties(e.dir)
+	if err != nil || !present {
+		return nil, err
+	}
+	keys, err := repofile.KeyedKeys(e.dir, s.Repo)
+	if err != nil {
+		return nil, err
+	}
+	inState := map[string]bool{}
+	if st != nil {
+		for _, r := range st.Resources {
+			if r.Mode != "managed" || r.Module != "module.repository" || r.Type != "github_repository_custom_property" || r.Name != "this" {
+				continue
+			}
+			for _, in := range r.Instances {
+				if k, ok := in.IndexKey.(string); ok {
+					inState[k] = true
+				}
+			}
+		}
+	}
+	defLC := map[string]repofile.CustomProperty{}
+	for n, d := range defs {
+		defLC[strings.ToLower(n)] = d
+	}
+	var clears []apistep.PropertyClear
+	var required []string
+	for _, name := range slices.Sorted(maps.Keys(live)) {
+		d, defined := defLC[strings.ToLower(name)]
+		if !defined || inState[name] || slices.Contains(keys["custom_properties"], name) {
+			continue
+		}
+		v := live[name]
+		if d.DefaultValue != nil && len(v) == 1 && v[0] == *d.DefaultValue {
+			continue
+		}
+		if !d.Required {
+			clears = append(clears, apistep.PropertyClear{Name: name, Live: v})
+			continue
+		}
+		val := v[0]
+		if d.ValueType == "multi_select" || len(v) != 1 {
+			val = "[" + strings.Join(v, ", ") + "]"
+		}
+		required = append(required, name+"="+val)
+	}
+	if len(required) > 0 {
+		return nil, fmt.Errorf("repos/%s: live values of required custom properties not in the repo file or defaults.yaml: %s (GitHub cannot clear the value of a required property: set it in repos/%s.yaml or defaults.yaml)",
+			s.Repo, strings.Join(required, ", "), s.Repo)
+	}
+	return clears, nil
 }

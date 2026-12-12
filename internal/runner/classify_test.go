@@ -247,6 +247,89 @@ func TestClassify_RulesetRulesLoosened(t *testing.T) {
 	})
 }
 
+// An org ruleset is judged as a repository ruleset (ruleset-weakened: a
+// delete or replace, enforcement leaving active, a rule dropped or
+// loosened, a bypass actor added), and its repository selection on its
+// own: ruleset-narrowed when the selection may now leave out a repository
+// it held (a property value or name pattern removed from include, one added
+// to exclude, protected changed, the selector switched, a property
+// condition added or removed), since that removes protection from it.
+// Creating a ruleset, adding a rule and widening the selection are safe.
+func TestClassify_OrgRuleset(t *testing.T) {
+	const typ = "github_organization_ruleset"
+	const pr = `"pull_request":[{"required_approving_review_count":1,"dismiss_stale_reviews_on_push":true,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":true,"allowed_merge_methods":["merge","squash","rebase"],"required_reviewers":[]}]`
+	const rules = `"rules":[{"creation":false,"update":false,"deletion":true,"non_fast_forward":true,"required_linear_history":false,"required_signatures":false,` + pr + `,"required_status_checks":[],"required_workflows":[]}]`
+	const props = `"repository_property":[{"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"}],"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]}]`
+	const names = `"repository_name":[{"include":["api-*","web"],"exclude":["api-old"],"protected":false}]`
+	cond := func(sel string) string {
+		return `"conditions":[{"ref_name":[{"include":["~DEFAULT_BRANCH"],"exclude":[]}],"repository_id":[],` + sel + `}]`
+	}
+	ruleset := func(sel string) string {
+		return `{"name":"prod","target":"branch","enforcement":"active","etag":"e1","node_id":"N","ruleset_id":101,"bypass_actors":[],` + cond(sel) + "," + rules + "}"
+	}
+	byProp, byName := ruleset(props), ruleset(names)
+	sub := func(s, old, new string) string { return strings.Replace(s, old, new, 1) }
+	p := func(old, new string) string { return sub(byProp, old, new) }
+	n := func(old, new string) string { return sub(byName, old, new) }
+	checkLoose(t, typ, "ruleset-weakened", []looseCase{
+		{name: "create", actions: `["create"]`, before: `null`, after: byProp},
+		{name: "unchanged but etag", before: byProp, after: p(`"etag":"e1"`, `"etag":"e2"`), unknown: `{"etag":true}`},
+		{name: "active to evaluate", before: byProp, after: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), unsafe: true},
+		{name: "pull_request removed", before: byProp, after: p(pr, `"pull_request":[]`), unsafe: true},
+		{name: "deletion off", before: byProp, after: p(`"deletion":true`, `"deletion":false`), unsafe: true},
+		{name: "bypass actor added", before: byProp, after: p(`"bypass_actors":[]`, `"bypass_actors":[{"actor_id":0,"actor_type":"OrganizationAdmin","bypass_mode":"always"}]`), unsafe: true},
+		{name: "rule added", before: byProp, after: p(`"required_signatures":false`, `"required_signatures":true`)},
+		{name: "evaluate to active", before: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), after: byProp},
+	})
+	checkLoose(t, typ, "ruleset-narrowed", []looseCase{
+		{name: "property value added to include", before: byProp, after: p(`["prod","staging"]`, `["prod","staging","qa"]`)},
+		{name: "property value removed from include", before: byProp, after: p(`["prod","staging"]`, `["prod"]`), unsafe: true},
+		{name: "property value added to exclude", before: byProp, after: p(`["sandbox"]`, `["sandbox","legacy"]`), unsafe: true},
+		{name: "property exclude condition added", before: p(`"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]`, `"exclude":[]`), after: byProp, unsafe: true},
+		{name: "property value removed from exclude", before: byProp, after: p(`["sandbox"]`, `[]`)},
+		{name: "property include condition added", before: byProp, after: p(`"include":[{"name":"tier"`, `"include":[{"name":"area","property_values":["x"],"source":"custom"},{"name":"tier"`), unsafe: true},
+		{name: "name pattern added to include", before: byName, after: n(`["api-*","web"]`, `["api-*","web","docs"]`)},
+		{name: "name pattern removed from include", before: byName, after: n(`["api-*","web"]`, `["api-*"]`), unsafe: true},
+		{name: "name pattern added to exclude", before: byName, after: n(`["api-old"]`, `["api-old","web"]`), unsafe: true},
+		{name: "name pattern removed from exclude", before: byName, after: n(`["api-old"]`, `[]`)},
+		{name: "protected on", before: byName, after: n(`"protected":false`, `"protected":true`), unsafe: true},
+		{name: "protected off", before: n(`"protected":false`, `"protected":true`), after: byName, unsafe: true},
+		{name: "selector switched", before: byProp, after: byName, unsafe: true},
+		// Narrowing a ruleset that is not enforced removes no protection.
+		{name: "not active", before: p(`"enforcement":"active"`, `"enforcement":"evaluate"`), after: sub(p(`"enforcement":"active"`, `"enforcement":"evaluate"`), `["prod","staging"]`, `["prod"]`)},
+	})
+	// Property conditions are ordered lists (rulesets.yaml repositories.
+	// properties.include and exclude, sent in YAML order): a pure reorder,
+	// of the conditions or of one condition's values, selects the same
+	// repositories and is safe; narrowing is still found in any position.
+	const tierArea = `"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"},{"name":"area","property_values":["payments","core"],"source":"custom"}]`
+	const areaTier = `"include":[{"name":"area","property_values":["core","payments"],"source":"custom"},{"name":"tier","property_values":["staging","prod"],"source":"custom"}]`
+	const twoExcl = `"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"},{"name":"stage","property_values":["sunset"],"source":"custom"}]`
+	const exclRev = `"exclude":[{"name":"stage","property_values":["sunset"],"source":"custom"},{"name":"team","property_values":["sandbox"],"source":"custom"}]`
+	multi := p(`"include":[{"name":"tier","property_values":["prod","staging"],"source":"custom"}]`, tierArea)
+	multi = sub(multi, `"exclude":[{"name":"team","property_values":["sandbox"],"source":"custom"}]`, twoExcl)
+	m := func(old, new string) string { return sub(multi, old, new) }
+	checkLoose(t, typ, "ruleset-narrowed", []looseCase{
+		{name: "include conditions and values reordered", before: multi, after: m(tierArea, areaTier)},
+		{name: "exclude conditions reordered", before: multi, after: m(twoExcl, exclRev)},
+		{name: "value removed from the second include condition", before: multi, after: m(`["payments","core"]`, `["payments"]`), unsafe: true},
+		{name: "value added to the second exclude condition", before: multi, after: m(`["sunset"]`, `["sunset","legacy"]`), unsafe: true},
+		{name: "second include condition removed", before: multi, after: m(`,{"name":"area","property_values":["payments","core"],"source":"custom"}`, ``), unsafe: true},
+	})
+	checkLoose(t, typ, "ruleset-weakened", []looseCase{
+		{name: "reorder loosens no rule", before: multi, after: m(tierArea, areaTier)},
+	})
+	// An unknown selection is narrowing, and an unknown conditions block is
+	// loosening too (the strictness walk takes any unknown block so).
+	safe, r := classifyOne(t, typ, `["update"]`, byProp, byProp, `{"conditions":[{"repository_property":true}]}`)
+	assertClass(t, safe, r, "ruleset-weakened", "ruleset-narrowed")
+	// Narrowing while loosening a rule reports both.
+	safe, r = classifyOne(t, typ, `["update"]`, byProp, sub(p(`["prod","staging"]`, `["prod"]`), `"deletion":true`, `"deletion":false`), `{}`)
+	assertClass(t, safe, r, "ruleset-weakened", "ruleset-narrowed")
+	safe, r = classifyOne(t, typ, `["delete"]`, byProp, `null`, `{}`)
+	assertClass(t, safe, r, "delete", "ruleset-weakened")
+}
+
 func TestClassify_PermissionRaised(t *testing.T) {
 	checkLoose(t, "github_membership", "permission-raised", []looseCase{
 		{name: "member to admin", before: `{"username":"u","role":"member"}`, after: `{"username":"u","role":"admin"}`, unsafe: true},
@@ -380,12 +463,19 @@ func TestClassify_ReasonOrder(t *testing.T) {
 	parts = append(parts,
 		`{"address":"module.repository.github_branch_protection.this[\"main\"]","mode":"managed","type":"github_branch_protection","name":"this","change":{"actions":["update"],"before":{"enforce_admins":true},"after":{"enforce_admins":false}}}`,
 		`{"address":"module.organization.github_membership.this[\"u\"]","mode":"managed","type":"github_membership","name":"this","change":{"actions":["update"],"before":{"role":"member"},"after":{"role":"admin"}}}`,
-		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""))
+		resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", `["update"]`, `{"enabled":true}`, `{"enabled":false}`, `{}`, ""),
+		resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", `["update"]`, `{"value_type":"string"}`, `{"value_type":"url"}`, `{}`, ""),
+		resourceChangeJSON(`module.organization.github_organization_ruleset.this[\"prod\"]`, "github_organization_ruleset", `["update"]`,
+			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a","b"],"exclude":[],"protected":false}]}]}`,
+			`{"enforcement":"active","conditions":[{"repository_name":[{"include":["a"],"exclude":[],"protected":false}]}]}`, `{}`, ""),
+		resourceChangeJSON(oidcSubjectAddress, oidcSubjectType, `["update"]`, `{"include_claim_keys":["repo"]}`, `{"include_claim_keys":["repo","context"]}`, `{}`, ""))
 	js := `{"resource_changes":[` + strings.Join(parts, ",") + `]}`
-	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}}}
+	d := apistep.Diff{Repo: "cfg", Changes: []apistep.Change{{Key: apistep.KeyCodeScanningDefaultSetup, Live: "configured", Want: "not-configured"}},
+		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
 	safe, r := ClassifyStack([]byte(js), d, []string{"cfg"})
-	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "protection-weakened", "archive",
-		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "self")
+	assertClass(t, safe, r, "delete", "replace", "forget", "labels-shrink", "ruleset-weakened", "ruleset-narrowed", "protection-weakened", "archive",
+		"visibility", "collaborator-removed", "permission-raised", "community-loosened", "alerts-disabled", "property-changed",
+		"property-cleared", "oidc-claims-changed", "self")
 }
 
 func TestClassify_UnparseableIsUnsafe(t *testing.T) {
@@ -632,6 +722,157 @@ func TestClassify_AlertsDisabled(t *testing.T) {
 		{"forget", `["forget"]`, on, `null`, `{}`, "", []string{"forget"}},
 	} {
 		safe, r := ClassifyStack(planOf(resourceChangeJSON(alertsAddress, "github_repository_vulnerability_alerts", c.actions, c.before, c.after, c.unknown, c.importing)), noAPI("demo"), nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
+}
+
+// customPropertyDefAddress is one org custom property definition.
+const customPropertyDefAddress = `module.organization.github_organization_custom_properties.this[\"tier\"]`
+
+// A definition update that can change or clear repository values, or who
+// may set them, is held for review: value_type, required, default_value,
+// values_editable_by, or an allowed value removed. Adding an allowed value,
+// a description change and a create are safe.
+func TestClassify_PropertyChanged(t *testing.T) {
+	def := func(over string) string {
+		m := map[string]any{"property_name": "tier", "value_type": "single_select", "required": false, "default_value": "",
+			"description": "", "allowed_values": []any{"prod", "internal"}, "values_editable_by": "org_actors"}
+		if over != "" {
+			var o map[string]any
+			if err := json.Unmarshal([]byte(over), &o); err != nil {
+				t.Fatal(err)
+			}
+			maps.Copy(m, o)
+		}
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, c := range []struct {
+		name, actions, before, after, unknown string
+		want                                  []string
+	}{
+		{"value_type", `["update"]`, def(""), def(`{"value_type":"multi_select"}`), `{}`, []string{"property-changed"}},
+		{"required", `["update"]`, def(""), def(`{"required":true,"default_value":"prod"}`), `{}`, []string{"property-changed"}},
+		{"default_value", `["update"]`, def(`{"default_value":"prod"}`), def(`{"default_value":"internal"}`), `{}`, []string{"property-changed"}},
+		{"values_editable_by", `["update"]`, def(""), def(`{"values_editable_by":"org_and_repo_actors"}`), `{}`, []string{"property-changed"}},
+		{"allowed value removed", `["update"]`, def(""), def(`{"allowed_values":["prod"]}`), `{}`, []string{"property-changed"}},
+		{"allowed value renamed", `["update"]`, def(""), def(`{"allowed_values":["prod","staging"]}`), `{}`, []string{"property-changed"}},
+		{"unknown default", `["update"]`, def(""), def(""), `{"default_value":true}`, []string{"property-changed"}},
+		{"allowed value added", `["update"]`, def(""), def(`{"allowed_values":["prod","internal","staging"]}`), `{}`, nil},
+		{"allowed values reordered", `["update"]`, def(""), def(`{"allowed_values":["internal","prod"]}`), `{}`, nil},
+		{"description only", `["update"]`, def(""), def(`{"description":"Deploy tier"}`), `{}`, nil},
+		// values_editable_by null in config (YAML omits it): the provider
+		// (Optional+Computed) keeps the state value; only an explicit change
+		// is property-changed. GitHub always returns the field (org_actors
+		// for a definition created without it; verified against the GitHub
+		// REST API on 2026-12-05), so "" in state is not expected; the cases
+		// stay, as they cost nothing.
+		{"values_editable_by kept from state", `["update"]`, def(""), def(`{"description":"Deploy tier"}`), `{}`, nil},
+		{"values_editable_by empty kept from state", `["update"]`, def(`{"values_editable_by":""}`), def(`{"values_editable_by":"","description":"Deploy tier"}`), `{}`, nil},
+		{"values_editable_by set over empty", `["update"]`, def(`{"values_editable_by":""}`), def(""), `{}`, []string{"property-changed"}},
+		{"create", `["create"]`, `null`, def(""), `{}`, nil},
+		{"delete", `["delete"]`, def(""), `null`, `{}`, []string{"delete"}},
+		// A value_type change is planned as a replace (the engine passes
+		// -replace, typeChangeReplaces): the delete clears the property's
+		// values on every repository.
+		{"value_type replaced", `["delete","create"]`, def(""), def(`{"value_type":"string","allowed_values":[]}`), `{}`, []string{"replace"}},
+	} {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(customPropertyDefAddress, "github_organization_custom_properties", c.actions, c.before, c.after, c.unknown, "")), apistep.Diff{}, nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
+}
+
+// A repository's custom property value decides which org rulesets select it
+// and which repo_property_<name> OIDC claims its workflows get, so changing
+// it on an existing repository is property-changed: a value update, or a
+// value created for a repository the plan does not create (a defaults.yaml
+// value reaching every repository counts). Setting a value on a repository
+// the plan creates, and importing a value unchanged, are safe; a delete is
+// delete.
+func TestClassify_PropertyValueChanged(t *testing.T) {
+	const addr = `module.repository.github_repository_custom_property.this[\"tier\"]` // JSON-escaped
+	val := func(v string) string {
+		return `{"repository":"demo","property_name":"tier","property_type":"single_select","property_value":["` + v + `"]}`
+	}
+	newRepo := resourceChangeJSON(repositoryAddress, "github_repository", `["create"]`, `null`, `{"name":"demo","archived":false,"visibility":"private"}`, `{}`, "")
+	for _, c := range []struct {
+		name    string
+		changes []string
+		want    []string
+	}{
+		{"update", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["update"]`, val("production"), val("internal"), `{}`, "")}, []string{"property-changed"}},
+		{"create on an existing repository", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["create"]`, `null`, val("production"), `{}`, "")}, []string{"property-changed"}},
+		{"create with the repository", []string{newRepo, resourceChangeJSON(addr, "github_repository_custom_property", `["create"]`, `null`, val("production"), `{}`, "")}, nil},
+		{"import unchanged", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["no-op"]`, val("production"), val("production"), `{}`, `{"id":"acme-org:demo:tier"}`)}, nil},
+		{"delete", []string{resourceChangeJSON(addr, "github_repository_custom_property", `["delete"]`, val("production"), `null`, `{}`, "")}, []string{"delete"}},
+	} {
+		safe, r := ClassifyStack(planOf(c.changes...), apistep.Diff{}, nil)
+		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
+			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
+		}
+	}
+}
+
+// Clearing a custom property value (the API step's clears) removes data
+// from a repository: unsafe, property-cleared. It is a change for self too.
+func TestClassify_PropertyCleared(t *testing.T) {
+	d := apistep.Diff{Repo: "demo", Changes: []apistep.Change{},
+		ClearProperties: []apistep.PropertyClear{{Name: "team", Live: []string{"infra"}}}}
+	safe, r := ClassifyStack([]byte(`{"resource_changes":[]}`), d, nil)
+	assertClass(t, safe, r, "property-cleared")
+	safe, r = ClassifyStack([]byte(`{"resource_changes":[]}`), d, []string{"demo"})
+	assertClass(t, safe, r, "property-cleared", "self")
+}
+
+const (
+	oidcSubjectType    = "github_actions_organization_oidc_subject_claim_customization_template"
+	oidcSubjectAddress = "module.organization." + oidcSubjectType + ".this[0]"
+)
+
+// The OIDC claims cloud trust policies match on: removing a property from
+// the inclusion list (the org API step's deletes) and any create, update or
+// delete of the subject template are unsafe(oidc-claims-changed) (a create
+// replaces GitHub's default sub for every repository); adding a property
+// and importing the template unchanged are safe.
+func TestClassify_OIDCClaimsChanged(t *testing.T) {
+	empty := []byte(`{"resource_changes":[]}`)
+	org := func(add, del []string) apistep.Diff {
+		return apistep.Diff{Changes: []apistep.Change{}, OIDCCustomProperties: &apistep.OIDCInclusion{Add: add, Delete: del}}
+	}
+	safe, r := ClassifyStack(empty, org([]string{"tier"}, nil), nil)
+	assertClass(t, safe, r)
+	safe, r = ClassifyStack(empty, org(nil, []string{"legacy"}), nil)
+	assertClass(t, safe, r, "oidc-claims-changed")
+	safe, r = ClassifyStack(empty, org([]string{"tier"}, []string{"legacy"}), nil)
+	assertClass(t, safe, r, "oidc-claims-changed")
+
+	keys := func(k ...string) string {
+		b, _ := json.Marshal(map[string]any{"include_claim_keys": k})
+		return string(b)
+	}
+	for _, c := range []struct {
+		name, actions, before, after string
+		importing                    string
+		want                         []string
+	}{
+		{"create", `["create"]`, "null", keys("repo", "context"), "", []string{"oidc-claims-changed"}},
+		{"import unchanged", `["no-op"]`, keys("repo"), keys("repo"), `{"id":"acme-org"}`, nil},
+		{"update", `["update"]`, keys("repo", "context"), keys("repo", "repo_property_tier"), "", []string{"oidc-claims-changed"}},
+		{"reorder", `["update"]`, keys("repo", "context"), keys("context", "repo"), "", []string{"oidc-claims-changed"}},
+		{"import and update", `["update"]`, keys("repo"), keys("repo", "context"), `{"id":"acme-org"}`, []string{"oidc-claims-changed"}},
+		{"delete", `["delete"]`, keys("repo"), "null", "", []string{"delete", "oidc-claims-changed"}},
+		// oidc.subject_claims removed: the stack root forgets the template,
+		// and GitHub keeps it.
+		{"forget", `["forget"]`, keys("repo"), "null", "", []string{"forget"}},
+	} {
+		safe, r := ClassifyStack(planOf(resourceChangeJSON(oidcSubjectAddress, oidcSubjectType, c.actions, c.before, c.after, `{}`, c.importing)), apistep.Diff{}, nil)
 		if safe != (len(c.want) == 0) || !slices.Equal(r, c.want) {
 			t.Errorf("%s: %v %q, want %q", c.name, safe, r, c.want)
 		}

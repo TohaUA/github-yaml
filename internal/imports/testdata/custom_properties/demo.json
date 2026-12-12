@@ -1,0 +1,16 @@
+{
+  "actions_permissions": "demo",
+  "branch_default": "demo",
+  "collaborators": "demo",
+  "custom_properties": {
+    "cost_center": "acme-org:demo:cost_center",
+    "langs": "acme-org:demo:langs",
+    "public_ok": "acme-org:demo:public_ok",
+    "team": "acme-org:demo:team",
+    "tier": "acme-org:demo:tier"
+  },
+  "dependabot_security_updates": "demo",
+  "repository": "demo",
+  "vulnerability_alerts": "demo",
+  "workflow_permissions": "demo"
+}

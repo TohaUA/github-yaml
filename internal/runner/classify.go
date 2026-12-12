@@ -215,6 +215,7 @@ const (
 	ReasonForget              = "forget"
 	ReasonLabelsShrink        = "labels-shrink"
 	ReasonRulesetWeakened     = "ruleset-weakened"
+	ReasonRulesetNarrowed     = "ruleset-narrowed"
 	ReasonProtectionWeakened  = "protection-weakened"
 	ReasonArchive             = "archive"
 	ReasonVisibility          = "visibility"
@@ -222,15 +223,18 @@ const (
 	ReasonPermissionRaised    = "permission-raised"
 	ReasonCommunityLoosened   = "community-loosened"
 	ReasonAlertsDisabled      = "alerts-disabled"
+	ReasonPropertyChanged     = "property-changed"
+	ReasonPropertyCleared     = "property-cleared"
+	ReasonOIDCClaimsChanged   = "oidc-claims-changed"
 	ReasonSelf                = "self"
 	// ReasonUnreadable is plan JSON that does not parse: never safe.
 	ReasonUnreadable = "unreadable"
 )
 
 var reasonOrder = []string{
-	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonProtectionWeakened,
+	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonRulesetNarrowed, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
-	ReasonAlertsDisabled, ReasonSelf,
+	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonOIDCClaimsChanged, ReasonSelf,
 }
 
 // strictness says, for one object of a plan (a resource or a nested block),
@@ -287,6 +291,91 @@ var rulesetStrictness = strictness{
 			},
 		},
 	},
+}
+
+// orgRulesetStrictness covers github_organization_ruleset (provider 6.13.0
+// schema) as rulesetStrictness does a repository ruleset; the repository
+// selection (repository_name, repository_property) is judged on its own
+// (selectionNarrowed), and repository_id is out of the contract (any change
+// to it loosens, as an unknown key does).
+var orgRulesetStrictness = func() strictness {
+	s := rulesetStrictness
+	s.ignore = []string{"id", "name", "etag", "node_id", "ruleset_id", "enforcement"}
+	s.blocks = map[string]strictness{
+		"conditions": {
+			ignore: []string{"repository_name", "repository_property"},
+			blocks: rulesetStrictness.blocks["conditions"].blocks,
+		},
+		"rules": rulesetStrictness.blocks["rules"],
+	}
+	return s
+}()
+
+// selectionNarrowed reports whether an org ruleset's repository selection
+// may leave out, after the change, a repository it held before: a name
+// pattern or a property value leaving include, one coming to exclude,
+// protected changing, the selector switching (a block coming or going), a
+// property condition coming to include or leaving it, a source changing, or
+// an unknown selection. Values of one property match any of them (GitHub's
+// docs, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c), so a value
+// added to include widens; how GitHub combines several properties in
+// include is not verified live, so adding or removing a whole property
+// condition counts as narrowing.
+func selectionNarrowed(before, after, afterUnknown map[string]any) bool {
+	bc, ac, uc := firstObject(before["conditions"]), firstObject(after["conditions"]), firstObject(afterUnknown["conditions"])
+	if anyTrue(afterUnknown["conditions"]) && uc == nil {
+		return true
+	}
+	for _, k := range []string{"repository_name", "repository_property"} {
+		if anyTrue(uc[k]) {
+			return true
+		}
+		b, a := firstObject(bc[k]), firstObject(ac[k])
+		switch {
+		case b == nil && a == nil:
+			continue
+		case b == nil || a == nil:
+			return true
+		}
+		if k == "repository_name" {
+			if itemsLeaving(b["include"], a["include"]) || itemsLeaving(a["exclude"], b["exclude"]) ||
+				b["protected"] != a["protected"] {
+				return true
+			}
+			continue
+		}
+		bi, ai := propertyValues(b["include"]), propertyValues(a["include"])
+		if len(bi) != len(ai) {
+			return true
+		}
+		for name, vals := range bi {
+			got, ok := ai[name]
+			if !ok || itemsLeaving(vals, got) {
+				return true
+			}
+		}
+		be, ae := propertyValues(b["exclude"]), propertyValues(a["exclude"])
+		for name, vals := range ae {
+			if itemsLeaving(vals, be[name]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// propertyValues maps a repository_property include or exclude list to its
+// values by "<source>/<name>".
+func propertyValues(v any) map[string]any {
+	out := map[string]any{}
+	items, _ := v.([]any)
+	for _, it := range items {
+		o, _ := it.(map[string]any)
+		src, _ := o["source"].(string)
+		name, _ := o["name"].(string)
+		out[src+"/"+name] = o["property_values"]
+	}
+	return out
 }
 
 // loosened reports whether the change from before to after (afterUnknown
@@ -498,9 +587,14 @@ var forkPRApprovalStrictness = map[string]int{
 //   - labels-shrink: github_issue_labels whose label names after the change
 //     lack one it held before (an update, a delete or a replace; a forget
 //     deletes none);
-//   - ruleset-weakened: a github_repository_ruleset deleted or replaced, or
-//     its enforcement going from active to evaluate or disabled, or, active
-//     before and after, an update that loosens it (rulesetStrictness);
+//   - ruleset-weakened: a github_repository_ruleset or
+//     github_organization_ruleset deleted or replaced, or its enforcement
+//     going from active to evaluate or disabled, or, active before and
+//     after, an update that loosens it (rulesetStrictness,
+//     orgRulesetStrictness);
+//   - ruleset-narrowed: an update of an active github_organization_ruleset
+//     whose repository selection may now leave out a repository it held
+//     (selectionNarrowed): it removes protection from that repository;
 //   - protection-weakened: an update that loosens a github_branch_protection
 //     (branchProtectionStrictness);
 //   - archive: github_repository archived turned on in an existing repository;
@@ -523,6 +617,29 @@ var forkPRApprovalStrictness = map[string]int{
 //     DisableVulnerabilityAlerts when enabled is false, and an existing
 //     repository without the resource (one being unarchived, or archived on
 //     GitHub only) may have alerts on;
+//   - property-changed: an update of a github_organization_custom_properties
+//     definition that changes (or leaves unknown) value_type, required,
+//     default_value or values_editable_by, or that removes an
+//     allowed_values entry: each can change or clear values on every
+//     repository, or who may set them. Adding an allowed value, reordering
+//     them and changing the description are safe. A value_type change is
+//     normally planned as a replace (typeChangeReplaces), which is replace;
+//     value_type is listed for a plan made without it. Also an update of a
+//     github_repository_custom_property value, or a create of one unless the
+//     plan also creates the repository: a value decides which org rulesets
+//     select the repository and its repo_property_<name> OIDC claims;
+//   - property-cleared: an API-step clear of a custom property value the
+//     YAML does not set (api.ClearProperties): it removes data from the
+//     repository;
+//   - oidc-claims-changed: a create, update or delete of the organization's
+//     OIDC subject template (github_actions_organization_oidc_subject_claim_customization_template,
+//     any include_claim_keys change, a reorder too; a create replaces
+//     GitHub's default sub for every repository of the org), or an org
+//     API-step removal from the OIDC custom property inclusion list
+//     (api.OIDCCustomProperties.Delete): cloud trust policies match on the
+//     sub claim and on repo_property_<name> claims, so either can lock
+//     workflows out. Forgetting the template (oidc.subject_claims removed)
+//     is forget only: GitHub keeps it. Adding an inclusion is safe;
 //   - self: anything at all planned (a resource change, an import or an API
 //     change) for a repository whose name is in self, compared
 //     case-insensitively. The stack's repository names are api.Repo and the
@@ -600,6 +717,18 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				rulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
 				found[ReasonRulesetWeakened] = true
 			}
+		case "github_organization_ruleset":
+			if deletes || (updates && ch.Before["enforcement"] == "active" &&
+				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
+				found[ReasonRulesetWeakened] = true
+			}
+			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
+				orgRulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonRulesetWeakened] = true
+			}
+			if updates && ch.Before["enforcement"] == "active" && selectionNarrowed(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonRulesetNarrowed] = true
+			}
 		case "github_branch_protection":
 			if updates && branchProtectionStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
 				found[ReasonProtectionWeakened] = true
@@ -624,6 +753,22 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				(ch.After["enabled"] != true || anyTrue(ch.AfterUnknown["enabled"])) {
 				found[ReasonAlertsDisabled] = true
 			}
+		case "github_organization_custom_properties":
+			if updates && propertyChanged(ch.Before, ch.After, ch.AfterUnknown) {
+				found[ReasonPropertyChanged] = true
+			}
+		case "github_repository_custom_property":
+			// A value decides which org rulesets select the repository and
+			// its repo_property_<name> OIDC claims.
+			if updates || (slices.Equal(acts, []string{"create"}) && !createsRepository) {
+				found[ReasonPropertyChanged] = true
+			}
+		case "github_actions_organization_oidc_subject_claim_customization_template":
+			// A forget (oidc.subject_claims removed: the stack root's
+			// removed block) leaves GitHub's template as it is.
+			if !slices.Contains(acts, "forget") {
+				found[ReasonOIDCClaimsChanged] = true
+			}
 		case "github_repository_collaborators":
 			if (deletes || updates) && (lost(ch.Before, ch.After, ch.AfterUnknown, "user", "username") ||
 				lost(ch.Before, ch.After, ch.AfterUnknown, "team", "team_id")) {
@@ -636,6 +781,16 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 	}
 	if api.Dependabot != nil {
 		changed = true
+	}
+	if len(api.ClearProperties) > 0 {
+		changed = true
+		found[ReasonPropertyCleared] = true
+	}
+	if o := api.OIDCCustomProperties; o != nil && len(o.Add)+len(o.Delete) > 0 {
+		changed = true
+		if len(o.Delete) > 0 {
+			found[ReasonOIDCClaimsChanged] = true
+		}
 	}
 	for _, c := range api.Changes {
 		changed = true
@@ -655,6 +810,29 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 		}
 	}
 	return len(reasons) == 0, reasons
+}
+
+// propertyChanged reports a custom property definition update that is not
+// review-free (ClassifyStack's property-changed).
+func propertyChanged(before, after, afterUnknown map[string]any) bool {
+	for _, k := range []string{"value_type", "required", "default_value", "values_editable_by", "allowed_values"} {
+		if anyTrue(afterUnknown[k]) {
+			return true
+		}
+	}
+	for _, k := range []string{"value_type", "required", "default_value", "values_editable_by"} {
+		if !reflect.DeepEqual(before[k], after[k]) {
+			return true
+		}
+	}
+	was, _ := before["allowed_values"].([]any)
+	now, _ := after["allowed_values"].([]any)
+	for _, v := range was {
+		if !slices.Contains(now, v) {
+			return true
+		}
+	}
+	return false
 }
 
 // lost reports whether the set block attribute attr (a list of objects)

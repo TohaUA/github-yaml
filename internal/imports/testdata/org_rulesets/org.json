@@ -1,0 +1,17 @@
+{
+  "actions_permissions": "acme-org",
+  "custom_properties": {
+    "area": "area",
+    "stage": "stage",
+    "tier": "tier"
+  },
+  "memberships": {
+    "Admin1": "acme-org:Admin1",
+    "user2": "acme-org:user2"
+  },
+  "rulesets": {
+    "prod-main": "101",
+    "release-tags": "102"
+  },
+  "settings": "1000001"
+}

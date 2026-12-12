@@ -29,8 +29,10 @@ var volatileAttrs = map[string][]string{
 	"github_actions_variable":                         {"created_at", "repository_id", "updated_at"},
 	"github_branch_default":                           {"etag", "repository_id"},
 	"github_membership":                               {"etag"},
+	"github_organization_ruleset":                     {"etag", "node_id", "ruleset_id"},
 	"github_repository":                               {"etag", "full_name", "git_clone_url", "html_url", "http_clone_url", "node_id", "primary_language", "repo_id", "ssh_clone_url", "svn_url"},
 	"github_repository_collaborators":                 {"invitation_ids", "owner_configured", "repository_id"},
+	"github_repository_custom_property":               {"repository_id"},
 	"github_repository_deploy_key":                    {"etag"},
 	"github_repository_environment":                   {"repository_id"},
 	"github_repository_environment_deployment_policy": {"policy_id", "repository_id"},
@@ -50,7 +52,8 @@ var volatileAttrs = map[string][]string{
 // are skipped, as are terraform_data.schema and terraform_data.guard (plan-
 // time guards with no remote object, as in planChanges). want= is the hex
 // sha256 of the canonical JSON of the API change's Want, so two different
-// writes to one key give different lines. Both hashes are whole: the digest
+// writes to one key give different lines. A custom property clear is
+// api:custom_properties.<name> PATCH, its Want JSON null. Both hashes are whole: the digest
 // binds the planned values only through these lines, so a shortened hash
 // would be the strength of the approval.
 func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, error) {
@@ -82,6 +85,17 @@ func changeLines(stack string, planJSON []byte, api apistep.Diff) ([]string, err
 			return nil, fmt.Errorf("API change %s: %w", ch.Key, err)
 		}
 		out = append(out, fmt.Sprintf("%s api:%s %s want=%s", stack, ch.Key, ch.Method, hashHex(b)))
+	}
+	for _, cl := range api.ClearProperties {
+		out = append(out, fmt.Sprintf("%s api:custom_properties.%s PATCH want=%s", stack, cl.Name, hashHex([]byte("null"))))
+	}
+	if o := api.OIDCCustomProperties; o != nil {
+		for _, n := range o.Add {
+			out = append(out, fmt.Sprintf("%s api:oidc.custom_properties.%s POST want=%s", stack, n, hashHex([]byte("true"))))
+		}
+		for _, n := range o.Delete {
+			out = append(out, fmt.Sprintf("%s api:oidc.custom_properties.%s DELETE want=%s", stack, n, hashHex([]byte("null"))))
+		}
 	}
 	sort.Strings(out)
 	return out, nil

@@ -130,6 +130,10 @@ func TestAffected(t *testing.T) {
 		{"org.yaml deleted, org", []string{"D\torg/org.yaml"}, "org", org(r("a", "b", "c"))},
 		{"org.yaml ignored for user", []string{"M\torg/org.yaml"}, "user", []Stack{}},
 		{"other org file, org only", []string{"M\torg/teams.yaml"}, "org", org(nil)},
+		// Repo stacks read each property's value_type from org/custom-properties.yaml.
+		{"custom-properties.yaml, org", []string{"M\torg/custom-properties.yaml"}, "org", org(r("a", "b", "c"))},
+		{"custom-properties.yaml added, org", []string{"A\torg/custom-properties.yaml"}, "org", org(r("a", "b", "c"))},
+		{"custom-properties.yaml ignored for user", []string{"M\torg/custom-properties.yaml"}, "user", []Stack{}},
 		{"org.yaml below org/ is not org.yaml", []string{"M\torg/x/org.yaml"}, "org", org(nil)},
 		{"space separated", []string{"M repos/a.yaml"}, "user", r("a")},
 		{"empty lines", []string{"", "M\trepos/a.yaml"}, "user", r("a")},

@@ -366,6 +366,8 @@ func TestShippedYAMLHasNoErrors(t *testing.T) {
 			return "config"
 		case base == "defaults" || filepath.Base(filepath.Dir(p)) == "repos":
 			return "repo"
+		case filepath.Base(filepath.Dir(p)) == "org" && base == "rulesets":
+			return "org-rulesets" // as validate's locate: repo files have rulesets
 		case filepath.Base(filepath.Dir(p)) == "org":
 			return base
 		}
@@ -453,6 +455,113 @@ func TestVariableNamesUppercase(t *testing.T) {
 	}
 	if probs := tree(t, repo("variables: {FOO: x, _B2: z}\n")); len(probs) != 0 {
 		t.Errorf("uppercase names rejected: %+v", probs)
+	}
+}
+
+// org/custom-properties.yaml is checked against the custom-properties
+// schema: a valid file passes, and each broken definition is one problem at
+// the definition's path.
+func TestCustomPropertiesSchema(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	valid := "tier:\n  value_type: single_select\n  allowed_values: [prod, staging, internal]\n  required: true\n  default_value: internal\n  description: Deployment tier\n  values_editable_by: org_actors\n" +
+		"languages: {value_type: multi_select, allowed_values: [go, dart]}\n" +
+		"team: {value_type: string}\n" +
+		"public_ok: {value_type: true_false}\n" +
+		"public_ok_select: {value_type: single_select, allowed_values: [\"true\", \"false\"], required: true, default_value: \"false\"}\n" +
+		"docs_url: {value_type: url, values_editable_by: org_and_repo_actors}\n" +
+		"cost_center$#_-9: {value_type: string, required: false}\n"
+	if probs := tree(t, cp(valid)); len(probs) != 0 {
+		t.Fatalf("valid custom-properties.yaml: %+v", probs)
+	}
+	if probs := tree(t, cp("{}\n")); len(probs) != 0 {
+		t.Fatalf("empty custom-properties.yaml: %+v", probs)
+	}
+	for name, tc := range map[string]struct{ body, path string }{
+		"missing value_type":               {"tier: {description: x}\n", "/tier"},
+		"allowed_values on string":         {"team: {value_type: string, allowed_values: [a]}\n", "/team/allowed_values"},
+		"select without allowed_values":    {"tier: {value_type: single_select}\n", "/tier"},
+		"multi without allowed_values":     {"langs: {value_type: multi_select}\n", "/langs"},
+		"required without default_value":   {"team: {value_type: string, required: true}\n", "/team"},
+		"values_editable_by everyone":      {"team: {value_type: string, values_editable_by: everyone}\n", "/team/values_editable_by"},
+		"unknown key":                      {"team: {value_type: string, regex: x}\n", "/team"},
+		"unknown value_type":               {"team: {value_type: text}\n", "/team/value_type"},
+		"default with several values":      {"langs: {value_type: multi_select, allowed_values: [go], default_value: [go]}\n", "/langs/default_value"},
+		"true_false default not a boolean": {"ok: {value_type: true_false, default_value: \"yes\"}\n", "/ok/default_value"},
+		"true_false with a default":        {"ok: {value_type: true_false, default_value: \"false\"}\n", "/ok/default_value"},
+		"multi_select with a default":      {"langs: {value_type: multi_select, allowed_values: [go], default_value: go}\n", "/langs/default_value"},
+		"required true_false":              {"ok: {value_type: true_false, required: true}\n", "/ok/required"},
+		"required multi_select":            {"langs: {value_type: multi_select, allowed_values: [go], required: true}\n", "/langs/required"},
+		"name with a space":                {"\"cost center\": {value_type: string}\n", ""},
+		"name over 75 characters":          {strings.Repeat("a", 76) + ": {value_type: string}\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(tc.body)))
+			if p.File != "org/custom-properties.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/custom-properties.yaml at %q", p, tc.path)
+			}
+		})
+	}
+}
+
+// GitHub refuses a default_value on a definition that is not required (422
+// "Validation failed: Default value must be empty", verified against the
+// GitHub REST API on 2026-12-05): default_value needs required: true, and
+// validate says so at default_value.
+func TestCustomPropertiesDefaultNeedsRequired(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	for name, body := range map[string]string{
+		"required left out":   "team: {value_type: string, default_value: core}\n",
+		"required false":      "team: {value_type: string, required: false, default_value: core}\n",
+		"single_select":       "tier: {value_type: single_select, allowed_values: [a, b], default_value: a}\n",
+		"url, required false": "docs: {value_type: url, required: false, default_value: \"https://example.test\"}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(body)))
+			if p.File != "org/custom-properties.yaml" || !strings.HasSuffix(p.Path, "/default_value") || p.Warning {
+				t.Fatalf("got %+v, want an error at default_value", p)
+			}
+			for _, w := range []string{"required: true", "Default value must be empty"} {
+				if !strings.Contains(p.Message, w) {
+					t.Errorf("message %q lacks %q", p.Message, w)
+				}
+			}
+		})
+	}
+}
+
+// A true_false or multi_select definition cannot have a default_value (nor,
+// so, be required): provider v6.13.0 reads such a default back as "" and
+// plans an update on every run. validate says why and what to use instead,
+// not the schema library's generic text.
+func TestCustomPropertiesNoDefaultMessage(t *testing.T) {
+	cp := func(body string) map[string]string {
+		return withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") + body})
+	}
+	for name, tc := range map[string]struct{ body, path, typ, workaround string }{
+		"true_false default":   {"ok: {value_type: true_false, default_value: \"false\"}\n", "/ok/default_value", "true_false", `single_select with allowed_values ["true", "false"]`},
+		"multi_select default": {"langs: {value_type: multi_select, allowed_values: [go, dart], default_value: [go, dart]}\n", "/langs/default_value", "multi_select", "single_select"},
+		"true_false required":  {"ok: {value_type: true_false, required: true}\n", "/ok/required", "true_false", `single_select with allowed_values ["true", "false"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, cp(tc.body)))
+			if p.Path != tc.path {
+				t.Fatalf("got %+v, want a problem at %q", p, tc.path)
+			}
+			for _, w := range []string{tc.typ, "v6.13.0", "every", tc.workaround} {
+				if !strings.Contains(p.Message, w) {
+					t.Errorf("message %q lacks %q", p.Message, w)
+				}
+			}
+		})
+	}
+	// Both keys set: one problem each, still with the reason.
+	probs := tree(t, cp("ok: {value_type: true_false, required: true, default_value: \"false\"}\n"))
+	if len(probs) != 2 || probs[0].Path != "/ok/default_value" || probs[1].Path != "/ok/required" {
+		t.Fatalf("got %+v, want problems at /ok/default_value and /ok/required", probs)
 	}
 }
 
@@ -551,5 +660,91 @@ func TestValidate_FeaturesDownloadsRemoved(t *testing.T) {
 		if probs[i] != want {
 			t.Errorf("problem %d = %+v, want %+v", i, probs[i], want)
 		}
+	}
+}
+
+// org/rulesets.yaml is checked against the org-rulesets schema: a valid file
+// passes, and each key the org contract does not have is one problem at its
+// path. repositories (exactly one of properties or names) and the property
+// conditions are Semantic's (TestSemantic_OrgRulesets).
+func TestOrgRulesetsSchema(t *testing.T) {
+	rs := func(body string) map[string]string {
+		return withCfg(map[string]string{
+			"org/custom-properties.yaml": cpDefs,
+			"org/rulesets.yaml":          header("org-rulesets") + body,
+		})
+	}
+	valid := "prod-main:\n  target: branch\n  enforcement: active\n  include: [\"~DEFAULT_BRANCH\", release/*]\n  exclude: []\n" +
+		"  bypass:\n    - {actor_type: OrganizationAdmin, mode: always}\n    - {actor_type: Team, actor_id: 42, mode: pull_request}\n" +
+		"  repositories:\n    properties:\n      include: [{name: tier, values: [prod]}, {name: langs, values: [go, dart]}]\n      exclude: [{name: team, values: [sandbox]}]\n" +
+		"  rules:\n    creation: true\n    update: false\n    deletion: true\n    non_fast_forward: true\n    required_linear_history: true\n    required_signatures: false\n" +
+		"    pull_request: {required_approvals: 1, dismiss_stale: true, code_owner_review: false, last_push_approval: true, resolve_threads: true}\n" +
+		"    required_checks: {strict: true, checks: [{context: ci}, {context: lint, integration_id: 15368}]}\n" +
+		"tags:\n  target: tag\n  include: [\"~ALL\"]\n  repositories:\n    names: {include: [\"~ALL\"], exclude: [sandbox-*], protected: true}\n  rules: {deletion: true}\n"
+	if probs := tree(t, rs(valid)); len(probs) != 0 {
+		t.Fatalf("valid rulesets.yaml: %+v", probs)
+	}
+	if probs := tree(t, rs("{}\n")); len(probs) != 0 {
+		t.Fatalf("empty rulesets.yaml: %+v", probs)
+	}
+	names := "  repositories: {names: {include: [\"~ALL\"]}}\n"
+	for name, tc := range map[string]struct{ body, path string }{
+		"update_allows_fetch_and_merge": {"main:\n" + names + "  rules: {update: true, update_allows_fetch_and_merge: true}\n", "/main/rules"},
+		"target push":                   {"main:\n  target: push\n" + names, "/main/target"},
+		"no repositories":               {"main:\n  target: branch\n", "/main"},
+		"unknown repositories key":      {"main:\n  repositories: {ids: [1]}\n", "/main/repositories"},
+		"names without include":         {"main:\n  repositories: {names: {exclude: [a]}}\n", "/main/repositories/names"},
+		"property values not a list":    {"main:\n  repositories: {properties: {include: [{name: tier, values: prod}]}}\n", "/main/repositories/properties/include/0/values"},
+		"property selection as a map":   {"main:\n  repositories: {properties: {include: {tier: [prod]}}}\n", "/main/repositories/properties/include"},
+		"property condition extra key":  {"main:\n  repositories: {properties: {include: [{name: tier, values: [prod], source: custom}]}}\n", "/main/repositories/properties/include/0"},
+		"property condition no values":  {"main:\n  repositories: {properties: {include: [{name: tier}]}}\n", "/main/repositories/properties/include/0"},
+		"bypass User":                   {"main:\n" + names + "  bypass: [{actor_type: User, actor_id: 1, mode: always}]\n", "/main/bypass/0/actor_type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, rs(tc.body)))
+			if p.File != "org/rulesets.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/rulesets.yaml at %q", p, tc.path)
+			}
+		})
+	}
+}
+
+// org.yaml oidc: two optional lists. A claim key takes only alphanumerics
+// and underscores (GitHub's REST description,
+// oidc/update-oidc-custom-sub-template-for-org), and the provider requires
+// at least one (include_claim_keys MinItems 1).
+func TestOIDCSchema(t *testing.T) {
+	org := func(body string) map[string]string {
+		return withCfg(map[string]string{
+			"org/custom-properties.yaml": cpDefs,
+			"org/org.yaml":               header("org") + body,
+		})
+	}
+	for name, body := range map[string]string{
+		"both":           "oidc:\n  custom_properties: [tier, team]\n  subject_claims: [repo, context, repo_property_tier]\n",
+		"empty list":     "oidc:\n  custom_properties: []\n",
+		"subject only":   "oidc:\n  subject_claims: [repository_owner_id]\n",
+		"empty oidc map": "oidc: {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if probs := tree(t, org(body)); len(probs) != 0 {
+				t.Fatalf("valid org.yaml: %+v", probs)
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ body, path string }{
+		"unknown key":            {"oidc:\n  use_immutable_subject: true\n", "/oidc"},
+		"subject_claims empty":   {"oidc:\n  subject_claims: []\n", "/oidc/subject_claims"},
+		"claim key charset":      {"oidc:\n  subject_claims: [repo, job-workflow-ref]\n", "/oidc/subject_claims/1"},
+		"property not string":    {"oidc:\n  custom_properties: [{tier: x}]\n", "/oidc/custom_properties/0"},
+		"property empty":         {"oidc:\n  custom_properties: [\"\"]\n", "/oidc/custom_properties/0"},
+		"custom_properties null": {"oidc:\n  custom_properties: null\n", "/oidc/custom_properties"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, tree(t, org(tc.body)))
+			if p.File != "org/org.yaml" || p.Path != tc.path || p.Warning {
+				t.Fatalf("got %+v, want an error in org/org.yaml at %q", p, tc.path)
+			}
+		})
 	}
 }

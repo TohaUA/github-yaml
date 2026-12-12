@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -48,11 +49,16 @@ import (
 //	GET .../hooks                              count only, reported as unsupported
 //	GET /orgs/{o}/actions/runner-groups        runner_group (orgs only; selected groups listing the repo;
 //	                                           403/404 fails the export)
+//	GET .../properties/values                  custom_properties (orgs only, opted in: Repo's props):
+//	GET /orgs/{o}/properties/schema            the values, then, when there is one, which properties
+//	                                           are the organization's, their type and default
+//	                                           (403/404 fails the export)
 //
 // Archived repos omit what the provider never reads back for them:
 // merge.*, allow_forking (and so merge.web_commit_signoff_required), and
 // security.vulnerability_alerts and security.dependabot_security_updates,
-// which have no resource on an archived repository.
+// which have no resource on an archived repository; its
+// security.secret_scanning* are written null (issue #47).
 //
 // The repository lookup and its identity check, and the endpoint walk of
 // the keyed sections (rulesets, branch protections, deploy keys, variables,
@@ -64,6 +70,7 @@ type repoExport struct {
 	f                 fetcher
 	owner, kind, repo string
 	base              string
+	props             bool // opted in to custom properties (org/custom-properties.yaml exists)
 	uns               []string
 }
 
@@ -72,16 +79,19 @@ func (e *repoExport) report(format string, args ...any) {
 }
 
 // Repo exports one repository of owner (kind user|org) as repos/<repo>.yaml
-// content and the list of live settings the contract cannot express. It
-// only reads (REST GET, read-only GraphQL).
-func Repo(c *ghapi.Client, owner, kind, repo string) (yamlDoc []byte, unsupported []string, err error) {
+// content and the list of live settings the contract cannot express. props
+// is whether the config repo has opted in to custom properties
+// (org/custom-properties.yaml exists): only then are the repository's
+// values read and written. It only reads (REST GET, read-only GraphQL).
+func Repo(c *ghapi.Client, owner, kind, repo string, props bool) (yamlDoc []byte, unsupported []string, err error) {
 	if kind != "user" && kind != "org" {
 		return nil, nil, fmt.Errorf("export: kind must be user or org, got %q", kind)
 	}
 	e := &repoExport{
 		f:     fetcher{c: c, ctx: context.Background()},
 		owner: owner, kind: kind, repo: repo,
-		base: "/repos/" + seg(owner) + "/" + seg(repo),
+		base:  "/repos/" + seg(owner) + "/" + seg(repo),
+		props: props,
 	}
 	doc, err := e.build()
 	if err != nil {
@@ -304,6 +314,14 @@ func (e *repoExport) build() (obj, error) {
 	}
 	doc.set("runner_group", rg)
 
+	cp, err := e.customProperties()
+	if err != nil {
+		return nil, err
+	}
+	if len(cp) > 0 {
+		doc.set("custom_properties", cp)
+	}
+
 	if err := e.secretsAndHooks(); err != nil {
 		return nil, err
 	}
@@ -376,6 +394,14 @@ func (e *repoExport) security(r map[string]any, archived bool) (obj, error) {
 		}
 		s, ok := m["status"].(string)
 		return s, ok && (s == "enabled" || s == "disabled")
+	}
+	// An archived repository's are not managed at all (issue #47: GitHub
+	// turns push protection off on archive and the module leaves
+	// security_and_analysis out), so both are null and nothing is reported.
+	if archived {
+		sec.set("secret_scanning", nil)
+		sec.set("secret_scanning_push_protection", nil)
+		return sec, nil
 	}
 	ss, okSS := status("secret_scanning")
 	pp, okPP := status("secret_scanning_push_protection")
@@ -469,25 +495,50 @@ func (e *repoExport) rulesets() (obj, error) {
 // Skip set from imports.Rulesets and is reported, not mapped.
 func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	o := obj{{"target", rs.Target}, {"enforcement", rs.Enforcement}}
+	for k := range rs.Conditions {
+		if k != "ref_name" {
+			e.report("ruleset %s: condition %s is not modeled", rs.Name, k)
+		}
+	}
+	include, exclude := rulesetRefs(rs)
+	o.set("include", include)
+	o.set("exclude", exclude)
+	o.set("bypass", rulesetBypass(rs))
+	rules, unmodeled := rulesetRules(rs, true)
+	for _, u := range unmodeled {
+		switch {
+		case u.param == "":
+			e.report("ruleset %s: rule %s is not modeled", rs.Name, u.rule)
+		case u.count > 0:
+			e.report("ruleset %s: %s %s: %d (not modeled)", rs.Name, u.rule, u.param, u.count)
+		default:
+			e.report("ruleset %s: %s %s is not modeled", rs.Name, u.rule, u.param)
+		}
+	}
+	o.set("rules", rules)
+	return o
+}
+
+// rulesetRefs is the ref_name condition's include and exclude, [] when
+// unset.
+func rulesetRefs(rs imports.Ruleset) (include, exclude []string) {
 	var ref struct {
 		Include []string `json:"include"`
 		Exclude []string `json:"exclude"`
 	}
-	for k, v := range rs.Conditions {
-		if k == "ref_name" {
-			_ = json.Unmarshal(v, &ref)
-			continue
-		}
-		e.report("ruleset %s: condition %s is not modeled", rs.Name, k)
-	}
+	_ = json.Unmarshal(rs.Conditions["ref_name"], &ref)
 	if ref.Include == nil {
 		ref.Include = []string{}
 	}
 	if ref.Exclude == nil {
 		ref.Exclude = []string{}
 	}
-	o.set("include", ref.Include)
-	o.set("exclude", ref.Exclude)
+	return ref.Include, ref.Exclude
+}
+
+// rulesetBypass is the bypass actors as GitHub lists them; an actor without
+// an ID (OrganizationAdmin, DeployKey) has no actor_id.
+func rulesetBypass(rs imports.Ruleset) []obj {
 	bypass := []obj{}
 	for _, b := range rs.BypassActors {
 		a := obj{{"actor_type", b.ActorType}}
@@ -497,10 +548,25 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 		a.set("mode", b.BypassMode)
 		bypass = append(bypass, a)
 	}
-	o.set("bypass", bypass)
+	return bypass
+}
 
+// unmodeledRule is a part of a live ruleset the contract has no key for: a
+// whole rule (param "") or one parameter of a modeled rule, with a count
+// where the parameter is a list.
+type unmodeledRule struct {
+	rule, param string
+	count       int
+}
+
+// rulesetRules maps a ruleset's rules to the contract's rules key, as the
+// repository and organization modules send them, and lists the parts it
+// cannot hold. fetchAndMerge: the contract has update_allows_fetch_and_merge
+// (repository rulesets only).
+func rulesetRules(rs imports.Ruleset, fetchAndMerge bool) (obj, []unmodeledRule) {
+	var unmodeled []unmodeledRule
 	flags := map[string]bool{}
-	fetchAndMerge := false
+	updateFetchAndMerge := false
 	var pr, checks obj
 	for _, rule := range rs.Rules {
 		switch rule.Type {
@@ -512,7 +578,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 				FetchAndMerge bool `json:"update_allows_fetch_and_merge"`
 			}
 			_ = remarshal(rule.Parameters, &p)
-			fetchAndMerge = p.FetchAndMerge
+			updateFetchAndMerge = p.FetchAndMerge
 		case "pull_request":
 			var p struct {
 				Approvals      int  `json:"required_approving_review_count"`
@@ -525,7 +591,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			_ = remarshal(rule.Parameters, &p)
 			if n := len(p.Reviewers); n > 0 {
-				e.report("ruleset %s: pull_request required_reviewers: %d (not modeled)", rs.Name, n)
+				unmodeled = append(unmodeled, unmodeledRule{"pull_request", "required_reviewers", n})
 			}
 			pr = obj{
 				{"required_approvals", p.Approvals}, {"dismiss_stale", p.DismissStale},
@@ -543,7 +609,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			_ = remarshal(rule.Parameters, &p)
 			if p.DoNotEnforce {
-				e.report("ruleset %s: required_status_checks do_not_enforce_on_create is not modeled", rs.Name)
+				unmodeled = append(unmodeled, unmodeledRule{"required_status_checks", "do_not_enforce_on_create", 0})
 			}
 			list := []obj{}
 			for _, c := range p.RequiredStatuses {
@@ -555,14 +621,14 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 			}
 			checks = obj{{"strict", p.Strict}, {"checks", list}}
 		default:
-			e.report("ruleset %s: rule %s is not modeled", rs.Name, rule.Type)
+			unmodeled = append(unmodeled, unmodeledRule{rule.Type, "", 0})
 		}
 	}
 	rules := obj{}
 	for _, k := range []string{"creation", "update", "deletion", "non_fast_forward", "required_linear_history", "required_signatures"} {
 		rules.set(k, flags[k])
 	}
-	if fetchAndMerge {
+	if fetchAndMerge && updateFetchAndMerge {
 		rules.set("update_allows_fetch_and_merge", true)
 	}
 	if pr != nil {
@@ -571,8 +637,7 @@ func (e *repoExport) ruleset(rs imports.Ruleset) obj {
 	if checks != nil {
 		rules.set("required_checks", checks)
 	}
-	o.set("rules", rules)
-	return o
+	return rules, unmodeled
 }
 
 func remarshal(m map[string]json.RawMessage, out any) error {
@@ -930,6 +995,72 @@ func (e *repoExport) runnerGroup() (any, error) {
 	}
 	e.report("runner_group: the repo is in several selected runner groups (%s); only %s is exported", strings.Join(in, ", "), in[0])
 	return in[0], nil
+}
+
+// customProperties, opted in, writes the repository's values of
+// organization-level custom properties: a multi_select as a list, any other
+// type as one string. Not opted in (or kind user) it reads nothing. The
+// values are read first (GET .../properties/values needs only Metadata
+// read); the org's definitions (the organization "Custom properties"
+// permission) only when there is a value. A value equal to the property's
+// default_value is left out: the repo plan accepts a live value that is
+// only the default (repoPropertyClears), and how GitHub reports a value
+// the repository never set is not verified live. An enterprise-level
+// property's value is reported, not written (its definition is not
+// managed). A token that cannot read the values or the definitions
+// (403/404) fails the export, naming the repository and the permission:
+// opted in, values are authoritative, and an export that wrote none would
+// make the next repo plan clear every live value the YAML does not set.
+func (e *repoExport) customProperties() (obj, error) {
+	if e.kind != "org" || !e.props {
+		return nil, nil
+	}
+	hard := func(what, perm string, err error) error {
+		return fmt.Errorf("export: %s/%s: %s (the config repo has opted in to custom properties, org/custom-properties.yaml exists, so the export must read them, or the next plan would clear every live value; the token needs %s)",
+			e.owner, e.repo, unreadable(what, err), perm)
+	}
+	vals, err := imports.CustomPropertyValues(e.f.ctx, e.f.c, e.owner, e.repo)
+	if err != nil {
+		if optional(err) {
+			return nil, hard("custom_properties", `the repository "Custom properties" read or Metadata read permission on a fine-grained token or GitHub App`, err)
+		}
+		return nil, err
+	}
+	if len(vals) == 0 {
+		return nil, nil
+	}
+	defs, _, err := imports.OrgCustomProperties(e.f.ctx, e.f.c, e.owner)
+	if err != nil {
+		if optional(err) {
+			return nil, hard("custom_properties (org definitions)", `the organization "Custom properties" read permission on a fine-grained token or GitHub App`, err)
+		}
+		return nil, err
+	}
+	byName := map[string]imports.CustomPropertyDef{}
+	for _, d := range defs {
+		byName[d.Name] = d
+	}
+	out := obj{}
+	for _, name := range slices.Sorted(maps.Keys(vals)) {
+		v := vals[name]
+		d, ok := byName[name]
+		if !ok {
+			e.report("custom property %s: enterprise-level; its value is not managed", name)
+			continue
+		}
+		if d.ValueType == "multi_select" {
+			out.set(name, v)
+			continue
+		}
+		if len(v) != 1 {
+			return nil, fmt.Errorf("export: custom property %s: %d values for a %s property", name, len(v), d.ValueType)
+		}
+		if d.DefaultValue != nil && v[0] == *d.DefaultValue {
+			continue
+		}
+		out.set(name, v[0])
+	}
+	return out, nil
 }
 
 func (e *repoExport) secretsAndHooks() error {

@@ -224,6 +224,38 @@ func TestExportCommandOrg(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "imports")); !os.IsNotExist(err) {
 		t.Errorf("export wrote imports/: %v", err)
 	}
+	// org_base has no custom property definition: no file.
+	if _, err := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export wrote org/custom-properties.yaml without a definition: %v", err)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+}
+
+// An org with an organization-level custom property definition gets
+// org/custom-properties.yaml, and the tree validates.
+func TestExportCommandOrgCustomProperties(t *testing.T) {
+	setEngineVersion(t, "v0.1.0")
+	fixtureServer(t, "org_base", map[string]string{
+		"/orgs/acme-org/properties/schema": `[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["prod","internal"],"required":true,"default_value":"internal"},{"property_name":"cost_center","source_type":"enterprise","value_type":"string"}]`,
+	})
+	dir := writeTree(t, map[string]string{})
+	if code, out, errs := do("export", "--org", "--protected-admins", "Admin1", "--dir", dir); code != 0 {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+	for _, f := range []string{"org/org.yaml", "org/members.yaml", "org/teams.yaml", "org/runner-groups.yaml", "org/custom-properties.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil {
+			t.Error(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "org", "custom-properties.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "tier:") || strings.Contains(string(b), "cost_center") {
+		t.Errorf("custom-properties.yaml:\n%s", b)
+	}
 	if code, out, _ := do("validate", "--dir", dir); code != 0 {
 		t.Errorf("exported tree does not validate: %s", out)
 	}
@@ -1405,5 +1437,227 @@ func TestInitCommand_NextStepLine(t *testing.T) {
 		if strings.Contains(out, "then export") {
 			t.Errorf("%q: still says then export: %q", args, out)
 		}
+	}
+}
+
+// cpSchema is an organization with two organization-level definitions and
+// an enterprise-level one; langs (multi_select) has a default, which an
+// opted-in export refuses.
+const cpSchema = `[{"property_name":"tier","source_type":"organization","value_type":"single_select","allowed_values":["prod","internal"],"required":true,"default_value":"internal","values_editable_by":"org_actors"},` +
+	`{"property_name":"langs","source_type":"organization","value_type":"multi_select","allowed_values":["go","dart"],"default_value":["go","dart"]},` +
+	`{"property_name":"cost_center","source_type":"enterprise","value_type":"string"}]`
+
+// Custom properties are opt-in: a config repo adopted without
+// org/custom-properties.yaml exports, checks and records unsupported items
+// exactly as before custom properties were managed, whatever GitHub has: no
+// custom_properties in repo files, no org file, the old `org custom
+// properties: N (not managed)` line, and never a failure on a definition
+// the YAML could not express.
+func TestExportCustomProperties_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/orgs/acme-org/properties/schema", cpSchema)
+	set("/repos/acme-org/a/properties/values", `[{"property_name":"tier","value":"prod"}]`)
+
+	mustExport(t, "--repo", "a", "--dir", dir)
+	if got := readFile(t, filepath.Join(dir, "repos", "a.yaml")); strings.Contains(got, "custom_properties") {
+		t.Errorf("repos/a.yaml has custom_properties without the opt-in:\n%s", got)
+	}
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "org", "custom-properties.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export --org wrote org/custom-properties.yaml without the opt-in: %v", err)
+	}
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "org: org custom properties: 3 (not managed)\n"; got != want {
+		t.Errorf("unsupported.txt %q, want %q", got, want)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, errs := do("export", "--check-unsupported", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check-unsupported: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// Opted in: a fresh adoption (no org/org.yaml yet) writes
+// org/custom-properties.yaml when the organization has definitions, which
+// opts the config repo in, so the repo export that follows writes the
+// values. export --check then
+// compares custom-properties.yaml, also when the organization has no
+// definition left (an opted-in export always writes the file).
+func TestExportCustomProperties_OptedIn(t *testing.T) {
+	none := strings.Replace(cpSchema, `"default_value":["go","dart"]`, `"default_value":null`, 1)
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema":    none,
+		"/repos/acme-org/a/properties/values": `[{"property_name":"tier","value":"prod"},{"property_name":"langs","value":["dart"]}]`,
+	}, "a")
+	cp := readFile(t, filepath.Join(dir, "org", "custom-properties.yaml"))
+	if !strings.Contains(cp, "langs:") || strings.Count(cp, "default_value:") != 1 || strings.Contains(cp, "cost_center") {
+		t.Errorf("org/custom-properties.yaml:\n%s", cp)
+	}
+	a := readFile(t, filepath.Join(dir, "repos", "a.yaml"))
+	if !strings.Contains(a, "custom_properties:") || !strings.Contains(a, "tier: prod") {
+		t.Errorf("repos/a.yaml lacks its values:\n%s", a)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set("/orgs/acme-org/properties/schema", `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/custom-properties.yaml\n") {
+		t.Errorf("definitions gone: code %d out %q, want differs: org/custom-properties.yaml", code, out)
+	}
+}
+
+// Opted in, a multi_select (or true_false) default fails export --org,
+// naming the property and the single_select workaround: provider v6.13.0
+// reads such a default back as empty, so it would plan an update every run.
+func TestExportCustomProperties_OptedInNoDefaultTypeFails(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	if err := os.WriteFile(filepath.Join(dir, "org", "custom-properties.yaml"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	set("/orgs/acme-org/properties/schema", cpSchema)
+	code, _, errs := do("export", "--org", "--dir", dir)
+	if code == 0 || !strings.Contains(errs, "custom property langs: a multi_select property with a default_value cannot be managed") || !strings.Contains(errs, "single_select") {
+		t.Errorf("code %d err %q, want a failure naming langs", code, errs)
+	}
+}
+
+// orgRulesetsList is an organization with a branch ruleset selecting
+// repositories by name and a push ruleset; orgRulesetMain is the branch
+// ruleset in full.
+const (
+	orgRulesetsList = `[{"id":101,"name":"main","target":"branch","source_type":"Organization"},{"id":103,"name":"no-big-files","target":"push","source_type":"Organization"}]`
+	orgRulesetMain  = `{"id":101,"name":"main","target":"branch","source_type":"Organization","enforcement":"active","bypass_actors":[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"}],` +
+		`"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]},"repository_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}]}`
+)
+
+// Org rulesets are opt-in: a config repo adopted without org/rulesets.yaml
+// exports, checks and records unsupported items exactly as before org
+// rulesets were managed: no org file, the old `org rulesets: N (not
+// managed)` line, and no ruleset read in full (the fixture server serves
+// none).
+func TestExportOrgRulesets_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	set("/orgs/acme-org/rulesets", orgRulesetsList)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "org", "rulesets.yaml")); !os.IsNotExist(err) {
+		t.Errorf("export --org wrote org/rulesets.yaml without the opt-in: %v", err)
+	}
+	if got, want := readFile(t, filepath.Join(dir, "unsupported.txt")), "org: org rulesets: 2 (not managed)\n"; got != want {
+		t.Errorf("unsupported.txt %q, want %q", got, want)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// Opted in: a fresh adoption (no org/org.yaml yet) of an org with a branch
+// ruleset writes org/rulesets.yaml, which opts the config repo in; the push
+// ruleset is counted. export --check then compares the file, also when the
+// organization has no ruleset left (an opted-in export always writes it).
+func TestExportOrgRulesets_OptedIn(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/rulesets":     orgRulesetsList,
+		"/orgs/acme-org/rulesets/101": orgRulesetMain,
+	}, "a")
+	rs := readFile(t, filepath.Join(dir, "org", "rulesets.yaml"))
+	if !strings.Contains(rs, "main:") || strings.Contains(rs, "no-big-files") || !strings.Contains(rs, "names:") {
+		t.Errorf("org/rulesets.yaml:\n%s", rs)
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, "org: org rulesets (push): 1 (not managed)\n") || strings.Contains(got, "org rulesets: 2") {
+		t.Errorf("unsupported.txt %q", got)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set("/orgs/acme-org/rulesets", `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/rulesets.yaml\n") {
+		t.Errorf("rulesets gone: code %d out %q, want differs: org/rulesets.yaml", code, out)
+	}
+}
+
+const (
+	oidcInclusionsPath = "/orgs/acme-org/actions/oidc/customization/properties/repo"
+	oidcSubjectPath    = "/orgs/acme-org/actions/oidc/customization/sub"
+	oidcTierDef        = `[{"property_name":"tier","source_type":"organization","value_type":"string","required":false,"default_value":null,"description":null,"allowed_values":null,"values_editable_by":"org_actors"}]`
+)
+
+// org.yaml oidc is opt-in per key: an adoption of an org with neither an
+// inclusion nor a custom subject template (org_base: [] and 404) writes no
+// oidc key and no unsupported line, and an export --org of a config repo
+// without the key never reads the OIDC settings, whatever GitHub has.
+func TestExportOrgOIDC_NotOptedIn(t *testing.T) {
+	dir, set := adopted(t, nil, "a")
+	if strings.Contains(readFile(t, filepath.Join(dir, "org", "org.yaml")), "oidc") {
+		t.Errorf("adoption wrote oidc without anything to adopt:\n%s", readFile(t, filepath.Join(dir, "org", "org.yaml")))
+	}
+	set(oidcInclusionsPath, `[{"custom_property_name":"tier","inclusion_source":"organization"}]`)
+	set(oidcSubjectPath, `{"include_claim_keys":["repo"]}`)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if strings.Contains(readFile(t, filepath.Join(dir, "org", "org.yaml")), "oidc") {
+		t.Error("export --org wrote oidc without the opt-in")
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); strings.Contains(got, "oidc") {
+		t.Errorf("unsupported.txt mentions oidc without the opt-in: %q", got)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Errorf("export --check: code %d out %q err %q", code, out, errs)
+	}
+}
+
+// An adoption of an org with an inclusion and a custom subject template
+// writes both oidc keys, which opts the config repo in: export --check then
+// compares them, and the tree validates.
+func TestExportOrgOIDC_Adopted(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema": oidcTierDef,
+		oidcInclusionsPath:                 `[{"custom_property_name":"tier","inclusion_source":"organization"}]`,
+		oidcSubjectPath:                    `{"include_claim_keys":["repo","repo_property_tier"],"use_immutable_subject":false}`,
+	}, "a")
+	org := readFile(t, filepath.Join(dir, "org", "org.yaml"))
+	if !strings.Contains(org, "oidc:\n  custom_properties: [tier]\n  subject_claims: [repo, repo_property_tier]\n") {
+		t.Fatalf("org/org.yaml:\n%s", org)
+	}
+	if code, out, errs := do("export", "--check", "--dir", dir); code != 0 || out != "" {
+		t.Fatalf("export --check: code %d out %q err %q", code, out, errs)
+	}
+	if code, out, _ := do("validate", "--dir", dir); code != 0 {
+		t.Errorf("exported tree does not validate: %s", out)
+	}
+	set(oidcInclusionsPath, `[]`)
+	if code, out, _ := do("export", "--check", "--dir", dir); code != 1 || !strings.Contains(out, "differs: org/org.yaml\n") {
+		t.Errorf("inclusion removed: code %d out %q, want differs: org/org.yaml", code, out)
+	}
+}
+
+// Opted in to oidc.subject_claims, an export --org while GitHub has no
+// template (404) keeps the committed value: an org.yaml without the key
+// would opt the config repo out. A plan then creates the template.
+func TestExportOrgOIDC_SubjectTemplateGoneKeepsCommitted(t *testing.T) {
+	dir, set := adopted(t, map[string]string{
+		"/orgs/acme-org/properties/schema": oidcTierDef,
+		oidcInclusionsPath:                 `[{"custom_property_name":"tier","inclusion_source":"organization"}]`,
+		oidcSubjectPath:                    `{"include_claim_keys":["repo","repo_property_tier"],"use_immutable_subject":false}`,
+	}, "a")
+	set(oidcSubjectPath, `{"$status":404,"$message":"No Actions OIDC custom sub claim template found for the organization"}`)
+	if code, out, errs := do("export", "--org", "--dir", dir); code != 0 {
+		t.Fatalf("export --org: code %d out %q err %q", code, out, errs)
+	}
+	if org := readFile(t, filepath.Join(dir, "org", "org.yaml")); !strings.Contains(org, "  subject_claims: [repo, repo_property_tier]\n") {
+		t.Fatalf("subject_claims dropped on a 404:\n%s", org)
+	}
+	if got := readFile(t, filepath.Join(dir, "unsupported.txt")); !strings.Contains(got, "oidc.subject_claims kept as committed (a plan creates the template)") {
+		t.Errorf("unsupported.txt lacks the kept line: %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 # Module `organization`
 
-Manages one GitHub organization from `org/{org,members,teams,runner-groups}.yaml`,
+Manages one GitHub organization from
+`org/{org,members,teams,runner-groups,custom-properties,rulesets}.yaml`,
 loaded by `terraform/root/org`.
 
 ```hcl
@@ -15,6 +16,9 @@ module "organization" {
   teams                       = { core = { name = "Core", members = { admin1 = "maintainer" } } }
   runner_groups               = { ci = { visibility = "selected" } }
   runner_group_repository_ids = { ci = [101] }      # the root derives this from repos/*.yaml
+  custom_properties           = { tier = { value_type = "single_select", allowed_values = ["prod", "internal"] } }
+  rulesets                    = { prod = { repositories = { properties = { include = [{ name = "tier", values = ["prod"] }] } }, rules = { deletion = true } } }
+  oidc                        = { subject_claims = ["repo", "repo_property_tier"] }
 }
 ```
 
@@ -26,9 +30,14 @@ module "organization" {
 | `github_team_members.this["<slug>"]` | `teams.<slug>.members`, only for teams that list members | team slug or team ID |
 | `github_actions_runner_group.this["<name>"]` | `runner_groups` | runner group ID (numeric) |
 | `github_actions_organization_permissions.this` | `actions` | organization name |
+| `github_organization_custom_properties.this["<name>"]` | `custom_properties` | property name |
+| `github_organization_ruleset.this["<name>"]` | `rulesets` (branch and tag targets) | ruleset ID (numeric) |
+| `github_actions_organization_oidc_subject_claim_customization_template.this[0]` | `oidc.subject_claims`, only when set | organization name |
 | `terraform_data.guard` | plan-time preconditions (below) | none |
 
-Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key).
+Outputs: `membership_ids`, `team_ids`, `runner_group_ids` (maps by key),
+`custom_property_names` and `ruleset_names` (sorted lists), and
+`oidc_subject_claims` (the template's claim keys, null without one).
 
 Provider `integrations/github ~> 6.11`; OpenTofu `>= 1.13` (`versions.tf`).
 The engine's CI workflows install OpenTofu `1.13.11`, the version in
@@ -45,7 +54,8 @@ the provider.
 - a login in `protected_admins` has role `member`;
 - `runner_groups` names the built-in `Default` group (any case);
 - two `teams` slugs differ only in case;
-- two `runner_groups` names differ only in case.
+- two `runner_groups` names differ only in case;
+- two `custom_properties` names differ only in case.
 
 Removing a login that is not protected is allowed and removes the user from
 the organization (see Members).
@@ -156,6 +166,101 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
 
   The schema (`propertyNames`) and the guard therefore reject the name.
 
+## Custom properties
+
+- One `github_organization_custom_properties` per organization-level
+  definition. Create and update are the same PUT.
+- `value_type` cannot change: GitHub answers a PUT with another type with
+  422 `Unable to save '<name>'. Value type cannot be changed.`, with and
+  without repository values (verified against the GitHub REST API on
+  2026-12-05). The provider does not mark it ForceNew
+  (`resource_github_organization_custom_properties.go`), so the module
+  alone would plan an in-place update that fails at apply. The engine
+  passes `-replace` for each definition whose YAML type differs from the
+  live one: the delete clears the property's values on every repository,
+  until the repo stacks set them again. A `replace_triggered_by` on a
+  helper resource is not used: creating the helper counts as a change, so
+  every definition being imported (adoption) would be replaced too.
+- Every argument but one is set, so the YAML is the whole definition and
+  an exported file plans no change: `allowed_values` is `[]` for the
+  non-select types, and `default_value` and `description` are `""` when
+  unset (Create sends `""` and Read stores `""` for a missing value).
+  `values_editable_by` is null when unset: nothing is sent, and the
+  provider (Optional+Computed) keeps GitHub's value. GitHub always reports
+  it, `org_actors` for a definition created without it (verified against
+  the GitHub REST API on 2026-12-05), and export writes it; null is kept,
+  as it is harmless.
+- The variable's validations repeat `schema/custom-properties.schema.json`
+  (value types, `allowed_values` for the select types only, `default_value`
+  when `required` and only then, no `default_value` and no `required: true`
+  for `true_false` and `multi_select`) and add one the schema cannot
+  express: a select default must be one of `allowed_values`. GitHub refuses
+  a default on a definition that is not required (422 `Validation failed:
+  Default value must be empty`, verified against the GitHub REST API on
+  2026-12-05).
+- Names: GitHub matches them case-insensitively (verified against the
+  GitHub REST API on 2026-12-05). Two names that differ only in case fail
+  `terraform_data.guard`; the engine refuses a name that differs from the
+  live one only in case, since repository values must be spelled as GitHub
+  has the name.
+- `true_false` and `multi_select` take no `default_value` (and so cannot be
+  `required`, which GitHub ties to a default): Read sets `default_value`
+  from go-github's `CustomProperty.DefaultValueString`, which returns `""`
+  for every type but `string`, `single_select` and `url`, so such a
+  default would plan an update on every run. A `true_false` with a default
+  is a `single_select` with `allowed_values = ["true", "false"]`. Lift the
+  two validations once the provider reads these defaults back.
+- Removing a definition deletes it on GitHub, which clears its values on
+  every repository (verified against the GitHub REST API on 2026-12-05;
+  a later write of a value for it is refused with 422 `Unexpected property
+  '<name>'`).
+- The provider has no `regex` or `require_explicit_values` arguments. The
+  PUT it sends on create and update omits them; whether GitHub then keeps
+  or clears a live value is not verified live. Export reports a definition
+  that has either in `unsupported.txt`.
+
+## Rulesets
+
+- One `github_organization_ruleset` per `rulesets` entry, `branch` or `tag`
+  target only; push rulesets are not managed. The body mirrors the
+  repository module's `rulesets.tf`, with the same keys and defaults
+  (target `branch`, enforcement `active`, include `["~DEFAULT_BRANCH"]`,
+  exclude `[]`, no bypass actors) and the org resource's rule set: there is
+  no `update_allows_fetch_and_merge`, merge queue or required deployments
+  rule in provider v6.13.0's `github_organization_ruleset` (the engine
+  never imports a live ruleset that has one: an update would delete it).
+- `repositories` takes exactly one of `properties` or `names` (a
+  validation). `properties` becomes a `repository_property` condition, its
+  `include` and `exclude` lists (`{name, values}`) in the order written,
+  `source = "custom"`; `exclude` is `[]` when unset, and a property listed
+  twice in one list is refused (a validation). `names` becomes a `repository_name` condition with `exclude`
+  `[]` and `protected` `false` when unset, what the provider reads back for
+  a condition that never set them. Repository-ID conditions are not
+  modeled.
+- A property condition's name is sent as written. GitHub matches it
+  exactly (verified against the GitHub REST API on 2026-12-05: a condition
+  naming `PROJECT` for a property defined as `project` returned 422
+  `Invalid property 'PROJECT' with source 'custom'`), and `validate`
+  refuses a name spelled otherwise than in `org/custom-properties.yaml`.
+  GitHub returned `property_values` in the order sent and the `include`
+  conditions as sent (verified against the GitHub REST API on 2026-12-05),
+  and export writes GitHub's order, so adoption plans no reorder.
+- The ruleset depends on `github_organization_custom_properties.this`, so
+  a property created in the same apply exists before a condition names it.
+- An actor without an ID (`OrganizationAdmin`) is sent with `actor_id`
+  null; the provider sends no ID and reads it back as `0`, which its
+  `bypass_actors` diff treats as unchanged.
+- Rule blocks the contract has no keys for (pattern and file rules, code
+  scanning, Copilot review, required workflows, required reviewers,
+  `do_not_enforce_on_create`) are in `lifecycle.ignore_changes`: kept as
+  GitHub has them. Export reports each live one.
+- GitHub requires org ruleset names to be unique ignoring case (verified
+  against the GitHub REST API on 2026-12-05: creating `GHYAML-PROBE` next
+  to `ghyaml-probe` returned 422 `Name must be unique`).
+  `terraform_data.guard` fails on two `rulesets` names that differ only in
+  case; the engine refuses a name that differs from a live one only in
+  case before the org root runs.
+
 ## Actions
 
 - `enabled_repositories` is `all` (the default), `none` or `selected`. The
@@ -181,6 +286,32 @@ can show it being set to `false`. Nothing is sent to GitHub for it.
   Read fills `allowed_actions_config` from the live org, so leaving it out
   would plan it away.
 - `sha_pinning_required` is Optional+Computed and is not managed.
+
+## OIDC
+
+- `oidc.subject_claims` is the organization's Actions OIDC subject claim
+  template, in order:
+  `github_actions_organization_oidc_subject_claim_customization_template`
+  with `include_claim_keys`, created only when the list is set (null: no
+  resource, the template stays as GitHub has it). The module refuses an
+  empty list (the provider requires at least one key), a key with a
+  character other than a letter, digit or underscore (GitHub's REST
+  description: "Each claim key can only contain alphanumeric characters
+  and underscores") and a key listed twice.
+- The provider's delete does not remove the template: it sets it to
+  `repo, context`. The engine never plans it: when `org.yaml` drops
+  `oidc.subject_claims`, the org stack plans in a copy of the root whose
+  module has no `oidc.tf` (and no `oidc_subject_claims` output) and
+  forgets the resource with a `removed` block (`destroy = false`). GitHub answers 404 when an organization has no custom
+  template (verified against the GitHub REST API on 2026-12-05); the
+  provider's Read turns that 404 into an error, so a template removed on
+  GitHub fails the next refresh until the resource is forgotten (not
+  verified live).
+- `use_immutable_subject` is not managed: provider v6.13.0 does not send
+  it, and what its `PUT` does to the setting is not verified.
+- The OIDC custom property inclusion list (`oidc.custom_properties` in
+  `org/org.yaml`) has no resource in provider v6.13.0; the engine's API
+  step manages it outside this module.
 
 No `github_app_installation_repositories`: it needs a user token, and org
 stacks authenticate only as the org's App.

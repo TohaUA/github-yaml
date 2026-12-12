@@ -61,6 +61,39 @@ func moduleRuleProblems(dir, repo, file, ownerKind string) []Problem {
 		}
 	}
 
+	if cps := obj(m["custom_properties"]); len(cps) > 0 {
+		if ownerKind == "user" {
+			add("/custom_properties", "custom_properties is only allowed for org owners.")
+		} else if ownerKind == "org" {
+			// The root passes the module each property's value_type from
+			// org/custom-properties.yaml ({} when the file is absent) and
+			// normalises a value to a list of strings. A list for a
+			// single-value property is refused here even with one element
+			// (the module only sees the length): the YAML must say what it
+			// means.
+			types := customPropertyTypes(dir)
+			for _, name := range sortedKeys(cps) {
+				path := ptr("/custom_properties", name)
+				typ, defined := types[name]
+				if !defined {
+					add(path, "custom_properties names a property not defined in org/custom-properties.yaml (spell it as there, case included).")
+					continue
+				}
+				v := cps[name]
+				if _, isList := v.([]any); isList && typ != "multi_select" {
+					add(path, "custom_properties takes one value for a property that is not multi_select.")
+					continue
+				}
+				if typ == "true_false" {
+					s, isStr := v.(string)
+					if _, isBool := v.(bool); !isBool && (!isStr || (s != "true" && s != "false")) {
+						add(path, "custom_properties takes true or false for a true_false property.")
+					}
+				}
+			}
+		}
+	}
+
 	envs := obj(m["environments"])
 	patterns := obj(m["environment_branch_patterns"])
 	policy := func(name string) string { s, _ := obj(envs[name])["branch_policy"].(string); return s }
@@ -94,6 +127,37 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// customPropertyTypes reads property name -> value_type from
+// dir/org/custom-properties.yaml; empty when the file is absent or
+// unreadable (the schema check reports a malformed file).
+func customPropertyTypes(dir string) map[string]string {
+	out := map[string]string{}
+	for name, d := range customPropertyDefs(dir) {
+		out[name] = d.ValueType
+	}
+	return out
+}
+
+// customPropertyDef is one definition of org/custom-properties.yaml.
+type customPropertyDef struct {
+	ValueType     string   `yaml:"value_type"`
+	AllowedValues []string `yaml:"allowed_values"`
+}
+
+// customPropertyDefs decodes dir/org/custom-properties.yaml; nil when the
+// file is absent or unreadable.
+func customPropertyDefs(dir string) map[string]customPropertyDef {
+	b, err := os.ReadFile(filepath.Join(dir, "org", "custom-properties.yaml"))
+	if err != nil {
+		return nil
+	}
+	var defs map[string]customPropertyDef
+	if yaml.Unmarshal(b, &defs) != nil {
+		return nil
+	}
+	return defs
 }
 
 // ownerKind reads kind from dir/github-yaml.yaml; "" when it cannot.

@@ -17,3 +17,8 @@ output "archived" {
   description = "Whether the repository is archived."
   value       = github_repository.this.archived
 }
+
+output "custom_property_names" {
+  description = "Property name -> property_type of each managed custom property value."
+  value       = { for k, p in github_repository_custom_property.this : k => p.property_type }
+}

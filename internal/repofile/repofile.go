@@ -59,7 +59,7 @@ func Effective(dir, repo string) (Meta, error) {
 }
 
 // keyedSections are the sections merged by key (load.tf keyed_sections).
-var keyedSections = []string{"rulesets", "branch_protections", "deploy_keys", "variables", "environments", "environment_branch_patterns", "labels"}
+var keyedSections = []string{"rulesets", "branch_protections", "deploy_keys", "variables", "environments", "environment_branch_patterns", "labels", "custom_properties"}
 
 // KeyedKeys returns, per keyed section, the sorted keys of the effective
 // config of dir/repos/<repo>.yaml: defaults.yaml and the repo file merged by

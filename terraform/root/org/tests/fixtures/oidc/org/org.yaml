@@ -1,0 +1,3 @@
+oidc:
+  custom_properties: [tier]
+  subject_claims: [repo, context, repo_property_tier]

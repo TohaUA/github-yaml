@@ -76,5 +76,10 @@
     "total_count": 0,
     "secrets": []
   },
-  "/orgs/acme-org/properties/schema": []
+  "/orgs/acme-org/properties/schema": [],
+  "/orgs/acme-org/actions/oidc/customization/properties/repo": [],
+  "/orgs/acme-org/actions/oidc/customization/sub": {
+    "$status": 404,
+    "$message": "No Actions OIDC custom sub claim template found for the organization"
+  }
 }

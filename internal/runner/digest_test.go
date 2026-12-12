@@ -216,6 +216,21 @@ func TestChangeLines_APIWant(t *testing.T) {
 	}
 }
 
+// Each API-step clear is its own line, keyed by the property name.
+func TestChangeLines_PropertyClears(t *testing.T) {
+	d := apistep.Diff{Repo: "a", Changes: []apistep.Change{},
+		ClearProperties: []apistep.PropertyClear{{Name: "langs", Live: []string{"go"}}, {Name: "team", Live: []string{"infra"}}}}
+	lines, err := changeLines("repos/a", []byte(`{"resource_changes":[]}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	null := hashHex([]byte("null"))
+	want := []string{"repos/a api:custom_properties.langs PATCH want=" + null, "repos/a api:custom_properties.team PATCH want=" + null}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines %q, want %q", lines, want)
+	}
+}
+
 var digestTrailer = regexp.MustCompile(`^# digest: sha256:([0-9a-f]{64})$`)
 
 func TestPlanAll_WritesChangesAndDigest(t *testing.T) {
@@ -451,5 +466,22 @@ func TestPlanAll_PrintsDigestLine(t *testing.T) {
 	}
 	if out := stdoutText(); strings.Contains(out, "digest: ") || strings.Contains(out, "retries: ") {
 		t.Fatalf("plan stdout has a plan-all line:\n%s", out)
+	}
+}
+
+// Each org API-step inclusion change is its own line, keyed by the
+// property name: POST for an add, DELETE for a remove.
+func TestChangeLines_OIDCInclusions(t *testing.T) {
+	d := apistep.Diff{Changes: []apistep.Change{}, OIDCCustomProperties: &apistep.OIDCInclusion{Add: []string{"tier"}, Delete: []string{"legacy"}}}
+	lines, err := changeLines("org", []byte(`{"resource_changes":[]}`), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"org api:oidc.custom_properties.legacy DELETE want=" + hashHex([]byte("null")),
+		"org api:oidc.custom_properties.tier POST want=" + hashHex([]byte("true")),
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("lines %q, want %q", lines, want)
 	}
 }

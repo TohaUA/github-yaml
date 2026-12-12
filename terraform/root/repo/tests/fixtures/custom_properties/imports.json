@@ -1,0 +1,8 @@
+{
+  "repository": "demo",
+  "custom_properties": {
+    "tier": "acme-org:demo:tier",
+    "team": "acme-org:demo:team",
+    "legacy": "acme-org:demo:legacy"
+  }
+}
