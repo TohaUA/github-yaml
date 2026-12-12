@@ -133,9 +133,9 @@ the engine's `required_version`. It never runs `terraform`.
 
 The callers are unchanged: no new input, secret or permission. `upgrade`
 changes the engine pin and the version in each managed file's header, and
-moves the `repositories:` entries of `dependabot-policy.yaml` into
-`dependabot/<repo>.yaml` (see [Dependabot](dependabot.md)). The plan digest is unchanged, so a plan held under
-v0.7.x stays valid: dispatch it with its `approve_digest` as before.
+moves the Dependabot overrides in `dependabot-policy.yaml` (below). The plan
+digest is unchanged, so a plan held under v0.7.x stays valid: dispatch it
+with its `approve_digest` as before.
 
 The config repository's `README.md` is written by `init` once and is not
 managed by `upgrade`, so an existing config repository keeps its old text,
@@ -173,6 +173,42 @@ Pull requests ([docs/ci.md](ci.md#architecture)):
 - Known limitation: a kind `user` pull request that only forgets a
   repository (a tombstone and nothing else) feeds no stack, so it plans
   nothing and its orphan check moves to the push run.
+
+Dependabot overrides move to `dependabot/<repo>.yaml`
+(see [Dependabot](dependabot.md)):
+
+- `upgrade` moves each `repositories.<repo>` entry of
+  `dependabot-policy.yaml` to `dependabot/<repo>.yaml`, with a
+  `dependabot-repo` header, and leaves only the shared keys in the policy.
+  The rendered Dependabot files are unchanged, so plans show no change. The
+  new files are untracked: read `git status --short`, then `git add -A`.
+- `upgrade` moves `repositories:` entries on every run, also when the config
+  is already at v0.8.0. `github-yaml upgrade` is therefore the fix for the
+  deprecation warning, the both-places refusal and the `rename` refusal below.
+- `repositories:` still works in v0.8.x, with a `validate` warning, and is
+  removed in v0.9.0. A repository with both `dependabot/<repo>.yaml` and a
+  `repositories` entry is refused.
+- `dependabot/<repo>.yaml` without `repos/<repo>.yaml` is a `validate`
+  error, including an entry that `upgrade` moved for a repository that no
+  longer has a file. `upgrade` prints a `note:` for each such file: delete it
+  (or rename a case-only mismatch) before pushing.
+- Rolling back to v0.7.x means reverting the upgrade commit, so that
+  `repositories:` comes back, not only the `go.mod` and workflow pin. v0.7.x
+  does not read `dependabot/` and only warns on newer headers, so its next
+  plan would render the shared policy for every overridden repository and an
+  apply would rewrite their `.github/dependabot.yml`.
+- A pull request that edits `dependabot/<repo>.yaml` plans only that
+  repository's stack.
+- `rename` moves the file and `forget` removes it. During v0.8.x, `rename`
+  refuses a repository that still has a `repositories` entry (for either
+  name) until `upgrade` runs.
+- The config README is not managed by `upgrade`, so the rename and forget
+  staging lines in an existing config repository still omit `dependabot`.
+  Both commands stage their own `dependabot/` change (`rename` with
+  `git mv`, `forget` with `git rm --cached`), so those old lines still
+  commit a consistent tree. The README's moved-visibility flow does not
+  carry the Dependabot selection to the target config repository; new
+  READMEs show the steps.
 
 ## v0.6.0 to v0.7.0
 
