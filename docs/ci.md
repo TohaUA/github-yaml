@@ -18,6 +18,12 @@ The engine repository holds three reusable workflows, triggered only by
 | `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch` on `main`; both kinds) | `preflight`, `rekey` |
 | `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch` on `main`; kind user in every scope, kind org in scope `private` or `all`) | `preflight`, `export-plan`, `open-pr` |
 
+In plan-apply, `plan` plans and `apply` applies what it showed.
+Outside scope `public` and public repositories the plans themselves pass
+from `plan` to `apply`, as an artifact sealed with the state key ([One plan
+per run](#one-plan-per-run)); in scope `public` or a public repository,
+`apply` plans again and applies only a plan with the plan job's digest.
+
 The config repository keeps only the callers. `init` writes them and
 `upgrade` owns them, together with `.github/dependabot.yml`: each managed
 file starts with a `# Managed by github-yaml <version> (render sha256:…)`
@@ -110,7 +116,9 @@ What each workflow does with `scope`:
   changes. In scope `public`, or when the repository is public, a failed
   state push uploads nothing (a public repository's artifacts are public); elsewhere the apply job
   uploads the encrypted state files as the artifact `encrypted-state`
-  (7 days).
+  (7 days). Likewise the plan job uploads the sealed plans (`plans-<run
+  attempt>`, 1 day) only where neither is public ([One plan per
+  run](#one-plan-per-run)).
 - **adopt**: `preflight` refuses kind `org` with scope `public`
   (`organization CI adoption is private or all scope only`), and, outside
   scope `public`, a config repository that is public (its logs and
@@ -147,9 +155,12 @@ outputs `changes`, `class` (`safe` or `unsafe`) and `plan_digest`.
 | any | not `main` | — | no apply job |
 | schedule | `main` | — | drift: `--require no-changes`, never applies |
 
-Every apply plans again first and applies only when that plan's digest
-equals the plan job's (and the approved one, when given): a plan the owner
-did not see is never applied. The owner applies a held unsafe plan with:
+Every apply applies only a plan whose digest equals the plan job's (and the
+approved one, when given): a plan the owner did not see is never applied.
+Where the scope and the repository are both not public, the apply job
+applies the plan job's own saved plans ([One plan per run](#one-plan-per-run));
+in scope `public` or a public repository it plans again first and compares
+that plan's digest. The owner applies a held unsafe plan with:
 
 ```sh
 gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>
@@ -177,6 +188,49 @@ apply-review`, no reviewer with `the environment apply-review has no
 required reviewer`, and any other failed call with `cannot read the
 environment apply-review with GHYAML_READ_TOKEN` and gh's error. A
 repository that is not public makes no such call.
+
+### One plan per run
+
+Where the scope and the repository's live visibility are both not public, a
+push or dispatch on `main` plans once. After Plan, the plan job seals all of
+`.plans` with the state key (`plans pack`, step Pack plans) and uploads it
+as the artifact `plans-<run attempt>` (Upload plans); its ID is the plan
+job's output `plans_artifact`. The apply job, after Approve, downloads that
+artifact of the same run by its ID (Download plans), unpacks it (`plans
+unpack`, Unpack plans) and `apply-all` applies the saved plans.
+
+- **Sealed, and never public.** `.plans` holds plaintext beside the plans
+  (the addresses of `changes.txt`, API diffs with live values, resolved
+  import IDs), so the whole directory is sealed with the state key and the
+  artifact is unreadable without it. Each saved plan also holds the prior
+  state, encrypted. A public repository's artifacts are public, and state
+  is never put there, even encrypted (the same rule as `encrypted-state`):
+  in scope `public` or a public repository nothing is uploaded and the
+  apply job plans again, as before. That covers
+  `apply-review` too, whose approval may wait up to 30 days.
+- **Refused unpack.** Unpack writes nothing and fails when the bundle does
+  not open with the state key, when it was packed for another config
+  directory path (OpenTofu applies a saved plan against the paths it
+  recorded), when `.plans` already holds files, or when the digest it
+  recomputes from the unpacked summary, `changes.txt` and state blobs is not
+  the plan job's `plan_digest`. Nothing is applied, and Push state finds no
+  state clone and pushes nothing.
+- **1 day.** The artifact is kept 1 day. GitHub removes expired artifacts on
+  its own schedule, so the expiry is approximate: a late re-run may or may
+  not still download it. Safety rests on the digest and on `state moved
+  since plan`, never on the expiry.
+- **Re-runs.** "Re-run this job" (or "Re-run failed jobs") on apply reuses
+  the plan job's outputs, so it downloads the same artifact and applies the
+  same plans, as long as the state has not moved since they were made.
+  After a partial apply (some stacks applied, then a failure) it has moved,
+  and a re-run of apply alone fails with `state moved since plan`: start a
+  new run ("Re-run all jobs", or a dispatch), which plans afresh.
+- **No second look at GitHub.** A change made on GitHub between the plan
+  job and the apply job is not re-checked before apply, as the second plan
+  used to do. The gap is normally seconds to minutes; a re-run of apply
+  alone stretches it while the artifact lives (about a day). A held unsafe
+  plan is not affected: a new dispatch run applies it, and that run plans
+  afresh.
 
 ### Unsafe plans applied on merge (`ci.unsafe: auto`)
 
@@ -220,9 +274,8 @@ Then:
   of that environment. A plan that deletes or replaces a repository still
   fails its stack and never applies
   ([Repositories are archived, never deleted](../README.md#repositories-are-archived-never-deleted)).
-- Everything else stays: the apply job plans again and applies only when
-  that plan's digest equals the plan job's (and `approve_digest`, when a
-  dispatch gives one); pull requests and the drift run never apply; a
+- Everything else stays: the apply job applies only plans whose digest
+  equals the plan job's (and `approve_digest`, when a dispatch gives one); pull requests and the drift run never apply; a
   dispatch must come from `main`; the owner dispatch and organization owner
   checks, and the write secrets only in environment `apply`, are unchanged.
   The owner dispatch check covers dispatches only; a push is gated by the
@@ -406,10 +459,10 @@ the App from `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID` and
 
 | Secret | Holds | Where it lives | Used by |
 |---|---|---|---|
-| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | plan-apply: preflight, Plan, Plan again, Watch workflows; clones the state branch. adopt: the owner checks, Export, Plan, Plan the organization. rotate: the owner checks of preflight and rekey |
-| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | plan-apply: Plan, Plan again, Apply, Push state. adopt: Plan, Plan the organization. rotate: Rekey |
+| `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | the read App | repository secret | plan-apply: the owner checks of preflight and apply, Plan, Watch workflows; clones the state branch. adopt: the owner checks, Export, Plan, Plan the organization. rotate: the owner checks of preflight and rekey |
+| `GHYAML_STATE_KEY` | the state key, `<key-id>:<passphrase>` | repository secret | plan-apply: Plan, Pack plans, Unpack plans, Apply, Push state. adopt: Plan, Plan the organization. rotate: Rekey |
 | `GHYAML_STATE_KEY_NEXT` | the next state key, during a rotation only | repository secret | rotate: Rekey |
-| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | plan-apply: Plan, Plan again, Apply. adopt: Plan, Plan the organization (`TF_VAR_billing_email`). Never rotate |
+| `GHYAML_BILLING_EMAIL` | the organization's billing email | repository secret | plan-apply: Plan, Apply. adopt: Plan, Plan the organization (`TF_VAR_billing_email`). Never rotate |
 | `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | the write App | environment `apply` | plan-apply: Apply, Push state. rotate: Rekey, FORCE PUSH tfstate; both push the state branch. Never adopt |
 
 **The App's client ID.** A `*_APP_CLIENT_ID` secret holds the App's client
@@ -439,9 +492,10 @@ any of them (`GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY`, or the
 v0.4.0 `GHYAML_WRITE_APP_ID`) is set outside the environment; rotate's
 preflight, which has no environment, fails the same way on the two
 `*_CLIENT_ID`/`*_KEY` names. It sees only whether one is set, never its
-value. The apply job plans again with the read App (so its
-digest matches the plan job's), then mints the write App token and
-applies; `apply-all` pushes the state as it goes. Push state, the final
+value. An organization config repository is never public, so the apply
+job does not plan again: it unpacks the plan job's plans, checked against
+the plan job's digest ([One plan per run](#one-plan-per-run)), then mints
+the write App token and applies; `apply-all` pushes the state as it goes. Push state, the final
 step, mints a write App token of its own (Apply's may be past its hour) and
 pushes what is left; see "After exit 75" in the config repository's README
 when it fails. The write App never reaches a pull request run. The read App
@@ -539,7 +593,7 @@ checks, with a read App token:
   organization owner. Dependabot's pull requests skip the check: they get
   no secrets and only validate. The drift schedule runs `main`'s code. "Re-run
   this job" on apply reruns apply alone and keeps the preflight's result,
-  so the apply job runs the same check again after Plan again, before it
+  so the apply job runs the same check again after Unpack plans, before it
   mints either write App token; Push state runs only after that check
   passed.
 

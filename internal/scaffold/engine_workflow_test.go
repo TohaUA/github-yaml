@@ -390,8 +390,8 @@ func TestEngine_NoInheritNoInputsInRun(t *testing.T) {
 func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 	want := map[string]map[string][]string{
 		planApplyFile: {
-			"plan":  {"Secrets present", "Plan"},
-			"apply": {"Secrets present", "Plan again", "Apply", "Push state"},
+			"plan":  {"Secrets present", "Plan", "Pack plans"},
+			"apply": {"Secrets present", "Plan again", "Unpack plans", "Apply", "Push state"},
 		},
 		rotateFile: {
 			"rekey": {"Secrets present", "Rekey"},
@@ -907,6 +907,16 @@ func TestEngine_ApproveCheckScript(t *testing.T) {
 	if ap < 0 || pa < 0 || al < 0 || ap > pa || pa > al {
 		t.Errorf("apply steps: Approve %d, Plan again %d, Apply %d; want that order", ap, pa, al)
 	}
+	// The saved-plans path (scope and visibility not public): the plans are
+	// downloaded and unpacked only after Approve, and before the owner check
+	// that guards the write App token.
+	order := []string{"Approve", "Download plans", "Unpack plans", "Started by an organization owner", "Write App token", "Apply"}
+	for i := 1; i < len(order); i++ {
+		a, b := stepIndex(apply, order[i-1]), stepIndex(apply, order[i])
+		if a < 0 || b < 0 || a > b {
+			t.Errorf("apply steps: %s %d, %s %d; want %v in that order", order[i-1], a, order[i], b, order)
+		}
+	}
 	for i, prior := range apply.Steps[:ap] {
 		if prior.Name != "Secrets present" && len(stepSecrets(prior)) > 0 {
 			t.Errorf("apply step %d %q holds a secret before Approve", i, prior.Name)
@@ -1414,6 +1424,7 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 					ctx["steps"] = map[string]any{
 						"push":   map[string]any{"outcome": "failure"},
 						"export": map[string]any{"outputs": map[string]any{"names": "web"}},
+						"plan":   map[string]any{"outputs": map[string]any{"changes": "true"}},
 					}
 					if got := runsIn(t, s.If, ctx); got != c.upload {
 						t.Errorf("%s job %s step %q scope %s live %s: uploads = %v, want %v", f.name, jn, s.Name, c.scope, c.vis, got, c.upload)
@@ -1477,15 +1488,26 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 	}
 }
 
-// uploadPaths is, per engine workflow, the exact path lines of its one
-// upload-artifact step: named files and file patterns, never a directory.
-var uploadPaths = map[string][]string{
+// uploadPaths is, per engine workflow and upload-artifact step name, the
+// exact path lines of the step: named files and file patterns, never a
+// directory. hidden marks the steps whose files may have dot-names (a
+// dot-prefixed repository, the .state clone), which need
+// include-hidden-files; the plans bundle is one named file in runner.temp.
+var uploadPaths = map[string]map[string]struct {
+	paths  []string
+	hidden bool
+}{
 	adoptFile: {
-		"${{ runner.temp }}/adopt/repos/*.yaml",
-		"${{ runner.temp }}/adopt/unsupported.txt",
-		"${{ runner.temp }}/adopt/summary.txt",
+		"Upload the adopted files": {paths: []string{
+			"${{ runner.temp }}/adopt/repos/*.yaml",
+			"${{ runner.temp }}/adopt/unsupported.txt",
+			"${{ runner.temp }}/adopt/summary.txt",
+		}, hidden: true},
 	},
-	planApplyFile: {".state/**/*.tfstate"},
+	planApplyFile: {
+		"Keep the unpushed state": {paths: []string{".state/**/*.tfstate"}, hidden: true},
+		"Upload plans":            {paths: []string{"${{ runner.temp }}/plans.bin"}},
+	},
 }
 
 // uploadSteps are the upload-artifact steps of f.
@@ -1618,29 +1640,32 @@ func plant(t *testing.T, dir string, files map[string]string) {
 }
 
 // Every upload names its files: explicit path lines (uploadPaths), with
-// include-hidden-files so that a dot-prefixed repository (.github) and the
-// .state clone's files travel, and nothing else that is hidden or secret
-// can: no directory is uploaded whole.
+// include-hidden-files where a dot-prefixed repository (.github) or the
+// .state clone's files must travel, and nothing else that is hidden or
+// secret can: no directory is uploaded whole.
 func TestEngine_UploadsNameTheirFiles(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
 		ups := uploadSteps(f)
-		want, listed := uploadPaths[f.name]
-		if len(ups) == 0 {
-			if listed {
-				t.Errorf("%s uploads nothing, uploadPaths lists it", f.name)
+		want := uploadPaths[f.name]
+		if len(ups) != len(want) {
+			t.Errorf("%s has %d upload steps, uploadPaths lists %d", f.name, len(ups), len(want))
+		}
+		for _, s := range ups {
+			w, ok := want[s.Name]
+			if !ok {
+				t.Errorf("%s step %q: an upload uploadPaths does not list", f.name, s.Name)
+				continue
 			}
-			continue
-		}
-		if len(ups) != 1 || !listed {
-			t.Errorf("%s has %d upload steps; uploadPaths must list its one upload", f.name, len(ups))
-			continue
-		}
-		s := ups[0]
-		if got := pathLines(s); !slices.Equal(got, want) {
-			t.Errorf("%s step %q path = %q, want %q", f.name, s.Name, got, want)
-		}
-		if v, ok := s.With["include-hidden-files"].(bool); !ok || !v {
-			t.Errorf("%s step %q include-hidden-files = %v, want true: the action's default drops dot-names", f.name, s.Name, s.With["include-hidden-files"])
+			if got := pathLines(s); !slices.Equal(got, w.paths) {
+				t.Errorf("%s step %q path = %q, want %q", f.name, s.Name, got, w.paths)
+			}
+			v, set := s.With["include-hidden-files"].(bool)
+			if w.hidden && (!set || !v) {
+				t.Errorf("%s step %q include-hidden-files = %v, want true: the action's default drops dot-names", f.name, s.Name, s.With["include-hidden-files"])
+			}
+			if !w.hidden && v {
+				t.Errorf("%s step %q include-hidden-files = true; its one named file has no dot-name", f.name, s.Name)
+			}
 		}
 	}
 }
@@ -1724,10 +1749,7 @@ func TestEngine_AdoptArtifactNeverHoldsBaselineInPublic(t *testing.T) {
 // .state clone only, never its .git, the plans, op.env or a .terraform
 // directory.
 func TestEngine_StateUploadCarriesOnlyStateFiles(t *testing.T) {
-	ups := uploadSteps(engineWorkflow(t, planApplyFile))
-	if len(ups) != 1 {
-		t.Fatalf("%d upload steps in %s", len(ups), planApplyFile)
-	}
+	ups := []wfStep{stepByName(t, engineWorkflow(t, planApplyFile).w, "apply", "Keep the unpushed state")}
 	work := t.TempDir()
 	plant(t, work, map[string]string{
 		".state/org.tfstate": "x", ".state/repos/web.tfstate": "x", ".state/repos/.github.tfstate": "x",
@@ -1778,15 +1800,15 @@ func planRun(t *testing.T, s wfStep, event, summary, changes string, env map[str
 	return readOutputs(t, e["GITHUB_OUTPUT"]), string(sum), string(args), code, out
 }
 
-// The plan job's Plan step and the apply job's Plan again step run as
-// written with a fake plan-all: plan_digest is the bare hex of the summary's
-// # digest: trailer (no hashing in bash), changes and class come from the
-// stack lines, a config repo that manages no stack yet passes, and Plan
-// again accepts the digest the Plan step produced and refuses another.
+// The plan job's Plan step runs as written with a fake plan-all:
+// plan_digest is the bare hex of the summary's # digest: trailer (no
+// hashing in bash), changes and class come from the stack lines, and a
+// config repo that manages no stack yet passes. The apply job checks the
+// digest in Unpack plans (TestEngine_UnpackPlansStep), or in Plan again on
+// the public path (TestEngine_PlanAgainChecksTheDigest).
 func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	plan := stepByName(t, f.w, "plan", "Plan")
-	again := stepByName(t, f.w, "apply", "Plan again")
 	if plan.ID != "plan" {
 		t.Errorf("Plan step id = %q, want plan", plan.ID)
 	}
@@ -1794,9 +1816,6 @@ func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 		if f.w.Jobs["plan"].Outputs[o] != "${{ steps.plan.outputs."+o+" }}" {
 			t.Errorf("plan job output %s = %q", o, f.w.Jobs["plan"].Outputs[o])
 		}
-	}
-	if again.Env["WANT"] != "${{ needs.plan.outputs.plan_digest }}" {
-		t.Errorf("Plan again WANT = %q", again.Env["WANT"])
 	}
 	trailer := "# digest: sha256:" + digestA + "\n"
 	const change = "repos/a github_repository.this update after=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
@@ -1832,27 +1851,12 @@ func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 			if !strings.Contains(sum, digestA) || strings.Contains(sum, "github_repository.this") {
 				t.Errorf("Plan step summary:\n%s", sum)
 			}
-			if _, _, _, code, out := planRun(t, again, "push", tc.summary, tc.changes, map[string]string{"WANT": digestA}); code != 0 {
-				t.Errorf("Plan again refused the same plan (%d):\n%s", code, out)
-			}
-			other := strings.Replace(tc.summary, digestA, digestB, 1)
-			if _, _, _, code, out := planRun(t, again, "push", other, tc.changes, map[string]string{"WANT": digestA}); code == 0 || !strings.Contains(out, "::error::") {
-				t.Errorf("Plan again accepted a different digest (%d):\n%s", code, out)
-			}
 		})
 	}
-	// No trailer, or a malformed one: both steps fail.
-	for name, summary := range map[string]string{
-		"no trailer": "repos/a: 1 to change. class=safe\n",
-		"upper hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + strings.ToUpper(digestA) + "\n",
-		"short hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + digestA[:60] + "\n",
-		"no prefix":  "repos/a: 1 to change. class=safe\n# digest: " + digestA + "\n",
-	} {
+	// No trailer, or a malformed one: the step fails.
+	for name, summary := range malformedTrailers {
 		if _, _, _, code, out := planRun(t, plan, "push", summary, "", nil); code == 0 {
 			t.Errorf("%s: Plan step passed:\n%s", name, out)
-		}
-		if _, _, _, code, out := planRun(t, again, "push", summary, "", map[string]string{"WANT": digestA}); code == 0 {
-			t.Errorf("%s: Plan again passed:\n%s", name, out)
 		}
 	}
 	// The daily run is the drift check.
@@ -1876,6 +1880,245 @@ func TestEngine_PlanStepsReadTheDigestTrailer(t *testing.T) {
 		outs, _, _, code, out := planRun(t, plan, "push", tc.summary, "", nil)
 		if code != 0 || outs["changes"] != "true" || outs["class"] != tc.want {
 			t.Errorf("%s: exit %d, outputs %v\n%s", name, code, outs, out)
+		}
+	}
+}
+
+// malformedTrailers are summaries with no # digest: trailer, or a malformed
+// one.
+var malformedTrailers = map[string]string{
+	"no trailer": "repos/a: 1 to change. class=safe\n",
+	"upper hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + strings.ToUpper(digestA) + "\n",
+	"short hex":  "repos/a: 1 to change. class=safe\n# digest: sha256:" + digestA[:60] + "\n",
+	"no prefix":  "repos/a: 1 to change. class=safe\n# digest: " + digestA + "\n",
+}
+
+// Plan again (the public path, decision 0) plans with a fake plan-all and
+// accepts only the plan job's digest.
+func TestEngine_PlanAgainChecksTheDigest(t *testing.T) {
+	again := stepByName(t, engineWorkflow(t, planApplyFile).w, "apply", "Plan again")
+	if again.Env["WANT"] != "${{ needs.plan.outputs.plan_digest }}" {
+		t.Errorf("Plan again WANT = %q", again.Env["WANT"])
+	}
+	const summary = "repos/a: 1 to change. class=safe\n# retries: 0, waited: 0s\n# digest: sha256:"
+	if _, _, _, code, out := planRun(t, again, "push", summary+digestA+"\n", "", map[string]string{"WANT": digestA}); code != 0 {
+		t.Errorf("Plan again refused the same plan (%d):\n%s", code, out)
+	}
+	if _, _, _, code, out := planRun(t, again, "push", summary+digestB+"\n", "", map[string]string{"WANT": digestA}); code == 0 || !strings.Contains(out, "::error::") {
+		t.Errorf("Plan again accepted a different digest (%d):\n%s", code, out)
+	}
+	for name, s := range malformedTrailers {
+		if _, _, _, code, out := planRun(t, again, "push", s, "", map[string]string{"WANT": digestA}); code == 0 {
+			t.Errorf("%s: Plan again passed:\n%s", name, out)
+		}
+	}
+}
+
+// savedPlansGate is the condition of the saved-plans steps (decision 0): a
+// saved plan embeds the prior state, encrypted, and state is never put where
+// artifacts are public.
+const savedPlansGate = "inputs.scope != 'public' && github.event.repository.visibility != 'public'"
+
+// planUploadIf is the whole if of Pack plans and Upload plans: a plan with
+// changes, on a run that may apply it, outside the public path.
+const planUploadIf = "needs.preflight.outputs.validate_only != 'true' && steps.plan.outputs.changes == 'true' && " +
+	"(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && " +
+	savedPlansGate
+
+// pinOf is Actions[name] as a parsed uses: value (YAML drops the # vX.Y.Z
+// comment).
+func pinOf(t *testing.T, name string) string {
+	t.Helper()
+	pin, _, _ := strings.Cut(Actions[name], " #")
+	if pin == "" {
+		t.Fatalf("no scaffold.Actions pin %s", name)
+	}
+	return pin
+}
+
+// The saved-plans path runs only where scope and live visibility are both
+// not public; Plan again runs exactly where it does not, so every applying
+// run takes one path.
+func TestEngine_SavedPlansNonPublicOnly(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	saved := map[string][]string{"plan": {"Pack plans", "Upload plans"}, "apply": {"Download plans", "Unpack plans"}}
+	for jn, names := range saved {
+		for _, n := range names {
+			if s := stepByName(t, f.w, jn, n); !strings.Contains(s.If, savedPlansGate) {
+				t.Errorf("%s step %q if %q lacks %q", jn, n, s.If, savedPlansGate)
+			}
+		}
+	}
+	again := stepByName(t, f.w, "apply", "Plan again")
+	const againIf = "inputs.scope == 'public' || github.event.repository.visibility == 'public'"
+	if strings.TrimSpace(again.If) != againIf {
+		t.Errorf("Plan again if %q, want %q", again.If, againIf)
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	for _, scope := range []string{"private", "all", "public"} {
+		for _, vis := range []string{"private", "internal", "public"} {
+			ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, vis, callInputs(scope, ""), plan)
+			ctx["steps"].(map[string]any)["plan"] = map[string]any{"outputs": map[string]any{"changes": "true"}}
+			public := scope == "public" || vis == "public"
+			if got := runsIn(t, again.If, ctx); got != public {
+				t.Errorf("scope %s live %s: Plan again runs = %v, want %v", scope, vis, got, public)
+			}
+			for jn, names := range saved {
+				for _, n := range names {
+					if got := runsIn(t, stepByName(t, f.w, jn, n).If, ctx); got == public {
+						t.Errorf("scope %s live %s: %s step %q runs = %v, want %v", scope, vis, jn, n, got, !public)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The plan job seals .plans with the state key and uploads the bundle, on a
+// run that may apply it, for one day; the artifact's ID is the job output
+// plans_artifact.
+func TestEngine_PlanJobUploadsPlansOnMain(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	j := f.w.Jobs["plan"]
+	pack := stepByName(t, f.w, "plan", "Pack plans")
+	up := stepByName(t, f.w, "plan", "Upload plans")
+	if p, k, u := stepIndex(j, "Plan"), stepIndex(j, "Pack plans"), stepIndex(j, "Upload plans"); p < 0 || k != p+1 || u != k+1 {
+		t.Errorf("plan steps: Plan %d, Pack plans %d, Upload plans %d; want them in a row", p, k, u)
+	}
+	if pack.ID != "pack_plans" || up.ID != "upload_plans" {
+		t.Errorf("ids %q, %q; want pack_plans, upload_plans", pack.ID, up.ID)
+	}
+	for _, s := range []wfStep{pack, up} {
+		if strings.TrimSpace(s.If) != planUploadIf {
+			t.Errorf("%s if %q, want %q", s.Name, s.If, planUploadIf)
+		}
+	}
+	if want := map[string]string{"GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}", "OUT": "${{ runner.temp }}/plans.bin"}; !maps.Equal(pack.Env, want) {
+		t.Errorf("Pack plans env = %v, want %v", pack.Env, want)
+	}
+	if up.Uses != pinOf(t, "upload-artifact") {
+		t.Errorf("Upload plans uses %q", up.Uses)
+	}
+	with := map[string]string{}
+	for k, v := range up.With {
+		with[k] = fmt.Sprint(v)
+	}
+	if want := map[string]string{
+		"name": "plans-${{ github.run_attempt }}", "path": "${{ runner.temp }}/plans.bin",
+		"retention-days": "1", "if-no-files-found": "error",
+	}; !maps.Equal(with, want) {
+		t.Errorf("Upload plans with = %v, want %v", with, want)
+	}
+	if got := j.Outputs["plans_artifact"]; got != "${{ steps.upload_plans.outputs.artifact-id }}" {
+		t.Errorf("plan job output plans_artifact = %q", got)
+	}
+	// The script packs to OUT with the state key only.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args")
+	out, code := runStepScript(t, pack, dir, map[string]string{"OUT": "/tmp/x/plans.bin", "ARGS_LOG": log}, map[string]string{"go": `echo "$*" >> "$ARGS_LOG"`})
+	args, _ := os.ReadFile(log)
+	if code != 0 || string(args) != "tool github-yaml plans pack --secrets env --out /tmp/x/plans.bin\n" {
+		t.Errorf("Pack plans: exit %d, go %q\n%s", code, args, out)
+	}
+	// Where it runs: a push or dispatch on main whose plan has changes.
+	changes := func(ctx map[string]any, c string) map[string]any {
+		ctx["steps"].(map[string]any)["plan"] = map[string]any{"outputs": map[string]any{"changes": c}}
+		return ctx
+	}
+	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
+	for _, tc := range []struct {
+		name, event, ref, changes string
+		want                      bool
+	}{
+		{"push", "push", "refs/heads/main", "true", true},
+		{"dispatch", "workflow_dispatch", "refs/heads/main", "true", true},
+		{"no changes", "push", "refs/heads/main", "false", false},
+		{"pull request", "pull_request", "refs/pull/1/merge", "true", false},
+		{"schedule", "schedule", "refs/heads/main", "true", false},
+		{"other branch", "push", "refs/heads/dev", "true", false},
+	} {
+		ctx := changes(callCtx(t, f.w, tc.event, tc.ref, testOwner, "private", callInputs("private", ""), plan), tc.changes)
+		if got := runsIn(t, pack.If, ctx); got != tc.want {
+			t.Errorf("%s: Pack plans runs = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The apply job downloads the plan job's artifact of this run by its ID:
+// no name, no token and no run ID, so no other run's artifact.
+func TestEngine_ApplyDownloadsPlansByArtifactID(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	dl := stepByName(t, f.w, "apply", "Download plans")
+	if dl.Uses != pinOf(t, "download-artifact") {
+		t.Errorf("Download plans uses %q", dl.Uses)
+	}
+	if got := fmt.Sprint(dl.With["artifact-ids"]); got != "${{ needs.plan.outputs.plans_artifact }}" {
+		t.Errorf("Download plans artifact-ids = %q", got)
+	}
+	if got := fmt.Sprint(dl.With["path"]); got != "${{ runner.temp }}/plans" {
+		t.Errorf("Download plans path = %q", got)
+	}
+	for _, k := range []string{"name", "github-token", "run-id", "repository", "pattern"} {
+		if _, ok := dl.With[k]; ok {
+			t.Errorf("Download plans with %s = %v; want only this run's artifact by ID", k, dl.With[k])
+		}
+	}
+	if len(stepSecrets(dl)) > 0 {
+		t.Errorf("Download plans holds secrets %v", stepSecrets(dl))
+	}
+}
+
+// Unpack plans finds the one plans.bin the download wrote and unpacks it
+// with the plan job's digest; the engine refuses another digest.
+func TestEngine_UnpackPlansStep(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	s := stepByName(t, f.w, "apply", "Unpack plans")
+	if want := map[string]string{
+		"GITHUB_YAML_STATE_KEY": "${{ secrets.GHYAML_STATE_KEY }}",
+		"WANT":                  "${{ needs.plan.outputs.plan_digest }}",
+		"DIR":                   "${{ runner.temp }}/plans",
+	}; !maps.Equal(s.Env, want) {
+		t.Errorf("Unpack plans env = %v, want %v", s.Env, want)
+	}
+	const logGo = `echo "$*" >> "$ARGS_LOG"; exit "${FAKE_RC:-0}"`
+	for _, tc := range []struct {
+		name  string
+		files []string
+		rc    string
+		ok    bool
+		out   string
+	}{
+		{name: "one bundle", files: []string{"sub/plans.bin"}, ok: true},
+		{name: "none", out: "holds 0 plans.bin"},
+		{name: "two", files: []string{"plans.bin", "sub/plans.bin"}, out: "holds 2 plans.bin"},
+		{name: "unpack refuses", files: []string{"plans.bin"}, rc: "1"},
+	} {
+		dir := filepath.Join(t.TempDir(), "plans")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		for _, p := range tc.files {
+			files[p] = "sealed"
+		}
+		plant(t, dir, files)
+		log := filepath.Join(t.TempDir(), "args")
+		out, code := runStepScript(t, s, "", map[string]string{"DIR": dir, "WANT": digestA, "ARGS_LOG": log, "FAKE_RC": tc.rc}, map[string]string{"go": logGo})
+		args, _ := os.ReadFile(log)
+		switch {
+		case tc.ok:
+			want := "tool github-yaml plans unpack --secrets env --in " + filepath.Join(dir, tc.files[0]) + " --digest " + digestA + "\n"
+			if code != 0 || string(args) != want {
+				t.Errorf("%s: exit %d, go %q, want %q\n%s", tc.name, code, args, want, out)
+			}
+		case tc.out != "":
+			if code != 1 || !strings.Contains(out, "::error::the plans artifact "+tc.out+" files, want 1") || len(args) > 0 {
+				t.Errorf("%s: exit %d, go %q\n%s", tc.name, code, args, out)
+			}
+		default:
+			if code == 0 {
+				t.Errorf("%s: a refused unpack passed\n%s", tc.name, out)
+			}
 		}
 	}
 }
@@ -4049,9 +4292,10 @@ func TestEngine_OpenPRFallbackSaysWhy(t *testing.T) {
 }
 
 // Push state runs whatever happened before it (if: always()), and pushes
-// whenever the job has a .state directory: Plan again or Apply ran, even if
-// it failed. Without one the job stopped before it planned, no state was
-// read or written, and the step passes without calling the engine, so the
+// whenever the job has a .state directory: Plan again (public path) or
+// Apply opened the state clone, even if it failed. Without one nothing
+// opened it, no state was read or written (a refused Unpack plans writes
+// nothing), and the step passes without calling the engine, so the
 // steps for a failed push (Keep the unpushed state, State not uploaded) do
 // not report state that was never touched.
 func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
@@ -4078,7 +4322,7 @@ func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
 		code  int
 		calls string
 	}{
-		{name: "no .state: stopped before Plan again", files: map[string]string{"repos/web.yaml": "x"}, rc: "1"},
+		{name: "no .state: nothing opened the state clone", files: map[string]string{"repos/web.yaml": "x"}, rc: "1"},
 		{name: "a clone", files: map[string]string{".state/.git/HEAD": "x", ".state/repos/web.tfstate": "x"}, calls: "tool github-yaml state push --secrets env\n"},
 		{name: "a clone, push fails", files: map[string]string{".state/.git/HEAD": "x"}, rc: "75", code: 75, calls: "tool github-yaml state push --secrets env\n"},
 		{name: ".state without a clone: the engine decides", files: map[string]string{".state/repos/web.tfstate": "x"}, rc: "1", code: 1, calls: "tool github-yaml state push --secrets env\n"},
@@ -4094,7 +4338,7 @@ func TestEngine_PushStateOnlyWithAStateClone(t *testing.T) {
 		if string(calls) != tc.calls {
 			t.Errorf("%s: go called as %q, want %q", tc.name, calls, tc.calls)
 		}
-		if tc.calls == "" && (!strings.Contains(out, "no state") || strings.Contains(out, "::error::") || strings.Contains(out, "::warning::")) {
+		if tc.calls == "" && (!strings.Contains(out, "nothing opened the state clone: no state to push") || strings.Contains(out, "::error::") || strings.Contains(out, "::warning::")) {
 			t.Errorf("%s: want a plain line saying there is no state to push:\n%s", tc.name, out)
 		}
 	}

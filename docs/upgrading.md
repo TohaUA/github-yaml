@@ -128,6 +128,29 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## Next release
+
+No migration. The callers are unchanged: no new input, secret or
+permission, and `upgrade` writes the same files. The plan digest is
+unchanged, so a plan held under v0.7.x stays valid: dispatch it with its
+`approve_digest` as before.
+
+What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
+
+- Where the scope and the repository are both not public, a push or
+  dispatch on `main` plans once. The plan job seals `.plans` with the state
+  key and uploads it as the artifact `plans-<run attempt>` (1 day); the
+  apply job downloads it by ID, unpacks it (refused unless its digest is
+  the plan job's) and applies those plans. The apply job no longer runs
+  the step Plan again there, so an apply takes one plan instead of two.
+- In scope `public` or a public repository nothing changes: no plans are
+  uploaded, and the apply job plans again.
+- "Re-run this job" on apply applies the same plans while the artifact
+  lives and the state has not moved; after a partial apply it fails with
+  `state moved since plan`. Start a new run instead.
+- A change made on GitHub between the plan and apply jobs is no longer
+  re-checked before apply.
+
 ## v0.6.0 to v0.7.0
 
 A minor release with no migration. Every new file and key is optional: a
