@@ -841,14 +841,20 @@ func TestLocate_ListsDependabotFiles(t *testing.T) {
 }
 
 // A regular file named dependabot is a finding, not an error that stops
-// validate.
+// validate. It is reported once, on dependabot, also when a repository
+// selects an ecosystem (and so reads the folder).
 func TestTree_DependabotNotADirectory(t *testing.T) {
-	probs := tree(t, withCfg(map[string]string{
-		"repos/demo.yaml": header("repo") + "description: demo\n",
-		"dependabot":      "x\n",
-	}))
-	p := only(t, probs)
-	if p.File != "dependabot" || p.Warning || !strings.Contains(p.Message, "must be a directory") {
-		t.Fatalf("problem %+v, want an error on dependabot: must be a directory", p)
+	policy := header("dependabot-policy") + "ecosystems:\n  gomod:\n    - directory: /\n      schedule: {interval: weekly}\n"
+	for name, files := range map[string]map[string]string{
+		"selects nothing": {"repos/demo.yaml": header("repo") + "description: demo\n"},
+		"selects gomod":   {"repos/demo.yaml": header("repo") + "dependabot: {ecosystems: [gomod]}\n", "dependabot-policy.yaml": policy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files["dependabot"] = "x\n"
+			p := only(t, tree(t, withCfg(files)))
+			if p.File != "dependabot" || p.Warning || !strings.Contains(p.Message, "must be a directory") {
+				t.Fatalf("problem %+v, want an error on dependabot: must be a directory", p)
+			}
+		})
 	}
 }

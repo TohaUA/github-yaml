@@ -135,8 +135,9 @@ func Semantic(dir string, opts Options) []Problem {
 			probs = append(probs, Problem{File: file, Path: "/visibility",
 				Message: fmt.Sprintf("effective visibility %s is outside this config repo's scope (repos.visibility: %s)", m.Visibility, opts.Scope)})
 		}
-		// Both places is reported once, on the override (dependabotProblems).
-		if _, err := repofile.Dependabot(dir, r); err != nil && !errors.Is(err, dependabot.ErrBothPlaces) {
+		// Both places, and a dependabot that is not a directory, are
+		// reported once, by dependabotProblems.
+		if _, err := repofile.Dependabot(dir, r); err != nil && !errors.Is(err, dependabot.ErrBothPlaces) && !errors.Is(err, dependabot.ErrNotDir) {
 			probs = append(probs, Problem{File: file, Path: "/dependabot", Message: err.Error()})
 		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
