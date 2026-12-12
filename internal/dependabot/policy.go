@@ -26,7 +26,11 @@ type Rules struct {
 }
 
 type Policy struct {
-	Rules        `yaml:",inline"`
+	Rules `yaml:",inline"`
+	// Repositories holds per-repository overrides.
+	//
+	// Deprecated: since v0.8.0; read for one release, then removed. Use
+	// dependabot/<repo>.yaml (ReadOverride).
 	Repositories map[string]Rules `yaml:"repositories"`
 }
 
@@ -64,7 +68,19 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 	if err := dec.Decode(&policy); err != nil {
 		return Desired{}, fmt.Errorf("dependabot-policy.yaml: %w", err)
 	}
-	override := policy.Repositories[repo]
+	file, found, err := ReadOverride(dir, repo)
+	if err != nil {
+		return Desired{}, err
+	}
+	legacy, inLegacy := policy.Repositories[repo]
+	if found && inLegacy {
+		return Desired{}, fmt.Errorf("dependabot/%s.yaml and dependabot-policy.yaml repositories.%s both configure %s; keep one (github-yaml upgrade moves repositories entries into dependabot/): %w", repo, repo, repo, ErrBothPlaces)
+	}
+	override := legacy
+	if found {
+		override = file
+	}
+	where := "dependabot-policy.yaml or " + OverrideDir + "/" + repo + ".yaml"
 	doc := Document{Version: 2}
 	definitions := map[string]Label{}
 	maps.Copy(definitions, policy.Labels)
@@ -87,7 +103,7 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 				return Desired{}, fmt.Errorf("%s: package-ecosystem comes from the selection", ecosystem)
 			}
 			block["package-ecosystem"] = ecosystem
-			if err := collectLabels(needed, definitions, block); err != nil {
+			if err := collectLabels(needed, definitions, block, where); err != nil {
 				return Desired{}, err
 			}
 			if group, ok := block["multi-ecosystem-group"].(string); ok {
@@ -102,7 +118,7 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 					doc.Groups = map[string]map[string]any{}
 				}
 				doc.Groups[group] = rules
-				if err := collectLabels(needed, definitions, rules); err != nil {
+				if err := collectLabels(needed, definitions, rules, where); err != nil {
 					return Desired{}, err
 				}
 			}
@@ -119,7 +135,7 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 	return Desired{Content: string(content), Labels: needed}, nil
 }
 
-func collectLabels(needed, definitions map[string]Label, block map[string]any) error {
+func collectLabels(needed, definitions map[string]Label, block map[string]any, where string) error {
 	if block["labels"] == nil {
 		return nil
 	}
@@ -134,7 +150,7 @@ func collectLabels(needed, definitions map[string]Label, block map[string]any) e
 		}
 		def, ok := definitions[name]
 		if !ok {
-			return fmt.Errorf("no label definition for %q in dependabot-policy.yaml", name)
+			return fmt.Errorf("no label definition for %q in %s", name, where)
 		}
 		for existing := range needed {
 			if existing != name && strings.EqualFold(name, existing) {
