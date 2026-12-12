@@ -185,8 +185,8 @@ Dependabot overrides move to `dependabot/<repo>.yaml`
 - `upgrade` moves `repositories:` entries on every run, also when the config
   is already at v0.8.0. `github-yaml upgrade` is therefore the fix for the
   deprecation warning, the both-places refusal and the `rename` refusal below.
-- `repositories:` still works in v0.8.x, with a `validate` warning, and is
-  removed in v0.9.0. A repository with both `dependabot/<repo>.yaml` and a
+- `repositories:` still works in v0.8.x, with a `validate` warning, and
+  will be removed in a later release. A repository with both `dependabot/<repo>.yaml` and a
   `repositories` entry is refused.
 - `dependabot/<repo>.yaml` without `repos/<repo>.yaml` is a `validate`
   error, including an entry that `upgrade` moved for a repository that no
