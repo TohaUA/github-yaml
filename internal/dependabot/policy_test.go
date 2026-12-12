@@ -259,3 +259,16 @@ func TestResolve_MissingPolicy(t *testing.T) {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
+
+// An unreadable policy is named relative to the config, as Resolve names it,
+// without a path on this machine.
+func TestLegacyRepositories_UnreadablePolicyHasNoLocalPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "dependabot-policy.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LegacyRepositories(dir)
+	if err == nil || !strings.HasPrefix(err.Error(), "dependabot-policy.yaml: ") || strings.Contains(err.Error(), dir) {
+		t.Fatalf("err = %v, want dependabot-policy.yaml: <cause> without %s", err, dir)
+	}
+}

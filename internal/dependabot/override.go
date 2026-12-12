@@ -96,7 +96,7 @@ func LegacyRepositories(dir string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, policyReadError(err)
 	}
 	var policy struct {
 		Repositories map[string]yaml.Node `yaml:"repositories"`

@@ -63,12 +63,8 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return Desired{}, errors.New("dependabot-policy.yaml is required when a repository selects dependabot.ecosystems")
 	}
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		return Desired{}, fmt.Errorf("dependabot-policy.yaml: %w", pathErr.Err) // no path on this machine
-	}
 	if err != nil {
-		return Desired{}, err
+		return Desired{}, policyReadError(err)
 	}
 	defer f.Close()
 	var policy Policy
@@ -204,4 +200,14 @@ func (doc *Document) includeRegistries(raw any, shared, overrides map[string]any
 		doc.Registries[key] = registry
 	}
 	return nil
+}
+
+// policyReadError names dependabot-policy.yaml relative to the config, not
+// by its path on this machine.
+func policyReadError(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return fmt.Errorf("dependabot-policy.yaml: %w", err)
 }
