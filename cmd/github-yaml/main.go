@@ -57,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return cmdUntaint(args[1:], stdout, stderr)
 		case "state":
 			return cmdState(args[1:], stdout, stderr)
+		case "plans":
+			return cmdPlans(args[1:], stdout, stderr)
 		case "rekey":
 			return cmdRekey(args[1:], stdout, stderr)
 		case "export":
@@ -91,6 +93,7 @@ const usage = "usage: github-yaml version | validate [--ci-scope private|public|
 	"  dependabot --repo R | apply-all |\n" +
 	"  rename --from A --to B | forget --repo R --reason transferred|other|moved [--new-location O/R] [--tainted-no-id] |\n" +
 	"  untaint --repo R | label-rename --repo R --from A --to B | state push | rekey |\n" +
+	"  plans pack --out F | plans unpack --in F --digest D |\n" +
 	"  new --repo R | adopt-check --repos \"NAMES|missing\" | watch-workflows |\n" +
 	"  export [--repo R | --org [--protected-admins a,b] | --missing | --overwrite |\n" +
 	"         --check | --check-unsupported [--update]] | upgrade [--from vX.Y.Z] |\n" +
@@ -101,8 +104,8 @@ const usage = "usage: github-yaml version | validate [--ci-scope private|public|
 	"  --retry-budget D (2h, 0 = fail fast), --max-attempts N (6), --lock-timeout D (5m);\n" +
 	"  those five and unmanaged take --log full|summary (summary: stack names, counts and\n" +
 	"  gate results only; forced in a public-scope config repo when CI=true);\n" +
-	"  plan, apply, refresh, plan-all, apply-all, rename, forget, untaint, state push, rekey and\n" +
-	"  watch-workflows take\n" +
+	"  plan, apply, refresh, plan-all, apply-all, plans pack, plans unpack,\n" +
+	"  rename, forget, untaint, state push, rekey and watch-workflows take\n" +
 	"  --secrets op|env (default env when CI=true and the env file is absent, else op))\n" +
 	"  (github-yaml <command> -h prints that command's flags)"
 

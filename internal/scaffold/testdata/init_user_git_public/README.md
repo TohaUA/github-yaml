@@ -699,7 +699,10 @@ table, the adopt flow, the digest) is
   not see GitHub App installations: no GitHub App with Contents or Workflows
   write may be installed on this repository or the state repository.
   Dependabot runs get no Actions secrets, so they only validate.
-- **Plan** (read PAT): `validate`, then `plan-all --classify`. The log shows
+- **Plan** (read PAT): `validate`, then `plan-all --classify`; a pull
+  request plans only the stacks its changed files feed (`changed --base
+  HEAD^1`), and pushes, dispatches and the daily run plan every stack. The
+  log shows
   stack names, counts, class and gate results only, then
   `retries: <n>, waited: <d>` and `digest: sha256:<hex>`, and ends with
   `changes=<true|false> class=<safe|unsafe> digest=<hex>`. The digest is a
