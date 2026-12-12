@@ -44,6 +44,10 @@ import (
 //     repository has no github_repository_vulnerability_alerts and no
 //     github_repository_dependabot_security_updates (the module's counts
 //     are 0; GitHub turns security updates off on archive, issue #41).
+//   - an archived repo file that sets security.secret_scanning or
+//     security.secret_scanning_push_protection is a warning per key: the
+//     module leaves security_and_analysis out for an archived repository
+//     (GitHub turns push protection off on archive, issue #47).
 //   - the repository module's cross-field validations (moduleRuleProblems,
 //     on repofile.Merged) are errors, so a file that passes validate does
 //     not fail at plan.
@@ -117,7 +121,7 @@ func Semantic(dir string, opts Options) []Problem {
 			probs = append(probs, customPropertyProblems(dir, r, file, defs)...)
 		}
 		if m.Archived {
-			alerts, updates := archivedSecuritySet(dir, r)
+			alerts, updates, scanning := archivedSecuritySet(dir, r)
 			if alerts {
 				probs = append(probs, Problem{File: file, Path: "/security/vulnerability_alerts", Warning: true,
 					Message: "ignored: an archived repository's Dependabot alerts are not managed"})
@@ -125,6 +129,10 @@ func Semantic(dir string, opts Options) []Problem {
 			if updates {
 				probs = append(probs, Problem{File: file, Path: "/security/dependabot_security_updates", Warning: true,
 					Message: "ignored: an archived repository's Dependabot security updates are not managed"})
+			}
+			for _, k := range scanning {
+				probs = append(probs, Problem{File: file, Path: "/security/" + k, Warning: true,
+					Message: "ignored: an archived repository's secret scanning settings are not managed"})
 			}
 		}
 		names, _, ignored, err := repofile.Labels(dir, r)
@@ -267,16 +275,22 @@ func accessTeamProblems(dir, repo, file string, teams []string) []Problem {
 }
 
 // archivedSecuritySet reports a non-null security.vulnerability_alerts and
-// security.dependabot_security_updates in the effective config of an
-// archived repository, which is its own file only (repofile.Merged ignores
+// security.dependabot_security_updates, and the secret scanning keys set
+// non-null (in schema order), in the effective config of an archived
+// repository, which is its own file only (repofile.Merged ignores
 // defaults.yaml for an archived repository).
-func archivedSecuritySet(dir, repo string) (alerts, updates bool) {
+func archivedSecuritySet(dir, repo string) (alerts, updates bool, scanning []string) {
 	m, err := repofile.Merged(dir, repo)
 	if err != nil {
-		return false, false
+		return false, false, nil
 	}
 	sec, _ := m["security"].(map[string]any)
-	return sec["vulnerability_alerts"] != nil, sec["dependabot_security_updates"] != nil
+	for _, k := range []string{"secret_scanning", "secret_scanning_push_protection"} {
+		if sec[k] != nil {
+			scanning = append(scanning, k)
+		}
+	}
+	return sec["vulnerability_alerts"] != nil, sec["dependabot_security_updates"] != nil, scanning
 }
 
 // caseClash returns the first two of the sorted names that are equal when

@@ -354,7 +354,7 @@
           "type": "boolean"
         },
         "secret_scanning": {
-          "description": "null = not managed.",
+          "description": "null = not managed. Ignored for an archived repository (validate warns).",
           "enum": [
             "enabled",
             "disabled",
@@ -362,7 +362,7 @@
           ]
         },
         "secret_scanning_push_protection": {
-          "description": "null = not managed.",
+          "description": "null = not managed. Ignored for an archived repository (validate warns; GitHub turns it off on archive).",
           "enum": [
             "enabled",
             "disabled",

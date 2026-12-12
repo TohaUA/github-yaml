@@ -155,6 +155,51 @@ func TestSemantic_LabelNamesCaseInsensitiveUnique(t *testing.T) {
 	}
 }
 
+// An archived repository's secret scanning settings are not managed (issue
+// #47): GitHub turns push protection off on archive and refuses changes to
+// an archived repository, so a set value would plan the same update on every
+// run. An archived repo file that sets either key is a warning per key.
+func TestSemantic_ArchivedSecretScanningIgnored(t *testing.T) {
+	const msg = "ignored: an archived repository's secret scanning settings are not managed"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"archived", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning: enabled, secret_scanning_push_protection: enabled}\n",
+		}, []string{
+			"repos/a.yaml:/security/secret_scanning: " + msg,
+			"repos/a.yaml:/security/secret_scanning_push_protection: " + msg,
+		}},
+		{"archived push protection only", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning_push_protection: disabled}\n",
+		}, []string{"repos/a.yaml:/security/secret_scanning_push_protection: " + msg}},
+		{"archived null values", map[string]string{
+			"repos/a.yaml": header("repo") + "archived: true\nsecurity: {secret_scanning: null, secret_scanning_push_protection: null}\n",
+		}, nil},
+		{"not archived", map[string]string{
+			"repos/a.yaml": header("repo") + "security: {secret_scanning: enabled, secret_scanning_push_protection: enabled}\n",
+		}, nil},
+		{"defaults only", map[string]string{
+			"defaults.yaml": header("repo") + "security: {secret_scanning: enabled}\n",
+			"repos/a.yaml":  header("repo") + "archived: true\n",
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, probs := problemStrings(t, writeDir(t, withCfg(tc.files)))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("problems\n %q\nwant\n %q", got, tc.want)
+			}
+			for _, p := range probs {
+				if !p.Warning {
+					t.Errorf("%s: an error, want a warning", p)
+				}
+			}
+		})
+	}
+}
+
 // An archived repository has no github_repository_vulnerability_alerts (the
 // provider refuses to create one and its Read errors on one whose alerts are
 // off), so an archived repo file that sets security.vulnerability_alerts is a

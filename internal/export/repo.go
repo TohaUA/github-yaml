@@ -57,7 +57,8 @@ import (
 // Archived repos omit what the provider never reads back for them:
 // merge.*, allow_forking (and so merge.web_commit_signoff_required), and
 // security.vulnerability_alerts and security.dependabot_security_updates,
-// which have no resource on an archived repository.
+// which have no resource on an archived repository; its
+// security.secret_scanning* are written null (issue #47).
 //
 // The repository lookup and its identity check, and the endpoint walk of
 // the keyed sections (rulesets, branch protections, deploy keys, variables,
@@ -393,6 +394,14 @@ func (e *repoExport) security(r map[string]any, archived bool) (obj, error) {
 		}
 		s, ok := m["status"].(string)
 		return s, ok && (s == "enabled" || s == "disabled")
+	}
+	// An archived repository's are not managed at all (issue #47: GitHub
+	// turns push protection off on archive and the module leaves
+	// security_and_analysis out), so both are null and nothing is reported.
+	if archived {
+		sec.set("secret_scanning", nil)
+		sec.set("secret_scanning_push_protection", nil)
+		return sec, nil
 	}
 	ss, okSS := status("secret_scanning")
 	pp, okPP := status("secret_scanning_push_protection")

@@ -209,6 +209,14 @@ func TestExportRepo_ArchivedOmitsUnread(t *testing.T) {
 	if req := fake.Requested("/repos/acme-org/demo/automated-security-fixes"); len(req) != 0 {
 		t.Errorf("archived repo read %q", req)
 	}
+	// GitHub turns push protection off on archive and an archived
+	// repository refuses changes, so the secret scanning settings it
+	// returns are not managed (issue #47): both are written null.
+	for _, k := range []string{"secret_scanning", "secret_scanning_push_protection"} {
+		if v := sub(t, doc, "security", k); v != nil {
+			t.Errorf("archived repo writes security.%s: %v", k, v)
+		}
+	}
 	if sub(t, doc, "deploy_keys", "gitops-bot", "key") != "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFake" {
 		t.Errorf("deploy key not exported: %v", doc["deploy_keys"])
 	}
