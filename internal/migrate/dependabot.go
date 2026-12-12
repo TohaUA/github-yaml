@@ -44,6 +44,14 @@ func splitDependabot(files map[string][]byte, toVersion string) (map[string][]by
 	if at < 0 {
 		return nil, nil
 	}
+	// The YAML value decoder first: it refuses what the node walk below
+	// cannot handle (an anchor that contains itself would recurse forever;
+	// an invalid merge would be dropped). Unknown keys are left to the
+	// strict decode of each file written, which names that file.
+	var value any
+	if err := yaml.Unmarshal(src, &value); err != nil {
+		return nil, fmt.Errorf("migrate: %s: %w", policyFile, err)
+	}
 	key, repos := root.Content[at], root.Content[at+1]
 	empty := repos.Kind == yaml.ScalarNode && repos.ShortTag() == "!!null"
 	if !empty && repos.Kind != yaml.MappingNode {

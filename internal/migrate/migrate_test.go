@@ -980,3 +980,86 @@ func TestMigrate_SplitRefusesUndecodableEntry(t *testing.T) {
 		t.Error("files changed after the refusal")
 	}
 }
+
+// A policy the engine's YAML decoder rejects is refused with its message
+// before any node is walked: a self-referencing anchor would recurse
+// forever, and an invalid merge would be dropped silently.
+func TestMigrate_SplitRefusesUndecodablePolicy(t *testing.T) {
+	for name, c := range map[string]struct{ policy, want string }{
+		"self-referencing anchor": {splitShared + "repositories:\n  demo:\n    registries: &r {x: *r}\n", "contains itself"},
+		"invalid merge":           {splitShared + "repositories:\n  demo:\n    multi-ecosystem-groups:\n      weekly:\n        <<: oops\n", "merge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": c.policy})
+			before := snapshotTree(t, dir)
+			_, err := Run(dir, "v0.7.1", "v0.8.0")
+			if err == nil || !strings.Contains(err.Error(), "dependabot-policy.yaml: ") || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want the decoder's %q", err, c.want)
+			}
+			if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+				t.Error("files changed after the refusal")
+			}
+		})
+	}
+}
+
+// <<: [*a, *b]: the earlier source wins a key both define; a merge inside a
+// merge source is expanded too. The moved entry renders as before.
+func TestMigrate_SplitMergeSequenceAndNested(t *testing.T) {
+	policy := `labels:
+  deps: {color: "123456"}
+multi-ecosystem-groups:
+  a: &a {schedule: {interval: weekly}}
+  b: &b {schedule: {interval: daily}, labels: [deps]}
+  c: &c
+    <<: *b
+    commit-message: {prefix: deps}
+ecosystems:
+  gomod:
+    - directory: /
+      multi-ecosystem-group: both
+repositories:
+  demo:
+    multi-ecosystem-groups:
+      both:
+        <<: [*a, *b]
+      nested:
+        <<: *c
+    ecosystems:
+      gomod:
+        - directory: /
+          multi-ecosystem-group: both
+        - directory: /n
+          multi-ecosystem-group: nested
+`
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy})
+	eff := map[string]any{"dependabot": map[string]any{"ecosystems": []any{"gomod"}}}
+	before, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, dir, "dependabot/demo.yaml")
+	if strings.ContainsAny(got, "*&") || strings.Contains(got, "<<") {
+		t.Errorf("dependabot/demo.yaml keeps an alias, anchor or merge key:\n%s", got)
+	}
+	var rules dependabot.Rules
+	if err := yaml.Unmarshal([]byte(got), &rules); err != nil {
+		t.Fatal(err)
+	}
+	if s := rules.Groups["both"]["schedule"].(map[string]any)["interval"]; s != "weekly" {
+		t.Errorf("both.schedule.interval = %v, want weekly (the earlier source wins)", s)
+	}
+	if n := rules.Groups["nested"]; n["commit-message"] == nil || n["labels"] == nil {
+		t.Errorf("nested = %v, want commit-message and the labels merged from b", n)
+	}
+	after, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Content != after.Content || !reflect.DeepEqual(before.Labels, after.Labels) {
+		t.Errorf("before:\n%s\nafter:\n%s", before.Content, after.Content)
+	}
+}
