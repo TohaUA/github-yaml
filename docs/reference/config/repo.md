@@ -154,7 +154,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | `rulesets.*.bypass.[]` | object |  |  |
 | `rulesets.*.bypass.[].actor_type` | one of `RepositoryRole`, `Team`, `Integration`, `OrganizationAdmin`, `DeployKey`, `EnterpriseOwner`, `User` | required | Kind of actor that may bypass the ruleset. |
 | `rulesets.*.bypass.[].actor_id` | integer | `null` | ID of the actor (for example a repository role, team or GitHub App ID), as GitHub reports it. Absent = not sent. |
-| `rulesets.*.bypass.[].mode` | one of `always`, `pull_request`, `exempt` | `null` | When the actor may bypass: always, pull_request (only through a pull request) or exempt. The provider's bypass_mode. |
+| `rulesets.*.bypass.[].mode` | one of `always`, `pull_request`, `exempt` | `null` | When the actor may bypass: always, pull_request (only through a pull request) or exempt. The provider's bypass_mode. Required: validate refuses a bypass entry without it, so the module never gets null. |
 | `rulesets.*.rules` | object | `null` | The rules of the ruleset. Absent or null = {}: every rule below is unset. A rule left unset is not sent, so GitHub has it off; the rules github-yaml does not model are kept as GitHub has them (the module ignores changes to them). |
 | `rulesets.*.rules.creation` | boolean | `null` | Only bypass actors may create matching refs. Absent = not sent. |
 | `rulesets.*.rules.update` | boolean | `null` | Only bypass actors may update matching refs. Absent = not sent. |

@@ -713,6 +713,7 @@ func TestOrgRulesetsSchema(t *testing.T) {
 		"property condition extra key":  {"main:\n  repositories: {properties: {include: [{name: tier, values: [prod], source: custom}]}}\n", "/main/repositories/properties/include/0"},
 		"property condition no values":  {"main:\n  repositories: {properties: {include: [{name: tier}]}}\n", "/main/repositories/properties/include/0"},
 		"bypass User":                   {"main:\n" + names + "  bypass: [{actor_type: User, actor_id: 1, mode: always}]\n", "/main/bypass/0/actor_type"},
+		"bypass without mode":           {"main:\n" + names + "  bypass: [{actor_type: OrganizationAdmin}]\n", "/main/bypass/0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := only(t, tree(t, rs(tc.body)))
