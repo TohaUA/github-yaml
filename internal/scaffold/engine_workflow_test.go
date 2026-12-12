@@ -1937,7 +1937,12 @@ func pinOf(t *testing.T, name string) string {
 }
 
 // The saved-plans path runs only where scope and live visibility are both
-// not public; Plan again runs exactly where it does not, so every applying
+// not public, and in the apply job only in the run attempt that made the
+// plans: an apply-only re-run ("Re-run this job", "Re-run failed jobs")
+// keeps the plan job's outputs of the earlier attempt, and after exit 75
+// (GitHub written, state branch unchanged) the saved plans would apply
+// again against the stale state, which the state check cannot see. Plan
+// again runs exactly where the saved-plans path does not, so every applying
 // run takes one path.
 func TestEngine_SavedPlansNonPublicOnly(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
@@ -1949,24 +1954,42 @@ func TestEngine_SavedPlansNonPublicOnly(t *testing.T) {
 			}
 		}
 	}
+	const sameAttempt = savedPlansGate + " && needs.plan.outputs.plan_attempt == github.run_attempt"
+	for _, n := range saved["apply"] {
+		if s := stepByName(t, f.w, "apply", n); strings.TrimSpace(s.If) != sameAttempt {
+			t.Errorf("apply step %q if %q, want %q", n, s.If, sameAttempt)
+		}
+	}
+	if got := f.w.Jobs["plan"].Outputs["plan_attempt"]; got != "${{ github.run_attempt }}" {
+		t.Errorf("plan job output plan_attempt = %q, want ${{ github.run_attempt }}", got)
+	}
 	again := stepByName(t, f.w, "apply", "Plan again")
-	const againIf = "inputs.scope == 'public' || github.event.repository.visibility == 'public'"
+	const againIf = "inputs.scope == 'public' || github.event.repository.visibility == 'public' || needs.plan.outputs.plan_attempt != github.run_attempt"
 	if strings.TrimSpace(again.If) != againIf {
 		t.Errorf("Plan again if %q, want %q", again.If, againIf)
 	}
-	plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA}
 	for _, scope := range []string{"private", "all", "public"} {
 		for _, vis := range []string{"private", "internal", "public"} {
-			ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, vis, callInputs(scope, ""), plan)
-			ctx["steps"].(map[string]any)["plan"] = map[string]any{"outputs": map[string]any{"changes": "true"}}
-			public := scope == "public" || vis == "public"
-			if got := runsIn(t, again.If, ctx); got != public {
-				t.Errorf("scope %s live %s: Plan again runs = %v, want %v", scope, vis, got, public)
-			}
-			for jn, names := range saved {
-				for _, n := range names {
-					if got := runsIn(t, stepByName(t, f.w, jn, n).If, ctx); got == public {
-						t.Errorf("scope %s live %s: %s step %q runs = %v, want %v", scope, vis, jn, n, got, !public)
+			for _, attempt := range []string{"1", "2"} {
+				// The plan job ran in attempt 1; attempt 2 is an apply-only re-run.
+				plan := map[string]any{"changes": "true", "class": "safe", "plan_digest": digestA, "plan_attempt": "1"}
+				ctx := callCtx(t, f.w, "push", "refs/heads/main", testOwner, vis, callInputs(scope, ""), plan)
+				ctx["github"].(map[string]any)["run_attempt"] = attempt
+				ctx["steps"].(map[string]any)["plan"] = map[string]any{"outputs": map[string]any{"changes": "true"}}
+				public := scope == "public" || vis == "public"
+				wantAgain := public || attempt != "1"
+				if got := runsIn(t, again.If, ctx); got != wantAgain {
+					t.Errorf("scope %s live %s attempt %s: Plan again runs = %v, want %v", scope, vis, attempt, got, wantAgain)
+				}
+				for _, n := range saved["apply"] {
+					if got := runsIn(t, stepByName(t, f.w, "apply", n).If, ctx); got == wantAgain {
+						t.Errorf("scope %s live %s attempt %s: apply step %q runs = %v, want %v", scope, vis, attempt, n, got, !wantAgain)
+					}
+				}
+				// The plan job's own steps run in its own attempt.
+				for _, n := range saved["plan"] {
+					if got := runsIn(t, stepByName(t, f.w, "plan", n).If, ctx); got == public {
+						t.Errorf("scope %s live %s: plan step %q runs = %v, want %v", scope, vis, n, got, !public)
 					}
 				}
 			}

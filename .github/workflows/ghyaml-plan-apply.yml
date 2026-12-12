@@ -14,7 +14,7 @@
 # state in state mode git, on the state branch, which git clones and pushes
 # with GITHUB_TOKEN. Kind user:
 #   GHYAML_READ_TOKEN   read PAT (preflight, plan, watch; Plan again in a
-#                       public run)
+#                       public run or a re-run of apply alone)
 #   GHYAML_WRITE_TOKEN  write PAT, an environment secret of apply/apply-review
 #   GHYAML_STATE_KEY    the state key, <key-id>:<passphrase>; it also seals
 #                       the plans bundle (Pack plans, Unpack plans)
@@ -28,7 +28,8 @@
 # --secrets env refuses:
 #   GHYAML_READ_APP_CLIENT_ID, GHYAML_READ_APP_KEY    read App (repository
 #                       secrets): preflight, plan, watch, the apply job's
-#                       organization owner check; clones the state
+#                       organization owner check and, on a re-run of apply
+#                       alone, Plan again; clones the state
 #   GHYAML_WRITE_APP_CLIENT_ID, GHYAML_WRITE_APP_KEY  write App, secrets of
 #                       the apply environment only: Apply, Push state;
 #                       pushes the state
@@ -391,6 +392,9 @@ jobs:
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
       changes_txt: ${{ steps.held.outputs.changes_txt }}
       plans_artifact: ${{ steps.upload_plans.outputs.artifact-id }}
+      # The attempt that made plans_artifact: an apply-only re-run keeps these
+      # outputs, so the apply job tells its first attempt from a re-run.
+      plan_attempt: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -567,8 +571,8 @@ jobs:
           OUT: ${{ runner.temp }}/plans.bin
         run: go tool github-yaml plans pack --secrets env --out "$OUT"
       # plans-<attempt>: a full re-run uploads under a new name. The apply job
-      # downloads by the ID (plans_artifact), so re-running apply alone finds
-      # the first attempt's bundle while it lives (about a day).
+      # downloads it by the ID (plans_artifact) in the same attempt only; a
+      # re-run of apply alone plans again instead.
       - name: Upload plans
         id: upload_plans
         if: needs.preflight.outputs.validate_only != 'true' && steps.plan.outputs.changes == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && inputs.scope != 'public' && github.event.repository.visibility != 'public'
@@ -837,13 +841,17 @@ jobs:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
           owner: ${{ github.repository_owner }}
-      # Public path only (scope public or a public repository): a saved plan
-      # embeds the prior state, and no state is put where artifacts are
-      # public, even encrypted, so the plan job stored no plans. Plan again
-      # here and apply only the plan the plan job showed, compared by content
+      # Scope public or a public repository: a saved plan embeds the prior
+      # state, and no state is put where artifacts are public, even
+      # encrypted, so the plan job stored no plans. A re-run of apply alone
+      # (an attempt after the plan job's): its saved plans were made for the
+      # first attempt, and after `state not pushed` (exit 75: GitHub written,
+      # the state branch unchanged) they would apply again against stale
+      # state that the state check cannot tell from current. Plan again here
+      # and apply only the plan the plan job showed, compared by content
       # digest. It plans with the read credentials, as the plan job did.
       - name: Plan again
-        if: inputs.scope == 'public' || github.event.repository.visibility == 'public'
+        if: inputs.scope == 'public' || github.event.repository.visibility == 'public' || needs.plan.outputs.plan_attempt != github.run_attempt
         env:
           GITHUB_TOKEN: ${{ inputs.kind == 'org' && steps.read_app.outputs.token || inputs.kind != 'org' && secrets.GHYAML_READ_TOKEN || '' }}
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
@@ -862,10 +870,10 @@ jobs:
             echo "::error::the plan changed since the plan job; nothing was applied"
             exit 1
           fi
-      # Every other run applies the plan job's own plans: the artifact of
-      # this run, by its ID, so "Re-run this job" finds the first attempt's.
+      # Every other run (the plan job's own attempt, outside public) applies
+      # the plan job's own plans: the artifact of this run, by its ID.
       - name: Download plans
-        if: inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        if: inputs.scope != 'public' && github.event.repository.visibility != 'public' && needs.plan.outputs.plan_attempt == github.run_attempt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.plan.outputs.plans_artifact }}
@@ -876,7 +884,7 @@ jobs:
       # nothing and Apply has no plan. apply-all then refuses a plan whose
       # state moved since it was made (`state moved since plan`).
       - name: Unpack plans
-        if: inputs.scope != 'public' && github.event.repository.visibility != 'public'
+        if: inputs.scope != 'public' && github.event.repository.visibility != 'public' && needs.plan.outputs.plan_attempt == github.run_attempt
         env:
           GITHUB_YAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           WANT: ${{ needs.plan.outputs.plan_digest }}

@@ -145,9 +145,10 @@ What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
   the step Plan again there, so an apply takes one plan instead of two.
 - In scope `public` or a public repository nothing changes: no plans are
   uploaded, and the apply job plans again.
-- "Re-run this job" on apply applies the same plans while the artifact
-  lives and the state has not moved; after a partial apply it fails with
-  `state moved since plan`. Start a new run instead.
+- Only a run's first apply uses the saved plans. "Re-run this job" or
+  "Re-run failed jobs" on apply plans again, as before, and refuses when
+  the plan changed since the plan job (after a partial apply or a `state
+  not pushed`, for example). Start a new run instead.
 - A change made on GitHub between the plan and apply jobs is no longer
   re-checked before apply.
 - A pull request plans only the stacks its changed files feed
