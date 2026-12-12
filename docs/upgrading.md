@@ -131,9 +131,10 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
-## Next release
+## v0.7.1 to v0.8.0
 
-The callers are unchanged: no new input, secret or permission. `upgrade`
+A minor release. The callers are unchanged: no new input, secret or
+permission. `upgrade`
 changes the engine pin and the version in each managed file's header, and
 moves the Dependabot overrides in `dependabot-policy.yaml` (below). The plan
 digest is unchanged, so a plan held under v0.7.x stays valid: dispatch it
@@ -158,8 +159,8 @@ What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
 - Only a run's first apply uses the saved plans. "Re-run this job" or
   "Re-run failed jobs" on apply plans again, as before, and refuses when
   the plan changed since the plan job (after a partial apply, for
-  example). After a `state not pushed`, follow "After exit 75" in
-  the config repository's README rather than re-running. Start a new run instead.
+  example). After a `state not pushed`, follow "After exit 75" in the
+  config repository's README instead of re-running.
 - A change made on GitHub between the plan and apply jobs is no longer
   re-checked before apply.
 
@@ -188,8 +189,11 @@ Dependabot overrides move to `dependabot/<repo>.yaml`
   is already at v0.8.0. `github-yaml upgrade` is therefore the fix for the
   deprecation warning, the both-places refusal and the `rename` refusal below.
 - `repositories:` still works in v0.8.x, with a `validate` warning, and
-  will be removed in a later release. A repository with both `dependabot/<repo>.yaml` and a
-  `repositories` entry is refused.
+  will be removed in a later release. A repository with both
+  `dependabot/<repo>.yaml` and a `repositories` entry is refused.
+- `upgrade` refuses a `dependabot-policy.yaml` that uses YAML anchors,
+  aliases or merge keys, which `validate` already refuses: inline them,
+  then run `upgrade` again.
 - `dependabot/<repo>.yaml` without `repos/<repo>.yaml` is a `validate`
   error, including an entry that `upgrade` moved for a repository that no
   longer has a file. `upgrade` prints a `note:` for each such file: delete it
@@ -211,6 +215,17 @@ Dependabot overrides move to `dependabot/<repo>.yaml`
   commit a consistent tree. The README's moved-visibility flow does not
   carry the Dependabot selection to the target config repository; new
   READMEs show the steps.
+
+The CLI and its docs ([#48](https://github.com/TohaUA/github-yaml/pull/48)):
+
+- `github-yaml help [command]` is new. The usage now lists each command
+  with a one-line summary; a command's flags are under `<command> -h`.
+  Every command takes the same arguments and exits with the same codes as
+  before.
+- [docs/reference/](reference/) holds pages generated from the code: the
+  CLI, exit codes, permissions, the CI workflows, plan output and one page
+  per config file. Every schema key has a description, which editors show
+  through the `$schema` header.
 
 ## v0.6.0 to v0.7.0
 

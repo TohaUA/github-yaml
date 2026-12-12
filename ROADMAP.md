@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.7.1. **Next** is in shipping
+What is planned for github-yaml after v0.8.0. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -54,47 +54,31 @@ versions.
 - **v0.7.1:** ruleset bypass actors the plan token cannot read are left out
   of the plan with a warning, instead of an unsafe update on every run
   (#57); an archived repository leaves secret scanning unmanaged (#47).
+- **v0.8.0:** one plan per run: on `main` the apply job applies the plans
+  the plan job sealed, instead of planning every stack again (#40); a pull
+  request plans only the stacks its files feed; per-repository Dependabot
+  overrides in `dependabot/<repo>.yaml`, moved there by `upgrade`
+  (`repositories:` in `dependabot-policy.yaml` is deprecated); `help
+  [command]`, reference pages generated from the code, and a description
+  for every schema key (#48).
 
 ## Next
 
 ### In this order
 
-1. **v0.8.0: per-repository Dependabot files.** An override moves from
-   `repositories:` in `dependabot-policy.yaml` to `dependabot/<repo>.yaml`,
-   with a `dependabot-repo` schema. `upgrade` moves the entries; `validate`
-   warns while `repositories:` is still read; `changed`, `rename` and
-   `forget` follow the file.
-2. **Faster CI for large configs** (#40). Measured on an 83-stack
-   organization config, a push to `main` takes about 40 min: the plan job
-   plans every stack, and the apply job plans every stack again before it
-   applies. Ships in v0.8.0, with the Dependabot files above:
-   - **One plan per run.** The plan job seals `.plans/` with the state key
-     into one artifact; the apply job unpacks it, checks the digest the
-     plan job printed, and applies exactly those plans. The plan digest is
-     unchanged, so held plans stay valid. A change made on GitHub between
-     the two jobs is no longer re-checked; a state that moved since the
-     plan is still refused.
-   - **A pull request plans only the stacks its files feed** (`changed
-     --base`, then `plan-all --only`). Pushes, dispatches and the daily
-     drift check still plan every stack.
-
-   Then, from data: per-stack phase times and API call counts in
-   `plan-all`, runner sizing and `--jobs`, and the cheaper per-stack steps
-   they point to (a `tofu show` less per unchanged stack, `init` without
-   the registry), plus a warning when a user-kind read token's remaining
-   budget is below what a full plan needs.
-3. **Documentation sources of truth** (#48): `help [command]`, a
-   description for every schema key, reference pages generated from the
-   code, doc tests that prove they can fail, and `AGENTS.md` for
-   contributors.
-4. **Human documentation:** a landing README, tutorials, how-to pages, and
+1. **Faster CI, from data** (#40): per-stack phase times and API call
+   counts in `plan-all`, runner sizing and `--jobs`, and the cheaper
+   per-stack steps they point to (a `tofu show` less per unchanged stack,
+   `init` without the registry), plus a warning when a user-kind read
+   token's remaining budget is below what a full plan needs.
+2. **Human documentation:** a landing README, tutorials, how-to pages, and
    a short config repo README that `upgrade` owns, with owner text moved to
    `NOTES.md`.
 
 ## Later
 
 - **Remove `repositories:`** from `dependabot-policy.yaml`: deprecated in
-  v0.8.0, removed in the release after it.
+  v0.8.0, removed in a later release.
 - **Operator agent pack:** `AGENTS.md` rendered into config repos, opt-in
   skills (`agents:` config key), and evaluations run before each release.
 - **Merge settings with a read-only token:** a module variant that leaves
