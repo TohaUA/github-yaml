@@ -173,12 +173,26 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	if slices.Contains(legacy, to) {
 		return fmt.Errorf("rename: dependabot-policy.yaml repositories.%s exists; remove it or run github-yaml upgrade first", to)
 	}
-	if rel := dependabot.OverrideDir + "/" + to + ".yaml"; exists(rel) && !strings.EqualFold(from, to) {
-		return fmt.Errorf("rename: %s already exists", rel)
+	// A case-only rename names one file on a case-insensitive disk; refuse
+	// any other file, such as an orphan dependabot/Demo.yaml next to
+	// dependabot/demo.yaml on a case-sensitive one.
+	toOverride := dependabot.OverrideDir + "/" + to + ".yaml"
+	if exists(toOverride) && !sameStateFile(filepath.Join(cfg.Dir, dependabot.OverrideDir, from+".yaml"), filepath.Join(cfg.Dir, filepath.FromSlash(toOverride))) {
+		return fmt.Errorf("rename: %s already exists", toOverride)
 	}
 	fromOverride, hasOverride, err := dependabot.OverrideFile(cfg.Dir, from)
 	if err != nil {
 		return fmt.Errorf("rename: %w", err)
+	}
+	// git mv refuses an untracked file, and only after the state copy; refuse
+	// it here instead. Outside a git work tree the repos/ git mv decides, as
+	// before.
+	if hasOverride {
+		if out, err := gitCommand(cfg.Dir, "rev-parse", "--is-inside-work-tree").Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
+			if err := gitCommand(cfg.Dir, "ls-files", "--error-unmatch", "--", fromOverride).Run(); err != nil {
+				return fmt.Errorf("rename: %s is not tracked by git; git add it first so it moves with the repository", fromOverride)
+			}
+		}
 	}
 	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
@@ -228,7 +242,6 @@ func Rename(cfg config.Config, from, to string) (err error) {
 		return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromFile, toFile, err, out)
 	}
 	if hasOverride {
-		toOverride := dependabot.OverrideDir + "/" + to + ".yaml"
 		mv := gitCommand(e.dir, "mv", fromOverride, toOverride)
 		if out, err := mv.CombinedOutput(); err != nil {
 			return fmt.Errorf("rename: state copied to %s and repos/ moved, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromOverride, toOverride, err, out)

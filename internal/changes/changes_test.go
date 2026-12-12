@@ -236,6 +236,7 @@ func TestAffected_DependabotOverride(t *testing.T) {
 		{"deleted", []string{"D\tdependabot/a.yaml"}, repos, r("a"), r("a")},
 		{"unknown repository", []string{"M\tdependabot/x.yaml"}, repos, []Stack{}, []Stack{}},
 		{"with a new repo file", []string{"A\trepos/new.yaml", "A\tdependabot/new.yaml"}, repos, r("new"), org(r("new"))},
+		{"renamed alone, both repositories present", []string{"R100\tdependabot/a.yaml\tdependabot/b.yaml"}, repos, r("a", "b"), r("a", "b")},
 		{"subdirectory", []string{"M\tdependabot/sub/a.yaml"}, repos, []Stack{}, []Stack{}},
 		{"renamed with its repository", []string{"R100\trepos/a.yaml\trepos/b.yaml", "R100\tdependabot/a.yaml\tdependabot/b.yaml", "A\trenamed/a.yaml"},
 			[]string{"b", "c"}, r("b"), org(r("b"))},
