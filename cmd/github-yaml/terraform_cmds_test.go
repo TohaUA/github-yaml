@@ -464,6 +464,8 @@ func TestSecretsFlag_EveryOpCommand(t *testing.T) {
 		{"untaint", "--repo", "x"},
 		{"state", "push"},
 		{"rekey"},
+		{"plans", "pack", "--out", "x"},
+		{"plans", "unpack", "--in", "x", "--digest", "y"},
 	} {
 		args = append(args, "--dir", dir, "--secrets", "vault")
 		code, _, errs := do(args...)

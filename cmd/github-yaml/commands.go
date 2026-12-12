@@ -521,3 +521,97 @@ func reportRunErr(stderr io.Writer, prefix string, err error, logMode string) in
 	}
 	return code
 }
+
+// plansUsage is the usage of `plans`.
+const plansUsage = "usage: github-yaml plans pack|unpack\n" +
+	"  plans pack --out FILE [--dir D] [--secrets op|env]\n" +
+	"  plans unpack --in FILE --digest HEX [--dir D] [--secrets op|env]"
+
+// cmdPlans is `plans pack` and `plans unpack`: seal the plan job's .plans/
+// into one file with the state key (runner.PackPlans), and restore it in
+// the apply job after checking the plan digest (runner.UnpackPlans). A
+// refusal (no or a wrong state key, a damaged bundle, another digest) exits
+// 1; a usage error 2.
+func cmdPlans(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(stdout, plansUsage)
+		return 0
+	}
+	if len(args) == 0 || (args[0] != "pack" && args[0] != "unpack") {
+		fmt.Fprintln(stderr, plansUsage)
+		return exitError
+	}
+	sub := args[0]
+	name := "plans " + sub
+	fl, dir := newFlags(name, stderr)
+	secrets := secretsFlag(fl)
+	var out, in, digest *string
+	if sub == "pack" {
+		out = fl.String("out", "", "the bundle file to write")
+	} else {
+		in = fl.String("in", "", "the bundle file to read")
+		digest = fl.String("digest", "", "the approved plan digest, 64 hex (the summary's # digest: trailer)")
+	}
+	if code, stop := parseFlags(fl, args[1:], stdout); stop {
+		return code
+	}
+	switch {
+	case fl.NArg() > 0:
+		fmt.Fprintln(stderr, plansUsage)
+		return exitError
+	case sub == "pack" && *out == "":
+		fmt.Fprintln(stderr, name+": --out FILE is required")
+		return exitError
+	case sub == "unpack" && *in == "":
+		fmt.Fprintln(stderr, name+": --in FILE is required")
+		return exitError
+	case sub == "unpack" && *digest == "":
+		fmt.Fprintln(stderr, name+": --digest HEX is required")
+		return exitError
+	}
+	cfg, done, code := inOp(name, *dir, *secrets, stderr)
+	if done {
+		return code
+	}
+	key, err := runner.ParseStateKey(os.Getenv(runner.EnvStateKey))
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %s: %v\n", name, runner.EnvStateKey, err)
+		return exitFindings
+	}
+	if sub == "pack" {
+		err = packPlansTo(cfg.Dir, key, *out)
+	} else {
+		err = unpackPlansFrom(cfg.Dir, key, *in, *digest)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return exitFindings
+	}
+	return 0
+}
+
+// packPlansTo writes the bundle to path; it removes path when packing fails.
+func packPlansTo(dir string, key runner.StateKey, path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("plans pack: %w", err)
+	}
+	err = runner.PackPlans(dir, key, f)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("plans pack: %w", cerr)
+	}
+	if err != nil {
+		os.Remove(path)
+	}
+	return err
+}
+
+// unpackPlansFrom unpacks the bundle at path into dir/.plans.
+func unpackPlansFrom(dir string, key runner.StateKey, path, digest string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("plans unpack: %w", err)
+	}
+	defer f.Close()
+	return runner.UnpackPlans(dir, key, f, digest)
+}

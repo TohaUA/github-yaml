@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
 )
 
@@ -430,5 +431,97 @@ func TestValidate_CIKindMismatch(t *testing.T) {
 	}
 	if code, _, errs := do("validate", "--dir", dir, "--ci-kind", "bogus"); code != 2 || !strings.Contains(errs, "--ci-kind") {
 		t.Fatalf("bogus kind: code %d err %q", code, errs)
+	}
+}
+
+// writePlansFixture writes a plan-all .plans/ in dir and returns its plan
+// digest (64 hex).
+func writePlansFixture(t *testing.T, dir string) string {
+	t.Helper()
+	summary := "repos/web: Plan: 0 to add, 1 to change, 0 to destroy. class=safe\n"
+	changes := "repos/web github_repository.this update after=" + strings.Repeat("a", 64) + "\n"
+	digest := runner.PlanDigest([]byte(summary), []byte(changes), nil)
+	for p, c := range map[string]string{
+		runner.SummaryFile: summary + "# digest: sha256:" + digest + "\n",
+		runner.ChangesFile: changes,
+		filepath.Join(".plans", "repos", "web.tfplan"): "opaque",
+	} {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return digest
+}
+
+// plans needs pack or unpack; unpack needs --digest; a missing state key
+// is a refusal (exit 1) that names the variable.
+func TestCmdPlans_Usage(t *testing.T) {
+	if code, _, errs := do("plans"); code != 2 || !strings.Contains(errs, "usage: github-yaml plans pack|unpack") {
+		t.Fatalf("plans: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "nope"); code != 2 || !strings.Contains(errs, "usage: github-yaml plans pack|unpack") {
+		t.Fatalf("plans nope: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "unpack", "--in", "f"); code != 2 || !strings.Contains(errs, "--digest HEX is required") {
+		t.Fatalf("unpack without --digest: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "pack"); code != 2 || !strings.Contains(errs, "--out FILE is required") {
+		t.Fatalf("pack without --out: code %d stderr %q", code, errs)
+	}
+}
+
+func TestCmdPlans_NoStateKey(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv(runner.EnvStateKey, "")
+	dir := userTree(t)
+	writePlansFixture(t, dir)
+	out := filepath.Join(t.TempDir(), "plans.bin")
+	code, _, errs := do("plans", "pack", "--out", out, "--dir", dir, "--secrets", "env")
+	if code != 1 || !strings.Contains(errs, runner.EnvStateKey) {
+		t.Fatalf("code %d stderr %q", code, errs)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("pack wrote --out without a key")
+	}
+	if ran() {
+		t.Error("op ran")
+	}
+}
+
+// pack then unpack (after the plans are gone) restores .plans; unpack
+// with another digest refuses (exit 1).
+func TestCmdPlans_RoundTrip(t *testing.T) {
+	fakeOpOnPath(t)
+	t.Setenv("GITHUB_YAML_IN_OP", "")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	t.Setenv(runner.EnvStateKey, "k1:"+strings.Repeat("p", 32))
+	dir := userTree(t)
+	digest := writePlansFixture(t, dir)
+	want, err := os.ReadFile(filepath.Join(dir, runner.SummaryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "plans.bin")
+	if code, so, errs := do("plans", "pack", "--out", out, "--dir", dir, "--secrets", "env"); code != 0 || so != "" || errs != "" {
+		t.Fatalf("pack: code %d stdout %q stderr %q", code, so, errs)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, ".plans")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := do("plans", "unpack", "--in", out, "--digest", strings.Repeat("0", 64), "--dir", dir, "--secrets", "env"); code != 1 || !strings.Contains(errs, "plans unpack: plan digest") {
+		t.Fatalf("unpack, wrong digest: code %d stderr %q", code, errs)
+	}
+	if code, so, errs := do("plans", "unpack", "--in", out, "--digest", digest, "--dir", dir, "--secrets", "env"); code != 0 || so != "" || errs != "" {
+		t.Fatalf("unpack: code %d stdout %q stderr %q", code, so, errs)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, runner.SummaryFile))
+	if err != nil || string(got) != string(want) {
+		t.Fatalf("summary after unpack: %q, %v; want %q", got, err, want)
 	}
 }

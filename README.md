@@ -150,6 +150,7 @@ engine, so it needs no network.
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
 | `plan-all [--jobs N]` / `apply-all` | plan-all: every repo then the org (N repo stacks at once, default 4); apply-all: the org, then every repo; `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
+| `plans pack --out F` / `plans unpack --in F --digest D` | the plan job's `.plans/`, sealed with the state key, for the apply job (CI) |
 | `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
@@ -1372,7 +1373,8 @@ repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a
 name `adopt-check` refuses, a workflow `watch-workflows` finds not active,
-`rekey` with `failed=` not 0); 2 on a usage or runtime error (an unknown
+`rekey` with `failed=` not 0, a `plans pack` or `plans unpack` refusal: no or a
+wrong state key, a damaged bundle, another plan digest); 2 on a usage or runtime error (an unknown
 flag included); 75 on a temporary failure. `-h` or `--help`, on its own or
 after any command, prints the usage on stdout and exits 0. When `plan-all`
 hits

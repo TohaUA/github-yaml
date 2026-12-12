@@ -10,7 +10,7 @@ import (
 var helpCommands = [][]string{
 	{"dependabot"}, {"validate"}, {"changed"}, {"unmanaged"}, {"plan"}, {"apply"}, {"refresh"},
 	{"plan-all"}, {"apply-all"}, {"rename"}, {"label-rename"}, {"forget"}, {"untaint"},
-	{"state", "push"}, {"rekey"}, {"export"}, {"new"}, {"init"}, {"upgrade"},
+	{"state", "push"}, {"plans", "pack"}, {"plans", "unpack"}, {"rekey"}, {"export"}, {"new"}, {"init"}, {"upgrade"},
 	{"adopt-check"}, {"watch-workflows"},
 }
 
