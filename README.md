@@ -909,11 +909,11 @@ is pushed over it.
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`. A
-  `dependabot/<from>.yaml` moves with `git mv` to `dependabot/<to>.yaml`; `rename`
-  refuses, changing nothing, inside a git work tree when that file is untracked
-  (`git add` it first),
-  when `dependabot-policy.yaml` has a `repositories.<from>` or `repositories.<to>`
-  entry, or when a different file is already at the target.
+  `dependabot/<from>.yaml` moves with `git mv` to `dependabot/<to>.yaml`.
+  `rename` refuses, changing nothing, inside a git work tree when that file
+  is untracked (`git add` it first), when `dependabot-policy.yaml` has a
+  `repositories.<from>` or `repositories.<to>` entry, or when a different
+  file is already at the target.
 - A state that holds `github_repository_pages`,
   `github_repository_vulnerability_alerts` (every repository that is not
   archived) or `github_repository_dependabot_security_updates` is renamed
