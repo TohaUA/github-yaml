@@ -221,6 +221,22 @@ func TestRequiredEnvFor_StateOnlyCommands(t *testing.T) {
 	}
 }
 
+// plans pack and plans unpack only read GITHUB_YAML_STATE_KEY, which the
+// command checks itself (exit 1), so they need no credential from inOp in
+// any kind or state mode.
+func TestRequiredEnvFor_PlansNeedNothing(t *testing.T) {
+	for _, kind := range []string{"user", "org"} {
+		for _, mode := range []string{config.StateGit, config.StateS3} {
+			cfg := config.Config{Kind: kind, State: config.State{Mode: mode}}
+			for _, cmd := range []string{"plans pack", "plans unpack"} {
+				if got := requiredEnvFor(cfg, cmd); len(got) != 0 {
+					t.Errorf("%s/%s %q: requiredEnvFor = %v, want none", kind, mode, cmd, got)
+				}
+			}
+		}
+	}
+}
+
 // An org rotating its state key in CI has no App variables: rekey and
 // state push pass with the token and the state key alone, plan still names
 // the three App variables, and never a value.
