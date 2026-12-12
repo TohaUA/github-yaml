@@ -4,7 +4,9 @@
 package dependabot
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,6 +60,13 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 		return Desired{}, fmt.Errorf("Dependabot policy cannot target a configured fork")
 	}
 	f, err := os.Open(filepath.Join(dir, "dependabot-policy.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Desired{}, errors.New("dependabot-policy.yaml is required when a repository selects dependabot.ecosystems")
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return Desired{}, fmt.Errorf("dependabot-policy.yaml: %w", pathErr.Err) // no path on this machine
+	}
 	if err != nil {
 		return Desired{}, err
 	}

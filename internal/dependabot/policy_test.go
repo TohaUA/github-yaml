@@ -248,3 +248,14 @@ func TestOverrideNames_SkipsEmptyName(t *testing.T) {
 		t.Fatalf("OverrideNames = %q, %v", names, err)
 	}
 }
+
+// A repository that selects an ecosystem needs dependabot-policy.yaml; the
+// error names the file, not a path on this machine.
+func TestResolve_MissingPolicy(t *testing.T) {
+	dir := t.TempDir()
+	_, err := Resolve(dir, "demo", gomodSelection())
+	want := "dependabot-policy.yaml is required when a repository selects dependabot.ecosystems"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
