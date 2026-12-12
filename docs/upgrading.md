@@ -153,8 +153,9 @@ What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
   uploaded, and the apply job plans again.
 - Only a run's first apply uses the saved plans. "Re-run this job" or
   "Re-run failed jobs" on apply plans again, as before, and refuses when
-  the plan changed since the plan job (after a partial apply or a `state
-  not pushed`, for example). Start a new run instead.
+  the plan changed since the plan job (after a partial apply, for
+  example). After a `state not pushed`, follow "After exit 75" in
+  the config repository's README rather than re-running. Start a new run instead.
 - A change made on GitHub between the plan and apply jobs is no longer
   re-checked before apply.
 

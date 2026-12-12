@@ -22,7 +22,8 @@ In plan-apply, `plan` plans and `apply` applies what it showed.
 Outside scope `public` and public repositories the plans themselves pass
 from `plan` to `apply`, as an artifact sealed with the state key ([One plan
 per run](#one-plan-per-run)); in scope `public` or a public repository,
-`apply` plans again and applies only a plan with the plan job's digest.
+and on a re-run of `apply` alone, `apply` plans again and applies only a
+plan with the plan job's digest.
 
 A pull request plans only the stacks its changed files feed: the plan job
 runs `github-yaml changed --base HEAD^1` against the merge commit and passes
@@ -237,11 +238,15 @@ it (`plans unpack`, Unpack plans) and `apply-all` applies the saved plans.
   job" or "Re-run failed jobs" on apply keeps the plan job's outputs of the
   earlier attempt, so it plans again, as before, and applies only when that
   plan's digest equals the plan job's; it refuses (`the plan changed since
-  the plan job; nothing was applied`) when anything changed, a partial
-  apply or a `state not pushed` (exit 75) included. Saved plans would apply
-  again there: after exit 75 GitHub is written but the state branch is not,
-  so the state they were made against still looks current. Start a new run
-  ("Re-run all jobs", or a dispatch) to plan and apply afresh.
+  the plan job; nothing was applied`) when the new plan differs. After a
+  partial apply, or a `state not pushed` (exit 75) whose plan updated or
+  deleted something, it does; a plan that only created or imported can
+  plan the same again, and applying it then fails on what already exists,
+  so after exit 75 follow "After exit 75" in the config repository's README
+  rather than re-running. Saved plans would apply again there: after exit 75 GitHub is
+  written but the state branch is not, so the state they were made against
+  still looks current. Start a new run ("Re-run all jobs", or a dispatch)
+  to plan and apply afresh.
 - **No second look at GitHub.** A change made on GitHub between the plan
   job and the apply job is not re-checked before apply, as the second plan
   used to do. The gap is the time between the two jobs: normally seconds to
