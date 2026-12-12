@@ -761,7 +761,9 @@ secret holds a private key generated on that page.
   validate.
 - **Plan** (read App): `validate`, then `plan-all --classify` against the
   state branch, with the same log, class and digest as described in
-  docs/ci.md.
+  docs/ci.md. A pull request plans only the stacks its changed files feed
+  (`changed --base HEAD^1`); pushes, dispatches and the daily run plan
+  every stack.
 - **Apply** (`main` only, when the plan has changes, in environment
   `apply`): a safe plan applies on merge. With the default `ci.unsafe:
   hold`, an unsafe plan is never applied on push: the run shows a notice
@@ -780,8 +782,11 @@ secret holds a private key generated on that page.
   or label added on GitHub is removed). Prerequisite: a ruleset on `main`
   that requires a pull request, with no bypass.
 
-  The apply job plans again with the read App and applies only when that
-  plan's digest equals the plan job's (and the approved one), checks again
+  A run's first apply unpacks the plans the plan job saved (sealed with
+  the state key, refused unless their digest is the plan job's); a re-run
+  of the apply job alone plans again with the read App instead and
+  applies only when that plan's digest equals the plan job's. Either way
+  it applies only the digest approved, when one is given. It checks again
   that the run was started, and re-run, by organization owners (a re-run of
   the apply job alone skips the preflight), then mints the write App token
   and runs `apply-all` with the write App. It pushes the state in a final

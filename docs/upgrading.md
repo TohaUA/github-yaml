@@ -131,18 +131,24 @@ the engine's `required_version`. It never runs `terraform`.
 ## Next release
 
 No migration. The callers are unchanged: no new input, secret or
-permission, and `upgrade` writes the same files. The plan digest is
-unchanged, so a plan held under v0.7.x stays valid: dispatch it with its
-`approve_digest` as before.
+permission; `upgrade` changes only the engine pin and the version in each
+managed file's header. The plan digest is unchanged, so a plan held under
+v0.7.x stays valid: dispatch it with its `approve_digest` as before.
+
+The config repository's `README.md` is written by `init` once and is not
+managed by `upgrade`, so an existing config repository keeps its old text,
+which still says the apply job plans again and that a pull request plans
+every stack. [docs/ci.md](ci.md) describes the new behaviour; a config repo
+initialised by this release gets the new text.
 
 What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
 
 - Where the scope and the repository are both not public, a push or
   dispatch on `main` plans once. The plan job seals `.plans` with the state
   key and uploads it as the artifact `plans-<run attempt>` (1 day); the
-  apply job downloads it by ID, unpacks it (refused unless its digest is
-  the plan job's) and applies those plans. The apply job no longer runs
-  the step Plan again there, so an apply takes one plan instead of two.
+  run's first apply downloads it by ID, unpacks it (refused unless its
+  digest is the plan job's) and applies those plans, without the step Plan
+  again, so it takes one plan instead of two.
 - In scope `public` or a public repository nothing changes: no plans are
   uploaded, and the apply job plans again.
 - Only a run's first apply uses the saved plans. "Re-run this job" or
@@ -151,10 +157,19 @@ What changes in CI ([One plan per run](ci.md#one-plan-per-run)):
   not pushed`, for example). Start a new run instead.
 - A change made on GitHub between the plan and apply jobs is no longer
   re-checked before apply.
-- A pull request plans only the stacks its changed files feed
-  (`changed --base`), and its summary lists only those; one that touches
-  only files no stack reads plans nothing. Pushes, dispatches and the daily
-  run still plan every stack.
+
+Pull requests ([docs/ci.md](ci.md#architecture)):
+
+- A pull request plans only the stacks its changed files feed (`changed
+  --base HEAD^1`), and its summary lists only those; one that touches only
+  files no stack reads plans nothing. Pushes, dispatches and the daily run
+  still plan every stack.
+- `changed` now runs on every pull request, so a pull request that deletes
+  a repo file without a tombstone, or renames one without a marker, fails
+  its plan job with `changed`'s message instead of planning.
+- Known limitation: a kind `user` pull request that only forgets a
+  repository (a tombstone and nothing else) feeds no stack, so it plans
+  nothing and its orphan check moves to the push run.
 
 ## v0.6.0 to v0.7.0
 

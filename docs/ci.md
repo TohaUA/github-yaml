@@ -292,8 +292,9 @@ Then:
   fails its stack and never applies
   ([Repositories are archived, never deleted](../README.md#repositories-are-archived-never-deleted)).
 - Everything else stays: the apply job applies only plans whose digest
-  equals the plan job's (and `approve_digest`, when a dispatch gives one); pull requests and the drift run never apply; a
-  dispatch must come from `main`; the owner dispatch and organization owner
+  equals the plan job's (and `approve_digest`, when a dispatch gives one);
+  pull requests and the drift run never apply; a dispatch must come from
+  `main`; the owner dispatch and organization owner
   checks, and the write secrets only in environment `apply`, are unchanged.
   The owner dispatch check covers dispatches only; a push is gated by the
   actor check above.

@@ -1181,7 +1181,9 @@ token is the exception: GitHub answers 200 without the merge settings.
   would otherwise run unreviewed ([docs/ci.md](docs/ci.md#gating)).
   Dependabot runs only validate.
 - The plan job runs `plan-all --secrets env --log summary --classify` with
-  the read token and outputs whether any stack changes, whether any is
+  the read token (a pull request plans only the stacks that `changed
+  --base HEAD^1` lists for its files; pushes, dispatches and the daily run
+  plan every stack) and outputs whether any stack changes, whether any is
   `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line
   `plan-all` writes last in `.plans/summary.txt`, a hash of the summary's
   stack lines, of `changes.txt` (each change's address, action and a
@@ -1195,9 +1197,14 @@ token is the exception: GitHub answers 200 without the merge settings.
   `digest: sha256:<hex>`, when the tree and the state match what CI
   planned), unless `ci.unsafe: auto` applies it on merge in environment
   `apply`, like a safe plan (kind user: only when the owner pushed or
-  merged, and re-ran it if re-run; otherwise it is held). It plans
-  again, refuses when the digest differs from the plan job's or the
-  approved one, runs `apply-all` with the write token,
+  merged, and re-ran it if re-run; otherwise it is held). Where the scope
+  and the repository are both not public, a run's first apply unpacks the
+  plans the plan job saved (sealed with the state key, refused unless
+  their digest is the plan job's); in scope `public`, in a public
+  repository, or on a re-run of apply alone it plans again and refuses
+  when the digest differs from the plan job's
+  ([docs/ci.md](docs/ci.md#one-plan-per-run)). Either way it refuses a
+  digest other than the approved one, runs `apply-all` with the write token,
   and always runs `state push`; if that fails, it uploads the encrypted
   state files as the artifact `encrypted-state` (7 days), except in scope
   `public` or when the repository is public, since a public repository's
@@ -1373,8 +1380,10 @@ repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a
 name `adopt-check` refuses, a workflow `watch-workflows` finds not active,
-`rekey` with `failed=` not 0, a `plans pack` or `plans unpack` refusal: no or a
-wrong state key, a damaged bundle, another plan digest); 2 on a usage or runtime error (an unknown
+`rekey` with `failed=` not 0, and every `plans pack` or `plans unpack` failure
+once its flags and the config load: no or a wrong state key, a damaged
+bundle, another plan digest or config directory, a `.plans` that is not
+empty, a file it cannot read or write); 2 on a usage or runtime error (an unknown
 flag included); 75 on a temporary failure. `-h` or `--help`, on its own or
 after any command, prints the usage on stdout and exits 0. When `plan-all`
 hits
