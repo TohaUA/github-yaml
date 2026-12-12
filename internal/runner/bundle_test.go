@@ -4,7 +4,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -44,6 +48,7 @@ func plansFixture(t *testing.T) (string, string) {
 		filepath.Join(".plans", "repos", "web.tfplan"):           tfplan,
 		filepath.Join(".plans", "repos", "web.tfplan.nochanges"): nil,
 		filepath.Join(".plans", "api", "repos", "web.json"):      []byte(`{"changes":[]}` + "\n"),
+		filepath.Join(".plans", "imports", "repos", "web.json"):  []byte(`{"github_repository.this":"web"}` + "\n"),
 	}
 	for p, b := range files {
 		full := filepath.Join(dir, p)
@@ -305,7 +310,7 @@ func TestPlansBundle_BadEntry(t *testing.T) {
 		"manifest format2": {manifest(2), file(".plans/summary.txt")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			salt, nonce := make([]byte, 16), make([]byte, 12)
+			salt, nonce := make([]byte, 32), make([]byte, 12)
 			rand.Read(salt)
 			rand.Read(nonce)
 			b := sealPlans(bundleKey, salt, nonce, tarGz(t, entries))
@@ -330,4 +335,44 @@ func TestPackPlans_NoDigest(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	wantErr(t, PackPlans(dir, bundleKey, &buf), "plans pack: ", "no # digest: trailer")
+}
+
+// The bundle format, decoded here independently of bundle.go: magic, id
+// length and id, a 32-byte salt, a 12-byte nonce, then AES-256-GCM under
+// pbkdf2(sha512, passphrase, salt, 600000, 32) with the header as AAD (the
+// KDF of OpenTofu's pbkdf2 key provider); the plaintext is a gzip tar whose
+// first entry is manifest.json.
+func TestPlansBundle_Format(t *testing.T) {
+	_, _, b := packed(t)
+	const magic = "GHYAML-PLANS\x00\x01"
+	hdr := len(magic) + 1 + len("k1") + 32 + 12
+	if len(b) < hdr+16 || string(b[:len(magic)]) != magic || b[len(magic)] != 2 || string(b[len(magic)+1:len(magic)+3]) != "k1" {
+		t.Fatalf("header %q", b[:min(len(b), hdr)])
+	}
+	salt := b[len(magic)+3 : len(magic)+3+32]
+	nonce := b[len(magic)+3+32 : hdr]
+	k, err := pbkdf2.Key(sha512.New, bundleKey.Passphrase, salt, 600000, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := aes.NewCipher(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := aead.Open(nil, nonce, b[hdr:], b[:hdr])
+	if err != nil {
+		t.Fatalf("decrypt with pbkdf2-sha512 and a 32-byte salt: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := tar.NewReader(zr).Next()
+	if err != nil || h.Name != "manifest.json" {
+		t.Fatalf("first entry %v, %v", h, err)
+	}
 }

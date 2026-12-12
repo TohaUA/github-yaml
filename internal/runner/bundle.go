@@ -8,7 +8,7 @@ import (
 	"crypto/cipher"
 	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,16 +29,17 @@ import (
 //	magic     "GHYAML-PLANS\x00\x01"   14 bytes
 //	idLen     uint8
 //	keyID     idLen bytes (StateKey.ID)
-//	salt      16 random bytes
+//	salt      32 random bytes
 //	nonce     12 random bytes
 //	body      AES-256-GCM(key, nonce, plaintext, aad = every byte above)
-//	key       = pbkdf2(sha256, passphrase, salt, 600000, 32)
+//	key       = pbkdf2(sha512, passphrase, salt, 600000, 32), the KDF of
+//	            OpenTofu's pbkdf2 key provider
 //	plaintext = gzip(tar): "manifest.json" ({"format":1,"dir":<abs dir>})
 //	            first, then every regular file under <dir>/.plans as
 //	            ".plans/<slash path>", mode 0644, sorted by name.
 const (
 	bundleMagic    = "GHYAML-PLANS\x00\x01"
-	bundleSaltLen  = 16
+	bundleSaltLen  = 32
 	bundleNonceLen = 12
 	bundleIter     = 600000
 	bundleFormat   = 1
@@ -164,7 +165,7 @@ func bundleHeader(keyID string, salt, nonce []byte) []byte {
 // bundleAEAD is AES-256-GCM under the key pbkdf2 derives from key's
 // passphrase and salt.
 func bundleAEAD(key StateKey, salt []byte) (cipher.AEAD, error) {
-	k, err := pbkdf2.Key(sha256.New, key.Passphrase, salt, bundleIter, 32)
+	k, err := pbkdf2.Key(sha512.New, key.Passphrase, salt, bundleIter, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +186,8 @@ func sealBundle(key StateKey, salt, nonce, tarGz []byte) ([]byte, error) {
 		return nil, err
 	}
 	h := bundleHeader(key.ID, salt, nonce)
-	return aead.Seal(h, nonce, tarGz, h), nil
+	// Seal into a copy of h: dst and additionalData may not overlap.
+	return aead.Seal(bytes.Clone(h), nonce, tarGz, h), nil
 }
 
 // UnpackPlans reads a plans bundle from r and writes it as dir/.plans. It
