@@ -684,13 +684,20 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err != nil {
 		return res, err
 	}
-	res.Text = string(text)
-	res.Summary = summaryLine(res.Text)
-	noChanges := res.Summary == "No changes."
 	js, err := e.tfOut(chdir, dd, log, "show", "-json", pf)
 	if err != nil {
 		return res, err
 	}
+	// A ruleset whose only change is bypass actors GitHub hides from this
+	// token is planned again without it (bypass.go); everything below reads
+	// the final plan file.
+	res.Text = string(text)
+	res.Text, js, err = e.excludeUnreadableBypass(s, chdir, dd, planArgs, res.Text, js, &res, log)
+	if err != nil {
+		return res, err
+	}
+	res.Summary = summaryLine(res.Text)
+	noChanges := res.Summary == "No changes."
 	pc, err := parsePlan(js)
 	if err != nil {
 		return res, fmt.Errorf("tofu show -json: %w", err)
