@@ -195,8 +195,8 @@ Dependabot overrides move to `dependabot/<repo>.yaml`
 - Rolling back to v0.7.x means reverting the upgrade commit, so that
   `repositories:` comes back, not only the `go.mod` and workflow pin. v0.7.x
   does not read `dependabot/` and only warns on newer headers, so its next
-  plan would render the shared policy for every overridden repository and an
-  apply would rewrite their `.github/dependabot.yml`.
+  plan would ignore the overrides, and an apply would propose the shared
+  policy's file for every overridden repository.
 - A pull request that edits `dependabot/<repo>.yaml` plans only that
   repository's stack.
 - `rename` moves the file and `forget` removes it. During v0.8.x, `rename`
