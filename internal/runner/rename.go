@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 )
 
@@ -115,7 +117,12 @@ func (e *engine) pushState(root, dataDir string, state []byte) error {
 // the state object to the new key, empties the old object (emptyState; it is
 // not deleted), `git mv`s repos/<from>.yaml, and writes and stages the
 // marker renamed/<from>.yaml ({to, renamed_on}) that `changed` needs to
-// accept the move. The repo's unsupported.txt lines are renamed with it.
+// accept the move. The repo's unsupported.txt lines are renamed with it, and
+// its Dependabot override dependabot/<from>.yaml is `git mv`ed to
+// dependabot/<to>.yaml. Before anything is written it refuses a
+// dependabot/<to>.yaml that exists and a dependabot-policy.yaml
+// repositories entry for either name (github-yaml upgrade moves those into
+// dependabot/ first).
 //
 // Two flows exist. A state without Pages or alerts instances (an archived
 // repository without a managed site) may be moved before GitHub knows the
@@ -152,6 +159,26 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	// which is what a case-only rename is; only refuse a different file.
 	if rel := "repos/" + to + ".yaml"; exists(rel) && !strings.EqualFold(from, to) {
 		return fmt.Errorf("rename: %s already exists", rel)
+	}
+	// The Dependabot override moves with the repository. prepare does not
+	// validate the tree, so these checks are the only guard before the
+	// state copy below.
+	legacy, err := dependabot.LegacyRepositories(cfg.Dir)
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	if slices.Contains(legacy, from) {
+		return fmt.Errorf("rename: dependabot-policy.yaml repositories.%s configures %s; run github-yaml upgrade first so the override moves with the repository", from, from)
+	}
+	if slices.Contains(legacy, to) {
+		return fmt.Errorf("rename: dependabot-policy.yaml repositories.%s exists; remove it or run github-yaml upgrade first", to)
+	}
+	if rel := dependabot.OverrideDir + "/" + to + ".yaml"; exists(rel) && !strings.EqualFold(from, to) {
+		return fmt.Errorf("rename: %s already exists", rel)
+	}
+	fromOverride, hasOverride, err := dependabot.OverrideFile(cfg.Dir, from)
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
 	}
 	e, err := prepare(cfg, DefaultOptions(), nil, nil)
 	if err != nil {
@@ -199,6 +226,13 @@ func Rename(cfg config.Config, from, to string) (err error) {
 	mv := gitCommand(e.dir, "mv", fromFile, toFile)
 	if out, err := mv.CombinedOutput(); err != nil {
 		return fmt.Errorf("rename: state copied to %s, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromFile, toFile, err, out)
+	}
+	if hasOverride {
+		toOverride := dependabot.OverrideDir + "/" + to + ".yaml"
+		mv := gitCommand(e.dir, "mv", fromOverride, toOverride)
+		if out, err := mv.CombinedOutput(); err != nil {
+			return fmt.Errorf("rename: state copied to %s and repos/ moved, but git mv %s %s failed: %v\n%s", e.key(RepoStack(to)), fromOverride, toOverride, err, out)
+		}
 	}
 	// The marker lets `changed` accept the move above (changes.Affected).
 	// Plain YAML without a $schema header, like forgotten/ tombstones.

@@ -1980,3 +1980,87 @@ func TestPlanAll_OnlyUnknownStack(t *testing.T) {
 		t.Errorf("GitHub was called: %q", hits)
 	}
 }
+
+// stagedNameStatus is `git diff --cached --name-status` in dir (against the
+// empty tree before the first commit).
+func stagedNameStatus(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("git", "diff", "--cached", "--name-status")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git diff --cached: %v", err)
+	}
+	return string(out)
+}
+
+func TestRename_MovesDependabotOverride(t *testing.T) {
+	const override = "@dependabot-repo ecosystems: {}\n"
+	t.Run("with an override", func(t *testing.T) {
+		e := setup(t)
+		cfg := tree(t, "user", "", map[string]string{
+			"repos/old.yaml":      "@repo description: d\n",
+			"dependabot/old.yaml": override,
+		})
+		git(t, cfg.Dir, "init", "-q")
+		git(t, cfg.Dir, "add", "-A")
+		e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+		before := mustRead(t, filepath.Join(cfg.Dir, "dependabot", "old.yaml"))
+		if err := Rename(cfg, "old", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRead(t, filepath.Join(cfg.Dir, "dependabot", "new.yaml")); !bytes.Equal(got, before) {
+			t.Fatalf("dependabot/new.yaml\n%s\nwant\n%s", got, before)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, "dependabot", "old.yaml")); !os.IsNotExist(err) {
+			t.Errorf("dependabot/old.yaml still there: %v", err)
+		}
+		if out := stagedNameStatus(t, cfg.Dir); !strings.Contains(out, "dependabot/new.yaml") {
+			t.Fatalf("dependabot/new.yaml not staged:\n%s", out)
+		}
+	})
+	t.Run("without one", func(t *testing.T) {
+		e := setup(t)
+		cfg := tree(t, "user", "", map[string]string{"repos/old.yaml": "@repo description: d\n"})
+		git(t, cfg.Dir, "init", "-q")
+		git(t, cfg.Dir, "add", "-A")
+		e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+		if err := Rename(cfg, "old", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, "dependabot")); !os.IsNotExist(err) {
+			t.Errorf("dependabot/ created: %v", err)
+		}
+	})
+}
+
+func TestRename_RefusesDependabotConflicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"override for the new name": {map[string]string{
+			"dependabot/new.yaml": "@dependabot-repo ecosystems: {}\n",
+		}, "dependabot/new.yaml already exists"},
+		"legacy entry for the old name": {map[string]string{
+			"dependabot-policy.yaml": "@dependabot-policy repositories:\n  old:\n    labels: [deps]\n",
+		}, "run github-yaml upgrade"},
+		"stale legacy entry for the new name": {map[string]string{
+			"dependabot-policy.yaml": "@dependabot-policy repositories:\n  new:\n    labels: [deps]\n",
+		}, "repositories.new exists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			tc.files["repos/old.yaml"] = "@repo description: d\n"
+			cfg := tree(t, "user", "", tc.files)
+			e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+			err := Rename(cfg, "old", "new")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			if n := len(readCalls(t, e.tfLog)); n != 0 {
+				t.Fatalf("terraform ran %d times", n)
+			}
+		})
+	}
+}

@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -515,5 +517,58 @@ func TestStateTempDirsAre0700AndRemoved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// forgetWithOverride is forgetTree plus dependabot/demo.yaml and a
+// dependabot-policy.yaml, seeded for a transferred forget.
+func forgetWithOverride(t *testing.T, e *env) (dir string, policy []byte) {
+	t.Helper()
+	fixNow(t, "2026-11-28T10:00:00Z")
+	_, dir, _ = forgetTree(t, e)
+	policy = []byte(fmt.Sprintf(hdr, "dependabot-policy") + "labels: [deps]\n")
+	for rel, body := range map[string][]byte{
+		"dependabot/demo.yaml":   []byte(fmt.Sprintf(hdr, "dependabot-repo") + "ecosystems: {}\n"),
+		"dependabot-policy.yaml": policy,
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.seed(t, "github/acme-org/repos/demo.tfstate", stateWithRepo)
+	return dir, policy
+}
+
+func TestForget_RemovesDependabotOverride(t *testing.T) {
+	e := setup(t)
+	dir, policy := forgetWithOverride(t, e) // not a git repository
+	if err := Forget(loadCfg(t, dir), "demo", "transferred", "other-org/demo", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dependabot", "demo.yaml")); !os.IsNotExist(err) {
+		t.Errorf("dependabot/demo.yaml still there: %v", err)
+	}
+	if got := mustRead(t, filepath.Join(dir, "dependabot-policy.yaml")); !bytes.Equal(got, policy) {
+		t.Errorf("dependabot-policy.yaml changed:\n%s", got)
+	}
+}
+
+// A config README stages a forget with `git add -A repos forgotten`, so
+// Forget stages the override's deletion itself.
+func TestForget_StagesDependabotOverrideDeletion(t *testing.T) {
+	e := setup(t)
+	dir, _ := forgetWithOverride(t, e)
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", "-A")
+	// A commit, so the staged deletion shows against HEAD.
+	git(t, dir, "-c", "user.name=example-user", "-c", "user.email=example-user@example.test", "commit", "-q", "--no-gpg-sign", "-m", "init")
+	if err := Forget(loadCfg(t, dir), "demo", "transferred", "other-org/demo", false); err != nil {
+		t.Fatal(err)
+	}
+	if out := stagedNameStatus(t, dir); !strings.Contains(out, "D\tdependabot/demo.yaml") {
+		t.Fatalf("deletion not staged:\n%s", out)
 	}
 }

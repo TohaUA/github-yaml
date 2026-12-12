@@ -218,3 +218,41 @@ func TestAffected_DependabotPolicyAffectsEveryRepoStack(t *testing.T) {
 		t.Errorf("org: got %+v, want %+v", got, want)
 	}
 }
+
+// dependabot/<r>.yaml feeds only repo stack r, never the org stack (which
+// reads runner_group and archived from repo files only). A file whose name
+// is no repository, before or after the diff, affects nothing, so a deleted,
+// renamed or forgotten override never names a stack without a repo file.
+func TestAffected_DependabotOverride(t *testing.T) {
+	ab := markers(map[string]string{"renamed/a.yaml": markerAB})
+	tests := []struct {
+		name      string
+		diff      []string
+		repos     []string
+		user, org []Stack
+	}{
+		{"modified", []string{"M\tdependabot/a.yaml"}, repos, r("a"), r("a")},
+		{"added", []string{"A\tdependabot/a.yaml"}, repos, r("a"), r("a")},
+		{"deleted", []string{"D\tdependabot/a.yaml"}, repos, r("a"), r("a")},
+		{"unknown repository", []string{"M\tdependabot/x.yaml"}, repos, []Stack{}, []Stack{}},
+		{"with a new repo file", []string{"A\trepos/new.yaml", "A\tdependabot/new.yaml"}, repos, r("new"), org(r("new"))},
+		{"subdirectory", []string{"M\tdependabot/sub/a.yaml"}, repos, []Stack{}, []Stack{}},
+		{"renamed with its repository", []string{"R100\trepos/a.yaml\trepos/b.yaml", "R100\tdependabot/a.yaml\tdependabot/b.yaml", "A\trenamed/a.yaml"},
+			[]string{"b", "c"}, r("b"), org(r("b"))},
+		{"forgotten with its repository", []string{"D\trepos/a.yaml", "D\tdependabot/a.yaml", "A\tforgotten/a.yaml"},
+			[]string{"b", "c"}, []Stack{}, org(nil)},
+	}
+	for _, tc := range tests {
+		for kind, want := range map[string][]Stack{"user": tc.user, "org": tc.org} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				got, err := Affected(tc.diff, tc.repos, kind, ab)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("got %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
