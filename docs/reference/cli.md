@@ -280,6 +280,36 @@ usage: github-yaml rekey [flags]
     	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
 ```
 
+## plans pack
+
+seal .plans/ into one file encrypted with the state key.
+
+```text
+usage: github-yaml plans pack [flags]
+  -dir string
+    	config repository root (default ".")
+  -out string
+    	the bundle file to write
+  -secrets string
+    	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
+```
+
+## plans unpack
+
+restore .plans/ from a sealed file, checking the plan digest and config dir.
+
+```text
+usage: github-yaml plans unpack [flags]
+  -digest string
+    	the approved plan digest, 64 hex (the summary's # digest: trailer)
+  -dir string
+    	config repository root (default ".")
+  -in string
+    	the bundle file to read
+  -secrets string
+    	where credentials come from: op (op run --env-file) or env (the environment); default env when CI=true and the env file is absent, else op
+```
+
 ## new
 
 write repos/R.yaml for a repository GitHub does not have yet.
@@ -413,6 +443,8 @@ usage: github-yaml <command> [flags]
   label-rename     rename a label on GitHub, then its key in repos/R.yaml
   state push       git mode: commit and push what a failed run left in .state/
   rekey            git mode: rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT
+  plans pack       seal .plans/ into one file encrypted with the state key
+  plans unpack     restore .plans/ from a sealed file, checking the plan digest and config dir
   new              write repos/R.yaml for a repository GitHub does not have yet
   adopt-check      check the adopt workflow's input and print the names to adopt
   watch-workflows  check that every ci.watch workflow is active

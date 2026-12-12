@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/TohaUA/github-yaml/internal/runner"
 	"github.com/TohaUA/github-yaml/internal/scaffold"
 )
 
@@ -430,5 +431,132 @@ func TestValidate_CIKindMismatch(t *testing.T) {
 	}
 	if code, _, errs := do("validate", "--dir", dir, "--ci-kind", "bogus"); code != 2 || !strings.Contains(errs, "--ci-kind") {
 		t.Fatalf("bogus kind: code %d err %q", code, errs)
+	}
+}
+
+// writePlansFixture writes a plan-all .plans/ in dir and returns its plan
+// digest (64 hex).
+func writePlansFixture(t *testing.T, dir string) string {
+	t.Helper()
+	summary := "repos/web: Plan: 0 to add, 1 to change, 0 to destroy. class=safe\n"
+	changes := "repos/web github_repository.this update after=" + strings.Repeat("a", 64) + "\n"
+	digest := runner.PlanDigest([]byte(summary), []byte(changes), nil)
+	for p, c := range map[string]string{
+		runner.SummaryFile: summary + "# digest: sha256:" + digest + "\n",
+		runner.ChangesFile: changes,
+		filepath.Join(".plans", "repos", "web.tfplan"): "opaque",
+	} {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return digest
+}
+
+// plans needs pack or unpack; unpack needs --digest; a missing state key
+// is a refusal (exit 1) that names the variable.
+func TestCmdPlans_Usage(t *testing.T) {
+	if code, _, errs := do("plans"); code != 2 || !strings.Contains(errs, "usage: github-yaml plans pack|unpack") {
+		t.Fatalf("plans: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "nope"); code != 2 || !strings.Contains(errs, "usage: github-yaml plans pack|unpack") {
+		t.Fatalf("plans nope: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "unpack", "--in", "f"); code != 2 || !strings.Contains(errs, "--digest HEX is required") {
+		t.Fatalf("unpack without --digest: code %d stderr %q", code, errs)
+	}
+	if code, _, errs := do("plans", "pack"); code != 2 || !strings.Contains(errs, "--out FILE is required") {
+		t.Fatalf("pack without --out: code %d stderr %q", code, errs)
+	}
+}
+
+// plansOnlyKeyEnv clears every credential but the state key, which it sets
+// to key ("" leaves it unset too): plans pack and unpack need nothing else.
+func plansOnlyKeyEnv(t *testing.T, key string) {
+	t.Helper()
+	for _, k := range []string{"GITHUB_YAML_IN_OP", "CI", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE", runner.EnvStateKeyNext} {
+		t.Setenv(k, "")
+	}
+	t.Setenv(runner.EnvStateKey, key)
+}
+
+// plansTrees is a config of every kind and state mode.
+func plansTrees(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"user/s3":  userTree(t),
+		"user/git": privateUserTree(t, map[string]string{}, ""),
+		"org/s3":   writeTree(t, map[string]string{}),
+		"org/git":  orgGitTree(t),
+	}
+}
+
+// With no state key, pack and unpack refuse (exit 1) naming
+// GITHUB_YAML_STATE_KEY, in every kind and state mode, before op or any
+// other credential is asked for; pack writes no --out.
+func TestCmdPlans_NoStateKey(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	plansOnlyKeyEnv(t, "")
+	for name, dir := range plansTrees(t) {
+		digest := writePlansFixture(t, dir)
+		out := filepath.Join(t.TempDir(), "plans.bin")
+		code, _, errs := do("plans", "pack", "--out", out, "--dir", dir, "--secrets", "env")
+		if code != 1 || !strings.Contains(errs, "plans pack: "+runner.EnvStateKey) {
+			t.Errorf("%s pack: code %d stderr %q", name, code, errs)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%s: pack wrote --out without a key", name)
+		}
+		if err := os.WriteFile(out, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, _, errs = do("plans", "unpack", "--in", out, "--digest", digest, "--dir", dir, "--secrets", "env")
+		if code != 1 || !strings.Contains(errs, "plans unpack: "+runner.EnvStateKey) {
+			t.Errorf("%s unpack: code %d stderr %q", name, code, errs)
+		}
+	}
+	if ran() {
+		t.Error("op ran")
+	}
+}
+
+// With only the state key in the environment, pack then unpack (after the
+// plans are gone) restores .plans in every kind and state mode; unpack with
+// another digest refuses (exit 1).
+func TestCmdPlans_RoundTrip(t *testing.T) {
+	ran := fakeOpOnPath(t)
+	plansOnlyKeyEnv(t, "k1:"+strings.Repeat("p", 32))
+	for name, dir := range plansTrees(t) {
+		digest := writePlansFixture(t, dir)
+		want, err := os.ReadFile(filepath.Join(dir, runner.SummaryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "plans.bin")
+		if code, so, errs := do("plans", "pack", "--out", out, "--dir", dir, "--secrets", "env"); code != 0 || so != "" || errs != "" {
+			t.Errorf("%s pack: code %d stdout %q stderr %q", name, code, so, errs)
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, ".plans")); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errs := do("plans", "unpack", "--in", out, "--digest", strings.Repeat("0", 64), "--dir", dir, "--secrets", "env"); code != 1 || !strings.Contains(errs, "plans unpack: plan digest") {
+			t.Errorf("%s unpack, wrong digest: code %d stderr %q", name, code, errs)
+		}
+		if code, so, errs := do("plans", "unpack", "--in", out, "--digest", digest, "--dir", dir, "--secrets", "env"); code != 0 || so != "" || errs != "" {
+			t.Errorf("%s unpack: code %d stdout %q stderr %q", name, code, so, errs)
+			continue
+		}
+		got, err := os.ReadFile(filepath.Join(dir, runner.SummaryFile))
+		if err != nil || string(got) != string(want) {
+			t.Errorf("%s: summary after unpack: %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if ran() {
+		t.Error("op ran")
 	}
 }

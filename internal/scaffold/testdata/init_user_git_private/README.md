@@ -690,7 +690,10 @@ table, the adopt flow, the digest) is
   not see GitHub App installations: no GitHub App with Contents or Workflows
   write may be installed on this repository or the state repository.
   Dependabot runs get no Actions secrets, so they only validate.
-- **Plan** (read PAT): `validate`, then `plan-all --classify`. The log shows
+- **Plan** (read PAT): `validate`, then `plan-all --classify`; a pull
+  request plans only the stacks its changed files feed (`changed --base
+  HEAD^1`), and pushes, dispatches and the daily run plan every stack. The
+  log shows
   stack names, counts, class and gate results only, then
   `retries: <n>, waited: <d>` and `digest: sha256:<hex>`, and ends with
   `changes=<true|false> class=<safe|unsafe> digest=<hex>`. The digest is a
@@ -717,8 +720,12 @@ table, the adopt flow, the digest) is
   gh workflow run github-as-code.yml --ref main -f approve_digest=<hex>   # owner go
   ```
 
-  The apply job plans again and applies only when that plan's digest equals
-  the one approved (and, for any run, the plan job's), then runs
+  A run's first apply unpacks the plans the plan job saved (sealed with
+  the state key, refused unless their digest is the plan job's). A re-run
+  of the apply job alone, or any run while this repository is public,
+  plans again instead and applies only when that plan's digest equals the
+  plan job's. Either way it applies only the digest approved, when one is
+  given, then runs
   `apply-all` with the write PAT. It pushes the state in a final step that
   always runs; see "After exit 75" (`state not pushed`) when that step fails.
   With `ci.unsafe: auto` in `github-yaml.yaml` (then `go tool github-yaml

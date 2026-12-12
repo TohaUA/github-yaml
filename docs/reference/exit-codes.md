@@ -22,6 +22,8 @@ A command not listed here never exits 1.
 | `plan-all` | a --require gate failed |
 | `dependabot` | the repository's Dependabot file is unmanaged |
 | `rekey` | a state file failed to rekey (failed= is not 0) |
+| `plans pack` | the plans could not be sealed (no state key, or a file could not be read or written) |
+| `plans unpack` | the file was refused (wrong key, another config dir, another digest, or .plans/ not empty); nothing was written |
 | `new` | the repository exists on GitHub, its name resolves to another repository, or repos/ has it (in any case) |
 | `adopt-check` | it refuses a name |
 | `watch-workflows` | a watched workflow is not active |

@@ -198,3 +198,23 @@ func TestAffected_ImportsPathIgnored(t *testing.T) {
 		}
 	}
 }
+
+// dependabot-policy.yaml feeds every repo stack's plan, so a pull request
+// that edits only it plans them all (and the org stack of an org config).
+func TestAffected_DependabotPolicyAffectsEveryRepoStack(t *testing.T) {
+	diff := []string{"M\tdependabot-policy.yaml"}
+	got, err := Affected(diff, repos, "user", noMarkers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := r("a", "b", "c"); !reflect.DeepEqual(got, want) {
+		t.Errorf("user: got %+v, want %+v", got, want)
+	}
+	got, err = Affected(diff, repos, "org", noMarkers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := org(r("a", "b", "c")); !reflect.DeepEqual(got, want) {
+		t.Errorf("org: got %+v, want %+v", got, want)
+	}
+}

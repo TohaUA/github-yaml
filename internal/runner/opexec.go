@@ -161,7 +161,13 @@ func requiredEnv(cfg config.Config) []string {
 // no OpenTofu at all; both only clone and push the state branch with
 // GITHUB_TOKEN and read the state repository's visibility with it. An org
 // can then rotate its state key, or recover a push, in CI without its App.
+// `plans pack` and `plans unpack` need nothing here in any kind or state
+// mode: they touch neither GitHub nor the state, and read the state key
+// themselves, refusing (exit 1, naming the variable) when it is missing.
 func requiredEnvFor(cfg config.Config, cmd string) []string {
+	if cmd == "plans pack" || cmd == "plans unpack" {
+		return nil
+	}
 	if cfg.Kind == "org" && cfg.StateMode() == config.StateGit && (cmd == "rekey" || cmd == "state push") {
 		return []string{"GITHUB_TOKEN", EnvStateKey}
 	}

@@ -31,6 +31,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "state" {
 		return cmdState(args[1:], stdout, stderr)
 	}
+	// plans, plans -h and plans <other> keep cmdPlans's own answers.
+	if len(args) > 0 && args[0] == "plans" {
+		return cmdPlans(args[1:], stdout, stderr)
+	}
 	fmt.Fprintln(stderr, usageText())
 	return exitError
 }

@@ -208,6 +208,12 @@ func TestRegistry_FindingsMatchSource(t *testing.T) {
 		src["state push"] = true
 		delete(src, "state")
 	}
+	// cmdPlans serves `plans pack` and `plans unpack`.
+	if src["plans"] {
+		src["plans pack"] = true
+		src["plans unpack"] = true
+		delete(src, "plans")
+	}
 	var want, got []string
 	for n := range src {
 		want = append(want, n)

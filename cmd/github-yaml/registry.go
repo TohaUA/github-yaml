@@ -54,6 +54,16 @@ func init() {
 			}},
 		{Name: "rekey", Summary: "git mode: rewrite every state file with GITHUB_YAML_STATE_KEY_NEXT",
 			Findings: "a state file failed to rekey (failed= is not 0)", Run: cmdRekey},
+		{Name: "plans pack", Summary: "seal .plans/ into one file encrypted with the state key",
+			Findings: "the plans could not be sealed (no state key, or a file could not be read or written)",
+			Run: func(args []string, stdout, stderr io.Writer) int {
+				return cmdPlans(append([]string{"pack"}, args...), stdout, stderr)
+			}},
+		{Name: "plans unpack", Summary: "restore .plans/ from a sealed file, checking the plan digest and config dir",
+			Findings: "the file was refused (wrong key, another config dir, another digest, or .plans/ not empty); nothing was written",
+			Run: func(args []string, stdout, stderr io.Writer) int {
+				return cmdPlans(append([]string{"unpack"}, args...), stdout, stderr)
+			}},
 		{Name: "new", Summary: "write repos/R.yaml for a repository GitHub does not have yet",
 			Findings: "the repository exists on GitHub, its name resolves to another repository, or repos/ has it (in any case)", Run: cmdNew},
 		{Name: "adopt-check", Summary: "check the adopt workflow's input and print the names to adopt",
