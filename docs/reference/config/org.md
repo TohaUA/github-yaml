@@ -16,7 +16,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `settings` | object | `{}` | Organization settings (github_organization_settings). Absent = {}: every setting takes the provider default, which may differ from the live value. |
+| `settings` | object | `{}` | Organization settings (github_organization_settings). Absent = {}: every setting takes the provider default, which may differ from the live value. Every argument of github_organization_settings (provider integrations/github, locked version) except billing_email, keys verbatim. An absent key takes the provider default, which may differ from the live value: list every key (github-yaml export does). |
 | `settings.advanced_security_enabled_for_new_repositories` | boolean | `null` | Whether GitHub Advanced Security is turned on for new repositories. Absent = false, the provider default. |
 | `settings.blog` | string | `null` | Blog URL on the organization profile. Absent = not set (the provider default). |
 | `settings.company` | string | `null` | Company name on the organization profile. Absent = not set (the provider default). |
@@ -47,7 +47,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `actions` | object | `{}` | Actions policy of the organization (github_actions_organization_permissions). Absent = enabled_repositories all and allowed_actions all, the module defaults. |
+| `actions` | object | `{}` | Actions policy of the organization (github_actions_organization_permissions). Absent = enabled_repositories all and allowed_actions all, the module defaults. enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected. |
 | `actions.enabled_repositories` | one of `all`, `none`, `selected` | `all` | Which repositories may run GitHub Actions: all, none or selected. Absent = all, the module default. The repository list of selected is not modeled and stays as GitHub has it; a plan that switches to selected, or changes the setting while it is selected with no repositories, fails: set it on GitHub, then re-export. |
 | `actions.allowed_actions` | one of `all`, `local_only`, `selected` | `all` | Which actions may run: all, local_only or selected (the allow-list in selected). Absent = all, the module default. Not sent when enabled_repositories is none. |
 | `actions.selected` | object or null | `null` | The allow-list. Required with allowed_actions selected; the plan refuses it with any other allowed_actions. |
@@ -59,6 +59,6 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `oidc` | object | `{}` | Actions OIDC token claims of the organization: subject_claims through OpenTofu (github_actions_organization_oidc_subject_claim_customization_template), custom_properties through the REST step after it. Absent = {}: neither is managed. |
+| `oidc` | object | `{}` | Actions OIDC token claims of the organization: subject_claims through OpenTofu (github_actions_organization_oidc_subject_claim_customization_template), custom_properties through the REST step after it. Absent = {}: neither is managed. Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are. |
 | `oidc.custom_properties` | array of string | not managed | Custom properties included in every Actions OIDC token as repo_property_<name> claims (the organization's inclusion list, applied by the REST step after OpenTofu). Each must be defined in org/custom-properties.yaml, spelled as there. [] removes every organization inclusion. |
 | `oidc.subject_claims` | array of string | `null` | The organization's OIDC subject (sub) claim template, in order (github_actions_organization_oidc_subject_claim_customization_template include_claim_keys). A repo_property_<name> key must name a property custom_properties lists (properties included only at the enterprise level are not supported here yet). Removing the key forgets the template: GitHub keeps it as it is. |

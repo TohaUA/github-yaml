@@ -328,16 +328,18 @@ func (s cfgSchema) typeAlts(n *jobj) (string, int, error) {
 	return strings.Join(types, " or "), len(types), nil
 }
 
-// description is the key's own description, else its $def's.
+// description is the key's own description followed by its $def's, so a
+// key that says how it is used here keeps what its $def says of the type.
 func (s cfgSchema) description(n *jobj) (string, error) {
-	if d := n.str("description"); d != "" {
-		return d, nil
-	}
+	own := n.str("description")
 	r, err := s.resolve(n)
 	if err != nil {
 		return "", err
 	}
-	return r.str("description"), nil
+	if r == n {
+		return own, nil
+	}
+	return strings.TrimSpace(own + " " + r.str("description")), nil
 }
 
 // --- module defaults ---

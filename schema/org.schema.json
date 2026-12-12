@@ -140,7 +140,7 @@
       }
     },
     "actions": {
-      "description": "github_actions_organization_permissions. enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected.",
+      "description": "enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -189,7 +189,6 @@
       }
     },
     "actions_selected": {
-      "description": "Allow-list, used only when allowed_actions is selected.",
       "type": [
         "object",
         "null"
@@ -217,7 +216,7 @@
       }
     },
     "oidc": {
-      "description": "Actions OIDC token claims. Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are.",
+      "description": "Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

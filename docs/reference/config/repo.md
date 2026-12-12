@@ -55,7 +55,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `fork` | object or null | `null` | Create-only: the public repository this repository is forked from. Absent or null = not a fork. Per repository: validate refuses it in defaults.yaml, together with template, and with an effective visibility other than public. |
+| `fork` | object or null | `null` | Create-only: the public repository this repository is forked from. Absent or null = not a fork. Per repository: validate refuses it in defaults.yaml, together with template, and with an effective visibility other than public. A fork of a public repository is public; an existing fork stays a fork. |
 | `fork.owner` | string | required | Owner (user or organization) of the parent repository. |
 | `fork.repo` | string | required | Name of the parent repository. |
 | `fork.sync` | one of `mirror`, `pr`, `off` | `off` | How the fork follows its parent: mirror (merge upstream into the default branch), pr (a pull request from upstream's default branch) or off. Stored and validated; nothing reads it until the fork-sync command exists. |
@@ -125,7 +125,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | `actions.allowed` | one of `all`, `local_only`, `selected` | `all` | Which actions and reusable workflows may run: all, local_only (the owner's own only) or selected (the allow-list in selected). Absent = all. Sent only while enabled is true. |
 | `actions.default_token` | one of `read`, `write` | `read` | Default permissions of GITHUB_TOKEN in workflows: read or write (github_workflow_repository_permissions). Absent = read. |
 | `actions.can_approve_prs` | boolean | `false` | Let GitHub Actions workflows create and approve pull requests. Absent = false. |
-| `actions.selected` | object or null | `null` | Allow-list for allowed: selected, sent only while enabled is true. Absent or null = no allow-list sent. validate refuses it unless the effective allowed is selected. |
+| `actions.selected` | object or null | `null` | Allow-list for allowed: selected, sent only while enabled is true. Absent or null = no allow-list sent. validate refuses it unless the effective allowed is selected. validate checks allowed on the merged config, since it may come from defaults.yaml. |
 | `actions.selected.github_owned_allowed` | boolean | required | Allow actions created by GitHub. Required in the allow-list. |
 | `actions.selected.verified_allowed` | boolean | `false` | Allow actions from Marketplace verified creators. Absent = false. |
 | `actions.selected.patterns_allowed` | array of string | `[]` | Further actions and reusable workflows to allow, as GitHub's owner/repository patterns (for example acme-org/*). Absent = []. |
@@ -134,7 +134,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `pages` | object or null | `null` | GitHub Pages site. Merged one level deep with defaults.yaml. null, or absent from both files, = not managed: a live site is left as it is. |
+| `pages` | object or null | `null` | GitHub Pages site. Merged one level deep with defaults.yaml. null, or absent from both files, = not managed: a live site is left as it is. github-yaml export always writes null and reports a live site as unsupported. A non-null value is one github_repository_pages, imported on the next plan when the site exists. Removing it from the YAML (or setting it to null) forgets the resource and leaves the site. source_branch only with build_type: legacy (the default build_type is workflow). |
 | `pages.build_type` | one of `legacy`, `workflow` | `workflow` | How the site is built: legacy (from a branch) or workflow (by a GitHub Actions workflow). Absent = workflow. |
 | `pages.source_branch` | string or null | `null` | Branch a legacy site is built from; the source is sent only when this is set. validate requires it when build_type is legacy and refuses it when build_type is workflow. |
 | `pages.source_path` | string or null | `null` | Directory in source_branch the site is built from. Sent only with source_branch. Absent = null. |
@@ -155,7 +155,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | `rulesets.*.bypass.[].actor_type` | one of `RepositoryRole`, `Team`, `Integration`, `OrganizationAdmin`, `DeployKey`, `EnterpriseOwner`, `User` | required | Kind of actor that may bypass the ruleset. |
 | `rulesets.*.bypass.[].actor_id` | integer | `null` | ID of the actor (for example a repository role, team or GitHub App ID), as GitHub reports it. Absent = not sent. |
 | `rulesets.*.bypass.[].mode` | one of `always`, `pull_request`, `exempt` | `null` | When the actor may bypass: always, pull_request (only through a pull request) or exempt. The provider's bypass_mode. |
-| `rulesets.*.rules` | object | `null` | The rules of the ruleset. Absent or null = no rule set; a rule left unset is not sent. |
+| `rulesets.*.rules` | object | `null` | The rules of the ruleset. Absent or null = {}: every rule below is unset. A rule left unset is not sent, so GitHub has it off; the rules github-yaml does not model are kept as GitHub has them (the module ignores changes to them). |
 | `rulesets.*.rules.creation` | boolean | `null` | Only bypass actors may create matching refs. Absent = not sent. |
 | `rulesets.*.rules.update` | boolean | `null` | Only bypass actors may update matching refs. Absent = not sent. |
 | `rulesets.*.rules.update_allows_fetch_and_merge` | boolean | `null` | Option of the update rule: a matching branch may still pull changes from its upstream repository. Matters only with update: true. Absent = not sent. |
@@ -200,11 +200,11 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `access` | object or null | `null` | Collaborators and teams with access to the repository, managed authoritatively (github_repository_collaborators). collaborators and teams are each merged by key with defaults.yaml. null, or absent from both files, = not managed; a repo-file null overrides defaults.yaml. |
+| `access` | object or null | `null` | Collaborators and teams with access to the repository, managed authoritatively (github_repository_collaborators). collaborators and teams are each merged by key with defaults.yaml. null, or absent from both files, = not managed; a repo-file null overrides defaults.yaml. {} sub-maps = authoritative empty. |
 | `access.collaborators` | map of (string or null) | `null` | login -> permission. User owners: GitHub only knows push. |
-| `access.collaborators.*` | string or null |  | Permission of the collaborator whose login is the key. null removes a defaults.yaml entry. |
+| `access.collaborators.*` | string or null |  | Permission of the collaborator whose login is the key. null removes a defaults.yaml entry. pull, triage, push, maintain, admin or a custom role name. |
 | `access.teams` | map of (string or null) | `null` | team slug -> permission. Orgs only. |
-| `access.teams.*` | string or null |  | Permission of the team whose slug is the key. null removes a defaults.yaml entry. |
+| `access.teams.*` | string or null |  | Permission of the team whose slug is the key. null removes a defaults.yaml entry. pull, triage, push, maintain, admin or a custom role name. |
 
 ## deploy_keys
 
@@ -220,7 +220,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `variables` | map of (string or null) | `{}` | Actions variable name -> value. GitHub stores names uppercase, so a name must be uppercase to meet its live variable. |
-| `variables.*` | string or null |  | Value of the Actions variable named by its key (github_actions_variable). null removes a defaults.yaml entry. |
+| `variables.*` | string or null |  | Value of the Actions variable named by its key (github_actions_variable). null removes a defaults.yaml entry. Non-secret value. |
 
 ## environments
 
@@ -236,7 +236,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `environment_branch_patterns` | map of (array of string or null) | `{}` | environment name -> branch patterns. |
-| `environment_branch_patterns.*` | array of string or null |  | Branch patterns that may deploy to the environment named by its key, one github_repository_environment_deployment_policy each. validate allows them only for an environment with branch_policy: custom. |
+| `environment_branch_patterns.*` | array of string or null |  | Branch patterns that may deploy to the environment named by its key, one github_repository_environment_deployment_policy each. validate allows them only for an environment with branch_policy: custom. null removes a defaults.yaml entry. |
 
 ## labels
 
@@ -251,7 +251,7 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `community` | object or null | not managed | Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply. null, or absent from both files, = none managed. |
+| `community` | object or null | not managed | Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply (the API step). null, or absent from both files, = none managed. Merged one level deep with defaults.yaml. Absent or null key = not managed (a repo-file null opts out of defaults.yaml). Ignored for an archived repository. |
 | `community.fork_pr_approval` | one of `first_time_contributors_new_to_github`, `first_time_contributors`, `all_external_contributors`, `null` | not managed | Public repositories only. Which fork pull requests need a maintainer's approval before their workflows run (REST approval_policy). |
 | `community.private_vulnerability_reporting` | boolean or null | not managed | Public repositories only. Private vulnerability reporting on (true) or off (false). |
 | `community.pull_request_creation` | one of `all`, `collaborators_only`, `null` | not managed | Public repositories only. Who can open pull requests (REST pull_request_creation_policy). |
@@ -269,4 +269,4 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `custom_properties` | map of (string or boolean or array of string or null) | `{}` | Orgs only. Custom property name (defined in org/custom-properties.yaml) -> value. Merged by key: defaults.yaml, then the repo file; null removes a defaults.yaml value. A string, url, single_select or true_false property takes one value; multi_select always takes a list, even of one. true_false takes the strings "true"/"false" or the YAML booleans true/false. Authoritative while org/custom-properties.yaml exists: a live value of a property it defines that is not set here is cleared (--classify reason property-cleared); GitHub cannot clear a required property, so a live value of one that is neither set here nor its default_value fails the plan. |
-| `custom_properties.*` | string or boolean or array of string or null |  | Value of the custom property named by its key (github_repository_custom_property). null removes a defaults.yaml value; a value the state holds that the YAML drops is deleted on GitHub. |
+| `custom_properties.*` | string or boolean or array of string or null |  | Value of the custom property named by its key (github_repository_custom_property). null removes a defaults.yaml value; a value the state holds that the YAML drops is deleted on GitHub. One value (a string or a boolean), a list of values (multi_select), or null. Values: printable ASCII except the double quote (GitHub docs, github/docs@65078419f0c9041fbb2540a2d561b490af7d558c, data/reusables/repositories/custom-property-allowed-characters.md). |

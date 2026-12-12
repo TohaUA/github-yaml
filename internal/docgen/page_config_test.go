@@ -233,3 +233,32 @@ func TestConfigPages_TypeTextParenthesizesElements(t *testing.T) {
 		t.Errorf("enum element: %q, want %q", got, want)
 	}
 }
+
+// A key with its own description and a $ref renders both, the key's first,
+// so the $def's text is not hidden behind the key's.
+func TestConfigPages_DescriptionKeepsDefText(t *testing.T) {
+	doc, err := decodeOrdered([]byte(`{"properties": {
+		"both": {"description": "Key text.", "$ref": "#/$defs/d"},
+		"ref": {"$ref": "#/$defs/d"},
+		"own": {"description": "Own text."},
+		"bare": {"$ref": "#/$defs/e"}
+	}, "$defs": {"d": {"description": "Def text.", "type": "object"}, "e": {"type": "object"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfgSchema{doc: doc, defs: doc.obj("$defs")}
+	for key, want := range map[string]string{
+		"both": "Key text. Def text.",
+		"ref":  "Def text.",
+		"own":  "Own text.",
+		"bare": "",
+	} {
+		got, err := s.description(doc.obj("properties").obj(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+}

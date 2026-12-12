@@ -157,7 +157,7 @@
       }
     },
     "community": {
-      "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply. null, or absent from both files, = none managed.",
+      "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply (the API step). null, or absent from both files, = none managed.",
       "$ref": "#/$defs/community"
     },
     "runner_group": {
@@ -197,7 +197,7 @@
       }
     },
     "community": {
-      "description": "Outside-contributor settings the provider has no resource for; github-yaml sets them through the GitHub REST API after the OpenTofu apply (the API step). Merged one level deep with defaults.yaml. Absent or null key = not managed (a repo-file null opts out of defaults.yaml); community: null = none managed. Ignored for an archived repository.",
+      "description": "Merged one level deep with defaults.yaml. Absent or null key = not managed (a repo-file null opts out of defaults.yaml). Ignored for an archived repository.",
       "type": [
         "object",
         "null"
@@ -242,7 +242,6 @@
       }
     },
     "template": {
-      "description": "Create-only: the template the repository is generated from. null = none. Per repository: not allowed in defaults.yaml.",
       "type": [
         "object",
         "null"
@@ -268,7 +267,7 @@
       ]
     },
     "fork": {
-      "description": "Create-only: the public repository this one is forked from (a fork of a public repository is public). null = none; an existing fork stays a fork. Per repository: not allowed in defaults.yaml.",
+      "description": "A fork of a public repository is public; an existing fork stays a fork.",
       "type": [
         "object",
         "null"
@@ -448,7 +447,7 @@
       }
     },
     "actions_selected": {
-      "description": "Allow-list for allowed: selected (checked on the merged config, since allowed may come from defaults.yaml). null = no allow-list sent.",
+      "description": "validate checks allowed on the merged config, since it may come from defaults.yaml.",
       "type": [
         "object",
         "null"
@@ -476,7 +475,7 @@
       ]
     },
     "pages": {
-      "description": "null = not managed: a live Pages site is left as it is. github-yaml export always writes null and reports a live site as unsupported. A non-null value is one github_repository_pages, imported on the next plan when the site exists. Removing it from the YAML (or setting it to null) forgets the resource and leaves the site. source_branch only with build_type: legacy (the default build_type is workflow).",
+      "description": "github-yaml export always writes null and reports a live site as unsupported. A non-null value is one github_repository_pages, imported on the next plan when the site exists. Removing it from the YAML (or setting it to null) forgets the resource and leaves the site. source_branch only with build_type: legacy (the default build_type is workflow).",
       "type": [
         "object",
         "null"
@@ -514,7 +513,6 @@
       }
     },
     "ruleset": {
-      "description": "null removes a defaults.yaml entry.",
       "type": [
         "object",
         "null"
@@ -558,7 +556,7 @@
           }
         },
         "rules": {
-          "description": "The rules of the ruleset. Absent or null = no rule set; a rule left unset is not sent.",
+          "description": "The rules of the ruleset. Absent or null = {}: every rule below is unset. A rule left unset is not sent, so GitHub has it off; the rules github-yaml does not model are kept as GitHub has them (the module ignores changes to them).",
           "$ref": "#/$defs/ruleset_rules"
         }
       }
@@ -702,7 +700,6 @@
       ]
     },
     "branch_protection": {
-      "description": "Classic branch protection (adoption only). null removes a defaults.yaml entry.",
       "type": [
         "object",
         "null"
@@ -780,7 +777,7 @@
       }
     },
     "access": {
-      "description": "null = not managed; {} sub-maps = authoritative empty.",
+      "description": "{} sub-maps = authoritative empty.",
       "type": [
         "object",
         "null"
@@ -806,7 +803,7 @@
       }
     },
     "permission": {
-      "description": "pull, triage, push, maintain, admin or a custom role name. null removes a defaults.yaml entry.",
+      "description": "pull, triage, push, maintain, admin or a custom role name.",
       "type": [
         "string",
         "null"
@@ -814,7 +811,6 @@
       "minLength": 1
     },
     "deploy_key": {
-      "description": "null removes a defaults.yaml entry.",
       "type": [
         "object",
         "null"
@@ -835,14 +831,13 @@
       ]
     },
     "variable": {
-      "description": "Non-secret value. null removes a defaults.yaml entry.",
+      "description": "Non-secret value.",
       "type": [
         "string",
         "null"
       ]
     },
     "environment": {
-      "description": "null removes a defaults.yaml entry.",
       "type": [
         "object",
         "null"
@@ -865,7 +860,6 @@
       }
     },
     "label": {
-      "description": "null removes a defaults.yaml entry.",
       "type": [
         "object",
         "null"
@@ -887,7 +881,7 @@
       ]
     },
     "branch_patterns": {
-      "description": "Only for an environment with branch_policy: custom. null removes a defaults.yaml entry.",
+      "description": "null removes a defaults.yaml entry.",
       "type": [
         "array",
         "null"

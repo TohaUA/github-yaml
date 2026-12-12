@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/org-rulesets.schema.json",
   "title": "github-yaml org/rulesets.yaml",
-  "description": "Orgs only. Organization ruleset name -> ruleset, for branch and tag rulesets. The file is optional; when present (even as {}) it is authoritative over the rulesets github-yaml can manage: a live branch or tag organization ruleset that it does not list fails the org plan, and a ruleset removed from it is deleted on GitHub. Push and enterprise-level rulesets, and branch or tag rulesets github-yaml cannot manage (see ruleset_rules), are not managed (reported in unsupported.txt), and a name here may not equal one of theirs ignoring case. Each ruleset selects repositories with exactly one of repositories.properties (custom property values; the properties must be defined in org/custom-properties.yaml) or repositories.names (name patterns). GitHub requires org ruleset names to be unique ignoring case (verified against the GitHub REST API on 2026-12-05): two names that differ only in case fail the org plan, and so does a name that differs from a live ruleset's only in case (use the live spelling).",
+  "description": "Orgs only. Organization ruleset name -> ruleset, for branch and tag rulesets. The file is optional; when present (even as {}) it is authoritative over the rulesets github-yaml can manage: a live branch or tag organization ruleset that it does not list fails the org plan, and a ruleset removed from it is deleted on GitHub. Push and enterprise-level rulesets, and branch or tag rulesets github-yaml cannot manage (see rules), are not managed (reported in unsupported.txt), and a name here may not equal one of theirs ignoring case. Each ruleset selects repositories with exactly one of repositories.properties (custom property values; the properties must be defined in org/custom-properties.yaml) or repositories.names (name patterns). GitHub requires org ruleset names to be unique ignoring case (verified against the GitHub REST API on 2026-12-05): two names that differ only in case fail the org plan, and so does a name that differs from a live ruleset's only in case (use the live spelling).",
   "type": "object",
   "additionalProperties": {
     "description": "One organization ruleset (github_organization_ruleset), named by its key. Removing it from the file deletes it on GitHub.",
@@ -53,7 +53,7 @@
           }
         },
         "rules": {
-          "description": "The rules of the ruleset. Absent = no rule set; a rule left unset is not sent.",
+          "description": "The rules of the ruleset. Absent = {}: every rule below is unset. A rule left unset is not sent, so GitHub has it off; the rules github-yaml does not model are kept as GitHub has them (the module ignores changes to them).",
           "$ref": "#/$defs/ruleset_rules"
         },
         "repositories": {
@@ -63,7 +63,7 @@
       }
     },
     "repositories": {
-      "description": "Exactly one of properties or names (github-yaml validate and the org module check it).",
+      "description": "github-yaml validate and the org module check that exactly one is set.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -78,7 +78,7 @@
       }
     },
     "property_selection": {
-      "description": "Repositories by custom property value (source custom). include: every property must match; exclude: any property matching leaves the repository out. Each is an ordered list, sent to GitHub in this order: GitHub keeps the order sent (verified against the GitHub REST API on 2026-12-05), and export writes GitHub's order, so a list in another order plans a reorder. A property is listed at most once in include and once in exclude (github-yaml validate checks it). Property names must be spelled exactly as in org/custom-properties.yaml: GitHub matches a condition's property name exactly (verified against the GitHub REST API on 2026-12-05).",
+      "description": "include: every property must match; exclude: any property matching leaves the repository out. Each is an ordered list, sent to GitHub in this order: GitHub keeps the order sent (verified against the GitHub REST API on 2026-12-05), and export writes GitHub's order, so a list in another order plans a reorder. A property is listed at most once in include and once in exclude (github-yaml validate checks it). Property names must be spelled exactly as in org/custom-properties.yaml: GitHub matches a condition's property name exactly (verified against the GitHub REST API on 2026-12-05).",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -125,7 +125,7 @@
       }
     },
     "name_selection": {
-      "description": "Repositories by name pattern (~ALL is every repository). exclude defaults to []; protected (prevent renaming the selected repositories) to false.",
+      "description": "~ALL is every repository. exclude defaults to []; protected (prevent renaming the selected repositories) to false.",
       "type": "object",
       "additionalProperties": false,
       "required": [
