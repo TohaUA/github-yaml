@@ -8,6 +8,7 @@
     "pattern": "^[A-Za-z0-9_$#-]{1,75}$"
   },
   "additionalProperties": {
+    "description": "One organization-level custom property definition (github_organization_custom_properties), named by its key. Removing it from the file deletes the definition on GitHub, which clears that property's values on every repository.",
     "$ref": "#/$defs/custom_property"
   },
   "$defs": {
@@ -19,6 +20,7 @@
       ],
       "properties": {
         "value_type": {
+          "description": "The kind of value: string, single_select, multi_select, true_false or url. A change deletes and recreates the definition (GitHub cannot change a type in place), which clears its values on every repository until the repo stacks set them again.",
           "enum": [
             "string",
             "single_select",
@@ -46,6 +48,7 @@
           "$ref": "#/$defs/value"
         },
         "description": {
+          "description": "Text GitHub shows for the property. Absent = \"\", what GitHub reports for a definition without one, so an exported file that omits it plans no change.",
           "type": "string"
         },
         "values_editable_by": {
@@ -64,6 +67,7 @@
             ],
             "properties": {
               "value_type": {
+                "description": "single_select or multi_select: allowed_values is required; the other types refuse it.",
                 "enum": [
                   "single_select",
                   "multi_select"
@@ -78,7 +82,10 @@
           },
           "else": {
             "properties": {
-              "allowed_values": false
+              "allowed_values": {
+                "description": "Not allowed for string, true_false and url.",
+                "not": {}
+              }
             }
           }
         },
@@ -90,9 +97,11 @@
             ],
             "properties": {
               "required": {
+                "description": "required: true on a string, single_select or url property needs default_value.",
                 "const": true
               },
               "value_type": {
+                "description": "string, single_select or url: with required: true, default_value is required.",
                 "enum": [
                   "string",
                   "single_select",
@@ -114,13 +123,17 @@
             ],
             "properties": {
               "required": {
+                "description": "Only required: true allows default_value.",
                 "const": true
               }
             }
           },
           "else": {
             "properties": {
-              "default_value": false
+              "default_value": {
+                "description": "Not allowed unless required is true: GitHub refuses a default for a property that is not required.",
+                "not": {}
+              }
             }
           }
         },
@@ -131,6 +144,7 @@
             ],
             "properties": {
               "value_type": {
+                "description": "true_false or multi_select: required must be false and default_value is not allowed.",
                 "enum": [
                   "true_false",
                   "multi_select"
@@ -141,9 +155,13 @@
           "then": {
             "properties": {
               "required": {
+                "description": "Must be false for true_false and multi_select, which cannot have the default_value GitHub needs for a required property.",
                 "const": false
               },
-              "default_value": false
+              "default_value": {
+                "description": "Not allowed for true_false and multi_select: provider integrations/github v6.13.0 reads such a default back as empty, so every plan would update it.",
+                "not": {}
+              }
             }
           }
         }

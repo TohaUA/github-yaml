@@ -166,6 +166,11 @@ func TestConfigPages_ModuleDefault(t *testing.T) {
 		{"repo", "dependabot.ecosystems", "required"}, // required when dependabot is set
 		{"org", "protected_admins", "`[]`"},           // variable default
 		{"org", "settings", "`{}`"},
+		{"org", "oidc", "`{}`"},
+		{"org", "oidc.subject_claims", "`null`"},
+		{"org", "oidc.custom_properties", "not managed"}, // API step, not the module
+		{"custom-properties", "*.required", "`false`"},
+		{"org-rulesets", "*.repositories", "required"},
 		{"members", "*", ""}, // a map element has no default
 		{"teams", "*.name", "required"},
 		{"runner-groups", "*.allows_public_repositories", "`false`"},

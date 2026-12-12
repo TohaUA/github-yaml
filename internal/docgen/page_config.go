@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,11 +41,13 @@ var configPages = []configPage{
 	{name: "dependabot-policy", schema: "schema/dependabot-policy.schema.json"},
 	{name: "repo", schema: "schema/repo.schema.json", module: repoModuleVars, vars: map[string]string{"": "config"}},
 	{name: "org", schema: "schema/org.schema.json", module: orgModuleVars, vars: map[string]string{
-		"protected_admins": "protected_admins", "settings": "settings", "actions": "actions",
+		"protected_admins": "protected_admins", "settings": "settings", "actions": "actions", "oidc": "oidc",
 	}},
 	{name: "members", schema: "schema/members.schema.json", module: orgModuleVars, vars: map[string]string{"": "members"}},
 	{name: "teams", schema: "schema/teams.schema.json", module: orgModuleVars, vars: map[string]string{"": "teams"}},
 	{name: "runner-groups", schema: "schema/runner-groups.schema.json", module: orgModuleVars, vars: map[string]string{"": "runner_groups"}},
+	{name: "custom-properties", schema: "schema/custom-properties.schema.json", module: orgModuleVars, vars: map[string]string{"": "custom_properties"}},
+	{name: "org-rulesets", schema: "schema/org-rulesets.schema.json", module: orgModuleVars, vars: map[string]string{"": "rulesets"}},
 }
 
 // source is the page's header source: the schema, and the module file.
@@ -55,9 +58,13 @@ func (c configPage) source() string {
 	return c.schema + " and " + c.module
 }
 
-// apiStepSections are repo-file sections that internal/apistep applies
-// through the REST API, not the module: absent or null = not managed.
-var apiStepSections = []string{"community", "dependabot"}
+// apiStepKeys are, per page, the keys (dotted paths) that internal/apistep
+// applies through the REST API, not the module: absent or null = not
+// managed. A key covers every key below it.
+var apiStepKeys = map[string][]string{
+	"repo": {"community", "dependabot"},
+	"org":  {"oidc.custom_properties"},
+}
 
 func init() {
 	for _, c := range configPages {
@@ -494,9 +501,10 @@ func renderConfigPage(root string, c configPage) ([]byte, error) {
 			}
 			return "not set", nil
 		}
-		for _, sec := range apiStepSections {
-			if c.name == "repo" && r.path[0] == sec {
-				if r.required && len(r.path) > 1 {
+		for _, k := range apiStepKeys[c.name] {
+			key := strings.Split(k, ".")
+			if len(r.path) >= len(key) && slices.Equal(r.path[:len(key)], key) {
+				if r.required && len(r.path) > len(key) {
 					return "required", nil
 				}
 				return "not managed", nil
@@ -538,11 +546,17 @@ func renderConfigPage(root string, c configPage) ([]byte, error) {
 		b.WriteString("`required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does.")
 		if c.name == "repo" {
 			b.WriteString(" A key in `defaults.yaml` overrides the module default for every repository that is not archived; the repo file overrides both.")
-			secs := make([]string, len(apiStepSections))
-			for i, s := range apiStepSections {
+		}
+		if keys := apiStepKeys[c.name]; len(keys) > 0 {
+			secs := make([]string, len(keys))
+			for i, s := range keys {
 				secs[i] = code(s)
 			}
-			fmt.Fprintf(&b, " %s are applied through the GitHub REST API, not the module: absent means not managed.", strings.Join(secs, " and "))
+			verb := "is"
+			if len(keys) > 1 {
+				verb = "are"
+			}
+			fmt.Fprintf(&b, " %s %s applied through the GitHub REST API, not the module: absent means not managed.", strings.Join(secs, " and "), verb)
 		}
 		b.WriteString("\n")
 	}

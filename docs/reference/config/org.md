@@ -2,9 +2,9 @@
 
 # github-yaml org/org.yaml
 
-Organization settings, protected admins and Actions policy. billing_email is not in this file: it comes from TF_VAR_billing_email.
+Organization settings, protected admins, Actions policy and Actions OIDC claims. billing_email is not in this file: it comes from TF_VAR_billing_email.
 
-Key is the path below the document root: `*` stands for a map key, `[]` for a list element. Default is the default of the module variable in `terraform/modules/organization/variables.tf`, the value OpenTofu uses when the key is absent. `required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does.
+Key is the path below the document root: `*` stands for a map key, `[]` for a list element. Default is the default of the module variable in `terraform/modules/organization/variables.tf`, the value OpenTofu uses when the key is absent. `required` marks a key that must be set when its parent is; `null` means the module gets no value, and the Description says what that does. `oidc.custom_properties` is applied through the GitHub REST API, not the module: absent means not managed.
 
 ## protected_admins
 
@@ -54,3 +54,11 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 | `actions.selected.github_owned_allowed` | boolean | required | Whether GitHub-owned actions are allowed. Required. |
 | `actions.selected.verified_allowed` | boolean | `false` | Whether GitHub Marketplace actions from verified creators are allowed. Absent = false, the module default. |
 | `actions.selected.patterns_allowed` | array of string | `[]` | Patterns of more actions to allow; wildcards, tags and SHAs are allowed, for example acme-org/* or acme-org/tool@v1. Absent = [], the module default. |
+
+## oidc
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `oidc` | object | `{}` | Actions OIDC token claims of the organization: subject_claims through OpenTofu (github_actions_organization_oidc_subject_claim_customization_template), custom_properties through the REST step after it. Absent = {}: neither is managed. |
+| `oidc.custom_properties` | array of string | not managed | Custom properties included in every Actions OIDC token as repo_property_<name> claims (the organization's inclusion list, applied by the REST step after OpenTofu). Each must be defined in org/custom-properties.yaml, spelled as there. [] removes every organization inclusion. |
+| `oidc.subject_claims` | array of string | `null` | The organization's OIDC subject (sub) claim template, in order (github_actions_organization_oidc_subject_claim_customization_template include_claim_keys). A repo_property_<name> key must name a property custom_properties lists (properties included only at the enterprise level are not supported here yet). Removing the key forgets the template: GitHub keeps it as it is. |

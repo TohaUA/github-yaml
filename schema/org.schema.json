@@ -22,6 +22,7 @@
       "$ref": "#/$defs/actions"
     },
     "oidc": {
+      "description": "Actions OIDC token claims of the organization: subject_claims through OpenTofu (github_actions_organization_oidc_subject_claim_customization_template), custom_properties through the REST step after it. Absent = {}: neither is managed.",
       "$ref": "#/$defs/oidc"
     }
   },

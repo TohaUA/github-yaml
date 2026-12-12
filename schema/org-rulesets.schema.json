@@ -5,6 +5,7 @@
   "description": "Orgs only. Organization ruleset name -> ruleset, for branch and tag rulesets. The file is optional; when present (even as {}) it is authoritative over the rulesets github-yaml can manage: a live branch or tag organization ruleset that it does not list fails the org plan, and a ruleset removed from it is deleted on GitHub. Push and enterprise-level rulesets, and branch or tag rulesets github-yaml cannot manage (see ruleset_rules), are not managed (reported in unsupported.txt), and a name here may not equal one of theirs ignoring case. Each ruleset selects repositories with exactly one of repositories.properties (custom property values; the properties must be defined in org/custom-properties.yaml) or repositories.names (name patterns). GitHub requires org ruleset names to be unique ignoring case (verified against the GitHub REST API on 2026-12-05): two names that differ only in case fail the org plan, and so does a name that differs from a live ruleset's only in case (use the live spelling).",
   "type": "object",
   "additionalProperties": {
+    "description": "One organization ruleset (github_organization_ruleset), named by its key. Removing it from the file deletes it on GitHub.",
     "$ref": "#/$defs/ruleset"
   },
   "$defs": {
@@ -45,15 +46,18 @@
           }
         },
         "bypass": {
+          "description": "Actors that may bypass the ruleset, passed through verbatim. Absent = none.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/bypass_actor"
           }
         },
         "rules": {
+          "description": "The rules of the ruleset. Absent = no rule set; a rule left unset is not sent.",
           "$ref": "#/$defs/ruleset_rules"
         },
         "repositories": {
+          "description": "Which repositories the ruleset applies to: exactly one of properties (by custom property value) or names (by name pattern). Required.",
           "$ref": "#/$defs/repositories"
         }
       }
@@ -64,9 +68,11 @@
       "additionalProperties": false,
       "properties": {
         "properties": {
+          "description": "Select repositories by custom property value (conditions.repository_property, source custom). Needs org/custom-properties.yaml, which defines the properties named.",
           "$ref": "#/$defs/property_selection"
         },
         "names": {
+          "description": "Select repositories by name pattern (conditions.repository_name).",
           "$ref": "#/$defs/name_selection"
         }
       }
@@ -80,12 +86,14 @@
       ],
       "properties": {
         "include": {
+          "description": "Property conditions a repository must all match to be selected (conditions.repository_property.include), in the order sent to GitHub.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/property_condition"
           }
         },
         "exclude": {
+          "description": "Property conditions that leave a repository out when any of them matches (conditions.repository_property.exclude), in the order sent to GitHub. Absent = [].",
           "type": "array",
           "items": {
             "$ref": "#/$defs/property_condition"
@@ -103,9 +111,11 @@
       ],
       "properties": {
         "name": {
+          "description": "A property org/custom-properties.yaml defines, spelled exactly as there. Listed at most once in include and once in exclude (github-yaml validate checks it).",
           "type": "string"
         },
         "values": {
+          "description": "The values that match (any of them), in the order sent to GitHub; at least one. github-yaml validate refuses a value outside a single_select or multi_select property's allowed_values, and anything but true or false for a true_false property.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -123,18 +133,21 @@
       ],
       "properties": {
         "include": {
+          "description": "Repository name patterns the ruleset applies to (conditions.repository_name.include); ~ALL is every repository.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "exclude": {
+          "description": "Repository name patterns left out (conditions.repository_name.exclude). Absent = [].",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "protected": {
+          "description": "Prevent renaming the selected repositories (conditions.repository_name.protected). Absent = false, what GitHub reports for a name condition that never set it.",
           "type": "boolean"
         }
       }
@@ -144,6 +157,7 @@
       "additionalProperties": false,
       "properties": {
         "actor_type": {
+          "description": "Kind of actor that may bypass the ruleset.",
           "enum": [
             "RepositoryRole",
             "Team",
@@ -154,9 +168,11 @@
           ]
         },
         "actor_id": {
+          "description": "ID of the actor (for example a repository role, team or GitHub App ID), as GitHub reports it. Left out for OrganizationAdmin, DeployKey and EnterpriseOwner, which have none: no ID is sent.",
           "type": "integer"
         },
         "mode": {
+          "description": "When the actor may bypass: always, pull_request (only through a pull request) or exempt. The provider's bypass_mode.",
           "enum": [
             "always",
             "pull_request",
@@ -175,27 +191,35 @@
       "additionalProperties": false,
       "properties": {
         "creation": {
+          "description": "Only bypass actors may create matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "update": {
+          "description": "Only bypass actors may update matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "deletion": {
+          "description": "Only bypass actors may delete matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "non_fast_forward": {
+          "description": "Block force pushes to matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "required_linear_history": {
+          "description": "Block merge commits on matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "required_signatures": {
+          "description": "Require signed commits on matching refs. Absent = not sent.",
           "type": "boolean"
         },
         "pull_request": {
+          "description": "The pull request rule: changes reach matching refs only through a pull request. Absent = not sent.",
           "$ref": "#/$defs/ruleset_pull_request"
         },
         "required_checks": {
+          "description": "The required status checks rule (the provider's required_status_checks). Absent = not sent. github-yaml validate requires at least one entry in checks.",
           "$ref": "#/$defs/ruleset_required_checks"
         }
       },
@@ -206,19 +230,24 @@
       "additionalProperties": false,
       "properties": {
         "required_approvals": {
+          "description": "Approving reviews a pull request needs (required_approving_review_count). Absent = not sent.",
           "type": "integer",
           "minimum": 0
         },
         "dismiss_stale": {
+          "description": "Dismiss approvals when new commits are pushed (dismiss_stale_reviews_on_push). Absent = not sent.",
           "type": "boolean"
         },
         "code_owner_review": {
+          "description": "Require a review from a code owner (require_code_owner_review). Absent = not sent.",
           "type": "boolean"
         },
         "last_push_approval": {
+          "description": "The most recent push must be approved by someone other than its author (require_last_push_approval). Absent = not sent.",
           "type": "boolean"
         },
         "resolve_threads": {
+          "description": "All review threads must be resolved before merging (required_review_thread_resolution). Absent = not sent.",
           "type": "boolean"
         }
       }
@@ -228,9 +257,11 @@
       "additionalProperties": false,
       "properties": {
         "strict": {
+          "description": "Branches must be up to date with the target before merging (strict_required_status_checks_policy). Absent = not sent.",
           "type": "boolean"
         },
         "checks": {
+          "description": "The status checks that must pass, one required_check each; at least one.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -244,9 +275,11 @@
       "additionalProperties": false,
       "properties": {
         "context": {
+          "description": "Name (context) of the status check.",
           "type": "string"
         },
         "integration_id": {
+          "description": "ID of the GitHub App the check must come from. Absent = not sent.",
           "type": "integer"
         }
       },
