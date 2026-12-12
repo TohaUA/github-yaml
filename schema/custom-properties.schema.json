@@ -82,10 +82,7 @@
           },
           "else": {
             "properties": {
-              "allowed_values": {
-                "description": "Not allowed for string, true_false and url.",
-                "not": {}
-              }
+              "allowed_values": false
             }
           }
         },
@@ -130,10 +127,7 @@
           },
           "else": {
             "properties": {
-              "default_value": {
-                "description": "Not allowed unless required is true: GitHub refuses a default for a property that is not required.",
-                "not": {}
-              }
+              "default_value": false
             }
           }
         },
@@ -158,10 +152,7 @@
                 "description": "Must be false for true_false and multi_select, which cannot have the default_value GitHub needs for a required property.",
                 "const": false
               },
-              "default_value": {
-                "description": "Not allowed for true_false and multi_select: provider integrations/github v6.13.0 reads such a default back as empty, so every plan would update it.",
-                "not": {}
-              }
+              "default_value": false
             }
           }
         }

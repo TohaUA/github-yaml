@@ -33,9 +33,8 @@ var invisible = map[string][]string{
 	"runner-groups": {"propertyNames", "not"},
 	// propertyNames: GitHub's name rule, a pure name constraint. allOf holds
 	// only if/then/else rules, checked key-neutral against the definition's
-	// properties below. not: only as {"not": {}}, the false schema with
-	// room for a description (a key that must be absent); it names no key.
-	"custom-properties": {"propertyNames", "allOf", "if", "then", "else", "not"},
+	// properties below.
+	"custom-properties": {"propertyNames", "allOf", "if", "then", "else"},
 	// variables.propertyNames: the uppercase-name pattern only constrains
 	// the key text, so the walk misses no key.
 	"repo": {"propertyNames"},

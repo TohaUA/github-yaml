@@ -25,8 +25,9 @@ func readSchemaDoc(t *testing.T, path string) map[string]any {
 }
 
 // schemaUndescribed returns the sorted JSON pointers of the keys in doc that
-// have no description: every properties and patternProperties entry, and
-// every object-valued additionalProperties. A bare $ref entry counts as
+// have no description: every properties and patternProperties entry except a
+// bare false (a key that must be absent), and every object-valued
+// additionalProperties. A bare $ref entry counts as
 // undescribed: its key needs its own description (siblings of $ref are valid
 // in draft 2020-12).
 func schemaUndescribed(doc map[string]any) []string {
@@ -53,6 +54,12 @@ func schemaKeys(doc map[string]any) (all, undescribed []string) {
 		for _, kw := range []string{"properties", "patternProperties"} {
 			if entries, ok := m[kw].(map[string]any); ok {
 				for name, sub := range entries {
+					// A false entry forbids the key: nothing to describe,
+					// and validate's message for it relies on the bare
+					// false schema.
+					if sub == false {
+						continue
+					}
 					key(sub, ptr+"/"+kw+"/"+schemaPointerEscape(name))
 				}
 			}
@@ -134,13 +141,21 @@ func TestSchemaUndescribed_WalksEveryApplicator(t *testing.T) {
 			t.Errorf("%s: got %q, want [%q]", name, got, c.want)
 		}
 	}
-	// A boolean additionalProperties is not a key: nothing to describe.
-	var doc map[string]any
-	if err := json.Unmarshal([]byte(`{"additionalProperties": false}`), &doc); err != nil {
-		t.Fatal(err)
-	}
-	if got := schemaUndescribed(doc); len(got) != 0 {
-		t.Errorf("additionalProperties false: got %q, want none", got)
+	// A boolean additionalProperties is not a key, and a false properties
+	// entry forbids its key: nothing to describe. A true entry is a key.
+	for doc, want := range map[string][]string{
+		`{"additionalProperties": false}`:      nil,
+		`{"properties": {"k": false}}`:         nil,
+		`{"patternProperties": {"^k": false}}`: nil,
+		`{"properties": {"k": true}}`:          {"/properties/k"},
+	} {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatal(err)
+		}
+		if got := schemaUndescribed(m); !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", doc, got, want)
+		}
 	}
 }
 

@@ -505,6 +505,20 @@ func TestCustomPropertiesSchema(t *testing.T) {
 	}
 }
 
+// A key a conditional forbids is a false schema; validate names the key and
+// points at the description instead of the library's "false schema" text, or
+// a "'not' failed" from a {"not": {}} stand-in.
+func TestCustomPropertiesForbiddenKeyMessage(t *testing.T) {
+	files := withCfg(map[string]string{"org/custom-properties.yaml": header("custom-properties") +
+		"team: {value_type: string, allowed_values: [a]}\n"})
+	p := only(t, tree(t, files))
+	want := Problem{File: "org/custom-properties.yaml", Path: "/team/allowed_values",
+		Message: "not allowed here (see the schema description)"}
+	if p != want {
+		t.Fatalf("got %+v, want %+v", p, want)
+	}
+}
+
 // GitHub refuses a default_value on a definition that is not required (422
 // "Validation failed: Default value must be empty", verified against the
 // GitHub REST API on 2026-12-05): default_value needs required: true, and
