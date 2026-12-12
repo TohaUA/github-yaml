@@ -39,8 +39,14 @@ locals {
     local.c.visibility != "public" && local.c.allow_forking == false
   )
 
+  # Not managed for an archived repository (issue #47): GitHub turns push
+  # protection off on archive and the provider's Update returns early for an
+  # archived repository, so a block would plan the same update on every run.
+  # security_and_analysis is Optional+Computed, so no block keeps the state's
+  # value and plans no change.
   security_and_analysis = (
-    local.c.security.secret_scanning == null && local.c.security.secret_scanning_push_protection == null
+    local.archived ||
+    (local.c.security.secret_scanning == null && local.c.security.secret_scanning_push_protection == null)
   ) ? [] : [local.c.security]
 }
 

@@ -435,7 +435,7 @@ reads a secret value.
   Logins keep GitHub's casing. `pages` is always written as null (not
   managed; a live site is reported), and `security.secret_scanning*` only
   when GitHub returns both keys and no `advanced_security` (otherwise null
-  and reported). A repository that now resolves under another owner
+  and reported; always null, unreported, for an archived repository). A repository that now resolves under another owner
   or name (transferred, renamed, or a name that differs only in case) is an
   error containing `resolves to`; an empty repository is skipped by
   `export` (no file) and reported by `export --check` and
@@ -838,7 +838,10 @@ the repository, retire the state with `forget --reason other
 by setting `archived: true` in its YAML: the apply archives it and forgets
 its Dependabot alerts and security updates resources in one step (GitHub
 turns security updates off on archive; neither setting is managed on an
-archived repository, and `validate` warns when its YAML sets one). Archived on GitHub while the
+archived repository, and `validate` warns when its YAML sets one). Secret
+scanning and push protection are not managed on an archived repository either
+(GitHub turns push protection off on archive), so `security.secret_scanning*`
+plans no change there and `validate` warns when the YAML sets them. Archived on GitHub while the
 stack's state still holds that resource, the repository cannot be planned:
 the provider's Read of the resource fails on an archived repository. `plan`
 refuses such a stack before OpenTofu runs (`<owner>/R is archived on
