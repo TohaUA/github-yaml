@@ -38,7 +38,8 @@ database adds a second check: a published version can never change.
 
   `changed` maps a `go.mod` or `go.sum` change to every stack; `task verify`
   with all `No changes.` means the update is safe. `git commit -a` would
-  leave out a file `upgrade` wrote for the first time (a new workflow).
+  leave out a file `upgrade` wrote for the first time (a new workflow, or a
+  new `dependabot/<repo>.yaml`).
 
 ## What `upgrade` writes
 
@@ -130,9 +131,10 @@ the engine's `required_version`. It never runs `terraform`.
 
 ## Next release
 
-No migration. The callers are unchanged: no new input, secret or
-permission; `upgrade` changes only the engine pin and the version in each
-managed file's header. The plan digest is unchanged, so a plan held under
+The callers are unchanged: no new input, secret or permission. `upgrade`
+changes the engine pin and the version in each managed file's header, and
+moves the `repositories:` entries of `dependabot-policy.yaml` into
+`dependabot/<repo>.yaml` (see [Dependabot](dependabot.md)). The plan digest is unchanged, so a plan held under
 v0.7.x stays valid: dispatch it with its `approve_digest` as before.
 
 The config repository's `README.md` is written by `init` once and is not

@@ -910,7 +910,8 @@ is pushed over it.
   (plus the org for an organization). Without the marker a renamed repo file
   is an error. `validate` ignores `renamed/` and `forgotten/`. A
   `dependabot/<from>.yaml` moves with `git mv` to `dependabot/<to>.yaml`; `rename`
-  refuses, changing nothing, when that file is untracked (`git add` it first),
+  refuses, changing nothing, inside a git work tree when that file is untracked
+  (`git add` it first),
   when `dependabot-policy.yaml` has a `repositories.<from>` or `repositories.<to>`
   entry, or when a different file is already at the target.
 - A state that holds `github_repository_pages`,

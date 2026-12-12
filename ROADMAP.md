@@ -67,7 +67,7 @@ versions.
 2. **Faster CI for large configs** (#40). Measured on an 83-stack
    organization config, a push to `main` takes about 40 min: the plan job
    plans every stack, and the apply job plans every stack again before it
-   applies. Next release:
+   applies. Ships in v0.8.0, with the Dependabot files above:
    - **One plan per run.** The plan job seals `.plans/` with the state key
      into one artifact; the apply job unpacks it, checks the digest the
      plan job printed, and applies exactly those plans. The plan digest is
