@@ -168,7 +168,7 @@
       ]
     },
     "custom_properties": {
-      "description": "Orgs only. Custom property name (defined in org/custom-properties.yaml) -> value. Merged by key: defaults.yaml, then the repo file; null removes a defaults.yaml value. A string, url, single_select or true_false property takes one value; multi_select always takes a list, even of one. true_false takes the strings \"true\"/\"false\" or the YAML booleans true/false. Authoritative while org/custom-properties.yaml exists: a live value of a property it defines that is neither set here nor only the property's default fails the plan.",
+      "description": "Orgs only. Custom property name (defined in org/custom-properties.yaml) -> value. Merged by key: defaults.yaml, then the repo file; null removes a defaults.yaml value. A string, url, single_select or true_false property takes one value; multi_select always takes a list, even of one. true_false takes the strings \"true\"/\"false\" or the YAML booleans true/false. Authoritative while org/custom-properties.yaml exists: a live value of a property it defines that is not set here is cleared (--classify reason property-cleared); GitHub cannot clear a required property, so a live value of one that is neither set here nor its default_value fails the plan.",
       "type": "object",
       "propertyNames": {
         "pattern": "^[A-Za-z0-9_$#-]{1,75}$"
