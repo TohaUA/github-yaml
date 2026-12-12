@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/repofile"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -81,8 +82,9 @@ func SchemaRef(engineVersion string) string {
 }
 
 // Header is the first line of every config file: the yaml-language-server
-// $schema comment for schema name (config, repo, org, members, teams,
-// runner-groups, custom-properties, org-rulesets) at engineVersion. No trailing newline.
+// $schema comment for schema name (config, dependabot-policy,
+// dependabot-repo, repo, org, members, teams, runner-groups,
+// custom-properties, org-rulesets) at engineVersion. No trailing newline.
 func Header(name, engineVersion string) string {
 	return "# yaml-language-server: $schema=" + schemaURLBase + SchemaRef(engineVersion) + "/schema/" + name + ".schema.json"
 }
@@ -147,9 +149,12 @@ func TreeOptions(dir string, schemas fs.FS, opts Options) ([]Problem, error) {
 	return append(probs, Semantic(dir, opts)...), nil
 }
 
-// locate maps files to schemas: github-yaml.yaml -> config, defaults.yaml and
-// repos/*.yaml -> repo, org/<x>.yaml -> its own schema. A missing
-// github-yaml.yaml is returned as a target with an empty schema.
+// locate maps files to schemas: github-yaml.yaml -> config,
+// dependabot-policy.yaml -> dependabot-policy, dependabot/*.yaml ->
+// dependabot-repo, defaults.yaml and repos/*.yaml -> repo, org/<x>.yaml -> its
+// own schema. A missing github-yaml.yaml is returned as a target with an empty
+// schema; a dependabot that is not a directory lists no files (Semantic
+// reports it).
 func locate(dir string) ([]target, error) {
 	var ts []target
 	exists := func(rel string) bool {
@@ -163,6 +168,13 @@ func locate(dir string) ([]target, error) {
 	}
 	if exists("dependabot-policy.yaml") {
 		ts = append(ts, target{"dependabot-policy.yaml", "dependabot-policy"})
+	}
+	overrides, err := dependabot.OverrideNames(dir)
+	if err != nil && !errors.Is(err, dependabot.ErrNotDir) {
+		return nil, err
+	}
+	for _, n := range overrides { // sorted
+		ts = append(ts, target{dependabot.OverrideDir + "/" + n + ".yaml", "dependabot-repo"})
 	}
 	if exists("defaults.yaml") {
 		ts = append(ts, target{"defaults.yaml", "repo"})
@@ -227,7 +239,7 @@ func loadSchemas(fsys fs.FS) (map[string]*jsonschema.Schema, error) {
 		}
 		out[name] = s
 	}
-	for _, need := range []string{"config", "repo", "org", "members", "teams", "runner-groups", "custom-properties", "org-rulesets"} {
+	for _, need := range []string{"config", "dependabot-policy", "dependabot-repo", "repo", "org", "members", "teams", "runner-groups", "custom-properties", "org-rulesets"} {
 		if out[need] == nil {
 			return nil, fmt.Errorf("validate: schema %q is missing", need)
 		}

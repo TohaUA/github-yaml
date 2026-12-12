@@ -10,6 +10,8 @@ OpenTofu plans; the repository itself holds no `.tf` files.
 | `op.env` | `op://` references for the credentials, never values |
 | `defaults.yaml` | settings every repository inherits |
 | `repos/<repo>.yaml` | one file per repository, named with GitHub's exact case |
+| `dependabot-policy.yaml` | optional: the Dependabot update blocks and labels that repositories share |
+| `dependabot/<repo>.yaml` | optional: one repository's own Dependabot overrides; the name must equal `repos/<repo>.yaml` exactly |
 | `org/` | `org.yaml`, `members.yaml`, `teams.yaml`, `runner-groups.yaml`, and optionally `custom-properties.yaml` and `rulesets.yaml` (each authoritative when present) |
 | `unsupported.txt` | what `export` found on GitHub but cannot model, one sorted `<stack>: <entry>` line each; `task verify` compares it with GitHub |
 | `.plans/` | saved plans, `summary.txt` and the import IDs resolved at plan time (git-ignored) |
@@ -210,7 +212,7 @@ refuses, changing nothing, until GitHub answers to that name with the
 repository ID in state.
 
 ```sh
-task rename -- --from web --to site  # moves the state, repos/web.yaml and its unsupported.txt lines
+task rename -- --from web --to site  # moves the state, repos/web.yaml, dependabot/web.yaml and its unsupported.txt lines
 task plan -- --repo site
 # owner go
 task -x apply -- --repo site
@@ -218,7 +220,7 @@ git commit -m "repos: rename web to site"
 task verify
 ```
 
-`rename` also moves the repository's `unsupported.txt` lines, so `verify`
+`rename` also moves the repository's `dependabot/web.yaml` when it has one, and its `unsupported.txt` lines, so `verify`
 sees no stale baseline. It moves the state before the plan; if the owner says
 no, rename the repository back on GitHub and undo it before committing:
 
@@ -235,12 +237,12 @@ GitHub (owner go). `forget` refuses while it still resolves under `acme-org`.
 ```sh
 task forget -- --repo web --reason transferred   # or --reason other; --new-location owner/repo is optional
 task plan -- --org --require no-changes          # Org check
-git add -A repos forgotten && { test ! -e unsupported.txt || git add unsupported.txt; }
+git add -A repos forgotten && { test ! -e unsupported.txt || git add unsupported.txt; } && { test ! -e dependabot || git add -A dependabot; }
 git commit -m "repos: forget web"
 task verify
 ```
 
-`forget` also removes the repository's `unsupported.txt` lines.
+`forget` also removes the repository's `unsupported.txt` lines and its `dependabot/web.yaml`.
 
 ### Upgrade the engine
 
@@ -255,7 +257,9 @@ git status --short                   # the owner reads what the upgrade changed
 git add -A && git commit -m "engine: vX.Y.Z"
 ```
 
-`upgrade` runs the YAML migrations and rewrites the `$schema` header of
+`upgrade` runs the YAML migrations (among them, `repositories:` entries in
+`dependabot-policy.yaml` move to `dependabot/<repo>.yaml`; those new files are
+untracked, so commit with `git add -A`) and rewrites the `$schema` header of
 every YAML file. It also re-renders the files it manages from
 `github-yaml.yaml`: the workflows in `.github/workflows/`, pinned to the
 commit of the new release, and `.github/dependabot.yml`. It needs the
@@ -574,10 +578,15 @@ gh repo edit acme-org/web --visibility <public|private> --accept-visibility-chan
 task adopt-repo -- web               # an import-only plan
 # owner go
 task -x apply -- --repo web
-git add repos/web.yaml && git commit -m "repos: adopt web"
+# adopt-repo writes repos/web.yaml with no Dependabot selection, so carry it over:
+#   copy dependabot.ecosystems from the source repos/web.yaml into the target one,
+#   and copy dependabot/web.yaml if the source has it
+task plan -- --repo web              # a Dependabot change shows here
+# owner go: apply it if the plan shows a Dependabot change
+git add repos/web.yaml && { test ! -e dependabot/web.yaml || git add dependabot/web.yaml; } && git commit -m "repos: adopt web"
 # in the source config repo (its plan now refuses web: live visibility out of scope):
 task forget -- --repo web --reason moved
-git add -A repos forgotten && git commit -m "repos: web moved to the other config repo"
+git add -A repos forgotten && { test ! -e dependabot || git add -A dependabot; } && git commit -m "repos: web moved to the other config repo"
 task verify                          # in both config repos
 ```
 

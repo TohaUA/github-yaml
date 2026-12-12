@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -103,7 +104,7 @@ func allOf(n map[string]any) (out []map[string]any) {
 
 func TestSchemaKeywordsAreWalkable(t *testing.T) {
 	for name, s := range rawSchemas(t) {
-		if name == "config" || name == "dependabot-policy" {
+		if name == "config" || name == "dependabot-policy" || name == "dependabot-repo" {
 			continue // not read by the Terraform roots
 		}
 		var visit func(n map[string]any, where string)
@@ -240,5 +241,48 @@ func TestSchemaDepthWithinWalk(t *testing.T) {
 		}
 		visit(s, 0, 0)
 		t.Logf("%s: deepest keyed object at level %d (walk limit %d)", name, deepest, limit)
+	}
+}
+
+// schemaDrift lists where the dependabot-repo schema differs from the rules
+// dependabot-policy holds for one repository (its $defs/rules and the $defs
+// those refer to). Both describe dependabot.Rules.
+func schemaDrift(policy, repo map[string]any) []string {
+	var out []string
+	pDefs, _ := policy["$defs"].(map[string]any)
+	rDefs, _ := repo["$defs"].(map[string]any)
+	for _, d := range []string{"ecosystems", "registries", "groups", "labels"} {
+		if pDefs[d] == nil || !reflect.DeepEqual(pDefs[d], rDefs[d]) {
+			out = append(out, "$defs/"+d)
+		}
+	}
+	rules, _ := pDefs["rules"].(map[string]any)
+	if rules["properties"] == nil || !reflect.DeepEqual(rules["properties"], repo["properties"]) {
+		out = append(out, "properties")
+	}
+	if repo["additionalProperties"] != false {
+		out = append(out, "additionalProperties")
+	}
+	return out
+}
+
+func TestDependabotRepoSchema_MatchesPolicyRules(t *testing.T) {
+	raw := rawSchemas(t)
+	if d := schemaDrift(raw["dependabot-policy"], raw["dependabot-repo"]); len(d) != 0 {
+		t.Fatalf("schema/dependabot-repo.schema.json drifted from dependabot-policy $defs/rules at %q", d)
+	}
+}
+
+func TestDependabotRepoSchemaDrift_FindsPlantedChange(t *testing.T) {
+	raw := rawSchemas(t) // a fresh decode: safe to change
+	repo := raw["dependabot-repo"]
+	defs, _ := repo["$defs"].(map[string]any)
+	eco, _ := defs["ecosystems"].(map[string]any)
+	if eco == nil {
+		t.Fatal("dependabot-repo has no $defs/ecosystems")
+	}
+	eco["description"] = "changed"
+	if d := schemaDrift(raw["dependabot-policy"], repo); !slices.Equal(d, []string{"$defs/ecosystems"}) {
+		t.Fatalf("drift %q, want [$defs/ecosystems]", d)
 	}
 }

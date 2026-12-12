@@ -19,19 +19,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Migration rewrites one config file written for engine From into the shape
-// engine To expects. file is the slash path relative to the config repo
-// (github-yaml.yaml, defaults.yaml, repos/<r>.yaml, org/<x>.yaml); doc is
-// its document node. Apply reports whether it changed doc.
+// Migration rewrites config written for engine From into the shape engine
+// To expects. Exactly one of Apply and Tree is set.
+//
+// Apply rewrites one file: file is the slash path relative to the config
+// repo (github-yaml.yaml, defaults.yaml, repos/<r>.yaml, org/<x>.yaml); doc
+// is its document node. Apply reports whether it changed doc.
+//
+// Tree rewrites the config as a whole: it receives every located file
+// (slash path -> bytes, after the Apply steps, before the headers are
+// rewritten) and returns the files to replace or create, a new one with
+// its `$schema` header for toVersion. A Tree step is standing: Run applies
+// it on every run whose target is not before its To, whatever the
+// from-version, so it must be idempotent.
 type Migration struct {
 	From, To string
 	Apply    func(file string, doc *yaml.Node) (changed bool, err error)
+	Tree     func(files map[string][]byte, toVersion string) (map[string][]byte, error)
 }
 
 // Registry holds the engine's migrations.
 var Registry = []Migration{
 	{From: "v0.2.0", To: "v0.3.0", Apply: addCI},
 	{From: "v0.4.0", To: "v0.5.0", Apply: dropDownloads},
+	{From: "v0.7.0", To: "v0.8.0", Tree: splitDependabot},
 }
 
 // dropDownloads deletes features.downloads, removed in v0.5.0 (the provider
@@ -268,13 +279,19 @@ func chain(reg []Migration, from, to string) ([]Migration, error) {
 
 // Run applies the migrations from fromVersion to toVersion to every config
 // file of dir, then rewrites every `$schema` header to toVersion. It returns
-// the files it changed (slash paths), sorted.
+// the files it changed or created (slash paths), sorted.
+//
+// The Apply steps of the chain run first, file by file; then every Tree
+// step whose To is not past toVersion, in From order, whatever fromVersion
+// is (a standing step). Tree steps run after every Apply step of the
+// chain: correct while the only Tree step is the newest migration.
 //
 // Every file is read and migrated before the first one is written, so a
 // file that does not parse fails the run with the config repo as it was.
-// github-yaml.yaml is written last: if a write fails, it does not yet hold
-// what a migration added (the default ci block), which a rerun could not
-// tell from what the owner wrote.
+// New files are written first, so a rerun finds them. github-yaml.yaml is
+// written last: if a write fails, it does not yet hold what a migration
+// added (the default ci block), which a rerun could not tell from what the
+// owner wrote.
 func Run(dir, fromVersion, toVersion string) ([]string, error) {
 	steps, err := chain(Registry, fromVersion, toVersion)
 	if err != nil {
@@ -284,22 +301,53 @@ func Run(dir, fromVersion, toVersion string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	orig := map[string][]byte{}
+	cur := map[string][]byte{}
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			return nil, err
+		}
+		orig[f] = b
+		if cur[f], err = migrateFile(f, b, steps); err != nil {
+			return nil, err
+		}
+	}
+	var trees []Migration
+	for _, m := range Registry {
+		if notPastTo, _ := compare(m.To, toVersion); m.Tree != nil && notPastTo <= 0 {
+			trees = append(trees, m)
+		}
+	}
+	sort.SliceStable(trees, func(i, j int) bool {
+		c, _ := compare(trees[i].From, trees[j].From)
+		return c < 0
+	})
+	var created []string
+	for _, m := range trees {
+		out, err := m.Tree(cur, toVersion)
+		if err != nil {
+			return nil, err
+		}
+		for f, b := range out {
+			if _, ok := cur[f]; !ok {
+				created = append(created, f)
+			}
+			cur[f] = b
+		}
+	}
+	sort.Strings(created)
 	type write struct {
 		file string
 		b    []byte
 	}
 	var writes, last []write
+	for _, f := range created {
+		writes = append(writes, write{f, cur[f]})
+	}
 	for i, f := range files {
-		orig, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
-		if err != nil {
-			return nil, err
-		}
-		b, err := migrateFile(f, orig, steps)
-		if err != nil {
-			return nil, err
-		}
-		b = rewriteHeader(b, schemas[i], toVersion)
-		if bytes.Equal(b, orig) {
+		b := rewriteHeader(cur[f], schemas[i], toVersion)
+		if bytes.Equal(b, orig[f]) {
 			continue
 		}
 		if f == config.FileName {
@@ -310,7 +358,11 @@ func Run(dir, fromVersion, toVersion string) ([]string, error) {
 	}
 	var changed []string
 	for _, w := range append(writes, last...) {
-		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(w.file)), w.b, 0o644); err != nil {
+		p := filepath.Join(dir, filepath.FromSlash(w.file))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(p, w.b, 0o644); err != nil {
 			return nil, err
 		}
 		changed = append(changed, w.file)
@@ -332,6 +384,9 @@ func migrateFile(file string, b []byte, steps []Migration) ([]byte, error) {
 	}
 	anyChanged := false
 	for _, m := range steps {
+		if m.Apply == nil {
+			continue // a Tree step: Run applies it to the whole config
+		}
 		ch, err := m.Apply(file, &doc)
 		if err != nil {
 			return nil, fmt.Errorf("migrate: %s (%s -> %s): %w", file, m.From, m.To, err)

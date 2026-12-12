@@ -3,6 +3,7 @@ package validate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -759,6 +760,100 @@ func TestOIDCSchema(t *testing.T) {
 			p := only(t, tree(t, org(tc.body)))
 			if p.File != "org/org.yaml" || p.Path != tc.path || p.Warning {
 				t.Fatalf("got %+v, want an error in org/org.yaml at %q", p, tc.path)
+			}
+		})
+	}
+}
+
+// dependabot/<repo>.yaml is validated against schema dependabot-repo, with
+// the same header rules as every other config file.
+func TestTree_DependabotRepoFileSchema(t *testing.T) {
+	const file = "dependabot/demo.yaml"
+	files := func(body string) map[string]string {
+		return withCfg(map[string]string{
+			"repos/demo.yaml": header("repo") + "description: demo\n",
+			file:              body,
+		})
+	}
+	onFile := func(probs []Problem) []Problem {
+		var out []Problem
+		for _, p := range probs {
+			if p.File == file {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	t.Run("unknown key", func(t *testing.T) {
+		p := only(t, onFile(tree(t, files(header("dependabot-repo")+"repositories: {}\n"))))
+		if p.Warning {
+			t.Fatalf("want an error, got %+v", p)
+		}
+	})
+	t.Run("missing header", func(t *testing.T) {
+		p := only(t, onFile(tree(t, files("labels: {}\n"))))
+		if !strings.Contains(p.Message, "missing `# yaml-language-server") {
+			t.Fatalf("message %q", p.Message)
+		}
+	})
+	t.Run("wrong schema name", func(t *testing.T) {
+		p := only(t, onFile(tree(t, files(header("repo")+"labels: {}\n"))))
+		if !strings.Contains(p.Message, `names schema "repo" but this file is validated as "dependabot-repo"`) {
+			t.Fatalf("message %q", p.Message)
+		}
+	})
+	t.Run("valid", func(t *testing.T) {
+		body := header("dependabot-repo") + "ecosystems:\n  gomod:\n    - directory: /\n      schedule: {interval: weekly}\n"
+		if got := onFile(tree(t, files(body))); len(got) != 0 {
+			t.Fatalf("problems %+v, want none", got)
+		}
+	})
+	t.Run("block without schedule", func(t *testing.T) {
+		body := header("dependabot-repo") + "ecosystems:\n  gomod:\n    - directory: /\n"
+		if got := onFile(tree(t, files(body))); len(got) == 0 {
+			t.Fatal("want a problem: a block needs schedule or multi-ecosystem-group")
+		}
+	})
+}
+
+// Locate lists dependabot/<n>.yaml (direct children, .yaml only) under schema
+// dependabot-repo, after dependabot-policy.yaml and before defaults.yaml.
+func TestLocate_ListsDependabotFiles(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"dependabot-policy.yaml": header("dependabot-policy"),
+		"defaults.yaml":          header("repo"),
+		"repos/demo.yaml":        header("repo"),
+		"dependabot/demo.yaml":   header("dependabot-repo"),
+		"dependabot/sub/x.yaml":  header("dependabot-repo"),
+		"dependabot/x.yml":       header("dependabot-repo"),
+	}))
+	files, schemas, err := Locate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"github-yaml.yaml", "dependabot-policy.yaml", "dependabot/demo.yaml", "defaults.yaml", "repos/demo.yaml"}
+	if !slices.Equal(files, want) {
+		t.Fatalf("files %q, want %q", files, want)
+	}
+	if schemas[2] != "dependabot-repo" {
+		t.Fatalf("schema of %s = %q, want dependabot-repo", files[2], schemas[2])
+	}
+}
+
+// A regular file named dependabot is a finding, not an error that stops
+// validate. It is reported once, on dependabot, also when a repository
+// selects an ecosystem (and so reads the folder).
+func TestTree_DependabotNotADirectory(t *testing.T) {
+	policy := header("dependabot-policy") + "ecosystems:\n  gomod:\n    - directory: /\n      schedule: {interval: weekly}\n"
+	for name, files := range map[string]map[string]string{
+		"selects nothing": {"repos/demo.yaml": header("repo") + "description: demo\n"},
+		"selects gomod":   {"repos/demo.yaml": header("repo") + "dependabot: {ecosystems: [gomod]}\n", "dependabot-policy.yaml": policy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files["dependabot"] = "x\n"
+			p := only(t, tree(t, withCfg(files)))
+			if p.File != "dependabot" || p.Warning || !strings.Contains(p.Message, "must be a directory") {
+				t.Fatalf("problem %+v, want an error on dependabot: must be a directory", p)
 			}
 		})
 	}

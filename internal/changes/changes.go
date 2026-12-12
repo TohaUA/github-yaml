@@ -34,6 +34,12 @@ type Stack struct {
 // Everything else (README, Taskfile, .github, docs, forgotten tombstones,
 // rename markers, and an imports/ path: import IDs are resolved at plan time,
 // never committed) affects nothing.
+//
+// dependabot/<r>.yaml (a direct child, added, modified or deleted) affects
+// <r> only, never the org stack, and only when <r> is a repository: one of
+// repos or a repo file the diff adds. So an override renamed or forgotten
+// with its repository, or one naming no repository, adds no stack without a
+// repo file.
 // A deleted repo file is an error unless the same diff adds its tombstone.
 //
 // A rename of a repo file (R* repos/a.yaml repos/b.yaml, or D repos/a.yaml
@@ -94,6 +100,15 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 			}
 		}
 	}
+	// known lists the repositories after the diff: an override names a stack
+	// only when its repo file exists.
+	known := map[string]bool{}
+	for _, n := range repos {
+		known[n] = true
+	}
+	for n := range added {
+		known[n] = true
+	}
 	// moved reports a rename from -> to that the diff's marker records.
 	moved := func(from, to string) bool { t, ok := renamed[from]; return ok && t == to }
 	// renamedAway reports a deleted repos/<from>.yaml whose marker points at
@@ -126,6 +141,9 @@ func Affected(nameStatus []string, repos []string, kind string, readFile func(pa
 		default:
 			if n, ok := fileName(p, "repos/", ".yaml"); ok {
 				touchRepo(n)
+			} else if n, ok := fileName(p, "dependabot/", ".yaml"); ok && known[n] {
+				// Not touchRepo: the org stack reads no override.
+				repoSet[n] = true
 			}
 		}
 	}

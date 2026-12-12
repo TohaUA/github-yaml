@@ -158,7 +158,7 @@ usage: github-yaml plan-all [flags]
 
 ## dependabot
 
-print the Dependabot file repos/R.yaml renders, without contacting GitHub.
+print the Dependabot file repos/R.yaml and dependabot/R.yaml render, without contacting GitHub.
 
 ```text
 usage: github-yaml dependabot [flags]
@@ -190,7 +190,7 @@ usage: github-yaml apply-all [flags]
 
 ## rename
 
-move a repository's state and YAML to a new name.
+move a repository's state and YAML (including dependabot/R.yaml) to a new name.
 
 ```text
 usage: github-yaml rename [flags]
@@ -435,9 +435,9 @@ usage: github-yaml <command> [flags]
   apply            apply the saved plan file of one stack
   refresh          plan a refresh-only run of one stack into its plan file
   plan-all         plan every repository stack, then the org
-  dependabot       print the Dependabot file repos/R.yaml renders, without contacting GitHub
+  dependabot       print the Dependabot file repos/R.yaml and dependabot/R.yaml render, without contacting GitHub
   apply-all        apply the saved plan files of every stack
-  rename           move a repository's state and YAML to a new name
+  rename           move a repository's state and YAML (including dependabot/R.yaml) to a new name
   forget           retire a repository that left this owner or this config repo's scope
   untaint          clear the taint a create that failed part-way left in state, once GitHub shows the repository
   label-rename     rename a label on GitHub, then its key in repos/R.yaml

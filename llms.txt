@@ -11,6 +11,7 @@
 - [Plan output](docs/reference/plan-output.md)
 - [github-yaml org/custom-properties.yaml](docs/reference/config/custom-properties.md)
 - [github-yaml dependabot-policy.yaml](docs/reference/config/dependabot-policy.md)
+- [github-yaml dependabot/R.yaml](docs/reference/config/dependabot-repo.md)
 - [github-yaml config repository settings](docs/reference/config/github-yaml.md)
 - [github-yaml org/members.yaml](docs/reference/config/members.md)
 - [github-yaml org/rulesets.yaml](docs/reference/config/org-rulesets.md)

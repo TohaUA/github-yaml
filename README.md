@@ -11,7 +11,7 @@ schemas are versioned together.
 Your configuration lives in a separate repository of YAML files (your config
 repo). That repo contains no `.tf` code; this engine owns all of it.
 
-Manage Dependabot configuration files and their issue labels through [per-repository ecosystem selections](docs/dependabot.md).
+Manage Dependabot configuration files and their issue labels through [per-repository ecosystem selections and override files](docs/dependabot.md).
 
 ## Prerequisites
 
@@ -137,8 +137,9 @@ version:
 ```
 
 The schema name is one of `config`, `repo`, `org`, `members`, `teams`,
-`runner-groups`, `custom-properties` or `org-rulesets` (for
-`org/rulesets.yaml`). `validate` warns when a header's version differs from
+`runner-groups`, `custom-properties`, `org-rulesets` (for
+`org/rulesets.yaml`), `dependabot-policy` (for `dependabot-policy.yaml`) or
+`dependabot-repo` (for `dependabot/<repo>.yaml`). `validate` warns when a header's version differs from
 the running engine's version. `validate` uses the schemas embedded in the
 engine, so it needs no network.
 
@@ -148,24 +149,24 @@ Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](
 
 | Command | Does |
 |---|---|
-| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case; a repo's `access.teams` must name teams in `org/teams.yaml` when that file exists); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
+| `validate [--ci-scope S]` | schema-check every YAML file, plus the YAML restrictions (among them: no two `repos/` file names equal ignoring case; a repo's `access.teams` must name teams in `org/teams.yaml` when that file exists; every `dependabot/R.yaml` needs `repos/R.yaml` of the same name, case included, and is refused beside a `repositories.R` entry; `repositories:` in `dependabot-policy.yaml` is a deprecation warning); `--ci-scope` (the CI workflows pass theirs) fails when it differs from `repos.visibility` |
 | `plan --repo R` / `plan --org` | validate, preflight, then init and plan one stack; `--require adopt-clean\|no-changes\|creates-repo` gates it |
 | `apply --repo R` / `apply --org` | apply the saved plan file; refuses without one |
 | `refresh --repo R` / `refresh --org` | plan a refresh-only run into the plan file (after an object was re-created on GitHub) |
 | `plan-all [--jobs N]` / `apply-all` | plan-all: every repo then the org (N repo stacks at once, default 4); apply-all: the org, then every repo; `plan-all --require adopt-clean\|no-changes` gates every stack; `plan-all --only repos/A,repos/B\|org` plans only those stacks (an empty value is refused, exit 2) |
 | `new --repo R` | write `repos/R.yaml` (`visibility: private`; `public` under `repos.visibility: public`) for a repository GitHub does not have yet; refuses an existing one, and a `repos/` file whose name equals R ignoring case |
 | `plans pack --out F` / `plans unpack --in F --digest D` | the plan job's `.plans/`, sealed with the state key, for the apply job (CI); with `--secrets env` they need only `GITHUB_YAML_STATE_KEY` |
-| `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]` |
+| `changed --base REF` | JSON list of stacks a git diff touches, e.g. `[{"kind":"repo","repo":"web"},{"kind":"org"}]`; `dependabot/R.yaml` feeds the repo stack R only |
 | `unmanaged` | repos on GitHub without a YAML file; an empty one (no first commit) is listed as `empty (not adoptable yet): R` and does not fail |
 | `export` | live GitHub to YAML; an empty repository is skipped (`skipped R: empty repository: push a first commit before adopting`, no file); `--repo R` on one fails (exit 1) |
-| `rename --from A --to B` | move a repo's state and YAML to a new name |
-| `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope |
+| `rename --from A --to B` | move a repo's state and YAML, and `dependabot/A.yaml` when it exists, to a new name |
+| `forget --repo R --reason transferred\|other\|moved [--new-location O/R] [--tainted-no-id]` | retire a repo that left this owner, or (`moved`) whose visibility left this config repo's scope; removes its `dependabot/R.yaml` too |
 | `untaint --repo R` | clear the taint a create that failed part-way left on the repository in state, once GitHub shows it under this owner (see [Plan classification](#plan-classification-adopt-clean), "A create that failed part-way"); refuses, changing nothing, otherwise |
 | `label-rename --repo R --from A --to B` | rename a label on GitHub (issues keep it), then its key in `repos/R.yaml` |
 | `state push` | git mode: commit and push what a failed run left in `.state/`, without planning or applying |
 | `rekey` | git mode: rewrite every state file with `GITHUB_YAML_STATE_KEY_NEXT`; prints only `rekeyed=<n> failed=<n>` |
 | `init` | scaffold a new config repo |
-| `upgrade [--from vX.Y.Z]` | move the config repo to the running engine version: YAML migrations, `$schema` headers and, for a user config repo in git mode, the managed files (the CI callers and `.github/dependabot.yml`) |
+| `upgrade [--from vX.Y.Z]` | move the config repo to the running engine version: YAML migrations (among them, `dependabot-policy.yaml` `repositories:` entries move to `dependabot/R.yaml`), `$schema` headers and, for a user config repo in git mode, the managed files (the CI callers and `.github/dependabot.yml`) |
 | `adopt-check --repos "NAMES\|missing"` | the adopt workflow's check of its input: prints the repository names to adopt, one per line; exit 1 with one line per refused name |
 | `watch-workflows` | exit 1 with one `error:` line per `ci.watch` workflow that is not active; with `--secrets env` it needs only the GitHub token |
 | `version` | engine version from Go build info |
@@ -907,7 +908,12 @@ is pushed over it.
   `D repos/a.yaml` with `A repos/b.yaml`) only
   when the same diff adds that marker with `to: b`; the result is stack `b`
   (plus the org for an organization). Without the marker a renamed repo file
-  is an error. `validate` ignores `renamed/` and `forgotten/`.
+  is an error. `validate` ignores `renamed/` and `forgotten/`. A
+  `dependabot/<from>.yaml` moves with `git mv` to `dependabot/<to>.yaml`.
+  `rename` refuses, changing nothing, inside a git work tree when that file
+  is untracked (`git add` it first), when `dependabot-policy.yaml` has a
+  `repositories.<from>` or `repositories.<to>` entry, or when a different
+  file is already at the target.
 - A state that holds `github_repository_pages`,
   `github_repository_vulnerability_alerts` (every repository that is not
   archived) or `github_repository_dependabot_security_updates` is renamed
@@ -948,7 +954,9 @@ is pushed over it.
   tombstone `forgotten/<repo>.yaml` records `forgotten_on`, `reason`,
   `new_location`, `state_key` (the copy) and `original_key` (the emptied
   object). `repos/<repo>.yaml`, its plan and its `unsupported.txt` lines are
-  removed.
+  removed, and so is `dependabot/<repo>.yaml`, whose deletion is staged with
+  `git rm --cached` inside a work tree. A legacy `repositories.<repo>` entry in
+  `dependabot-policy.yaml` is left alone.
 
 - `forget --reason moved` is for a repository whose visibility was flipped
   out of this config repo's `repos.visibility`: instead of the two "gone"

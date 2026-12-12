@@ -1980,3 +1980,154 @@ func TestPlanAll_OnlyUnknownStack(t *testing.T) {
 		t.Errorf("GitHub was called: %q", hits)
 	}
 }
+
+// stagedNameStatus is `git diff --cached --name-status` in dir (against the
+// empty tree before the first commit).
+func stagedNameStatus(t *testing.T, dir string) string {
+	t.Helper()
+	cmd := exec.Command("git", "diff", "--cached", "--name-status", "-M")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git diff --cached: %v", err)
+	}
+	return string(out)
+}
+
+func TestRename_MovesDependabotOverride(t *testing.T) {
+	const override = "@dependabot-repo ecosystems: {}\n"
+	t.Run("with an override", func(t *testing.T) {
+		e := setup(t)
+		cfg := tree(t, "user", "", map[string]string{
+			"repos/old.yaml":      "@repo description: d\n",
+			"dependabot/old.yaml": override,
+		})
+		git(t, cfg.Dir, "init", "-q")
+		git(t, cfg.Dir, "add", "-A")
+		gitCommit(t, cfg.Dir)
+		e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+		before := mustRead(t, filepath.Join(cfg.Dir, "dependabot", "old.yaml"))
+		if err := Rename(cfg, "old", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustRead(t, filepath.Join(cfg.Dir, "dependabot", "new.yaml")); !bytes.Equal(got, before) {
+			t.Fatalf("dependabot/new.yaml\n%s\nwant\n%s", got, before)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, "dependabot", "old.yaml")); !os.IsNotExist(err) {
+			t.Errorf("dependabot/old.yaml still there: %v", err)
+		}
+		if out := stagedNameStatus(t, cfg.Dir); !strings.Contains(out, "R100\tdependabot/old.yaml\tdependabot/new.yaml\n") {
+			t.Fatalf("dependabot/old.yaml -> dependabot/new.yaml not staged as a rename:\n%s", out)
+		}
+	})
+	t.Run("without one", func(t *testing.T) {
+		e := setup(t)
+		cfg := tree(t, "user", "", map[string]string{"repos/old.yaml": "@repo description: d\n"})
+		git(t, cfg.Dir, "init", "-q")
+		git(t, cfg.Dir, "add", "-A")
+		e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+		if err := Rename(cfg, "old", "new"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, "dependabot")); !os.IsNotExist(err) {
+			t.Errorf("dependabot/ created: %v", err)
+		}
+	})
+}
+
+func TestRename_RefusesDependabotConflicts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"override for the new name": {map[string]string{
+			"dependabot/new.yaml": "@dependabot-repo ecosystems: {}\n",
+		}, "dependabot/new.yaml already exists"},
+		"legacy entry for the old name": {map[string]string{
+			"dependabot-policy.yaml": "@dependabot-policy repositories:\n  old:\n    labels: [deps]\n",
+		}, "run github-yaml upgrade"},
+		"stale legacy entry for the new name": {map[string]string{
+			"dependabot-policy.yaml": "@dependabot-policy repositories:\n  new:\n    labels: [deps]\n",
+		}, "repositories.new exists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			tc.files["repos/old.yaml"] = "@repo description: d\n"
+			cfg := tree(t, "user", "", tc.files)
+			e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+			err := Rename(cfg, "old", "new")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			if n := len(readCalls(t, e.tfLog)); n != 0 {
+				t.Fatalf("terraform ran %d times", n)
+			}
+		})
+	}
+}
+
+// gitCommit commits the index in dir as a synthetic author.
+func gitCommit(t *testing.T, dir string) {
+	t.Helper()
+	git(t, dir, "-c", "user.name=example-user", "-c", "user.email=example-user@example.test", "commit", "-q", "--no-gpg-sign", "-m", "init")
+}
+
+// An untracked override would make the git mv after the state copy fail,
+// leaving a half-moved rename; Rename refuses it before touching anything.
+func TestRename_RefusesUntrackedDependabotOverride(t *testing.T) {
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/old.yaml":      "@repo description: d\n",
+		"dependabot/old.yaml": "@dependabot-repo ecosystems: {}\n",
+	})
+	git(t, cfg.Dir, "init", "-q")
+	git(t, cfg.Dir, "add", "--", "repos", "github-yaml.yaml", "op.env")
+	gitCommit(t, cfg.Dir)
+	e.seed(t, "github/jdoe/repos/old.tfstate", stateWithRepo)
+	err := Rename(cfg, "old", "new")
+	if err == nil || !strings.Contains(err.Error(), "dependabot/old.yaml is not tracked by git; git add it first") {
+		t.Fatalf("err %v", err)
+	}
+	if n := len(readCalls(t, e.tfLog)); n != 0 {
+		t.Fatalf("terraform ran %d times", n)
+	}
+	if got := string(mustRead(t, e.object("github/jdoe/repos/old.tfstate"))); got != stateWithRepo {
+		t.Fatalf("old state changed:\n%s", got)
+	}
+	if _, err := os.Stat(e.object("github/jdoe/repos/new.tfstate")); !os.IsNotExist(err) {
+		t.Fatalf("new state written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "repos", "old.yaml")); err != nil {
+		t.Fatalf("repos/old.yaml moved: %v", err)
+	}
+	if out := stagedNameStatus(t, cfg.Dir); out != "" {
+		t.Fatalf("index changed:\n%s", out)
+	}
+}
+
+// On a case-sensitive disk an orphan dependabot/Demo.yaml next to
+// dependabot/demo.yaml is a different file: a case-only rename onto it is
+// refused before the state copy.
+func TestRename_RefusesCaseOnlyDependabotCollision(t *testing.T) {
+	probe := t.TempDir()
+	if err := os.WriteFile(filepath.Join(probe, "a"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(probe, "A")); err == nil {
+		t.Skip("case-insensitive filesystem: dependabot/Demo.yaml and dependabot/demo.yaml cannot both exist")
+	}
+	e := setup(t)
+	cfg := tree(t, "user", "", map[string]string{
+		"repos/demo.yaml":      "@repo description: d\n",
+		"dependabot/demo.yaml": "@dependabot-repo ecosystems: {}\n",
+		"dependabot/Demo.yaml": "@dependabot-repo labels: [deps]\n",
+	})
+	e.seed(t, "github/jdoe/repos/demo.tfstate", stateWithRepo)
+	err := Rename(cfg, "demo", "Demo")
+	if err == nil || !strings.Contains(err.Error(), "dependabot/Demo.yaml already exists") {
+		t.Fatalf("err %v", err)
+	}
+	if n := len(readCalls(t, e.tfLog)); n != 0 {
+		t.Fatalf("terraform ran %d times", n)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
@@ -39,9 +40,13 @@ var fullNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[-a-zA-Z
 // original is not deleted. In git mode both files are committed and pushed
 // in one commit, in a defer that runs on success and on failure. Finally it
 // writes forgotten/<repo>.yaml (state_key = the copy, original_key = the
-// emptied state, both as the engine's keys) and removes repos/<repo>.yaml
-// and the repo's unsupported.txt lines. reason is transferred, other or
-// moved; newLocation is owner/repo or empty.
+// emptied state, both as the engine's keys) and removes repos/<repo>.yaml,
+// the repo's unsupported.txt lines and its Dependabot override
+// dependabot/<repo>.yaml. Inside a git work tree it stages that override's
+// deletion (`git rm --cached`), since a config README stages a forget with
+// `git add -A repos forgotten` only. A dependabot-policy.yaml repositories
+// entry is left alone. reason is transferred, other or moved; newLocation
+// is owner/repo or empty.
 //
 // reason moved is for a repository whose visibility was flipped out of this
 // config repo's scope (design section 9). Its guard (checkMoved) replaces
@@ -72,6 +77,10 @@ func Forget(cfg config.Config, repo, reason, newLocation string, taintedNoID boo
 	repoFile := filepath.Join(cfg.Dir, "repos", repo+".yaml")
 	if _, err := os.Stat(repoFile); err != nil {
 		return fmt.Errorf("forget: repos/%s.yaml: %w", repo, err)
+	}
+	override, hasOverride, err := dependabot.OverrideFile(cfg.Dir, repo)
+	if err != nil {
+		return fmt.Errorf("forget: %w", err)
 	}
 	c, err := newClient(ghapi.WithClock(clockNow, clockSleep), ghapi.WithLogger(logf))
 	if err != nil {
@@ -162,9 +171,25 @@ func Forget(cfg config.Config, repo, reason, newLocation string, taintedNoID boo
 			return err
 		}
 	}
-	for _, p := range []string{repoFile, e.planFile(RepoStack(repo)), e.apiFile(RepoStack(repo)), e.unmanageFile(RepoStack(repo)), filepath.Join(e.dir, legacyUnmanageLabelsFile(RepoStack(repo)))} {
+	remove := []string{repoFile, e.planFile(RepoStack(repo)), e.apiFile(RepoStack(repo)), e.unmanageFile(RepoStack(repo)), filepath.Join(e.dir, legacyUnmanageLabelsFile(RepoStack(repo)))}
+	if hasOverride {
+		remove = append(remove, filepath.Join(e.dir, filepath.FromSlash(override)))
+	}
+	for _, p := range remove {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("forget: %w", err)
+		}
+	}
+	// Stage the override's deletion, as rename stages its moves: the config
+	// README's `git add -A repos forgotten` would leave it in the commit,
+	// an orphan validate refuses. Outside a git work tree there is nothing
+	// to stage.
+	if hasOverride {
+		if out, err := gitCommand(e.dir, "rev-parse", "--is-inside-work-tree").Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
+			rm := gitCommand(e.dir, "rm", "--quiet", "--cached", "--ignore-unmatch", "--", override)
+			if out, err := rm.CombinedOutput(); err != nil {
+				return fmt.Errorf("forget: removed %s but git rm failed: %v\n%s", override, err, out)
+			}
 		}
 	}
 	// The repo's unsupported.txt lines leave with it.

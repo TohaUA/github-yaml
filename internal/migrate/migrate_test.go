@@ -3,10 +3,15 @@ package migrate
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	githubyaml "github.com/TohaUA/github-yaml"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
+	"github.com/TohaUA/github-yaml/internal/validate"
 	"gopkg.in/yaml.v3"
 )
 
@@ -534,5 +539,436 @@ func TestMigrate_DropDownloadsExportStyle(t *testing.T) {
 	}
 	if got, want := body(readFile(t, dir, "repos/demo.yaml")), strings.Replace(body(golden), "  downloads: true\n", "", 1); got != want {
 		t.Errorf("repos/demo.yaml:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// v07Tree returns a v0.7.1 config tree (github-yaml.yaml, defaults.yaml and
+// repos/demo.yaml from testdata) with files (slash path -> body) added under
+// a v0.7.1 `$schema` header for their location.
+func v07Tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := copyTree(t, "testdata/v026_user_git")
+	for _, f := range []string{"github-yaml.yaml", "defaults.yaml", "repos/demo.yaml"} {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.WriteFile(p, []byte(replaceHeaderVersion(readFile(t, dir, f), "v0.2.6", "v0.7.1")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for f, body := range files {
+		schema := "repo"
+		switch {
+		case f == "github-yaml.yaml":
+			schema = "config"
+		case f == "dependabot-policy.yaml":
+			schema = "dependabot-policy"
+		case strings.HasPrefix(f, "dependabot/"):
+			schema = "dependabot-repo"
+		}
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(validate.Header(schema, "v0.7.1")+"\n"+body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const splitShared = `labels:
+  deps: {color: "123456"}
+ecosystems:
+  gomod:
+    - directory: /
+      labels: [deps]
+      schedule: {interval: weekly}
+`
+
+const splitDemo = `labels: {deps: {color: "aaaaaa"}}
+ecosystems:
+  gomod:
+    - directory: /three
+      labels: [deps]
+      schedule: {interval: daily}
+`
+
+const splitAPI = `labels:
+  infra: {color: "bbbbbb"}
+`
+
+func splitPolicy() string {
+	indent := func(s string) string {
+		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		return "    " + strings.Join(lines, "\n    ") + "\n"
+	}
+	return splitShared + "repositories:\n  demo:\n" + indent(splitDemo) + "  api:\n" + indent(splitAPI)
+}
+
+// snapshotTree maps every file under dir (slash path) to its content.
+func snapshotTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		rel, _ := filepath.Rel(dir, p)
+		m[filepath.ToSlash(rel)] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestMigrate_SplitDependabotRepositories(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitPolicy(), "repos/api.yaml": "description: api\n"})
+	changed, err := Run(dir, "v0.7.1", "v0.8.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFile(t, dir, "dependabot/demo.yaml"), validate.Header("dependabot-repo", "v0.8.0")+"\n"+splitDemo; got != want {
+		t.Errorf("dependabot/demo.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := readFile(t, dir, "dependabot/api.yaml"), validate.Header("dependabot-repo", "v0.8.0")+"\n"+splitAPI; got != want {
+		t.Errorf("dependabot/api.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if got, want := readFile(t, dir, "dependabot-policy.yaml"), validate.Header("dependabot-policy", "v0.8.0")+"\n"+splitShared; got != want {
+		t.Errorf("dependabot-policy.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	for _, f := range []string{"dependabot/api.yaml", "dependabot/demo.yaml", "dependabot-policy.yaml"} {
+		if !slices.Contains(changed, f) {
+			t.Errorf("changed = %q, want %s in it", changed, f)
+		}
+	}
+	if v, err := ConfigVersion(dir); v != "v0.8.0" || err != nil {
+		t.Errorf("ConfigVersion = %q, %v", v, err)
+	}
+	probs, err := validate.Tree(dir, githubyaml.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range probs {
+		if strings.HasPrefix(p.File, "dependabot") && !p.Warning {
+			t.Errorf("validate: %s", p)
+		}
+	}
+}
+
+// Moving an entry renders the same Dependabot file, or apply would refuse
+// with "Dependabot policy changed; run plan again".
+func TestMigrate_SplitRendersIdentically(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitPolicy()})
+	eff := map[string]any{"dependabot": map[string]any{"ecosystems": []any{"gomod"}}}
+	before, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := dependabot.OverrideFile(dir, "demo"); !ok {
+		t.Fatal("dependabot/demo.yaml not written")
+	}
+	after, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Content != after.Content || !reflect.DeepEqual(before.Labels, after.Labels) {
+		t.Errorf("before:\n%s%v\nafter:\n%s%v", before.Content, before.Labels, after.Content, after.Labels)
+	}
+	if !strings.Contains(after.Content, "/three") {
+		t.Errorf("override not applied:\n%s", after.Content)
+	}
+}
+
+func TestMigrate_SplitKeepsComments(t *testing.T) {
+	policy := splitShared + "# above repositories\nrepositories:\n  # demo head\n  demo: # demo line\n    # inside\n" +
+		"    ecosystems:\n      gomod:\n        - directory: /three\n  # trailing note about demo\n\n" +
+		"  # api head\n  api:\n    labels:\n      infra: {color: \"bbbbbb\"}\n  # end of repositories\n"
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy, "repos/api.yaml": "description: api\n"})
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range []string{"dependabot-policy.yaml", "dependabot/demo.yaml", "dependabot/api.yaml"} {
+		files[f] = readFile(t, dir, f)
+	}
+	for c, home := range map[string]string{
+		"# above repositories":       "dependabot-policy.yaml",
+		"# demo head":                "dependabot/demo.yaml",
+		"# demo line":                "dependabot/demo.yaml",
+		"# inside":                   "dependabot/demo.yaml",
+		"# trailing note about demo": "dependabot/demo.yaml",
+		"# api head":                 "dependabot/api.yaml",
+		"# end of repositories":      "dependabot/api.yaml",
+	} {
+		n := 0
+		for _, b := range files {
+			n += strings.Count(b, c)
+		}
+		if n != 1 || !strings.Contains(files[home], c) {
+			t.Errorf("%q: %d copies, want one in %s:\n%v", c, n, home, files)
+		}
+	}
+	// A comment before the first key stays above it, after the header.
+	if got := files["dependabot/demo.yaml"]; !strings.HasPrefix(got, validate.Header("dependabot-repo", "v0.8.0")+"\n# demo head\n") {
+		t.Errorf("dependabot/demo.yaml:\n%s", got)
+	}
+}
+
+func TestMigrate_SplitIsIdempotent(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitPolicy()})
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	first := snapshotTree(t, dir)
+	changed, err := Run(dir, "v0.7.1", "v0.8.0")
+	if err != nil || changed != nil {
+		t.Fatalf("second run: changed %q, err %v", changed, err)
+	}
+	if got := snapshotTree(t, dir); !reflect.DeepEqual(got, first) {
+		t.Errorf("second run changed files:\n%v\nwant:\n%v", got, first)
+	}
+}
+
+// The split is a standing step: a config whose headers already name
+// v0.8.0 still has its repositories entries moved.
+func TestMigrate_SplitRunsFromCurrentVersion(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitShared + "repositories:\n  demo:\n    labels: {deps: {color: \"aaaaaa\"}}\n"})
+	for f, b := range snapshotTree(t, dir) {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(f)), []byte(replaceHeaderVersion(b, "v0.7.1", "v0.8.0")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed, err := Run(dir, "v0.8.0", "v0.8.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFile(t, dir, "dependabot/demo.yaml"), validate.Header("dependabot-repo", "v0.8.0")+"\nlabels: {deps: {color: \"aaaaaa\"}}\n"; got != want {
+		t.Errorf("dependabot/demo.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if got := readFile(t, dir, "dependabot-policy.yaml"); strings.Contains(got, "repositories") {
+		t.Errorf("repositories kept:\n%s", got)
+	}
+	if want := []string{"dependabot-policy.yaml", "dependabot/demo.yaml"}; !slices.Equal(changed, want) {
+		t.Errorf("changed = %q, want %q", changed, want)
+	}
+}
+
+// An empty repositories goes (the next schema refuses the key) with its
+// comments kept, and writes no dependabot/ folder.
+func TestMigrate_SplitDropsEmptyRepositories(t *testing.T) {
+	for _, empty := range []string{"repositories: {}\n", "repositories:\n", "repositories: ~\n"} {
+		dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitShared + "# note\n" + empty})
+		if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+			t.Fatalf("%q: %v", empty, err)
+		}
+		got := readFile(t, dir, "dependabot-policy.yaml")
+		if strings.Contains(got, "repositories") || strings.Count(got, "# note") != 1 {
+			t.Errorf("%q: dependabot-policy.yaml:\n%s", empty, got)
+		}
+		if !strings.HasPrefix(got, validate.Header("dependabot-policy", "v0.8.0")+"\n"+splitShared) {
+			t.Errorf("%q: shared keys changed:\n%s", empty, got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "dependabot")); !os.IsNotExist(err) {
+			t.Errorf("%q: dependabot/ written: %v", empty, err)
+		}
+	}
+}
+
+func TestMigrate_SplitRefusesExistingDifferentFile(t *testing.T) {
+	for _, name := range []string{"demo", "Demo"} {
+		dir := v07Tree(t, map[string]string{
+			"dependabot-policy.yaml":       splitPolicy(),
+			"dependabot/" + name + ".yaml": "labels: {deps: {color: \"cccccc\"}}\n",
+		})
+		before := snapshotTree(t, dir)
+		_, err := Run(dir, "v0.7.1", "v0.8.0")
+		if err == nil || !strings.Contains(err.Error(), "dependabot/"+name+".yaml already exists with other content") || !strings.Contains(err.Error(), "upgrade --from v0.7.1") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: files changed after the refusal", name)
+		}
+	}
+}
+
+func TestMigrate_SplitRefusesBadKeys(t *testing.T) {
+	for name, keys := range map[string][]string{"path": {"../x"}, "case": {"Web", "web"}} {
+		policy := splitShared + "repositories:\n"
+		for _, k := range keys {
+			policy += "  " + strconv.Quote(k) + ":\n    labels: {deps: {color: \"aaaaaa\"}}\n"
+		}
+		dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy})
+		before := snapshotTree(t, dir)
+		if _, err := Run(dir, "v0.7.1", "v0.8.0"); err == nil || !strings.Contains(err.Error(), keys[len(keys)-1]) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s: files changed after the refusal", name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "dependabot")); !os.IsNotExist(err) {
+			t.Errorf("%s: dependabot/ written: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "x.yaml")); !os.IsNotExist(err) {
+			t.Errorf("%s: x.yaml written outside dependabot/", name)
+		}
+	}
+}
+
+func TestMigrate_SplitNoRepositoriesOnlyHeaders(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": "# shared rules\n" + splitShared})
+	before := readFile(t, dir, "dependabot-policy.yaml")
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFile(t, dir, "dependabot-policy.yaml"), replaceHeaderVersion(before, "v0.7.1", "v0.8.0"); got != want {
+		t.Errorf("dependabot-policy.yaml:\n%s\nwant:\n%s", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dependabot")); !os.IsNotExist(err) {
+		t.Errorf("dependabot/ written: %v", err)
+	}
+}
+
+// New files are written first and github-yaml.yaml last: a failed write
+// leaves a tree a rerun from the old version finishes.
+func TestMigrate_SplitWriteOrder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes read-only files")
+	}
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitPolicy()})
+	policy := filepath.Join(dir, "dependabot-policy.yaml")
+	if err := os.Chmod(policy, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err == nil {
+		t.Fatal("Run succeeded although dependabot-policy.yaml is read-only")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dependabot", "demo.yaml")); err != nil {
+		t.Errorf("dependabot/demo.yaml not written before the policy: %v", err)
+	}
+	if got := readFile(t, dir, "github-yaml.yaml"); !strings.Contains(got, "/v0.7.1/") {
+		t.Errorf("github-yaml.yaml written before the failing file:\n%s", got)
+	}
+	if err := os.Chmod(policy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	if v, err := ConfigVersion(dir); v != "v0.8.0" || err != nil {
+		t.Errorf("ConfigVersion after rerun = %q, %v", v, err)
+	}
+	if got := readFile(t, dir, "dependabot-policy.yaml"); strings.Contains(got, "repositories") {
+		t.Errorf("repositories kept after rerun:\n%s", got)
+	}
+}
+
+// splitAnchored shares an update block by anchor; demo uses it by alias
+// and through a merge key. The split refuses it.
+const splitAnchored = `labels:
+  deps: {color: "123456"}
+ecosystems:
+  gomod:
+    - &base
+      directory: /
+      labels: [deps]
+      schedule: {interval: weekly}
+repositories:
+  demo:
+    ecosystems:
+      gomod:
+        - <<: *base
+          directory: /three
+        - *base
+`
+
+// What the step writes must decode as the engine reads it: an entry with a
+// key Rules does not know is refused, nothing written.
+func TestMigrate_SplitRefusesUndecodableEntry(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitShared + "repositories:\n  demo:\n    bogus: 1\n"})
+	before := snapshotTree(t, dir)
+	_, err := Run(dir, "v0.7.1", "v0.8.0")
+	if err == nil || !strings.Contains(err.Error(), "dependabot/demo.yaml") || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("err = %v, want a refusal naming dependabot/demo.yaml and the key", err)
+	}
+	if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+		t.Error("files changed after the refusal")
+	}
+}
+
+// A policy the engine's YAML decoder rejects is refused with its message:
+// a duplicate repositories key would otherwise leave the second one behind.
+func TestMigrate_SplitRefusesUndecodablePolicy(t *testing.T) {
+	for name, c := range map[string]struct{ policy, want string }{
+		"duplicate repositories key": {splitShared + "repositories:\n  demo:\n    labels: {}\nrepositories:\n  api:\n    labels: {}\n", "already defined"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": c.policy})
+			before := snapshotTree(t, dir)
+			_, err := Run(dir, "v0.7.1", "v0.8.0")
+			if err == nil || !strings.Contains(err.Error(), "dependabot-policy.yaml: ") || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want the decoder's %q", err, c.want)
+			}
+			if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+				t.Error("files changed after the refusal")
+			}
+		})
+	}
+}
+
+// validate refuses anchors, aliases and merge keys in every config file, so
+// the split does not expand them: it refuses, with validate's wording,
+// before it writes anything.
+func TestMigrate_SplitRefusesAnchorsAliasesMergeKeys(t *testing.T) {
+	for name, c := range map[string]struct{ policy, want string }{
+		"anchor in a shared key": {
+			"labels:\n  deps: &d {color: \"123456\"}\necosystems:\n  gomod:\n    - directory: /\n      labels: [deps]\n" +
+				"repositories:\n  demo:\n    labels: {x: {color: \"aaaaaa\"}}\n",
+			"anchors (&d)"},
+		"alias in an entry to a shared anchor": {splitAnchored, "anchors (&base)"},
+		"merge key in an entry": {
+			splitShared + "repositories:\n  demo:\n    ecosystems:\n      gomod:\n        - <<: {directory: /x}\n",
+			"merge keys (<<)"},
+		"anchor in an entry used by a shared key": {
+			"repositories:\n  demo:\n    labels: &lab {deps: {color: \"aaaaaa\"}}\nlabels: *lab\n" +
+				"ecosystems:\n  gomod:\n    - directory: /\n      labels: [deps]\n",
+			"anchors (&lab)"},
+		"self-referencing anchor": {
+			splitShared + "repositories:\n  demo:\n    registries: &r {x: *r}\n",
+			"anchors (&r)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": c.policy})
+			before := snapshotTree(t, dir)
+			_, err := Run(dir, "v0.7.1", "v0.8.0")
+			if err == nil {
+				t.Fatal("Run succeeded, want a refusal")
+			}
+			for _, w := range []string{"dependabot-policy.yaml line", c.want, "upgrade --from v0.7.1"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err = %v, want it to contain %q", err, w)
+				}
+			}
+			if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+				t.Error("files changed after the refusal")
+			}
+			probs, err := validate.Tree(dir, githubyaml.FS)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, p := range probs {
+				if p.File == "dependabot-policy.yaml" && strings.Contains(p.Message, c.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("validate does not report %q: %v", c.want, probs)
+			}
+		})
 	}
 }
