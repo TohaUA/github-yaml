@@ -762,7 +762,8 @@ func TestSemantic_DependabotOrphan(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := only(t, semanticErrors(writeDir(t, withCfg(files))))
-			if p.File != "dependabot/ghost.yaml" || !strings.Contains(p.Message, "repos/ghost.yaml") {
+			want := "no repos/ghost.yaml: a Dependabot override needs its repository file; delete it, or add repos/ghost.yaml"
+			if p.File != "dependabot/ghost.yaml" || p.Message != want {
 				t.Fatalf("problem %+v", p)
 			}
 		})

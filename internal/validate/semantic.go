@@ -663,7 +663,7 @@ func dependabotProblems(dir string) []Problem {
 			continue
 		}
 		file := dependabot.OverrideDir + "/" + n + ".yaml"
-		msg := fmt.Sprintf("no repos/%s.yaml: a Dependabot override needs its repository file", n)
+		msg := fmt.Sprintf("no repos/%s.yaml: a Dependabot override needs its repository file; delete it, or add repos/%s.yaml", n, n)
 		for _, r := range repos {
 			if strings.EqualFold(r, n) {
 				msg = fmt.Sprintf("file name differs only in case from repos/%s.yaml; rename it to dependabot/%s.yaml", r, r)
