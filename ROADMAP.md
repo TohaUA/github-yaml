@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.5.0. **Next** is in shipping
+What is planned for github-yaml after v0.7.1. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -41,24 +41,47 @@ versions.
   to their own resources (imported by the first plan, no change on GitHub);
   `has_downloads` is no longer managed and `upgrade` removes
   `features.downloads`.
+- **v0.5.1:** an archived repository leaves Dependabot security updates
+  unmanaged (#41).
+- **v0.6.0:** Dependabot files and labels from ecosystem selections
+  (`dependabot.ecosystems` in repo files, `dependabot-policy.yaml`, and
+  `github-yaml dependabot --repo` to preview).
 - **v0.7.0:** custom properties (`org/custom-properties.yaml` and
   repository `custom_properties`), organization rulesets selecting
   repositories by property or name (`org/rulesets.yaml`), Actions OIDC
   claims (`oidc` in `org/org.yaml`), each opt-in; `apply-all` applies the
   org stack before the repo stacks.
+- **v0.7.1:** ruleset bypass actors the plan token cannot read are left out
+  of the plan with a warning, instead of an unsafe update on every run
+  (#57); an archived repository leaves secret scanning unmanaged (#47).
 
 ## Next
 
-### After v0.5.0, in this order
+### In this order
 
-1. **Documentation sources of truth:** `help [command]`, a description for
-   every schema key, reference pages generated from the code, doc tests that
-   prove they can fail, and `AGENTS.md` for contributors.
-2. **Faster CI for large configs:** a pull request plans only the stacks its
-   files feed; the apply job re-plans only the stacks the plan changed;
-   `plan-all` logs per-stack phase times and API usage, and `--jobs` rises
-   only if those numbers show room. Changes the plan digest, so a plan held
-   under an earlier version is held again.
+1. **Faster CI for large configs** (#40). Measured on an 83-stack
+   organization config, a push to `main` takes about 40 min: the plan job
+   plans every stack, and the apply job plans every stack again before it
+   applies. Next release:
+   - **One plan per run.** The plan job seals `.plans/` with the state key
+     into one artifact; the apply job unpacks it, checks the digest the
+     plan job printed, and applies exactly those plans. The plan digest is
+     unchanged, so held plans stay valid. A change made on GitHub between
+     the two jobs is no longer re-checked; a state that moved since the
+     plan is still refused.
+   - **A pull request plans only the stacks its files feed** (`changed
+     --base`, then `plan-all --only`). Pushes, dispatches and the daily
+     drift check still plan every stack.
+
+   Then, from data: per-stack phase times and API call counts in
+   `plan-all`, runner sizing and `--jobs`, and the cheaper per-stack steps
+   they point to (a `tofu show` less per unchanged stack, `init` without
+   the registry), plus a warning when a user-kind read token's remaining
+   budget is below what a full plan needs.
+2. **Documentation sources of truth** (#48): `help [command]`, a
+   description for every schema key, reference pages generated from the
+   code, doc tests that prove they can fail, and `AGENTS.md` for
+   contributors.
 3. **Human documentation:** a landing README, tutorials, how-to pages, and
    a short config repo README that `upgrade` owns, with owner text moved to
    `NOTES.md`.
@@ -79,8 +102,11 @@ versions.
 - **`community.interaction_limit`:** reserved; validate refuses it until it
   ships.
 - **Pushes that plan only changed stacks:** needs a record of the inputs each
-  stack last applied. Scoping a push by its own diff would miss the change of
-  a run GitHub cancelled, and a held or failed apply.
+  stack last applied (kept with the state), so a push plans only the stacks
+  whose inputs differ from it. Scoping a push by its own diff would miss the
+  change of a run GitHub cancelled, and a held or failed apply. A push would
+  then no longer correct drift in stacks it does not touch; the daily drift
+  check still reports it.
 
 ## Open questions
 
