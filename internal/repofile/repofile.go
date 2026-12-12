@@ -262,7 +262,8 @@ func Labels(dir, repo string) (names []string, managed, ignored bool, err error)
 }
 
 // Community returns the effective community section of
-// dir/repos/<repo>.yaml (the API step's settings, design §3), merged one
+// dir/repos/<repo>.yaml (the API step's settings,
+// docs/reference/config/repo.md#community), merged one
 // level deep like load.tf's object sections: a key the repo file sets
 // replaces the defaults.yaml key, and a null key (in either file, the repo
 // file's winning) leaves that setting unmanaged and is dropped. community:

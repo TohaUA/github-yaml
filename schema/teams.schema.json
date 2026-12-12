@@ -5,6 +5,7 @@
   "description": "team slug -> team. The slug must be the one GitHub derives from name. Logins and slugs are case-insensitive: two member keys of one team, or two team slugs, that differ only in case fail the plan (not github-yaml validate).",
   "type": "object",
   "additionalProperties": {
+    "description": "A team, keyed by its slug. Removing a team from this file deletes it on GitHub.",
     "$ref": "#/$defs/team"
   },
   "$defs": {
@@ -16,9 +17,11 @@
       ],
       "properties": {
         "name": {
+          "description": "Team name on GitHub. Required; GitHub derives the slug (the key) from it.",
           "type": "string"
         },
         "description": {
+          "description": "Team description. Absent or null = null, the module default.",
           "type": [
             "string",
             "null"
@@ -49,6 +52,7 @@
           "description": "login -> member | maintainer. Authoritative for the team.",
           "type": "object",
           "additionalProperties": {
+            "description": "Team role of the login: member or maintainer.",
             "enum": [
               "member",
               "maintainer"

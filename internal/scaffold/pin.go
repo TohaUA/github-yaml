@@ -13,8 +13,8 @@ import (
 
 // WorkflowRef is the uses: value of a caller that calls the engine workflow
 // file: the engine's address built from its module path (never typed in a
-// template, design §9), pinned to EngineSHA with the release tag as a
-// comment (design §8.1).
+// template, CONTRIBUTING.md#no-owner-specific-data), pinned to EngineSHA
+// with the release tag as a comment (docs/ci.md#architecture).
 func (o InitOptions) WorkflowRef(file string) string {
 	return strings.TrimPrefix(o.EnginePath(), "github.com/") + "/.github/workflows/" + file + "@" + o.EngineSHA + " # " + o.EngineVersion
 }
@@ -27,10 +27,10 @@ var (
 )
 
 // ResolveEngineSHA returns the commit the engine's release tag version
-// points to (design §8.1). It asks the Go proxy (go mod download -json, the
-// Origin hash) from a temporary directory, so it needs no config repo, and
-// git ls-remote on the engine repository. It refuses when the two disagree
-// or when neither answers; one answer alone is used.
+// points to (docs/ci.md#architecture). It asks the Go proxy (go mod download
+// -json, the Origin hash) from a temporary directory, so it needs no config
+// repo, and git ls-remote on the engine repository. It refuses when the two
+// disagree or when neither answers; one answer alone is used.
 func ResolveEngineSHA(version string) (string, error) {
 	dir, err := os.MkdirTemp("", "github-yaml-resolve-")
 	if err != nil {

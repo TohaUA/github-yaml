@@ -16,11 +16,12 @@ import (
 	"github.com/TohaUA/github-yaml/internal/repofile"
 )
 
-// The API step (internal/apistep, design §3): a repo stack's `community`
-// settings, which provider 6.13.0 has no resource for, and the clearing of
-// custom property values the YAML does not set (repoPropertyClears) are
-// planned next to the stack's .tfplan into APIFile and applied after the
-// OpenTofu apply.
+// The API step (internal/apistep): a repo stack's `community` settings,
+// which provider 6.13.0 has no resource for, and the clearing of custom
+// property values the YAML does not set (repoPropertyClears) are planned
+// next to the stack's .tfplan into APIFile and applied after the OpenTofu
+// apply (docs/reference/config/repo.md#community,
+// docs/reference/config/repo.md#custom_properties).
 // Every repo stack's plan writes the file, empty when nothing differs, and
 // apply refuses a repo stack without it, like the .tfplan.
 //
@@ -28,7 +29,8 @@ import (
 // Actions OIDC custom property inclusion list): its plan writes the file
 // only while org.yaml sets that key, so an org that has not opted in makes
 // the same calls and writes the same files as before; while the key is set,
-// apply refuses the org stack without the file.
+// apply refuses the org stack without the file
+// (docs/reference/config/org.md#oidc).
 
 // APIFile is where plan saves a stack's API diff, relative to the config
 // dir.

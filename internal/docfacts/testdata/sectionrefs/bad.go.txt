@@ -1,0 +1,7 @@
+package fixture
+
+// A planted defect: the message names a config README section that no
+// rendered README has. README "In A Comment Only" is not a site.
+func bad() string {
+	return "see the config repo README \"No Such Section\""
+}

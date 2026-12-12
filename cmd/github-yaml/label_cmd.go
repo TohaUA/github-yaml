@@ -19,7 +19,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// cmdLabelRename is `label-rename --repo R --from A --to B` (design §2): it
+// cmdLabelRename is `label-rename --repo R --from A --to B`
+// (docs/reference/cli.md#label-rename): it
 // renames the live label A to B with the REST rename (PATCH
 // /repos/{o}/{r}/labels/{A} with new_name), so issues and pull requests keep
 // the label, then renames the key A under labels in repos/R.yaml, changing

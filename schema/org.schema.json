@@ -14,12 +14,15 @@
       }
     },
     "settings": {
+      "description": "Organization settings (github_organization_settings). Absent = {}: every setting takes the provider default, which may differ from the live value.",
       "$ref": "#/$defs/settings"
     },
     "actions": {
+      "description": "Actions policy of the organization (github_actions_organization_permissions). Absent = enabled_repositories all and allowed_actions all, the module defaults.",
       "$ref": "#/$defs/actions"
     },
     "oidc": {
+      "description": "Actions OIDC token claims of the organization: subject_claims through OpenTofu (github_actions_organization_oidc_subject_claim_customization_template), custom_properties through the REST step after it. Absent = {}: neither is managed.",
       "$ref": "#/$defs/oidc"
     }
   },
@@ -30,15 +33,19 @@
       "additionalProperties": false,
       "properties": {
         "advanced_security_enabled_for_new_repositories": {
+          "description": "Whether GitHub Advanced Security is turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "blog": {
+          "description": "Blog URL on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "company": {
+          "description": "Company name on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "default_repository_permission": {
+          "description": "Base permission every member has on the organization's repositories: read, write, admin or none. Absent = read, the provider default.",
           "enum": [
             "read",
             "write",
@@ -47,76 +54,98 @@
           ]
         },
         "dependabot_alerts_enabled_for_new_repositories": {
+          "description": "Whether Dependabot alerts are turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "dependabot_security_updates_enabled_for_new_repositories": {
+          "description": "Whether Dependabot security updates are turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "dependency_graph_enabled_for_new_repositories": {
+          "description": "Whether the dependency graph is turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "description": {
+          "description": "Description on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "email": {
+          "description": "Email address on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "has_organization_projects": {
+          "description": "Whether organization projects are enabled. Absent = true, the provider default.",
           "type": "boolean"
         },
         "has_repository_projects": {
+          "description": "Whether repository projects are enabled for the organization's repositories. Absent = true, the provider default.",
           "type": "boolean"
         },
         "location": {
+          "description": "Location on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "members_can_create_internal_repositories": {
+          "description": "Whether members can create internal repositories. Absent = not sent; the provider has no default for it (enterprise organizations only).",
           "type": "boolean"
         },
         "members_can_create_pages": {
+          "description": "Whether members can create GitHub Pages sites. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_create_private_pages": {
+          "description": "Whether members can create private GitHub Pages sites. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_create_private_repositories": {
+          "description": "Whether members can create private repositories. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_create_public_pages": {
+          "description": "Whether members can create public GitHub Pages sites. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_create_public_repositories": {
+          "description": "Whether members can create public repositories. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_create_repositories": {
+          "description": "Whether members can create repositories. Absent = true, the provider default.",
           "type": "boolean"
         },
         "members_can_fork_private_repositories": {
+          "description": "Whether members can fork the organization's private repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "name": {
+          "description": "Display name of the organization (its login is github-yaml.yaml owner). Absent = not set (the provider default).",
           "type": "string"
         },
         "secret_scanning_enabled_for_new_repositories": {
+          "description": "Whether secret scanning is turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "secret_scanning_push_protection_enabled_for_new_repositories": {
+          "description": "Whether secret scanning push protection is turned on for new repositories. Absent = false, the provider default.",
           "type": "boolean"
         },
         "twitter_username": {
+          "description": "Twitter username on the organization profile. Absent = not set (the provider default).",
           "type": "string"
         },
         "web_commit_signoff_required": {
+          "description": "Whether commits made in GitHub's web interface must be signed off. Absent = false, the provider default.",
           "type": "boolean"
         }
       }
     },
     "actions": {
-      "description": "github_actions_organization_permissions. enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected.",
+      "description": "enabled_repositories: selected keeps GitHub's repository list (not modeled). allowed_actions: selected requires selected.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled_repositories": {
+          "description": "Which repositories may run GitHub Actions: all, none or selected. Absent = all, the module default. The repository list of selected is not modeled and stays as GitHub has it; a plan that switches to selected, or changes the setting while it is selected with no repositories, fails: set it on GitHub, then re-export.",
           "enum": [
             "all",
             "none",
@@ -124,6 +153,7 @@
           ]
         },
         "allowed_actions": {
+          "description": "Which actions may run: all, local_only or selected (the allow-list in selected). Absent = all, the module default. Not sent when enabled_repositories is none.",
           "enum": [
             "all",
             "local_only",
@@ -131,6 +161,7 @@
           ]
         },
         "selected": {
+          "description": "The allow-list. Required with allowed_actions selected; the plan refuses it with any other allowed_actions.",
           "$ref": "#/$defs/actions_selected"
         }
       },
@@ -140,6 +171,7 @@
         ],
         "properties": {
           "allowed_actions": {
+            "description": "allowed_actions selected requires selected.",
             "const": "selected"
           }
         }
@@ -150,13 +182,13 @@
         ],
         "properties": {
           "selected": {
+            "description": "The allow-list, required when allowed_actions is selected: without it the plan would remove the live allow-list.",
             "type": "object"
           }
         }
       }
     },
     "actions_selected": {
-      "description": "Allow-list, used only when allowed_actions is selected.",
       "type": [
         "object",
         "null"
@@ -167,12 +199,15 @@
       ],
       "properties": {
         "github_owned_allowed": {
+          "description": "Whether GitHub-owned actions are allowed. Required.",
           "type": "boolean"
         },
         "verified_allowed": {
+          "description": "Whether GitHub Marketplace actions from verified creators are allowed. Absent = false, the module default.",
           "type": "boolean"
         },
         "patterns_allowed": {
+          "description": "Patterns of more actions to allow; wildcards, tags and SHAs are allowed, for example acme-org/* or acme-org/tool@v1. Absent = [], the module default.",
           "type": "array",
           "items": {
             "type": "string"
@@ -181,7 +216,7 @@
       }
     },
     "oidc": {
-      "description": "Actions OIDC token claims. Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are.",
+      "description": "Each key is opt-in: absent, it is not managed (github-yaml neither reads nor changes it); present, it is authoritative. Removing a key stops managing it and changes nothing on GitHub: removing subject_claims forgets the template from state, and removing custom_properties leaves the live inclusions as they are.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

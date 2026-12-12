@@ -10,6 +10,7 @@
     }
   },
   "additionalProperties": {
+    "description": "A runner group, keyed by its name. The name Default, in any case, is refused: the built-in group is not managed.",
     "$ref": "#/$defs/runner_group"
   },
   "$defs": {
@@ -21,6 +22,7 @@
       ],
       "properties": {
         "visibility": {
+          "description": "GitHub's runner group visibility: all, selected or private. Required. With selected, the repositories that may use the group are the non-archived repositories whose effective runner_group is this group's name.",
           "enum": [
             "all",
             "selected",
@@ -28,12 +30,15 @@
           ]
         },
         "allows_public_repositories": {
+          "description": "Whether public repositories can be added to the group. Absent = false, the module default.",
           "type": "boolean"
         },
         "restricted_to_workflows": {
+          "description": "Whether the group runs only the workflows in selected_workflows. Absent = false, the module default.",
           "type": "boolean"
         },
         "selected_workflows": {
+          "description": "The workflows the group may run; GitHub ignores the list unless restricted_to_workflows is true. Absent = [], the module default.",
           "type": "array",
           "items": {
             "type": "string"

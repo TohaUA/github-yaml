@@ -90,6 +90,8 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 
 ## Inputs and secrets
 
+Full reference: [docs/reference/ci-workflows.md](reference/ci-workflows.md) and [token permissions](reference/permissions.md).
+
 | Workflow | Input | Type | Meaning |
 |---|---|---|---|
 | all | `runner` | string, required | `ci.runner` |
@@ -533,9 +535,10 @@ Actions read, Contents: read and write (GitHub shows merge settings only to
 contents:write, so a plan without it reads every merge setting as unset;
 git clones the state branch with it), Issues read, Variables read, Pages
 read. Organization: Administration read, Members read, Self-hosted runners
-read; and Custom properties read only once the config repo opts in to
-custom properties (`org/custom-properties.yaml` exists): it reads the
-property definitions (a repository's values need only Metadata read).
+read. Once the config repo opts in to custom properties
+(`org/custom-properties.yaml` exists), also organization Custom properties
+read: it reads the property definitions (a repository's values need only
+Metadata read).
 Once the config repo opts in to org rulesets (`org/rulesets.yaml` exists),
 organization Administration read and write instead of read: GitHub's
 permission data lists Administration write even for reading org rulesets

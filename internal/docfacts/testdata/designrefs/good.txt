@@ -1,0 +1,6 @@
+// The gating table is public: docs/ci.md#gating.
+// The release check states the rule: scripts/check-release.sh.
+// No owner data, see CONTRIBUTING.md#no-owner-specific-data, and
+// the pin, docs/upgrading.md#one-pin.
+// Not engine paths: example/docs/missing.md, and a test table entry
+// {"docs", []string{"A\tdocs/missing.md"}}.

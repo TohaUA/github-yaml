@@ -5,6 +5,7 @@
   "description": "login -> admin | member. Authoritative: removing a login removes the user from the organization. protected_admins in org.yaml cannot be removed or demoted. Logins are case-insensitive: keys that differ only in case fail the plan (not github-yaml validate).",
   "type": "object",
   "additionalProperties": {
+    "description": "Organization role of the login: admin or member. A role change is an in-place update, not a removal and re-invite. A login in org.yaml protected_admins must stay admin.",
     "enum": [
       "admin",
       "member"

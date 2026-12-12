@@ -206,7 +206,7 @@ func planChanges(planJSON []byte) []string {
 	return out
 }
 
-// The --classify reasons (design §6 "Engine --classify"), in the order
+// The --classify reasons (docs/reference/plan-output.md#reasons), in the order
 // ClassifyStack reports them. Each is a fixed token: a reason never names a
 // repository, a resource or a value.
 const (

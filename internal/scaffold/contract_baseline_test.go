@@ -10,8 +10,8 @@ import (
 // 10a-10c). A caller pinned to v0.3.0 passes exactly these.
 //
 // FROZEN: never edit an entry after v0.3.0 is released. A later engine
-// workflow may only add inputs and secrets, each optional or with a default
-// (design §8.5, §11.1); this test checks that against the frozen list.
+// workflow may only add inputs and secrets, each optional or with a
+// default; this test checks that against the frozen list.
 var v030Contract = map[string]struct{ inputs, secrets []string }{
 	planApplyFile: {
 		inputs:  []string{"approve_digest", "runner", "scope"},
@@ -28,7 +28,7 @@ var v030Contract = map[string]struct{ inputs, secrets []string }{
 }
 
 // A caller rendered for v0.3.0 keeps working when only its pin moves to a
-// later v0.3.x commit (design §8.5: within a minor release inputs and
+// later v0.3.x commit (within a minor release inputs and
 // secrets are only added, optionally): every input or secret an engine workflow declares beyond
 // the v0.3.0 baseline is optional (not required: true). A removed
 // baseline name breaks those callers too (an undeclared input or secret is

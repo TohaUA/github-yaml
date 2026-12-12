@@ -99,6 +99,9 @@ func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 // (the flag package has printed it to stderr) adds the usage on stderr and
 // stops with exitError. stop is false when the command should go on.
 func parseFlags(fl *flag.FlagSet, args []string, stdout io.Writer) (code int, stop bool) {
+	if h := regCapture.Load(); h != nil {
+		(*h)(fl)
+	}
 	err := fl.Parse(args)
 	switch {
 	case err == nil:

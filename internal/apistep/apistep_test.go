@@ -22,7 +22,8 @@ import (
 )
 
 // fakeGH holds the four community settings of acme-org/demo and answers the
-// design §3 endpoints, writes included, recording every request.
+// REST endpoints of those settings, writes included, recording every
+// request.
 type fakeGH struct {
 	mu       sync.Mutex
 	approval string
