@@ -39,6 +39,7 @@ const (
 var configPages = []configPage{
 	{name: "github-yaml", schema: "schema/config.schema.json"},
 	{name: "dependabot-policy", schema: "schema/dependabot-policy.schema.json"},
+	{name: "dependabot-repo", schema: "schema/dependabot-repo.schema.json"},
 	{name: "repo", schema: "schema/repo.schema.json", module: repoModuleVars, vars: map[string]string{"": "config"}},
 	{name: "org", schema: "schema/org.schema.json", module: orgModuleVars, vars: map[string]string{
 		"protected_admins": "protected_admins", "settings": "settings", "actions": "actions", "oidc": "oidc",

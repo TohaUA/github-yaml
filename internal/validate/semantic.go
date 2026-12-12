@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/TohaUA/github-yaml/internal/config"
+	"github.com/TohaUA/github-yaml/internal/dependabot"
 	"github.com/TohaUA/github-yaml/internal/repofile"
 	"gopkg.in/yaml.v3"
 )
@@ -20,56 +22,80 @@ import (
 //   - an effective visibility outside opts.Scope (repos.visibility) is an
 //     error: private in a public config repo, public in a private one. Scope
 //     all, or none given, allows both.
+//
 //   - two effective label names that differ only in case are an error
 //     (repofile.Labels): GitHub treats label names case-insensitively.
+//
 //   - an archived repo file that sets labels is a warning: the root ignores
 //     them (an archived repository is frozen).
+//
 //   - community (repofile.Community, effective): interaction_limit is
 //     reserved and an error ("not supported yet"); fork_pr_approval and
 //     pull_request_creation on a repository whose effective visibility is not
 //     public are errors (they govern public repositories' outside
 //     contributors); an archived repo file that sets community is a warning
 //     (the engine ignores it).
+//
 //   - fork (repofile.CreateSources, effective): with template is an error
 //     (both are create-only sources of the content); with an effective
 //     visibility other than public is an error (a fork of a public
 //     repository is public); in an archived repo file it is a warning (fork
 //     is create-only and an archived repository is frozen).
+//
 //   - archived, fork and template are per repository: a value in
 //     defaults.yaml other than null (or archived: false) is an error (the
 //     root reads archived from the repo file only, so a defaults archived:
 //     true archived every repository while defaults.yaml still applied).
+//
 //   - an archived repo file that sets security.vulnerability_alerts or
 //     security.dependabot_security_updates is a warning: an archived
 //     repository has no github_repository_vulnerability_alerts and no
 //     github_repository_dependabot_security_updates (the module's counts
 //     are 0; GitHub turns security updates off on archive, issue #41).
+//
 //   - an archived repo file that sets security.secret_scanning or
 //     security.secret_scanning_push_protection is a warning per key: the
 //     module leaves security_and_analysis out for an archived repository
 //     (GitHub turns push protection off on archive, issue #47).
+//
 //   - the repository module's cross-field validations (moduleRuleProblems,
 //     on repofile.Merged) are errors, so a file that passes validate does
 //     not fail at plan.
+//
 //   - for an org config with org/teams.yaml, an effective access.teams key
 //     (repofile.Merged) that teams.yaml does not list, ignoring case, is an
 //     error: teams.yaml is authoritative, and the org stack applies before
 //     the repo stacks, so the repo apply would fail on the missing team.
+//
 //   - custom_properties (repofile.Merged, against org/custom-properties.yaml):
 //     a select value outside the property's allowed_values and a scalar for
 //     a multi_select property are errors (customPropertyProblems). For a
 //     kind user config repo, custom_properties in defaults.yaml and the file
 //     org/custom-properties.yaml are errors (custom properties are org-only).
+//
 //   - org/rulesets.yaml (orgRulesetProblems): refused for a kind user config
 //     repo; repositories takes exactly one of properties or names; a property
 //     condition needs org/custom-properties.yaml and names only properties it
 //     defines, once per include or exclude list, spelled exactly as it spells them, with values a select or
 //     true_false property allows; required_checks needs a check.
+//
 //   - org/org.yaml oidc (oidcProblems): refused for a kind user config repo;
 //     every custom_properties name is defined in org/custom-properties.yaml
 //     (which must exist), spelled exactly as it spells it, and listed once
 //     (ignoring case); a subject claim key is listed once, and a
 //     repo_property_<name> key names a property custom_properties lists.
+//
+//   - dependabot/<n>.yaml (dependabotProblems) needs repos/<n>.yaml, matched
+//     exactly: a name that differs only in case is an error naming the
+//     repository file, and no match at all is an orphan error. A dependabot
+//     that is not a directory, and dependabot/.yaml, are errors.
+//
+//   - a repository configured both in dependabot/<n>.yaml and in
+//     dependabot-policy.yaml repositories.<n> is one error, on the override
+//     file, whether or not repos/<n>.yaml selects an ecosystem.
+//
+//   - a non-empty dependabot-policy.yaml repositories is a warning: it is
+//     deprecated since v0.8.0 in favour of dependabot/<n>.yaml.
 //
 // A file Effective cannot read is skipped; the schema check reports it.
 //
@@ -81,6 +107,7 @@ func Semantic(dir string, opts Options) []Problem {
 	probs = append(probs, userCustomPropertyProblems(dir, kind)...)
 	probs = append(probs, orgRulesetProblems(dir, kind)...)
 	probs = append(probs, oidcProblems(dir, kind)...)
+	probs = append(probs, dependabotProblems(dir)...)
 	entries, err := os.ReadDir(filepath.Join(dir, "repos"))
 	if err != nil {
 		return probs
@@ -108,7 +135,8 @@ func Semantic(dir string, opts Options) []Problem {
 			probs = append(probs, Problem{File: file, Path: "/visibility",
 				Message: fmt.Sprintf("effective visibility %s is outside this config repo's scope (repos.visibility: %s)", m.Visibility, opts.Scope)})
 		}
-		if _, err := repofile.Dependabot(dir, r); err != nil {
+		// Both places is reported once, on the override (dependabotProblems).
+		if _, err := repofile.Dependabot(dir, r); err != nil && !errors.Is(err, dependabot.ErrBothPlaces) {
 			probs = append(probs, Problem{File: file, Path: "/dependabot", Message: err.Error()})
 		}
 		probs = append(probs, communityProblems(dir, r, file, m.Visibility)...)
@@ -597,6 +625,55 @@ func oidcProblems(dir, kind string) []Problem {
 		}
 		if prop, ok := strings.CutPrefix(key, "repo_property_"); ok && !slices.Contains(o.CustomProperties, prop) {
 			add(path, key+" names "+prop+", which oidc.custom_properties does not include; properties included at the enterprise level are not supported in subject_claims yet")
+		}
+	}
+	return probs
+}
+
+// dependabotProblems checks the dependabot/ folder against repos/ and
+// dependabot-policy.yaml: the repositories deprecation warning, then orphan
+// overrides, then repositories configured in both places. Names match
+// exactly, as the renderer reads them (dependabot.OverrideFile).
+func dependabotProblems(dir string) []Problem {
+	var probs []Problem
+	legacy, err := dependabot.LegacyRepositories(dir)
+	if err == nil && len(legacy) > 0 { // unreadable: the schema check reports it
+		probs = append(probs, Problem{File: "dependabot-policy.yaml", Path: "/repositories", Warning: true,
+			Message: "repositories is deprecated since v0.8.0 and will be removed in a later release; move each entry to dependabot/<repo>.yaml, or run github-yaml upgrade"})
+	}
+	names, err := dependabot.OverrideNames(dir)
+	if err != nil { // dependabot.ErrNotDir, or an unreadable folder
+		return append(probs, Problem{File: dependabot.OverrideDir,
+			Message: strings.TrimPrefix(err.Error(), dependabot.OverrideDir+": ")})
+	}
+	if fi, err := os.Stat(filepath.Join(dir, dependabot.OverrideDir, ".yaml")); err == nil && !fi.IsDir() {
+		probs = append(probs, Problem{File: dependabot.OverrideDir + "/.yaml",
+			Message: "the file name names no repository; rename it to dependabot/<repo>.yaml"})
+	}
+	var repos []string
+	entries, _ := os.ReadDir(filepath.Join(dir, "repos")) // missing: every override is an orphan
+	for _, e := range entries {
+		if n, ok := strings.CutSuffix(e.Name(), ".yaml"); ok && !e.IsDir() {
+			repos = append(repos, n)
+		}
+	}
+	for _, n := range names {
+		if slices.Contains(repos, n) {
+			continue
+		}
+		file := dependabot.OverrideDir + "/" + n + ".yaml"
+		msg := fmt.Sprintf("no repos/%s.yaml: a Dependabot override needs its repository file", n)
+		for _, r := range repos {
+			if strings.EqualFold(r, n) {
+				msg = fmt.Sprintf("file name differs only in case from repos/%s.yaml; rename it to dependabot/%s.yaml", r, r)
+				break
+			}
+		}
+		probs = append(probs, Problem{File: file, Message: msg})
+	}
+	for _, n := range names {
+		if slices.Contains(legacy, n) {
+			probs = append(probs, Problem{File: dependabot.OverrideDir + "/" + n + ".yaml", Message: dependabot.BothPlacesMessage(n)})
 		}
 	}
 	return probs

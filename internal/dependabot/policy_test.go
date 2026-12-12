@@ -223,3 +223,28 @@ func TestLegacyRepositoriesAndOverrideNames(t *testing.T) {
 		t.Fatalf("missing dir: %v, %v", got, err)
 	}
 }
+
+// A regular file named dependabot is refused with ErrNotDir, prefixed with
+// the path, by every reader of the folder.
+func TestOverride_DependabotFileIsNotADirectory(t *testing.T) {
+	dir := writePolicy(t, sharedPolicy, map[string]string{"dependabot": "x\n"})
+	if _, err := OverrideNames(dir); !errors.Is(err, ErrNotDir) || !strings.HasPrefix(err.Error(), "dependabot: ") {
+		t.Fatalf("OverrideNames err = %v, want dependabot: ... ErrNotDir", err)
+	}
+	if _, _, err := OverrideFile(dir, "demo"); !errors.Is(err, ErrNotDir) || !strings.HasPrefix(err.Error(), "dependabot: ") {
+		t.Fatalf("OverrideFile err = %v, want dependabot: ... ErrNotDir", err)
+	}
+	if _, err := Resolve(dir, "demo", gomodSelection()); !errors.Is(err, ErrNotDir) {
+		t.Fatalf("Resolve err = %v, want ErrNotDir", err)
+	}
+}
+
+// dependabot/.yaml names no repository: OverrideNames leaves it out, so no
+// caller sees an empty repository name.
+func TestOverrideNames_SkipsEmptyName(t *testing.T) {
+	dir := writePolicy(t, sharedPolicy, map[string]string{"dependabot/.yaml": "", "dependabot/web.yaml": ""})
+	names, err := OverrideNames(dir)
+	if err != nil || !reflect.DeepEqual(names, []string{"web"}) {
+		t.Fatalf("OverrideNames = %q, %v", names, err)
+	}
+}

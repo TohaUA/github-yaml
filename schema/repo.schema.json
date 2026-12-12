@@ -62,12 +62,12 @@
       "type": "string"
     },
     "dependabot": {
-      "description": "Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged.",
+      "description": "Select the ecosystems rendered from dependabot-policy.yaml and dependabot/R.yaml. An empty list leaves the file unmanaged.",
       "type": ["object", "null"],
       "additionalProperties": false,
       "required": ["ecosystems"],
       "properties": {
-        "ecosystems": {"description": "Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+        "ecosystems": {"description": "Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml or dependabot/R.yaml. [] leaves the file unmanaged.", "type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "features": {

@@ -2,7 +2,7 @@
 
 # github-yaml dependabot-policy.yaml
 
-dependabot-policy.yaml at the root of a config repository: the Dependabot update blocks, registries, groups and labels that repos/R.yaml dependabot.ecosystems selects from. Read only when a repository selects an ecosystem; see docs/dependabot.md.
+dependabot-policy.yaml at the root of a config repository: the shared settings (Dependabot update blocks, registries, groups and labels) that repos/R.yaml dependabot.ecosystems selects from; one repository's overrides live in dependabot/R.yaml. Read only when a repository selects an ecosystem; see docs/dependabot.md.
 
 Key is the path below the document root: `*` stands for a map key, `[]` for a list element. Default is the schema's `default`: what applies when the key is absent. `required` marks a key the file must set; `not set` means the schema names no default, and the Description says what absence means.
 
@@ -47,8 +47,8 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `repositories` | map of object | not set | Per-repository overrides, keyed by repository name. |
-| `repositories.*` | object |  | One repository's overrides. An ecosystem listed here replaces the shared list for that ecosystem; registries, groups and labels override shared entries of the same name. |
+| `repositories` | map of object | not set | Deprecated since v0.8.0: move each entry to dependabot/R.yaml (github-yaml upgrade does it); removed in a later release. Per-repository overrides, keyed by repository name. |
+| `repositories.*` | object |  | Deprecated since v0.8.0: move each entry to dependabot/R.yaml (github-yaml upgrade does it); removed in a later release. One repository's overrides. An ecosystem listed here replaces the shared list for that ecosystem; registries, groups and labels override shared entries of the same name. |
 | `repositories.*.ecosystems` | map of array of object | not set | Update blocks per ecosystem for this repository; each replaces the shared list for its ecosystem. |
 | `repositories.*.ecosystems.*` | array of object |  | The ordered Dependabot update blocks of one ecosystem. The engine supplies package-ecosystem from the selection; other Dependabot options (groups, ignore, target-branch, commit-message, ...) pass through. |
 | `repositories.*.ecosystems.*.[]` | object |  |  |

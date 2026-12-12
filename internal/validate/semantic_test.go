@@ -741,3 +741,107 @@ func TestSemantic_OIDC(t *testing.T) {
 		})
 	}
 }
+
+// semanticErrors returns the non-warning problems of Semantic.
+func semanticErrors(dir string) []Problem {
+	var out []Problem
+	for _, p := range Semantic(dir, Options{}) {
+		if !p.Warning {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// dependabot/<n>.yaml needs repos/<n>.yaml; without it the override is an
+// orphan, also when there is no repos/ directory at all.
+func TestSemantic_DependabotOrphan(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"other repo": {"repos/demo.yaml": header("repo"), "dependabot/ghost.yaml": header("dependabot-repo")},
+		"no repos/":  {"dependabot/ghost.yaml": header("dependabot-repo")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := only(t, semanticErrors(writeDir(t, withCfg(files))))
+			if p.File != "dependabot/ghost.yaml" || !strings.Contains(p.Message, "repos/ghost.yaml") {
+				t.Fatalf("problem %+v", p)
+			}
+		})
+	}
+}
+
+// The override name matches repos/<n>.yaml exactly: dependabot/Demo.yaml
+// does not apply to repos/demo.yaml on any disk. The two names sit in
+// different directories, so this runs on a case-insensitive disk too.
+func TestSemantic_DependabotOverrideCaseMismatch(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/demo.yaml":      header("repo"),
+		"dependabot/Demo.yaml": header("dependabot-repo"),
+	}))
+	p := only(t, semanticErrors(dir))
+	if p.File != "dependabot/Demo.yaml" || !strings.Contains(p.Message, "repos/demo.yaml") || !strings.Contains(p.Message, "only in case") {
+		t.Fatalf("problem %+v", p)
+	}
+}
+
+// A repository configured in both places is one error, on the override file,
+// whether or not it selects an ecosystem.
+func TestSemantic_DependabotBothPlaces(t *testing.T) {
+	policy := header("dependabot-policy") + "ecosystems:\n  gomod:\n    - directory: /\n      schedule: {interval: weekly}\n" +
+		"repositories:\n  demo:\n    labels: {}\n"
+	for name, body := range map[string]string{
+		"selects nothing": "description: demo\n",
+		"selects gomod":   "dependabot: {ecosystems: [gomod]}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeDir(t, withCfg(map[string]string{
+				"dependabot-policy.yaml": policy,
+				"repos/demo.yaml":        header("repo") + body,
+				"dependabot/demo.yaml":   header("dependabot-repo") + "labels: {}\n",
+			}))
+			p := only(t, semanticErrors(dir))
+			want := "dependabot/demo.yaml and dependabot-policy.yaml repositories.demo both configure demo; keep one (github-yaml upgrade moves repositories entries into dependabot/)"
+			if p.File != "dependabot/demo.yaml" || p.Message != want {
+				t.Fatalf("problem %+v, want %q on dependabot/demo.yaml", p, want)
+			}
+		})
+	}
+}
+
+// A non-empty repositories is deprecated: a warning on the key. An empty one
+// is not.
+func TestSemantic_DependabotRepositoriesDeprecated(t *testing.T) {
+	find := func(repositories string) []Problem {
+		dir := writeDir(t, withCfg(map[string]string{
+			"dependabot-policy.yaml": header("dependabot-policy") + repositories,
+			"repos/demo.yaml":        header("repo"),
+		}))
+		var out []Problem
+		for _, p := range Semantic(dir, Options{}) {
+			if p.File == "dependabot-policy.yaml" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	p := only(t, find("repositories:\n  demo:\n    labels: {}\n"))
+	want := "repositories is deprecated since v0.8.0 and will be removed in a later release; move each entry to dependabot/<repo>.yaml, or run github-yaml upgrade"
+	if p.Path != "/repositories" || !p.Warning || p.Message != want {
+		t.Fatalf("problem %+v, want warning %q on /repositories", p, want)
+	}
+	if got := find("repositories: {}\n"); len(got) != 0 {
+		t.Fatalf("repositories: {} gives %+v, want none", got)
+	}
+}
+
+// dependabot/.yaml names no repository: an error, never an orphan with an
+// empty name.
+func TestSemantic_DependabotFileWithoutName(t *testing.T) {
+	dir := writeDir(t, withCfg(map[string]string{
+		"repos/demo.yaml":  header("repo"),
+		"dependabot/.yaml": header("dependabot-repo"),
+	}))
+	p := only(t, semanticErrors(dir))
+	if p.File != "dependabot/.yaml" || strings.Contains(p.Message, "repos/.yaml") {
+		t.Fatalf("problem %+v", p)
+	}
+}

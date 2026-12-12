@@ -74,7 +74,7 @@ func Resolve(dir, repo string, effective map[string]any) (Desired, error) {
 	}
 	legacy, inLegacy := policy.Repositories[repo]
 	if found && inLegacy {
-		return Desired{}, fmt.Errorf("dependabot/%s.yaml and dependabot-policy.yaml repositories.%s both configure %s; keep one (github-yaml upgrade moves repositories entries into dependabot/): %w", repo, repo, repo, ErrBothPlaces)
+		return Desired{}, fmt.Errorf("%s: %w", BothPlacesMessage(repo), ErrBothPlaces)
 	}
 	override := legacy
 	if found {

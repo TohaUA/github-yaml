@@ -22,14 +22,37 @@ const OverrideDir = "dependabot"
 // and in dependabot-policy.yaml repositories.
 var ErrBothPlaces = errors.New("configured in both dependabot/ and dependabot-policy.yaml repositories")
 
+// ErrNotDir reports a config-root dependabot that is not a directory.
+var ErrNotDir = errors.New("must be a directory holding dependabot/<repo>.yaml overrides; rename or remove the file named dependabot")
+
+// BothPlacesMessage is the refusal for repo configured in both
+// dependabot/<repo>.yaml and dependabot-policy.yaml repositories.<repo>.
+func BothPlacesMessage(repo string) string {
+	return fmt.Sprintf("%s/%s.yaml and dependabot-policy.yaml repositories.%s both configure %s; keep one (github-yaml upgrade moves repositories entries into %s/)", OverrideDir, repo, repo, repo, OverrideDir)
+}
+
+// overrideEntries lists the dependabot folder; a missing folder lists none.
+// Errors name the folder.
+func overrideEntries(dir string) ([]os.DirEntry, error) {
+	full := filepath.Join(dir, OverrideDir)
+	entries, err := os.ReadDir(full)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		if fi, serr := os.Stat(full); serr == nil && !fi.IsDir() {
+			return nil, fmt.Errorf("%s: %w", OverrideDir, ErrNotDir)
+		}
+		return nil, fmt.Errorf("%s: %w", OverrideDir, err)
+	}
+	return entries, nil
+}
+
 // OverrideFile finds dependabot/<repo>.yaml by an exact, case-sensitive name
 // match in the directory listing, so a case-insensitive disk resolves the
 // same as a case-sensitive one. rel is a slash path relative to dir.
 func OverrideFile(dir, repo string) (rel string, ok bool, err error) {
-	entries, err := os.ReadDir(filepath.Join(dir, OverrideDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
-	}
+	entries, err := overrideEntries(dir)
 	if err != nil {
 		return "", false, err
 	}
@@ -93,18 +116,16 @@ func LegacyRepositories(dir string) ([]string, error) {
 }
 
 // OverrideNames lists <n> for every file dependabot/<n>.yaml, sorted.
-// Subdirectories and other extensions are not overrides.
+// Subdirectories, other extensions and dependabot/.yaml (no name) are not
+// overrides.
 func OverrideNames(dir string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(dir, OverrideDir))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
+	entries, err := overrideEntries(dir)
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, e := range entries {
-		if name, ok := strings.CutSuffix(e.Name(), ".yaml"); ok && !e.IsDir() {
+		if name, ok := strings.CutSuffix(e.Name(), ".yaml"); ok && name != "" && !e.IsDir() {
 			names = append(names, name)
 		}
 	}

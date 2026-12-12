@@ -76,8 +76,8 @@ Key is the path below the document root: `*` stands for a map key, `[]` for a li
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `dependabot` | object or null | not managed | Select the ecosystems rendered from dependabot-policy.yaml. An empty list leaves the file unmanaged. |
-| `dependabot.ecosystems` | array of string | required | Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml. [] leaves the file unmanaged. |
+| `dependabot` | object or null | not managed | Select the ecosystems rendered from dependabot-policy.yaml and dependabot/R.yaml. An empty list leaves the file unmanaged. |
+| `dependabot.ecosystems` | array of string | required | Ecosystem names to render, each defined under ecosystems in dependabot-policy.yaml or dependabot/R.yaml. [] leaves the file unmanaged. |
 
 ## features
 

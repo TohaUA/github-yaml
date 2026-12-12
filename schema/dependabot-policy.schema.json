@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/TohaUA/github-yaml/main/schema/dependabot-policy.schema.json",
   "title": "github-yaml dependabot-policy.yaml",
-  "description": "dependabot-policy.yaml at the root of a config repository: the Dependabot update blocks, registries, groups and labels that repos/R.yaml dependabot.ecosystems selects from. Read only when a repository selects an ecosystem; see docs/dependabot.md.",
+  "description": "dependabot-policy.yaml at the root of a config repository: the shared settings (Dependabot update blocks, registries, groups and labels) that repos/R.yaml dependabot.ecosystems selects from; one repository's overrides live in dependabot/R.yaml. Read only when a repository selects an ecosystem; see docs/dependabot.md.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -26,9 +26,9 @@
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/rules",
-        "description": "One repository's overrides. An ecosystem listed here replaces the shared list for that ecosystem; registries, groups and labels override shared entries of the same name."
+        "description": "Deprecated since v0.8.0: move each entry to dependabot/R.yaml (github-yaml upgrade does it); removed in a later release. One repository's overrides. An ecosystem listed here replaces the shared list for that ecosystem; registries, groups and labels override shared entries of the same name."
       },
-      "description": "Per-repository overrides, keyed by repository name."
+      "description": "Deprecated since v0.8.0: move each entry to dependabot/R.yaml (github-yaml upgrade does it); removed in a later release. Per-repository overrides, keyed by repository name."
     }
   },
   "$defs": {
