@@ -866,3 +866,117 @@ func TestMigrate_SplitWriteOrder(t *testing.T) {
 		t.Errorf("repositories kept after rerun:\n%s", got)
 	}
 }
+
+// splitAnchored shares an update block by anchor; demo uses it by alias
+// and through a merge key.
+const splitAnchored = `labels:
+  deps: {color: "123456"}
+ecosystems:
+  gomod:
+    - &base
+      directory: /
+      labels: [deps]
+      schedule: {interval: weekly}
+repositories:
+  demo:
+    ecosystems:
+      gomod:
+        - <<: *base
+          directory: /three
+        - *base
+`
+
+// An alias or merge key in a moved entry is expanded: the new file stands
+// alone (an alias to an anchor in another file does not parse) and renders
+// what the entry rendered.
+func TestMigrate_SplitExpandsAliasesAndMergeKeys(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitAnchored})
+	eff := map[string]any{"dependabot": map[string]any{"ecosystems": []any{"gomod"}}}
+	before, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, dir, "dependabot/demo.yaml")
+	if strings.Contains(got, "*base") || strings.Contains(got, "&base") || strings.Contains(got, "<<") {
+		t.Errorf("dependabot/demo.yaml keeps an alias, anchor or merge key:\n%s", got)
+	}
+	after, err := dependabot.Resolve(dir, "demo", eff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Content != after.Content || !reflect.DeepEqual(before.Labels, after.Labels) {
+		t.Errorf("before:\n%s\nafter:\n%s", before.Content, after.Content)
+	}
+	if !strings.Contains(after.Content, "/three") || strings.Count(after.Content, "interval: weekly") != 2 {
+		t.Errorf("override not applied:\n%s", after.Content)
+	}
+}
+
+// An explicit key wins over a merged one, wherever the merge key sits.
+func TestMigrate_SplitMergeKeyExplicitWins(t *testing.T) {
+	policy := splitShared + "multi-ecosystem-groups:\n  weekly: &grp {schedule: {interval: weekly}, labels: [deps]}\n" +
+		"repositories:\n  demo:\n    multi-ecosystem-groups:\n      weekly:\n        labels: []\n        <<: *grp\n"
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy})
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	var rules dependabot.Rules
+	if err := yaml.Unmarshal([]byte(readFile(t, dir, "dependabot/demo.yaml")), &rules); err != nil {
+		t.Fatal(err)
+	}
+	g := rules.Groups["weekly"]
+	if labels, ok := g["labels"].([]any); !ok || len(labels) != 0 || g["schedule"] == nil {
+		t.Errorf("weekly = %v, want the explicit labels: [] and the merged schedule", g)
+	}
+}
+
+// An anchor defined in one entry and used by another: each file gets its
+// own copy.
+func TestMigrate_SplitAnchorAcrossEntries(t *testing.T) {
+	policy := splitShared + "repositories:\n  demo:\n    labels: &lab {infra: {color: \"bbbbbb\"}}\n  api:\n    labels: *lab\n"
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy, "repos/api.yaml": "description: api\n"})
+	if _, err := Run(dir, "v0.7.1", "v0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"dependabot/demo.yaml", "dependabot/api.yaml"} {
+		got := readFile(t, dir, f)
+		var rules dependabot.Rules
+		if err := yaml.Unmarshal([]byte(got), &rules); err != nil || rules.Labels["infra"].Color != "bbbbbb" || strings.ContainsAny(got, "&*") {
+			t.Errorf("%s (%v):\n%s", f, err, got)
+		}
+	}
+}
+
+// A shared key that uses an anchor defined inside repositories would point
+// at nothing once the entry moves: refused, nothing written.
+func TestMigrate_SplitRefusesAnchorUsedOutsideRepositories(t *testing.T) {
+	// An alias must follow its anchor in the file.
+	policy := "repositories:\n  demo:\n    labels: &lab {deps: {color: \"aaaaaa\"}}\n" +
+		"labels: *lab\necosystems:\n  gomod:\n    - directory: /\n      labels: [deps]\n"
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": policy})
+	before := snapshotTree(t, dir)
+	_, err := Run(dir, "v0.7.1", "v0.8.0")
+	if err == nil || !strings.Contains(err.Error(), "&lab") || !strings.Contains(err.Error(), "inline") {
+		t.Errorf("err = %v, want a refusal naming &lab and saying to inline it", err)
+	}
+	if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+		t.Error("files changed after the refusal")
+	}
+}
+
+// What the step writes must decode as the engine reads it: an entry with a
+// key Rules does not know is refused, nothing written.
+func TestMigrate_SplitRefusesUndecodableEntry(t *testing.T) {
+	dir := v07Tree(t, map[string]string{"dependabot-policy.yaml": splitShared + "repositories:\n  demo:\n    bogus: 1\n"})
+	before := snapshotTree(t, dir)
+	_, err := Run(dir, "v0.7.1", "v0.8.0")
+	if err == nil || !strings.Contains(err.Error(), "dependabot/demo.yaml") || !strings.Contains(err.Error(), "bogus") {
+		t.Errorf("err = %v, want a refusal naming dependabot/demo.yaml and the key", err)
+	}
+	if got := snapshotTree(t, dir); !reflect.DeepEqual(got, before) {
+		t.Error("files changed after the refusal")
+	}
+}
