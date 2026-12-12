@@ -44,7 +44,9 @@ database adds a second check: a published version can never change.
 ## What `upgrade` writes
 
 `go tool github-yaml upgrade` runs the registered YAML migrations and
-rewrites the `$schema` header of every YAML file. For a user config repo in
+rewrites the `$schema` header of every YAML file. It can create
+`dependabot/<repo>.yaml` files, one for each `repositories:` entry it moves
+out of `dependabot-policy.yaml`. For a user config repo in
 git mode it also re-renders the managed files from `github-yaml.yaml`: the
 callers in `.github/workflows/` (`github-as-code.yml`,
 `rotate-state-key.yml`, `adopt.yml`), pinned to the commit of the release
