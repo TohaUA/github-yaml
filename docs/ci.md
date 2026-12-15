@@ -572,8 +572,17 @@ when the answer has no `bypass_actors` at all, it plans again with that ruleset
 excluded (`-exclude`, OpenTofu 1.9 or later) and prints `warning:
 rulesets[<name>]: bypass actors not compared: ...`. Such a ruleset's bypass
 actors are not verified by plan, and a change to them in the YAML alone is not
-in the plan. Any other change to the ruleset, or a token that can read them,
-plans as usual.
+in the plan. A ruleset that changes more than its bypass actors stays in the
+plan (excluding it would drop the other change), with the same warning.
+Applying it writes the YAML's bypass actors, and the plan cannot show whether
+that adds one, so `--classify` never calls such an update of a ruleset that
+is active before and after safe: when its other changes loosen it, it is
+`ruleset-weakened`; when they tighten it or are neutral (a rename), it is
+`ruleset-bypass-unreadable`, held for review like any unsafe plan
+([Gating](#gating)). A ruleset that is not active before and after is
+classified as if its bypass actors were readable (a bypass change alone does
+not make it unsafe). A token that can read the bypass actors plans and
+classifies as usual.
 
 **Write App permissions.** Repository: Actions read, Administration read
 and write, Contents: read and write (it pushes the state branch of the

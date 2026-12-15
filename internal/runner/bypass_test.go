@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,30 +81,32 @@ func TestBypassCandidates(t *testing.T) {
 		actions                []string
 		before, after, unknown m
 		want                   bool
+		other                  bool
 	}{
-		{"bypass-only update", repoT, upd, nil, nil, nil, true},
-		{"org ruleset", orgT, upd, nil, nil, nil, true},
-		{"before null", repoT, upd, m{"bypass_actors": nil}, nil, nil, true},
-		{"computed attributes differ or are unknown", repoT, upd, nil, m{"etag": "e2", "node_id": "N2", "id": "x"}, m{"etag": true, "id": true}, true},
-		{"empty and null compare equal", repoT, upd, m{"rules": []any{}}, m{"rules": nil}, nil, true},
-		{"another attribute differs", repoT, upd, nil, m{"enforcement": "evaluate"}, nil, false},
-		{"nested attribute differs", repoT, upd, nil, m{"rules": []any{m{"creation": false}}}, nil, false},
-		{"another attribute unknown", repoT, upd, nil, nil, m{"rules": true}, false},
-		{"bypass unknown", repoT, upd, nil, nil, m{"bypass_actors": true}, false},
-		{"readable bypass already set", repoT, upd, m{"bypass_actors": jdoeActor}, nil, nil, false},
-		{"bypass removed", repoT, upd, m{"bypass_actors": jdoeActor}, m{"bypass_actors": []any{}}, nil, false},
-		{"no ruleset id", repoT, upd, m{"ruleset_id": nil}, nil, nil, false},
-		{"replace", repoT, []string{"delete", "create"}, nil, nil, nil, false},
-		{"create", repoT, []string{"create"}, nil, nil, nil, false},
-		{"no-op", repoT, []string{"no-op"}, nil, nil, nil, false},
-		{"other type", "github_branch_protection", upd, nil, nil, nil, false},
+		{"bypass-only update", repoT, upd, nil, nil, nil, true, false},
+		{"org ruleset", orgT, upd, nil, nil, nil, true, false},
+		{"before null", repoT, upd, m{"bypass_actors": nil}, nil, nil, true, false},
+		{"computed attributes differ or are unknown", repoT, upd, nil, m{"etag": "e2", "node_id": "N2", "id": "x"}, m{"etag": true, "id": true}, true, false},
+		{"empty and null compare equal", repoT, upd, m{"rules": []any{}}, m{"rules": nil}, nil, true, false},
+		{"another attribute differs", repoT, upd, nil, m{"enforcement": "evaluate"}, nil, true, true},
+		{"nested attribute differs", repoT, upd, nil, m{"rules": []any{m{"creation": false}}}, nil, true, true},
+		{"another attribute unknown", repoT, upd, nil, nil, m{"rules": true}, true, true},
+		{"renamed", repoT, upd, m{"name": "old"}, nil, nil, true, true},
+		{"bypass unknown", repoT, upd, nil, nil, m{"bypass_actors": true}, false, false},
+		{"readable bypass already set", repoT, upd, m{"bypass_actors": jdoeActor}, nil, nil, false, false},
+		{"bypass removed", repoT, upd, m{"bypass_actors": jdoeActor}, m{"bypass_actors": []any{}}, nil, false, false},
+		{"no ruleset id", repoT, upd, m{"ruleset_id": nil}, nil, nil, false, false},
+		{"replace", repoT, []string{"delete", "create"}, nil, nil, nil, false, false},
+		{"create", repoT, []string{"create"}, nil, nil, nil, false, false},
+		{"no-op", repoT, []string{"no-op"}, nil, nil, nil, false, false},
+		{"other type", "github_branch_protection", upd, nil, nil, nil, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := bypassCandidates(parse(t, planDoc(t, nil, rulesetChange("a.b.this[\"main\"]", c.typ, c.actions, c.before, c.after, c.unknown))))
 			if c.want != (len(got) == 1) {
 				t.Fatalf("candidates %+v, want one: %v", got, c.want)
 			}
-			if c.want && (got[0].ID != 101 || got[0].Name != "main" || got[0].Type != c.typ) {
+			if c.want && (got[0].ID != 101 || got[0].Name != "main" || got[0].Type != c.typ || got[0].Other != c.other) {
 				t.Fatalf("candidate %+v", got[0])
 			}
 		})
@@ -259,18 +262,25 @@ func TestPlan_ReadableBypassKeepsTheChange(t *testing.T) {
 	}
 }
 
-func TestPlan_BypassWithAnotherChangeIsNoCandidate(t *testing.T) {
+// A ruleset that changes more than its bypass actors is never excluded:
+// that would drop its other change. With its bypass actors unreadable it
+// stays in the plan with the warning, and lowering its enforcement is still
+// ruleset-weakened.
+func TestPlan_BypassWithAnotherChangeIsNotExcluded(t *testing.T) {
 	e := setup(t)
 	e.gh.routes["/repos/jdoe/demo/rulesets/101"] = `{"id":101}`
 	ch := rulesetChange(repoRulesetAddr, "github_repository_ruleset", []string{"update"}, nil, map[string]any{"enforcement": "evaluate"}, nil)
-	res, _, err := bypassRun(t, e, RepoStack("demo"), DefaultOptions(), ch, "unused")
+	opt := DefaultOptions()
+	opt.Classify = true
+	res, _, err := bypassRun(t, e, RepoStack("demo"), opt, ch, "unused")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hits := rulesetHits(e); len(hits) != 0 {
-		t.Fatalf("asked GitHub about a ruleset that changes more than its bypass actors: %q", hits)
+	if hits := rulesetHits(e); !slices.Equal(hits, []string{"/repos/jdoe/demo/rulesets/101"}) {
+		t.Fatalf("ruleset reads %q", hits)
 	}
-	if n := len(bypassPlanCalls(t, e)); n != 1 || len(res.Warnings) != 0 || len(res.Changes) != 1 {
+	if n := len(bypassPlanCalls(t, e)); n != 1 || len(res.Changes) != 1 ||
+		!slices.Equal(res.Warnings, []string{"rulesets[main]: " + bypassWarn}) || !slices.Equal(res.Unsafe, []string{ReasonRulesetWeakened}) {
 		t.Fatalf("plan calls %d, result %+v", n, res)
 	}
 }
@@ -330,4 +340,110 @@ func TestPlan_ImportedRulesetIsNotExcluded(t *testing.T) {
 	if hits := rulesetHits(e); len(hits) != 0 || len(bypassPlanCalls(t, e)) != 1 || len(res.Warnings) != 0 {
 		t.Fatalf("hits %q, plans %d, warnings %q", hits, len(bypassPlanCalls(t, e)), res.Warnings)
 	}
+}
+
+// planFixtureChange is the one resource_changes entry of a provider-made plan
+// under testdata/plans, edited by f when f is not nil.
+func planFixtureChange(t *testing.T, name string, f func(before, after map[string]any)) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "plans", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p struct {
+		ResourceChanges []map[string]any `json:"resource_changes"`
+	}
+	if err := json.Unmarshal(b, &p); err != nil || len(p.ResourceChanges) != 1 {
+		t.Fatalf("%s: %v, %d changes", name, err, len(p.ResourceChanges))
+	}
+	ch := p.ResourceChanges[0]
+	if f != nil {
+		c := ch["change"].(map[string]any)
+		f(c["before"].(map[string]any), c["after"].(map[string]any))
+	}
+	return ch
+}
+
+// approvals sets required_approving_review_count of the ruleset's
+// pull_request rule.
+func approvals(m map[string]any, n float64) {
+	rules := m["rules"].([]any)[0].(map[string]any)
+	rules["pull_request"].([]any)[0].(map[string]any)["required_approving_review_count"] = n
+}
+
+// Plans the provider made (testdata/plans/bypass_hidden_*.json: provider
+// v6.13.0, OpenTofu 1.13.11, from a state whose bypass_actors is [] as a
+// read-only token reads it back, owner data replaced): _tightened raises
+// required approvals 0 -> 1, _unchanged changes only the bypass actors.
+// Both add two bypass actors the token cannot see.
+//
+// A ruleset whose bypass actors the token cannot read and that also changes
+// something else stays in the plan (excluding it would drop the other
+// change), with the warning. Its bypass actors cannot be compared, so the
+// plan is never safe: ruleset-weakened when the rest loosens, otherwise
+// ruleset-bypass-unreadable (held for review), whether the rest tightens
+// or is neutral (a rename).
+func TestPlan_UnreadableBypassWithAnotherChange(t *testing.T) {
+	const get = "/repos/jdoe/demo/rulesets/101"
+	const hidden, readable = `{"id":101,"name":"main"}`, `{"id":101,"name":"main","bypass_actors":[]}`
+	loosen := func(before, after map[string]any) { approvals(before, 1); approvals(after, 0) }
+	rename := func(before, _ map[string]any) { before["name"] = "old" }
+	for _, c := range []struct {
+		name    string
+		fixture string
+		edit    func(before, after map[string]any)
+		route   string
+		unsafe  []string
+		warning bool
+	}{
+		{"tightened, bypass unreadable", "bypass_hidden_tightened.json", nil, hidden, []string{ReasonRulesetBypassUnreadable}, true},
+		{"renamed, bypass unreadable", "bypass_hidden_unchanged.json", rename, hidden, []string{ReasonRulesetBypassUnreadable}, true},
+		{"loosened, bypass unreadable", "bypass_hidden_tightened.json", loosen, hidden, []string{ReasonRulesetWeakened}, true},
+		// A token that reads the bypass actors back as [] sees a real
+		// widening: none before, two after.
+		{"tightened, bypass readable", "bypass_hidden_tightened.json", nil, readable, []string{ReasonRulesetWeakened}, false},
+		{"renamed, bypass readable", "bypass_hidden_unchanged.json", rename, readable, []string{ReasonRulesetWeakened}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := setup(t)
+			e.gh.routes[get] = c.route
+			opt := DefaultOptions()
+			opt.Classify = true
+			res, _, err := bypassRun(t, e, RepoStack("demo"), opt, planFixtureChange(t, c.fixture, c.edit), "unused")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hits := rulesetHits(e); !slices.Equal(hits, []string{get}) {
+				t.Fatalf("ruleset reads %q", hits)
+			}
+			if n := len(bypassPlanCalls(t, e)); n != 1 {
+				t.Fatalf("%d plan calls, want 1: the ruleset is never excluded", n)
+			}
+			if !slices.Equal(res.Changes, []string{repoRulesetAddr + " (update)"}) {
+				t.Fatalf("changes %q", res.Changes)
+			}
+			if res.Safe || !slices.Equal(res.Unsafe, c.unsafe) || !strings.HasSuffix(res.Summary, " class=unsafe("+strings.Join(c.unsafe, ",")+")") {
+				t.Fatalf("safe %v unsafe %q summary %q, want %q", res.Safe, res.Unsafe, res.Summary, c.unsafe)
+			}
+			if got := slices.Contains(res.Warnings, "rulesets[main]: "+bypassWarn); got != c.warning {
+				t.Fatalf("warnings %q, want the bypass warning: %v", res.Warnings, c.warning)
+			}
+		})
+	}
+	// The bypass-only plan from the same provider run is still excluded.
+	t.Run("bypass only, unreadable", func(t *testing.T) {
+		e := setup(t)
+		e.gh.routes[get] = hidden
+		opt := DefaultOptions()
+		opt.Classify = true
+		res, _, err := bypassRun(t, e, RepoStack("demo"), opt, planFixtureChange(t, "bypass_hidden_unchanged.json", nil), planDoc(t, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans := bypassPlanCalls(t, e)
+		if len(plans) != 2 || !slices.Contains(plans[1], "-exclude="+repoRulesetAddr) || !res.Safe || len(res.Changes) != 0 ||
+			!slices.Contains(res.Warnings, "rulesets[main]: "+bypassWarn) {
+			t.Fatalf("plan calls %q, result %+v", plans, res)
+		}
+	})
 }

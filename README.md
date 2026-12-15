@@ -1269,7 +1269,11 @@ active organization ruleset whose repository selection may now leave out a
 repository it held: a property value or name pattern removed from
 `include`, one added to `exclude`, `protected` changed, the selector
 switched, or a property condition added or removed (`ruleset-narrowed`;
-adding a value or pattern to `include` is safe); a branch protection loosened in place: a
+adding a value or pattern to `include` is safe); an active ruleset whose
+bypass actors the plan's token cannot read and that changes more than them
+without loosening anything else, a rename included
+(`ruleset-bypass-unreadable`: the plan cannot show whether a bypass actor
+is added; see [docs/ci.md](docs/ci.md#organizations)); a branch protection loosened in place: a
 required setting turned off, deletions or force pushes allowed, fewer
 required approvals, a status check or review block removed, any other
 protection field changed (`protection-weakened`); `archived` turned on; a

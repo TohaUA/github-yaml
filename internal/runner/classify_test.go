@@ -878,3 +878,78 @@ func TestClassify_OIDCClaimsChanged(t *testing.T) {
 		}
 	}
 }
+
+// classifyStack judges a ruleset in hiddenBypass (bypass actors GitHub did
+// not return: before has none, after has some) without its bypass actors,
+// and never calls it safe: ruleset-weakened when the rest loosens, else
+// ruleset-bypass-unreadable. A bypass list that was read (a before with
+// actors), an unknown after bypass_actors, and an address not in
+// hiddenBypass are compared as usual.
+func TestClassify_HiddenBypass(t *testing.T) {
+	type m = map[string]any
+	const weak, held, narrowed = ReasonRulesetWeakened, ReasonRulesetBypassUnreadable, ReasonRulesetNarrowed
+	hidden := []string{repoRulesetAddr}
+	fixture := func(name string, f func(b, a map[string]any)) func(t *testing.T) map[string]any {
+		return func(t *testing.T) map[string]any { return planFixtureChange(t, name, f) }
+	}
+	tightened := fixture("bypass_hidden_tightened.json", nil)
+	orgTightened := func(extraBefore, extraAfter m) func(t *testing.T) map[string]any {
+		return func(t *testing.T) map[string]any {
+			b, a := m{"rules": []any{m{"creation": false}}}, m{"rules": []any{m{"creation": true}}}
+			for k, v := range extraBefore {
+				b[k] = v
+			}
+			for k, v := range extraAfter {
+				a[k] = v
+			}
+			return rulesetChange(orgRulesetAddr, "github_organization_ruleset", []string{"update"}, b, a, nil)
+		}
+	}
+	sel := func(include ...any) m {
+		return m{"conditions": []any{m{"repository_name": []any{m{"include": include, "exclude": []any{}, "protected": false}}}}}
+	}
+	for _, c := range []struct {
+		name   string
+		change func(t *testing.T) map[string]any
+		hidden []string
+		want   []string
+	}{
+		{"tightened, hidden", tightened, hidden, []string{held}},
+		{"tightened, not hidden", tightened, nil, []string{weak}},
+		{"tightened, another address hidden", tightened, []string{orgRulesetAddr}, []string{weak}},
+		{"renamed, hidden", fixture("bypass_hidden_unchanged.json", func(b, _ map[string]any) { b["name"] = "old" }), hidden, []string{held}},
+		{"loosened, hidden", fixture("bypass_hidden_tightened.json", func(b, a map[string]any) { approvals(b, 1); approvals(a, 0) }), hidden, []string{weak}},
+		{"rule turned off, hidden", fixture("bypass_hidden_tightened.json", func(_, a map[string]any) {
+			a["rules"].([]any)[0].(map[string]any)["deletion"] = false
+		}), hidden, []string{weak}},
+		{"enforcement lowered, hidden", fixture("bypass_hidden_tightened.json", func(_, a map[string]any) { a["enforcement"] = "evaluate" }), hidden, []string{weak}},
+		// Inactive before or after: neither a visible nor a hidden bypass
+		// change is judged (as today for a visible one).
+		{"disabled, hidden", fixture("bypass_hidden_tightened.json", func(b, a map[string]any) {
+			b["enforcement"], a["enforcement"] = "disabled", "disabled"
+		}), hidden, nil},
+		// A before with bypass actors was read: the widening is compared.
+		{"visible bypass widened, hidden", fixture("bypass_hidden_tightened.json", func(b, a map[string]any) {
+			b["bypass_actors"] = a["bypass_actors"].([]any)[:1]
+		}), hidden, []string{weak}},
+		{"bypass unknown, hidden", func(t *testing.T) map[string]any {
+			ch := tightened(t)
+			ch["change"].(map[string]any)["after_unknown"] = m{"bypass_actors": true}
+			return ch
+		}, hidden, []string{weak}},
+		{"org ruleset tightened, hidden", orgTightened(nil, nil), []string{orgRulesetAddr}, []string{held}},
+		{"org ruleset tightened, not hidden", orgTightened(nil, nil), nil, []string{weak}},
+		{"org ruleset narrowed, hidden", orgTightened(sel("a", "b"), sel("a")), []string{orgRulesetAddr}, []string{narrowed, held}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			safe, reasons := classifyStack([]byte(planDoc(t, []string{}, c.change(t))), apistep.Diff{Repo: "demo"}, nil, c.hidden)
+			if safe != (len(c.want) == 0) || !slices.Equal(reasons, c.want) {
+				t.Fatalf("safe %v reasons %q, want %q", safe, reasons, c.want)
+			}
+		})
+	}
+	// ClassifyStack hides nothing: the provider plan stays ruleset-weakened.
+	if safe, reasons := ClassifyStack([]byte(planDoc(t, []string{}, tightened(t))), apistep.Diff{Repo: "demo"}, nil); safe || !slices.Equal(reasons, []string{weak}) {
+		t.Fatalf("ClassifyStack: safe %v reasons %q", safe, reasons)
+	}
+}
