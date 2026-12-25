@@ -32,7 +32,7 @@ A contributor prepares the parts below and hands the owner the rest.
 - **The release commit, when the owner asks for it.** Changing
   `ENGINE_VERSION` outside a release is never done; the owner starts the
   release. The release commits so far (`chore: release vX.Y.Z`) change:
-  - `ENGINE_VERSION` in the three `.github/workflows/ghyaml-*.yml`;
+  - `ENGINE_VERSION` in every `.github/workflows/ghyaml-*.yml`, including the optional updater;
   - the `$schema` header of every `examples/**/*.yaml`
     (`TestExampleSchemaHeadersMatchEngineVersion` fails until they name the
     new version);

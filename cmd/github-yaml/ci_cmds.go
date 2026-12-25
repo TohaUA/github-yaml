@@ -13,6 +13,7 @@ import (
 	"github.com/TohaUA/github-yaml/internal/export"
 	"github.com/TohaUA/github-yaml/internal/ghapi"
 	"github.com/TohaUA/github-yaml/internal/runner"
+	"github.com/TohaUA/github-yaml/internal/scaffold"
 	"github.com/TohaUA/github-yaml/internal/unmanaged"
 	"github.com/TohaUA/github-yaml/internal/validate"
 )
@@ -375,5 +376,63 @@ func cmdWatchWorkflows(args []string, stdout, stderr io.Writer) int {
 	if len(bad) > 0 {
 		return exitFindings
 	}
+	return 0
+}
+
+// resolveEngineRelease resolves a stable engine release; tests swap it so
+// they never ask the Go proxy or GitHub.
+var resolveEngineRelease = scaffold.ResolveEngineRelease
+
+// cmdUpdateResolve is the updater workflow's one look at a release: every
+// later step of the run takes the version, commit and module hashes it
+// prints, as key=value lines, and never resolves again.
+func cmdUpdateResolve(args []string, stdout, stderr io.Writer) int {
+	fl, _ := newFlags("update-resolve", stderr) // --dir is accepted like everywhere; no config is read
+	version := fl.String("version", "", "the stable engine release to resolve, vX.Y.Z")
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
+	}
+	if fl.NArg() > 0 || *version == "" {
+		fmt.Fprintln(stderr, "update-resolve: usage: github-yaml update-resolve --version vX.Y.Z")
+		return exitError
+	}
+	rel, err := resolveEngineRelease(*version)
+	if err != nil {
+		fmt.Fprintln(stderr, "update-resolve:", err)
+		return exitError
+	}
+	fmt.Fprintf(stdout, "version=%s\ncommit=%s\nsum=%s\ngomod_sum=%s\n", rel.Version, rel.Commit, rel.Sum, rel.GoModSum)
+	return 0
+}
+
+// cmdUpdateCheck verifies the engine upgrade staged in --dir against the
+// release update-resolve printed (scaffold.VerifyEngineUpdate). It runs
+// nothing from --dir.
+func cmdUpdateCheck(args []string, stdout, stderr io.Writer) int {
+	fl, dir := newFlags("update-check", stderr)
+	var rel scaffold.EngineRelease
+	fl.StringVar(&rel.Version, "version", "", "the release the upgrade must move to, vX.Y.Z")
+	fl.StringVar(&rel.Commit, "commit", "", "the commit of that release, which every caller must pin")
+	fl.StringVar(&rel.Sum, "sum", "", "the go.sum hash of the engine module at that release, h1:…")
+	fl.StringVar(&rel.GoModSum, "gomod-sum", "", "the go.sum hash of its go.mod, h1:…")
+	if code, stop := parseFlags(fl, args, stdout); stop {
+		return code
+	}
+	if fl.NArg() > 0 {
+		fmt.Fprintln(stderr, "update-check: unexpected argument", fl.Arg(0))
+		return exitError
+	}
+	finds, err := scaffold.VerifyEngineUpdate(*dir, rel)
+	if err != nil {
+		fmt.Fprintln(stderr, "update-check:", err)
+		return exitError
+	}
+	for _, f := range finds {
+		fmt.Fprintln(stderr, "update-check:", f)
+	}
+	if len(finds) > 0 {
+		return exitFindings
+	}
+	fmt.Fprintf(stdout, "the staged change is an engine upgrade to %s (%s) and nothing else\n", rel.Version, rel.Commit)
 	return 0
 }

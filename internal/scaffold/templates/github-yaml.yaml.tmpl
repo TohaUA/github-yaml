@@ -17,6 +17,9 @@ env_file: op.env
 ci:
   runner: {{.RunnerYAML}}
   watch: []
+{{- if eq .EngineUpdates "updatecli"}}
+  engine_updates: updatecli
+{{- end}}
 {{- if ne .Visibility "public"}}
   # unsafe: hold (the default) holds an unsafe plan on main until the owner
   # dispatches it with its approve_digest; auto (refused in
