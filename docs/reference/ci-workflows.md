@@ -104,3 +104,24 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 
 - `preflight`
 - `rekey` (needs `preflight`)
+
+## ghyaml-updatecli.yml
+
+### Inputs
+
+| Name | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `runner` | string | yes |  | Runner label for every job (ci.runner in github-yaml.yaml) |
+
+### Secrets
+
+| Name | Required | Description |
+|---|---|---|
+| `GHYAML_UPDATE_APP_CLIENT_ID` | yes |  |
+| `GHYAML_UPDATE_APP_KEY` | yes |  |
+
+### Jobs
+
+- `discover`
+- `generate` (needs `discover`)
+- `publish` (needs `discover`, `generate`)

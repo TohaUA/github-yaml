@@ -9,7 +9,7 @@ either kind, runs locally only.
 
 ## Architecture
 
-The engine repository holds three reusable workflows, triggered only by
+The engine repository holds four reusable workflows, triggered only by
 `workflow_call`:
 
 | Engine workflow | Called by (config repo) | Jobs |
@@ -17,6 +17,7 @@ The engine repository holds three reusable workflows, triggered only by
 | `.github/workflows/ghyaml-plan-apply.yml` | `.github/workflows/github-as-code.yml` (pull requests, pushes to `main`, a daily schedule, `workflow_dispatch`) | `preflight`, `plan`, `apply-skipped`, `apply` |
 | `.github/workflows/ghyaml-rotate.yml` | `.github/workflows/rotate-state-key.yml` (`workflow_dispatch` on `main`; both kinds) | `preflight`, `rekey` |
 | `.github/workflows/ghyaml-adopt.yml` | `.github/workflows/adopt.yml` (`workflow_dispatch` on `main`; kind user in every scope, kind org in scope `private` or `all`) | `preflight`, `export-plan`, `open-pr` |
+| `.github/workflows/ghyaml-updatecli.yml` | `.github/workflows/updatecli-engine.yml` (only with `ci.engine_updates: updatecli`; a weekly schedule, `workflow_dispatch` on `main`) | `discover`, `generate`, `publish` |
 
 In plan-apply, `plan` plans and `apply` applies what it showed.
 Outside scope `public` and public repositories the plans themselves pass
@@ -38,6 +39,8 @@ dispatches and the daily run still plan every stack. A change to
 Known limitation: a kind `user` pull request that only forgets a repository
 (a tombstone and nothing else) feeds no stack, so it plans nothing and its
 orphan check moves to the push run.
+
+The updater is opt-in and has its own section, [Engine updates](#engine-updates).
 
 The config repository keeps only the callers. `init` writes them and
 `upgrade` owns them, together with `.github/dependabot.yml`: each managed
@@ -93,6 +96,8 @@ installed by the jobs (`setup-go`, `setup-opentofu` at the engine's
 ## Inputs and secrets
 
 Full reference: [docs/reference/ci-workflows.md](reference/ci-workflows.md) and [token permissions](reference/permissions.md).
+
+The tables below are the three state workflows'. The updater, `ghyaml-updatecli.yml`, takes `runner` only and two secrets of its own, `GHYAML_UPDATE_APP_CLIENT_ID` and `GHYAML_UPDATE_APP_KEY`; see [Engine updates](#engine-updates).
 
 | Workflow | Input | Type | Meaning |
 |---|---|---|---|
@@ -468,7 +473,8 @@ without `ci.runner`, has no callers. Org CI is for
 `repos.visibility` `private` or `all` only (`ci:` with scope `public` is
 refused): the state stays on the config repository's own `tfstate` branch,
 encrypted with the state key, exactly as for a user in those scopes, so
-the organization passes no `GHYAML_STATE_REPO`. An organization in state
+the organization passes no `GHYAML_STATE_REPO`. The updater caller is a fourth, only with
+`ci.engine_updates: updatecli` ([Engine updates](#engine-updates)). An organization in state
 mode s3 has no CI. Rotating the state key and adopting repositories still
 work locally too (`task rekey`, `task adopt-repo`).
 
@@ -708,6 +714,130 @@ onto the remote and refuses a state file that changed since its plan
 **Runner.** A runner scale set registered to the config repository alone
 (repository level, so no organization runner group is needed); it needs
 `bash`, `git`, `gh`, `jq` and `openssl`, and network reach to GitHub.
+
+## Engine updates
+
+By default Dependabot bumps the engine in `go.mod`, and that pull request
+fails CI until `upgrade` runs on its branch
+([update flow](upgrading.md#update-flow)). With `ci.engine_updates:
+updatecli` the engine opens the whole upgrade itself: `upgrade` renders the
+caller `.github/workflows/updatecli-engine.yml` and makes Dependabot ignore
+exactly the engine module (every other Go dependency is still Dependabot's).
+`validate` fails while the three disagree: an opt-in without the intact
+caller or the ignore, or a caller or an ignore left behind after an opt-out.
+The files are read as YAML, so any valid spelling of the key counts.
+
+`ghyaml-updatecli.yml` runs weekly, or from a `workflow_dispatch`, on `main`
+only, on `ci.runner` like every other job. It has three jobs:
+
+| Job | Holds | Does |
+| --- | --- | --- |
+| `discover` | no secret, a read-only token | Finds the newest stable release (Updatecli reads the engine repository's tags; a prerelease never matches), then resolves it once with `update-resolve`: version, commit and the module's two `go.sum` hashes, checked against the checksum database. Nothing to do when `go.mod` is already there or newer. |
+| `generate` | no secret, a read-only token | Checks out the commit `discover` saw and runs the upgrade: `go get -tool`, `go mod tidy`, `upgrade`, `validate`, then `upgrade` and `validate` again, which must change nothing. The staged change is uploaded as one patch. |
+| `publish` | the update App, in the environment `engine-update` | Builds the engine `main` pins, applies the patch to the same commit and checks it with `update-check`. Only then is the App token minted and the branch pushed. |
+
+Updatecli only discovers. Its manifest has no SCM of the config repository,
+no action and no token, so it commits, pushes and opens nothing.
+
+One release for the whole run: `generate` and `publish` take `discover`'s
+outputs and never resolve again, and `publish` refuses a patch whose
+`go.mod`, `go.sum` or caller pins name anything else.
+
+A failed upgrade publishes nothing. `upgrade` exits 1 when it leaves a
+hand-edited managed file alone (a `<file>.new`), and a failed `validate` or
+a second pass that changes the tree fails the job as well: no patch is
+uploaded, so `publish` does not run. That upgrade is the owner's to
+[do by hand](upgrading.md#update-flow).
+
+### What publish accepts
+
+`publish` runs nothing of the generated checkout. The patch is data until
+`update-check`, from the engine release `main` already pins, has accepted
+it:
+
+- it changes only `go.mod`, `go.sum`, the managed files and the config files
+  `validate` reads, each a regular file: no other workflow, no script, no
+  symlink, no `.new`;
+- `go.mod` requires the engine at the resolved version, keeps it a tool and
+  does not replace it, and `go.sum` holds the two resolved hashes;
+- every managed file carries an intact managed header of that version;
+- every caller is read as YAML: each job only calls an engine workflow
+  pinned to the resolved commit with its `# <version>` comment, no job has
+  steps, and no caller is triggered by `pull_request_target` or
+  `workflow_run`;
+- every changed config file names the version in its `$schema` header;
+- the config still opts in, with the updater caller and the engine ignore.
+
+The check is made by the release before the upgrade, so it knows nothing
+about what the new release renders beyond these rules. A release that
+changes them (a new managed file, a new header form) is upgraded by hand
+once.
+
+### The update App
+
+The callers are workflow files, and the workflow's own `GITHUB_TOKEN` may
+not push those, so the pull request needs an identity of its own. It is a
+GitHub App you create for this purpose, installed on the config repository
+only, with repository permissions Contents, Pull requests and Workflows:
+read and write. Never reuse the read or write App, or a personal token.
+
+- `GHYAML_UPDATE_APP_CLIENT_ID`: the App's client ID.
+- `GHYAML_UPDATE_APP_KEY`: its private key, a secret of the environment
+  `engine-update` **only**. Create that environment with `main` as its only
+  deployment branch. `discover` fails while the key is also a repository or
+  organization secret, because then any branch's workflow could read it.
+
+The token is minted in `publish`, right before the push, for this repository
+and those three permissions only, and lasts an hour. No state, read or write
+credential of the config repository reaches any job of the updater.
+
+### Reviewing the pull request
+
+The update App is not the owner. A pull request's plan runs the branch's
+code with the read credential and the state key, so the plan run of a pull
+request the owner did not start gets no secret:
+
+- kind `user`: `ghyaml-plan-apply.yml`'s preflight step **Pull request
+  started by the owner** fails for a pull request run whose actor or
+  re-runner is not the repository owner (Dependabot's validate-only run and
+  the approved adopt pull request are as before);
+- kind `org`: the existing organization owner check fails it, unchanged.
+  This path is covered by tests of the scripts; it has not been run in a
+  live organization.
+
+So the first CI run of an update pull request is red by design. Review the
+diff: it should hold `go.mod`, `go.sum`, the callers, `.github/dependabot.yml`
+and the config files' headers and migrations, and nothing else. Then close
+and reopen the pull request. The reopening run is yours, and it plans like
+any pull request of yours. Merge only a plan without unexpected changes;
+nothing merges or applies by itself.
+
+### Branches and repeated runs
+
+The branch is `engine-update/<version>`. It is the updater's while its tip
+is the one commit the updater wrote: the App's committer address and the
+`Engine-Update-*` trailers, on one parent.
+
+| Situation | What the run does |
+| --- | --- |
+| No branch | Pushes the commit and opens the pull request. |
+| The branch holds the same patch | Nothing, even when `main` moved elsewhere. |
+| `main` changed a file the upgrade touches | Regenerates the commit on the new `main` and replaces the branch with a lease on the tip it read, then says so in a comment. |
+| Somebody pushed to the branch | Fails and changes nothing. Finish that upgrade yourself, or delete the branch to have it regenerated. |
+| A newer release, the older pull request untouched | Opens the new one, then closes the older one and deletes its branch. |
+| A newer release, the older branch has your commits | Opens the new one and leaves the older one open, with a warning. |
+| The pull request for this release was closed | Does not propose that release again. Reopen it, or upgrade by hand. |
+| After the merge | `go.mod` is at the release: nothing to do. |
+
+The caller's concurrency group keeps two runs from pushing at once.
+
+### Runner
+
+Every job runs on `ci.runner`. In scope `public` that is a GitHub-hosted
+runner already. With a self-hosted runner, `generate` runs the new engine
+release there without credentials, as every later plan will with them. The
+patch is an artifact of the config repository, kept for a day: it holds
+lines of files that repository already holds.
 
 ## Drift and disabled schedules
 

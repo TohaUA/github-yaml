@@ -334,6 +334,36 @@ usage: github-yaml adopt-check [flags]
     	names separated by whitespace, or "missing"
 ```
 
+## update-resolve
+
+resolve a stable engine release once: its commit and module hashes.
+
+```text
+usage: github-yaml update-resolve [flags]
+  -dir string
+    	config repository root (default ".")
+  -version string
+    	the stable engine release to resolve, vX.Y.Z
+```
+
+## update-check
+
+check that the staged change is an engine upgrade to one release and nothing else.
+
+```text
+usage: github-yaml update-check [flags]
+  -commit string
+    	the commit of that release, which every caller must pin
+  -dir string
+    	config repository root (default ".")
+  -gomod-sum string
+    	the go.sum hash of its go.mod, h1:…
+  -sum string
+    	the go.sum hash of the engine module at that release, h1:…
+  -version string
+    	the release the upgrade must move to, vX.Y.Z
+```
+
 ## watch-workflows
 
 check that every ci.watch workflow is active.
@@ -447,6 +477,8 @@ usage: github-yaml <command> [flags]
   plans unpack     restore .plans/ from a sealed file, checking the plan digest and config dir
   new              write repos/R.yaml for a repository GitHub does not have yet
   adopt-check      check the adopt workflow's input and print the names to adopt
+  update-resolve   resolve a stable engine release once: its commit and module hashes
+  update-check     check that the staged change is an engine upgrade to one release and nothing else
   watch-workflows  check that every ci.watch workflow is active
   export           write live GitHub settings to YAML
   upgrade          move the config repo to the running engine version

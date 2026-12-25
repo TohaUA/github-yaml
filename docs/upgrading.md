@@ -27,6 +27,20 @@ database adds a second check: a published version can never change.
   the CI callers still name the old release, so every CI job of that pull
   request fails its engine-version check. Check out its branch, run the
   manual steps below with the version it names, and push the result.
+- The engine's updater. For a config repository with CI, set
+  `ci.engine_updates: updatecli` in `github-yaml.yaml` and run upgrade. It
+  renders the caller `.github/workflows/updatecli-engine.yml`, pinned to the
+  same release commit as the other callers, and makes Dependabot ignore
+  only the engine module. Weekly, the updater finds the next stable
+  release, runs the steps below in a job without credentials, checks the
+  result, and opens one pull request with the whole upgrade: `go.mod`,
+  `go.sum`, the config files and the callers together. It needs its own
+  GitHub App and the environment `engine-update`; it never merges or
+  applies, and you start the pull request's plan yourself by closing and
+  reopening it. [Engine updates](ci.md#engine-updates) has the setup, the
+  review and what happens on repeated runs. To opt out, remove the key (or
+  set `dependabot`) and run upgrade: the caller and the ignore go, and
+  Dependabot bumps the engine again.
 - Manually, with the scaffolded Taskfile:
 
   ```sh

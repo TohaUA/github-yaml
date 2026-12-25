@@ -112,12 +112,24 @@ type CI struct {
 	// merge like a safe plan). Rendered into the plan-apply caller's
 	// with.unsafe only when auto; refused in scope public.
 	Unsafe string `yaml:"unsafe"`
+	// EngineUpdates is ci.engine_updates: who opens the pull requests that
+	// move this config repo to a new engine release. dependabot (the
+	// default) leaves the engine to Dependabot's gomod update. updatecli
+	// renders the caller of the engine's updater workflow and makes
+	// Dependabot ignore exactly the engine module (docs/ci.md#engine-updates).
+	EngineUpdates string `yaml:"engine_updates"`
 }
 
 // ci.unsafe values.
 const (
 	UnsafeHold = "hold" // the default
 	UnsafeAuto = "auto"
+)
+
+// ci.engine_updates values.
+const (
+	EngineUpdatesDependabot = "dependabot"
+	EngineUpdatesUpdatecli  = "updatecli"
 )
 
 // Config is a loaded github-yaml.yaml.
@@ -176,7 +188,10 @@ func (c Config) Unsafe() string {
 // repo keeps the apply-review reviewer for its unsafe plans).
 // present says whether ci.unsafe is in the file, so an explicit empty
 // value is refused rather than read as the default.
-func (c Config) checkCI(unsafePresent bool) error {
+func (c Config) checkCI(unsafePresent, engineUpdatesPresent bool) error {
+	if engineUpdatesPresent && c.CI.EngineUpdates != EngineUpdatesDependabot && c.CI.EngineUpdates != EngineUpdatesUpdatecli {
+		return fmt.Errorf("config: %s: ci.engine_updates must be %q or %q, got %q", FileName, EngineUpdatesDependabot, EngineUpdatesUpdatecli, c.CI.EngineUpdates)
+	}
 	if c.StateMode() != StateGit {
 		return fmt.Errorf("config: %s: ci is only for kind user or org with state.mode git (kind %s, state.mode %s); a config repo in state.mode s3 runs locally only", FileName, c.Kind, c.StateMode())
 	}
@@ -298,7 +313,7 @@ func Load(dir string) (Config, error) {
 		return Config{}, errors.New("config: " + FileName + `: kind must be "user" or "org"`)
 	}
 	if raw.CI.Kind != 0 {
-		if err := c.checkCI(hasKey(&raw.CI, "unsafe")); err != nil {
+		if err := c.checkCI(hasKey(&raw.CI, "unsafe"), hasKey(&raw.CI, "engine_updates")); err != nil {
 			return Config{}, err
 		}
 	}

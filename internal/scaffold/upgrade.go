@@ -201,7 +201,7 @@ const (
 func callerOptions(cfg config.Config, version string) InitOptions {
 	o := InitOptions{
 		Owner: cfg.Owner, Kind: cfg.Kind, State: cfg.StateMode(), Visibility: cfg.Scope(),
-		EngineVersion: version, Runner: cfg.Runner(), Unsafe: cfg.CI.Unsafe,
+		EngineVersion: version, Runner: cfg.Runner(), Unsafe: cfg.CI.Unsafe, EngineUpdates: cfg.CI.EngineUpdates,
 	}
 	if cfg.Kind == "org" {
 		o.Runner = cfg.CI.Runner
@@ -235,6 +235,10 @@ func planUpgrade(dir string, cfg config.Config, o UpgradeOptions) (upgradePlan, 
 	var preCI map[string][]byte
 	pre := opts
 	pre.Runner = ""
+	// Before CI there was no caller to opt in from: init wrote the default
+	// Dependabot policy, without the engine ignore, whatever ci.engine_updates
+	// says now.
+	pre.EngineUpdates = ""
 	if !pre.Workflows() {
 		var err error
 		if preCI, err = render(pre); err != nil {

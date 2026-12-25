@@ -168,6 +168,8 @@ Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](
 | `init` | scaffold a new config repo |
 | `upgrade [--from vX.Y.Z]` | move the config repo to the running engine version: YAML migrations (among them, `dependabot-policy.yaml` `repositories:` entries move to `dependabot/R.yaml`), `$schema` headers and, for a user config repo in git mode, the managed files (the CI callers and `.github/dependabot.yml`) |
 | `adopt-check --repos "NAMES\|missing"` | the adopt workflow's check of its input: prints the repository names to adopt, one per line; exit 1 with one line per refused name |
+| `update-resolve --version vX.Y.Z` | the engine updater's one look at a stable release: prints its `version`, `commit`, `sum` and `gomod_sum` as `key=value` lines ([Engine updates](docs/ci.md#engine-updates)) |
+| `update-check --version V --commit C --sum S --gomod-sum G` | the engine updater's check before it publishes: exit 1 with one line per finding unless the change staged in git is an upgrade to that release and nothing else; it runs nothing from the checkout |
 | `watch-workflows` | exit 1 with one `error:` line per `ci.watch` workflow that is not active; with `--secrets env` it needs only the GitHub token |
 | `version` | engine version from Go build info |
 
@@ -1118,6 +1120,10 @@ state-writing jobs, apply and rekey, share the job concurrency group
 `GITHUB_YAML_STATE_*` variables (GitHub refuses secret names that start with
 `GITHUB_`).
 
+To have the engine open its own upgrade pull requests (`go.mod`, config
+files and callers together), set `ci.engine_updates: updatecli` and run
+upgrade. See [Engine updates](docs/ci.md#engine-updates).
+
 Both tokens are fine-grained PATs. Repository permissions, from GitHub's
 "Permissions required for fine-grained personal access tokens"
 (<https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>,
@@ -1393,7 +1399,8 @@ The CLI exits 0 on success; 1 on findings (`validate` problems, an unmanaged `de
 repositories `unmanaged` lists, `changed` refusing a diff, `export
 --check`/`--check-unsupported` differences, a failed `--require` gate, `new`
 on an existing repo, a hand-edited managed file that `upgrade` left alone, a
-name `adopt-check` refuses, a workflow `watch-workflows` finds not active,
+name `adopt-check` refuses, a staged change `update-check` does not accept,
+a workflow `watch-workflows` finds not active,
 `rekey` with `failed=` not 0, and every `plans pack` or `plans unpack` failure
 once its flags and the config load: no or a wrong state key, a damaged
 bundle, another plan digest or config directory, a `.plans` that is not

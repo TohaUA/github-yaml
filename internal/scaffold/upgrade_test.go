@@ -1118,3 +1118,116 @@ func TestUpgrade_CIUnsafeKeptWhenRunnerWritten(t *testing.T) {
 		}
 	}
 }
+
+// Opting in and out changes only the engine's Dependabot ownership. The
+// stamped file remains intact, allowing subsequent upgrade runs.
+func TestUpgrade_CIEngineUpdates(t *testing.T) {
+	for _, scope := range []string{"public", "private"} {
+		t.Run(scope, func(t *testing.T) {
+			useFakeGo(t)
+			dir := filepath.Join(t.TempDir(), "github-config")
+			o := gitOpts(scope)
+			o.EngineVersion = upgradeVersion
+			if err := Init(dir, o); err != nil {
+				t.Fatal(err)
+			}
+			const dep = ".github/dependabot.yml"
+			const caller = ".github/workflows/updatecli-engine.yml"
+			if _, err := os.Stat(filepath.Join(dir, caller)); !os.IsNotExist(err) {
+				t.Fatalf("default caller present: %v", err)
+			}
+			before := readFile(t, dir, dep)
+			if strings.Contains(string(before), "ignore:") {
+				t.Fatal("default unexpectedly ignores a dependency")
+			}
+			original := readFile(t, dir, config.FileName)
+			editFile(t, dir, config.FileName, "  watch: []", "  watch: []\n  engine_updates: updatecli", 1)
+			r := runUpgrade(t, dir)
+			if len(r.Conflicts) != 0 || !slices.Contains(r.Written, dep) || !slices.Contains(r.Written, caller) {
+				t.Fatalf("upgrade wrote %v, conflicts %v", r.Written, r.Conflicts)
+			}
+			got := readFile(t, dir, dep)
+			gotCaller := readFile(t, dir, caller)
+			if managed, intact := checkHeader(gotCaller); !managed || !intact {
+				t.Fatal("Updatecli caller not correctly stamped")
+			}
+			if !strings.Contains(string(gotCaller), ".github/workflows/ghyaml-updatecli.yml@") || !strings.Contains(string(gotCaller), "GHYAML_UPDATE_APP_KEY: ${{ secrets.GHYAML_UPDATE_APP_KEY }}") ||
+				!strings.Contains(string(gotCaller), "      runner: "+loadCfg(t, dir).Runner()+"\n") {
+				t.Errorf("Updatecli caller unexpectedly rendered:\n%s", gotCaller)
+			}
+			want := "    ignore:\n      - dependency-name: " + o.EnginePath() + "\n"
+			if !strings.Contains(string(got), want) || !strings.Contains(string(got), "- dependency-type: all") {
+				t.Errorf("unexpected Dependabot policy:\n%s", got)
+			}
+			if managed, intact := checkHeader(got); !managed || !intact {
+				t.Fatal("generated file was not correctly stamped")
+			}
+			if r := runUpgrade(t, dir); len(r.Written) != 0 || len(r.Conflicts) != 0 {
+				t.Errorf("second upgrade wrote %v, conflicts %v", r.Written, r.Conflicts)
+			}
+			writeFile(t, dir, config.FileName, original)
+			r = runUpgrade(t, dir)
+			if !slices.Contains(r.Removed, caller) {
+				t.Errorf("opt-out did not remove caller: %v", r.Removed)
+			}
+			if _, err := os.Stat(filepath.Join(dir, caller)); !os.IsNotExist(err) {
+				t.Fatalf("opt-out caller still present: %v", err)
+			}
+			if got := readFile(t, dir, dep); string(got) != string(before) {
+				t.Errorf("default was not restored:\n%s", got)
+			}
+		})
+	}
+}
+
+// An org config repo initialised without CI that turns on ci.runner and
+// ci.engine_updates in one step still has the pre-CI dependabot.yml, which
+// never had the engine ignore: upgrade takes it over like any other pre-CI
+// file, with no conflict and no .new.
+func TestUpgrade_OrgPreCIWithEngineUpdates(t *testing.T) {
+	dir := initOrgGit(t)
+	const dep = ".github/dependabot.yml"
+	const caller = ".github/workflows/updatecli-engine.yml"
+	if managed, _ := checkHeader(readFile(t, dir, dep)); managed {
+		t.Fatal("the pre-CI dependabot.yml already carries the managed header")
+	}
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	editFile(t, dir, config.FileName, "  watch: []", "  watch: []\n  engine_updates: updatecli", 1)
+	rep, err := Upgrade(dir, loadCfg(t, dir), upgradeOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Conflicts) != 0 {
+		t.Errorf("Conflicts = %v, want none", rep.Conflicts)
+	}
+	if n := newFiles(t, dir); len(n) != 0 {
+		t.Errorf(".new files %v, want none", n)
+	}
+	for _, p := range []string{dep, caller, ciWorkflow} {
+		if !slices.Contains(rep.Written, p) {
+			t.Errorf("Written = %v, want %s", rep.Written, p)
+		}
+	}
+	got := readFile(t, dir, dep)
+	if managed, intact := checkHeader(got); !managed || !intact {
+		t.Error("dependabot.yml was not taken over with an intact header")
+	}
+	if !strings.Contains(string(got), "    ignore:\n      - dependency-name: "+InitOptions{}.EnginePath()+"\n") {
+		t.Errorf("dependabot.yml does not ignore the engine:\n%s", got)
+	}
+	// A hand-edited pre-CI file is still a conflict in the same transition.
+	dir = initOrgGit(t)
+	editFile(t, dir, dep, "interval: weekly", "interval: daily", 1)
+	if err := setCIRunner(dir, testRunner); err != nil {
+		t.Fatal(err)
+	}
+	editFile(t, dir, config.FileName, "  watch: []", "  watch: []\n  engine_updates: updatecli", 1)
+	if rep, err = Upgrade(dir, loadCfg(t, dir), upgradeOpts()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Conflicts, []string{dep}) {
+		t.Errorf("hand-edited: Conflicts = %v, want %s", rep.Conflicts, dep)
+	}
+}

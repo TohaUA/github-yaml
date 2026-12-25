@@ -46,6 +46,7 @@ var Actions = map[string]string{
 	"download-artifact":       "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
 	"setup-go":                "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
 	"setup-opentofu":          "opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2",
+	"updatecli":               "updatecli/updatecli-action@46914499113c0dc093e64a1b77dd6b6b6141dedc # v3.14.0",
 	"upload-artifact":         "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
 }
 
@@ -131,6 +132,8 @@ type InitOptions struct {
 	// renders with.unsafe: auto into the plan-apply caller and
 	// ci.unsafe: auto into github-yaml.yaml. Refused in scope public.
 	Unsafe string
+	// EngineUpdates selects the source of engine update PRs.
+	EngineUpdates string
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
 	// renders callers.
@@ -165,6 +168,7 @@ var files = []file{
 	// in scope public too; Workflows still decides where callers exist.
 	{tmpl: "workflow-rotate-state-key.yml.tmpl", path: ".github/workflows/rotate-state-key.yml"},
 	{tmpl: "workflow-adopt.yml.tmpl", path: ".github/workflows/adopt.yml"},
+	{tmpl: "workflow-updatecli-engine.yml.tmpl", path: ".github/workflows/updatecli-engine.yml"},
 	{path: "repos/.gitkeep"},
 	{path: "org/.gitkeep", kind: "org"},
 }
@@ -222,6 +226,14 @@ func (o *InitOptions) check() error {
 	case "", config.UnsafeHold, config.UnsafeAuto:
 	default:
 		return fmt.Errorf("init: unsafe must be hold or auto, got %q", o.Unsafe)
+	}
+	switch o.EngineUpdates {
+	case "", config.EngineUpdatesDependabot, config.EngineUpdatesUpdatecli:
+	default:
+		return fmt.Errorf("init: engine_updates must be dependabot or updatecli, got %q", o.EngineUpdates)
+	}
+	if o.EngineUpdates == config.EngineUpdatesUpdatecli && !o.Workflows() {
+		return errors.New("init: engine_updates updatecli requires CI workflows")
 	}
 	if o.Unsafe == config.UnsafeAuto && o.Visibility == config.ScopePublic {
 		// config.Load refuses ci.unsafe auto there: a public config repo
@@ -427,6 +439,9 @@ func render(opts InitOptions) (map[string][]byte, error) {
 
 // writes reports whether Init writes file f.
 func writes(o InitOptions, f file) bool {
+	if f.path == ".github/workflows/updatecli-engine.yml" && o.EngineUpdates != config.EngineUpdatesUpdatecli {
+		return false
+	}
 	if f.kind != "" && f.kind != o.Kind {
 		return false
 	}

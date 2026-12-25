@@ -3,8 +3,13 @@
 #
 # gomod only: the workflows' only uses: lines are the engine workflow pins,
 # which move together with go.mod through upgrade (a pin moved alone fails
-# the engine version check). An engine bump therefore fails CI until
+# the engine version check).
+{{- if eq .EngineUpdates "updatecli"}} The engine itself is ignored below:
+# ci.engine_updates is updatecli, so .github/workflows/updatecli-engine.yml
+# opens the engine's upgrade pull requests, go.mod and callers together.
+{{- else}} An engine bump therefore fails CI until
 # `go tool github-yaml upgrade` runs on its branch.
+{{- end}}
 {{end -}}
 version: 2
 updates:
@@ -17,3 +22,7 @@ updates:
       interval: weekly
     allow:
       - dependency-type: all
+{{- if eq .EngineUpdates "updatecli"}}
+    ignore:
+      - dependency-name: {{.EnginePath}}
+{{- end}}

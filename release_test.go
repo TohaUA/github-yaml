@@ -28,6 +28,9 @@ func TestCheckReleaseScript(t *testing.T) {
 	if want := "ENGINE_VERSION v0.8.0 in ghyaml-plan-apply.yml does not match tag v0.8.1"; !strings.Contains(out, want) {
 		t.Errorf("output %q lacks %q", out, want)
 	}
+	if want := "ENGINE_VERSION v0.8.0 in ghyaml-updatecli.yml does not match tag v0.8.1"; !strings.Contains(out, want) {
+		t.Errorf("output %q lacks %q", out, want)
+	}
 	if out, err := run(""); err == nil {
 		t.Errorf("an empty tag passed:\n%s", out)
 	}

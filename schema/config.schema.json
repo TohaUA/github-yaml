@@ -132,6 +132,14 @@
             "auto"
           ],
           "default": "hold"
+        },
+        "engine_updates": {
+          "description": "Who opens the pull requests that move this config repository to a new engine release. dependabot (the default): Dependabot bumps the engine in go.mod with the other Go dependencies, and upgrade is run on that pull request by hand. updatecli: the engine's updater workflow opens the whole upgrade (go.mod, config files and callers together), and Dependabot ignores exactly the engine module; it needs the update App and the environment engine-update (docs/ci.md, Engine updates). Run upgrade after changing it.",
+          "enum": [
+            "dependabot",
+            "updatecli"
+          ],
+          "default": "dependabot"
         }
       }
     },
