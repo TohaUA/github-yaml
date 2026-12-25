@@ -28,6 +28,7 @@ const (
 	planApplyFile = "ghyaml-plan-apply.yml"
 	rotateFile    = "ghyaml-rotate.yml"
 	adoptFile     = "ghyaml-adopt.yml"
+	updatecliFile = "ghyaml-updatecli.yml"
 	testOwner     = "example-user"
 	testRunner    = "example-runner-set"
 )
@@ -389,6 +390,7 @@ func TestEngine_NoInheritNoInputsInRun(t *testing.T) {
 // of the job (checkout, setup-go, setup-opentofu, upload-artifact) would see.
 func TestEngine_StateSecretsOnlyInStepEnv(t *testing.T) {
 	want := map[string]map[string][]string{
+		updatecliFile: {},
 		planApplyFile: {
 			"plan":  {"Secrets present", "Plan", "Pack plans"},
 			"apply": {"Secrets present", "Plan again", "Unpack plans", "Apply", "Push state"},
@@ -507,7 +509,7 @@ func TestEngine_JobPermissionsExplicit(t *testing.T) {
 // sets no workflow-level concurrency; the state group stays on the jobs
 // that write state (apply, rekey) and never cancels the job holding it.
 func TestEngine_NoWorkflowConcurrency(t *testing.T) {
-	stateJob := map[string]string{planApplyFile: "apply", rotateFile: "rekey", adoptFile: ""}
+	stateJob := map[string]string{planApplyFile: "apply", rotateFile: "rekey", adoptFile: "", updatecliFile: ""}
 	for _, f := range engineWorkflows(t) {
 		var top map[string]any
 		if err := yaml.Unmarshal(f.raw, &top); err != nil {
@@ -539,6 +541,11 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 		inputs, required, secrets, reqSecrets, outputs []string
 	}
 	want := map[string]contract{
+		updatecliFile: {
+			inputs: []string{"runner"}, required: []string{"runner"},
+			secrets:    []string{"GHYAML_UPDATE_APP_CLIENT_ID", "GHYAML_UPDATE_APP_KEY"},
+			reqSecrets: []string{"GHYAML_UPDATE_APP_CLIENT_ID", "GHYAML_UPDATE_APP_KEY"},
+		},
 		planApplyFile: {
 			inputs:   []string{"approve_digest", "kind", "runner", "scope", "unsafe"},
 			required: []string{"runner", "scope"},
@@ -741,6 +748,9 @@ func TestEngine_SkewScript(t *testing.T) {
 // uses, and in each gating context it runs whenever such a step runs.
 func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		for jn, j := range f.w.Jobs {
 			used := map[string]bool{}
 			first := -1
@@ -1320,11 +1330,90 @@ func TestEngine_DispatchActorCheck(t *testing.T) {
 	}
 }
 
+// Kind user: a pull request run gets a plan, and so secrets, only when the
+// owner started it and re-ran it. A run started by anything else that can
+// push a branch (the update App, any other App or bot) stops in preflight,
+// before the first step that holds a secret. Dependabot's validate-only
+// run and the approved adopt pull request pass as before; kind org has its
+// own check.
+func TestEngine_PullRequestStartedByTheOwner(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	const name = "Pull request started by the owner"
+	s := stepByName(t, f.w, "preflight", name)
+	pre := f.w.Jobs["preflight"]
+	for i, st := range pre.Steps {
+		if len(stepSecrets(st)) > 0 || strings.Contains(st.Uses, "actions/checkout@") {
+			if i < stepIndex(pre, name) {
+				t.Errorf("preflight step %q comes before %q", st.Name, name)
+			}
+			break
+		}
+	}
+	for _, tc := range []struct {
+		event, kind, actor string
+		runs               bool
+	}{
+		{"pull_request", "user", testOwner, true},
+		{"pull_request", "user", "example-updater[bot]", true},
+		{"pull_request", "user", "dependabot[bot]", false},
+		{"pull_request", "org", "example-updater[bot]", false},
+		{"push", "user", testOwner, false},
+		{"schedule", "user", testOwner, false},
+		{"workflow_dispatch", "user", testOwner, false},
+	} {
+		ctx := callCtx(t, f.w, tc.event, "refs/heads/main", tc.actor, "private", callInputsKind(tc.kind, "private", ""), nil)
+		if got := runsIn(t, s.If, ctx); got != tc.runs {
+			t.Errorf("%s kind %s by %s: the check runs = %v, want %v", tc.event, tc.kind, tc.actor, got, tc.runs)
+		}
+	}
+	const repo = "example-user/github-config"
+	for _, tc := range []struct {
+		actor, triggering, headRepo, headRef string
+		code                                 int
+	}{
+		{testOwner, testOwner, repo, "feature", 0},
+		{"Example-User", "EXAMPLE-USER", repo, "feature", 0},
+		// The update App's pull request, and its re-run by the owner: the
+		// first run's actor stays.
+		{"example-updater[bot]", "example-updater[bot]", repo, "engine-update/v9.9.9", 1},
+		{"example-updater[bot]", testOwner, repo, "engine-update/v9.9.9", 1},
+		// Reopened by the owner: a run of the owner's own.
+		{testOwner, testOwner, repo, "engine-update/v9.9.9", 0},
+		{testOwner, "example-updater[bot]", repo, "feature", 1},
+		{"friend-user", "friend-user", repo, "feature", 1},
+		// github-actions[bot] passes only from adopt/ of this repository.
+		{"github-actions[bot]", testOwner, repo, "adopt/1-1", 0},
+		{"github-actions[bot]", "github-actions[bot]", repo, "adopt/1-1", 0},
+		{"github-actions[bot]", testOwner, repo, "adopt/", 1},
+		{"github-actions[bot]", testOwner, repo, "engine-update/v9.9.9", 1},
+		{"github-actions[bot]", testOwner, "other/github-config", "adopt/1-1", 1},
+		{"example-updater[bot]", testOwner, repo, "adopt/1-1", 1},
+		{"", "", repo, "feature", 1},
+	} {
+		out, code := runStepScript(t, s, "", map[string]string{"ACTOR": tc.actor, "TRIGGERING_ACTOR": tc.triggering, "OWNER": testOwner,
+			"REPO": repo, "HEAD_REPO": tc.headRepo, "HEAD_REF": tc.headRef}, nil)
+		if code != tc.code {
+			t.Errorf("actor %q, triggering %q, head %s:%s: exit %d, want %d\n%s", tc.actor, tc.triggering, tc.headRepo, tc.headRef, code, tc.code, out)
+		}
+	}
+	for k, want := range map[string]string{
+		"ACTOR": "${{ github.actor }}", "TRIGGERING_ACTOR": "${{ github.triggering_actor }}", "OWNER": "${{ github.repository_owner }}",
+		"REPO": "${{ github.repository }}", "HEAD_REPO": "${{ github.event.pull_request.head.repo.full_name }}", "HEAD_REF": "${{ github.event.pull_request.head.ref }}",
+	} {
+		if s.Env[k] != want {
+			t.Errorf("%s env %s = %q, want %q", name, k, s.Env[k], want)
+		}
+	}
+}
+
 func TestEngine_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq not on PATH (GitHub-hosted runners have it)")
 	}
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		t.Run(f.name, func(t *testing.T) { testCollaboratorPreflight(t, f.w) })
 	}
 }
@@ -1333,6 +1422,9 @@ func TestEngine_CollaboratorPreflightAllowsOwnerOnly(t *testing.T) {
 // preflight.
 func TestEngine_WriteTokenJobsNeedPreflight(t *testing.T) {
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		if _, ok := f.w.Jobs["preflight"]; !ok {
 			t.Errorf("%s has no preflight job", f.name)
 			continue
@@ -1412,6 +1504,18 @@ func TestEngine_UploadGatedOnScopeAndLiveVisibility(t *testing.T) {
 				}
 				uploads++
 				cs := combos
+				if f.name == updatecliFile {
+					// The updater's patch holds go.mod, go.sum, the managed
+					// files and lines of config files this same repository
+					// already holds at main: it publishes nothing a public
+					// config repository has not published itself, so it is
+					// uploaded in every combination (TestUpdater_TrustBoundary
+					// covers what the job may hold).
+					if s.If != "" {
+						t.Errorf("%s job %s step %q if %q, want none", f.name, jn, s.Name, s.If)
+					}
+					continue
+				}
 				if f.name == adoptFile {
 					cs = adoptCombos
 					if s.If != adoptUploadGate {
@@ -1504,6 +1608,9 @@ var uploadPaths = map[string]map[string]struct {
 			"${{ runner.temp }}/adopt/unsupported.txt",
 			"${{ runner.temp }}/adopt/summary.txt",
 		}, hidden: true},
+	},
+	updatecliFile: {
+		"Upload the upgrade": {paths: []string{"${{ runner.temp }}/engine-update/upgrade.patch"}},
 	},
 	planApplyFile: {
 		"Keep the unpushed state": {paths: []string{".state/**/*.tfstate"}, hidden: true},
@@ -5282,6 +5389,9 @@ func TestEngine_OrgOwnerCheckAcceptsApprovedAdoptPR(t *testing.T) {
 	var jobs []string
 	var steps []wfStep
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		want, ok := wantJobs[f.name]
 		if !ok {
 			t.Fatalf("%s: no expected %q jobs listed for this engine workflow", f.name, orgOwnerStep)
@@ -5436,6 +5546,9 @@ func TestEngine_EveryWorkflowHasOrgSpec(t *testing.T) {
 		t.Fatalf("%s kind input = %v, want optional string default \"user\"", planApplyFile, pk)
 	}
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		wc, _ := f.w.On["workflow_call"].(map[string]any)
 		in, _ := wc["inputs"].(map[string]any)
 		k, ok := in["kind"].(map[string]any)
@@ -5474,6 +5587,9 @@ func TestEngine_OrgOwnerScriptsIdentical(t *testing.T) {
 	}
 	owner := map[string]bool{orgOwnerStep: true, "Only organization owners can write": true}
 	for _, f := range engineWorkflows(t) {
+		if f.name == updatecliFile {
+			continue // Dedicated PR updater has no state credentials or apply jobs.
+		}
 		var jobs []string
 		for jn := range f.w.Jobs {
 			jobs = append(jobs, jn)

@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/TohaUA/github-yaml/v0.1.0/schema/config.schema.json
+owner: example-user
+kind: user
+state:
+  mode: git
+repos:
+  visibility: private
+env_file: op.env
+ci:
+  runner: ubuntu-latest
+  watch: []
+  engine_updates: updatecli
+  # unsafe: hold (the default) holds an unsafe plan on main until the owner
+  # dispatches it with its approve_digest; auto (refused in
+  # repos.visibility public) applies the plan current at the push like a
+  # safe plan, drift included, so a merged destructive change applies at
+  # once; it needs a ruleset on main that requires a pull request, with no
+  # bypass. Run `go tool github-yaml upgrade` after changing it.

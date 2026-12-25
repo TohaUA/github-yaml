@@ -307,3 +307,36 @@ func TestLoad_CIBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_CIEngineUpdates(t *testing.T) {
+	for _, value := range []string{EngineUpdatesDependabot, EngineUpdatesUpdatecli} {
+		c, err := Load(write(t, userGitOK+"ci: {engine_updates: "+value+"}\n"))
+		if err != nil || c.CI.EngineUpdates != value {
+			t.Errorf("engine_updates %q: got %q, err %v", value, c.CI.EngineUpdates, err)
+		}
+	}
+	for _, body := range []string{
+		userGitOK + "repos: {visibility: public}\nci: {engine_updates: updatecli}\n",
+		userGitOK + "repos: {visibility: private}\nci: {engine_updates: updatecli}\n",
+		gitOK + "ci: {runner: example-runner-set, engine_updates: updatecli}\n",
+	} {
+		c, err := Load(write(t, body))
+		if err != nil || c.CI.EngineUpdates != EngineUpdatesUpdatecli {
+			t.Errorf("%q: got engine_updates %q, err %v", body, c.CI.EngineUpdates, err)
+		}
+	}
+	for name, tc := range map[string]struct{ body, want string }{
+		"org without runner": {gitOK + "ci: {engine_updates: updatecli}\n", "ci.runner is required for kind org"},
+		"s3 without CI":      {ok + "ci: {engine_updates: updatecli}\n", "only for kind user or org with state.mode git"},
+	} {
+		if _, err := Load(write(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: accepted or wrong error (want %q): %v", name, tc.want, err)
+		}
+	}
+	for _, value := range []string{"invalid", "\"\""} {
+		_, err := Load(write(t, userGitOK+"ci: {engine_updates: "+value+"}\n"))
+		if err == nil || !strings.Contains(err.Error(), "ci.engine_updates must be") {
+			t.Errorf("engine_updates %q: want invalid-value error, got %v", value, err)
+		}
+	}
+}

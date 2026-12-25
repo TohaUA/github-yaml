@@ -1,0 +1,565 @@
+# github-yaml reusable workflow: open a pull request that moves a config
+# repository to the next stable engine release (docs/ci.md#engine-updates).
+#
+# Called only by a config repository's updatecli-engine.yml, which `upgrade`
+# renders for ci.engine_updates: updatecli and pins to a tagged commit of
+# this file (docs/ci.md). It is never triggered in this repository. It holds
+# no owner data: the runner and the secrets come from the caller.
+#
+# Three jobs, and one release for all of them:
+#   discover  finds the latest stable release (Updatecli, release discovery
+#             only: no SCM, no token) and resolves it once: version, commit
+#             and module hashes. It holds no secret and no write grant.
+#   generate  runs the upgrade (go get -tool, go mod tidy, upgrade, validate,
+#             then again to prove it idempotent) on main's commit, in a job
+#             with no secret and a read-only token, and uploads the staged
+#             change as one patch. A failed or conflicting upgrade uploads
+#             nothing, so nothing is published.
+#   publish   the only job with a credential. It never runs anything from
+#             the generated checkout: it applies the patch to main's commit,
+#             checks it with update-check built from the engine main pins
+#             (only an upgrade to the release discover resolved, only the
+#             files an upgrade owns, every caller pinned to that release),
+#             and pushes it to engine-update/<version> with the update App.
+#
+# The update App (GHYAML_UPDATE_APP_*) is the pull request's identity. Its
+# token is minted for this repository only, with Contents, Pull requests and
+# Workflows write (the callers are workflow files, which the workflow's own
+# token may not write). The key is a secret of the environment engine-update
+# only (deployable from main only): discover fails while a job outside that
+# environment can read it, so no branch's workflow can.
+#
+# The App is no owner. Its pull request's plan run gets no secret until the
+# owner (kind org: an organization owner) starts one: ghyaml-plan-apply.yml
+# refuses a pull request run the owner did not start, and closing and
+# reopening the pull request starts one as the owner. Nothing is merged or
+# applied here.
+#
+# Branch ownership: engine-update/<version> is the updater's while its tip
+# is the one commit the updater wrote (its committer, its Engine-Update
+# trailers). Then a changed upgrade replaces it, with a lease on that tip
+# and a comment on the pull request. A tip anyone else wrote is never
+# overwritten: the job fails and says so. A newer release gets its own
+# branch and pull request, and the older one is closed when it is still the
+# updater's alone. A release whose pull request was closed is not proposed
+# again.
+#
+# Rules: every job declares its permissions and runs on inputs.runner;
+# inputs.* and github.event.* reach a script only through env; never
+# pull_request_target, never secrets: inherit, never GH_TOKEN.
+name: ghyaml-updatecli
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label for every job (ci.runner in github-yaml.yaml)
+        type: string
+        required: true
+    secrets:
+      GHYAML_UPDATE_APP_CLIENT_ID:
+        required: true
+      GHYAML_UPDATE_APP_KEY:
+        required: true
+
+# The go.mod version of the engine, minus any prerelease suffix, must equal
+# this (Engine version step). A release never carries a suffix here.
+env:
+  ENGINE_VERSION: v0.8.0
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  discover:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+      sum: ${{ steps.release.outputs.sum }}
+      gomod_sum: ${{ steps.release.outputs.gomod_sum }}
+      base: ${{ steps.release.outputs.base }}
+    steps:
+      - name: Scheduled or dispatched on main
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case $EVENT in
+            schedule|workflow_dispatch) ;;
+            *)
+              echo "::error::the engine updater runs only on a schedule or a workflow_dispatch (got $EVENT)"
+              exit 1 ;;
+          esac
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::the engine updater runs only on main (got $REF)"
+            exit 1
+          fi
+      # Presence only, a boolean: the key's value never enters this job. A
+      # job outside the environment engine-update sees the key only when it
+      # is a repository or organization secret, which every workflow of
+      # every branch could read.
+      - name: Update App key only in its environment
+        env:
+          KEY_OUTSIDE_ENVIRONMENT: ${{ secrets.GHYAML_UPDATE_APP_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${KEY_OUTSIDE_ENVIRONMENT:-false}" = true ]; then
+            echo "::error::GHYAML_UPDATE_APP_KEY is a repository or organization secret; make it a secret of the environment engine-update only (deployable from main only) and delete the other"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      # The opt-in, the caller and the engine ignore agree, as validate
+      # reads them (YAML, never a text match): after an opt-out that did not
+      # run upgrade, this fails and nothing is updated.
+      - name: Validate
+        run: go tool github-yaml validate
+      - name: Install Updatecli
+        uses: updatecli/updatecli-action@46914499113c0dc093e64a1b77dd6b6b6141dedc # v3.14.0
+        with:
+          version: v0.114.0
+      # Updatecli only discovers: the newest stable semver tag of the engine
+      # repository (a prerelease never matches "*"), read over git with no
+      # token, handed to a target that writes it to a file outside the
+      # checkout. The manifest has no SCM of this repository and no action,
+      # so Updatecli commits, pushes and opens nothing.
+      - name: Latest stable release
+        id: latest
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/engine-release.XXXXXX")
+          cat > "$dir/release.yaml" <<'EOF'
+          name: github-yaml engine release
+          scms:
+            engine:
+              kind: git
+              spec:
+                url: https://github.com/TohaUA/github-yaml.git
+          sources:
+            engine:
+              name: Latest stable engine release
+              kind: gittag
+              scmid: engine
+              spec:
+                versionfilter:
+                  kind: semver
+                  pattern: "*"
+          targets:
+            record:
+              name: Record the release
+              kind: shell
+              sourceid: engine
+              spec:
+                command: sh -c 'printf "%s\n" "$1" > "$GHYAML_RELEASE_FILE"' record
+                environments:
+                  - name: GHYAML_RELEASE_FILE
+                  - name: PATH
+          EOF
+          GHYAML_RELEASE_FILE="$dir/release" updatecli pipeline apply --config "$dir/release.yaml"
+          latest=$(cat "$dir/release")
+          if ! [[ $latest =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Updatecli did not find a stable vX.Y.Z release (got '$latest')"
+            exit 1
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      # The one place a run resolves the release: generate and publish take
+      # these outputs and never ask again, so what is checked is what is
+      # published. update-resolve reads the module through the checksum
+      # database and refuses a tag the Go proxy and the repository disagree
+      # on. No output means nothing to do.
+      - name: Resolve the release
+        id: release
+        env:
+          LATEST: ${{ steps.latest.outputs.latest }}
+        run: |
+          set -euo pipefail
+          current=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          base=${current%%-*}
+          newest=$(printf '%s\n%s\n' "$base" "$LATEST" | sort -V | tail -n 1)
+          if [ "$current" = "$LATEST" ]; then
+            echo "::notice::the engine is at the latest stable release $LATEST"
+            exit 0
+          fi
+          if [ "$newest" != "$LATEST" ]; then
+            echo "::notice::go.mod pins $current, newer than the latest stable release $LATEST; nothing to do"
+            exit 0
+          fi
+          out=$(go tool github-yaml update-resolve --version "$LATEST")
+          {
+            printf '%s\n' "$out"
+            echo "base=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::engine $current -> $LATEST"
+
+  # No secret and no write grant: whatever the new release, its
+  # dependencies or this job's runner do, it can only upload a patch, which
+  # publish checks before using.
+  generate:
+    needs: discover
+    if: needs.discover.outputs.version != ''
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      patch_sha256: ${{ steps.pack.outputs.patch_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      # The steps of `task upgrade` (docs/upgrading.md#update-flow), run
+      # directly so the job installs nothing else. upgrade exits 1 when it
+      # leaves a hand-edited managed file alone: that upgrade is the
+      # owner's to finish, and nothing is uploaded. The second pass must
+      # change nothing.
+      - name: Upgrade
+        env:
+          VERSION: ${{ needs.discover.outputs.version }}
+          SUM: ${{ needs.discover.outputs.sum }}
+          BASE: ${{ needs.discover.outputs.base }}
+        run: |
+          set -euo pipefail
+          module=github.com/TohaUA/github-yaml
+          if [ "$(git rev-parse HEAD)" != "$BASE" ] || [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            echo "::error::the checkout is not the clean commit $BASE discover resolved"
+            exit 1
+          fi
+          go get -tool "$module/cmd/github-yaml@$VERSION"
+          go mod tidy
+          got=$(awk -v m="$module" -v v="$VERSION" '$1 == m && $2 == v {print $3}' go.sum)
+          if [ "$got" != "$SUM" ]; then
+            echo "::error::go.sum has '$got' for $module $VERSION, not the $SUM discover resolved"
+            exit 1
+          fi
+          go tool github-yaml upgrade
+          go tool github-yaml validate
+          git add -A
+          first=$(git write-tree)
+          go tool github-yaml upgrade
+          go tool github-yaml validate
+          git add -A
+          if [ "$(git write-tree)" != "$first" ]; then
+            echo "::error::a second upgrade changed the result again; the upgrade to $VERSION is not idempotent"
+            git status --short
+            exit 1
+          fi
+      - name: Pack the upgrade
+        id: pack
+        env:
+          OUT: ${{ runner.temp }}/engine-update
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet HEAD; then
+            echo "::error::the upgrade changed nothing"
+            exit 1
+          fi
+          mkdir -p "$OUT"
+          git diff --cached --binary --full-index --no-renames HEAD > "$OUT/upgrade.patch"
+          git diff --cached --stat HEAD
+          echo "patch_sha256=$(sha256sum "$OUT/upgrade.patch" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # One named file; the name carries the attempt, so a re-run never
+      # reads an earlier attempt's patch.
+      - name: Upload the upgrade
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-update-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/engine-update/upgrade.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job with a credential. Nothing of the generated checkout runs
+  # here: the patch is data until update-check, built from main's engine,
+  # has accepted it.
+  publish:
+    needs: [discover, generate]
+    environment: engine-update
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # "Re-run this job" reruns publish alone, and the environment is the
+      # only other gate.
+      - name: Scheduled or dispatched on main
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case $EVENT in
+            schedule|workflow_dispatch) ;;
+            *)
+              echo "::error::the engine updater runs only on a schedule or a workflow_dispatch (got $EVENT)"
+              exit 1 ;;
+          esac
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::the engine updater runs only on main (got $REF)"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.discover.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Engine version
+        run: |
+          set -euo pipefail
+          v=$(go list -m -f '{{.Version}}' github.com/TohaUA/github-yaml)
+          if [ "${v%%-*}" != "$ENGINE_VERSION" ]; then
+            echo "::error::engine workflow $ENGINE_VERSION ≠ go.mod $v; run \`go tool github-yaml upgrade\`"
+            exit 1
+          fi
+      # Built before the patch touches go.mod: this binary is the engine
+      # main pins, and it is what judges the patch.
+      - name: Build the pinned engine
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/github-yaml-pinned" github.com/TohaUA/github-yaml/cmd/github-yaml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-update-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/engine-update
+      # The artifact is one regular file with the digest generate reported;
+      # it applies to the commit discover resolved; and the result is an
+      # upgrade to the release discover resolved and nothing else. git apply
+      # writes files and runs nothing.
+      - name: Verify the upgrade
+        env:
+          DIR: ${{ runner.temp }}/engine-update
+          PATCH_SHA256: ${{ needs.generate.outputs.patch_sha256 }}
+          BASE: ${{ needs.discover.outputs.base }}
+          VERSION: ${{ needs.discover.outputs.version }}
+          COMMIT: ${{ needs.discover.outputs.commit }}
+          SUM: ${{ needs.discover.outputs.sum }}
+          GOMOD_SUM: ${{ needs.discover.outputs.gomod_sum }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$BASE" ] || [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            echo "::error::the checkout is not the clean commit $BASE discover resolved"
+            exit 1
+          fi
+          while IFS= read -r -d '' p; do
+            if [ "$p" != ./upgrade.patch ] || [ -L "$DIR/$p" ] || [ ! -f "$DIR/$p" ]; then
+              echo "::error::the artifact holds $p; it is one regular file, upgrade.patch"
+              exit 1
+            fi
+          done < <(cd "$DIR" && find . -mindepth 1 -print0)
+          if [ "$(sha256sum "$DIR/upgrade.patch" | cut -d ' ' -f 1)" != "$PATCH_SHA256" ] || [ -z "$PATCH_SHA256" ]; then
+            echo "::error::upgrade.patch is not the patch generate reported (sha256 $PATCH_SHA256)"
+            exit 1
+          fi
+          git apply --index "$DIR/upgrade.patch"
+          "$RUNNER_TEMP/github-yaml-pinned" update-check --version "$VERSION" --commit "$COMMIT" --sum "$SUM" --gomod-sum "$GOMOD_SUM"
+      # Minted for this repository only and for the three grants a branch
+      # with workflow files and its pull request need, whatever else the
+      # App is installed with.
+      - name: Update App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_UPDATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_UPDATE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      # engine-update/<version> is created, left as it is (the same patch
+      # is already there), replaced with a lease on the updater's own tip,
+      # or refused: a tip the updater did not write is never overwritten.
+      # A release whose pull request was closed is not pushed again.
+      - name: Push the upgrade branch
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.discover.outputs.version }}
+          COMMIT: ${{ needs.discover.outputs.commit }}
+          SUM: ${{ needs.discover.outputs.sum }}
+          BASE: ${{ needs.discover.outputs.base }}
+          PATCH_SHA256: ${{ needs.generate.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          branch="engine-update/$VERSION"
+          id=$(gh api "users/$APP_SLUG%5Bbot%5D" --jq .id)
+          case $id in
+            ''|*[!0-9]*)
+              echo "::error::cannot read the user id of ${APP_SLUG}[bot]"
+              exit 1 ;;
+          esac
+          name="${APP_SLUG}[bot]"
+          email="$id+${APP_SLUG}[bot]@users.noreply.github.com"
+          {
+            echo "branch=$branch"
+            echo "email=$email"
+          } >> "$GITHUB_OUTPUT"
+          prs=$(gh api "repos/$REPO/pulls?state=all&per_page=100&head=${REPO%%/*}:$branch")
+          open=$(jq -r '[.[] | select(.state == "open")][0].number // empty' <<< "$prs")
+          closed=$(jq -r '[.[] | select(.state != "open")][0].number // empty' <<< "$prs")
+          if [ -z "$open" ] && [ -n "$closed" ]; then
+            echo "::notice::pull request #$closed for $VERSION was closed, so $VERSION is not proposed again; reopen it, or upgrade by hand (task upgrade -- $VERSION)"
+            echo "state=declined" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          commit() {
+            printf 'chore(deps): upgrade github-yaml engine to %s\n\nEngine-Update-Version: %s\nEngine-Update-Commit: %s\nEngine-Update-Sum: %s\nEngine-Update-Base: %s\nEngine-Update-Patch: sha256:%s\n' \
+              "$VERSION" "$VERSION" "$COMMIT" "$SUM" "$BASE" "$PATCH_SHA256" |
+              GIT_AUTHOR_NAME=$name GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_NAME=$name GIT_COMMITTER_EMAIL=$email \
+                git commit-tree "$(git write-tree)" -p "$BASE"
+          }
+          trailer() { git show -s --format=%B "$1" | sed -n "s/^$2: //p"; }
+          tip=$(git -c credential.helper= ls-remote origin "refs/heads/$branch" | cut -f 1)
+          # Made before any push: an empty source would delete the branch.
+          new=$(commit)
+          if ! [[ $new =~ ^[0-9a-f]{40,64}$ ]]; then
+            echo "::error::git commit-tree gave no commit"
+            exit 1
+          fi
+          if [ -z "$tip" ]; then
+            git -c credential.helper= push --quiet origin "$new:refs/heads/$branch"
+            echo "state=created" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -c credential.helper= fetch --quiet --depth=1 origin "$tip"
+          # The raw commit: a shallow fetch hides the parents from git show.
+          parents=$(git cat-file commit "$tip" | sed '/^$/q' | grep -c '^parent ' || true)
+          if [ "$(git show -s --format=%ce "$tip")" != "$email" ] || [ "$(trailer "$tip" Engine-Update-Version)" != "$VERSION" ] ||
+            [ "$parents" != 1 ]; then
+            echo "::error::$branch has commits the updater did not write (tip $tip), so it is not overwritten. Finish that upgrade yourself (merge main into it, or rebase it), or delete the branch and run the updater again to regenerate it"
+            exit 1
+          fi
+          if [ "$(trailer "$tip" Engine-Update-Patch)" = "sha256:$PATCH_SHA256" ]; then
+            echo "::notice::$branch already holds this upgrade"
+            echo "state=unchanged" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -c credential.helper= push --quiet --force-with-lease="refs/heads/$branch:$tip" origin "$new:refs/heads/$branch"
+          {
+            echo "state=refreshed"
+            echo "replaced=$tip"
+          } >> "$GITHUB_OUTPUT"
+      # One pull request per branch: an open one is kept (and told when its
+      # branch was regenerated), none is opened twice.
+      - name: Open the pull request
+        id: pr
+        if: steps.push.outputs.state != 'declined'
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          STATE: ${{ steps.push.outputs.state }}
+          REPLACED: ${{ steps.push.outputs.replaced }}
+          VERSION: ${{ needs.discover.outputs.version }}
+          COMMIT: ${{ needs.discover.outputs.commit }}
+          SUM: ${{ needs.discover.outputs.sum }}
+          BASE: ${{ needs.discover.outputs.base }}
+          PATCH_SHA256: ${{ needs.generate.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$BRANCH" --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            if [ "$STATE" = refreshed ]; then
+              gh api -X POST "repos/$REPO/issues/$n/comments" \
+                -f body="The updater regenerated this branch on main at $BASE (patch sha256:$PATCH_SHA256); it replaced $REPLACED, which was the updater's own commit. Review the new diff." > /dev/null
+            fi
+            echo "number=$n" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          body=$(mktemp)
+          {
+            echo "Moves this config repository to the engine release $VERSION."
+            echo
+            echo "- Release commit (every caller pins it): $COMMIT"
+            echo "- Module hash (go.sum): $SUM"
+            echo "- Generated from main at $BASE; patch sha256:$PATCH_SHA256"
+            echo
+            echo "Generated by running the upgrade (go get -tool, go mod tidy, upgrade, validate) in a job with no secret, then checked by the engine release main pins before it was pushed: the diff changes only go.mod, go.sum, the managed files and the config files' headers and migrations."
+            echo
+            echo "This pull request was opened by the update App, not by the owner, so its plan run fails its owner check until the owner starts one. Review the diff, then close and reopen this pull request (kind org: as an organization owner) to plan it with your own run. Merge only a plan without unexpected changes. Nothing here merges or applies by itself."
+            echo
+            echo "To change the upgrade, push to this branch: the updater never overwrites commits it did not write."
+          } > "$body"
+          n=$(gh api -X POST "repos/$REPO/pulls" -f title="chore(deps): upgrade github-yaml engine to $VERSION" \
+            -f head="$BRANCH" -f base=main -F body=@"$body" --jq .number)
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+          echo "Opened #$n for $VERSION from $BRANCH." >> "$GITHUB_STEP_SUMMARY"
+      # An open pull request for an older release is closed, and its branch
+      # deleted with a lease, when its tip is still the updater's own
+      # commit. One somebody pushed to is left open, with a warning.
+      - name: Close superseded pull requests
+        if: steps.push.outputs.state != 'declined'
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          EMAIL: ${{ steps.push.outputs.email }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          VERSION: ${{ needs.discover.outputs.version }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" |
+            jq -r --arg repo "$REPO" --arg branch "$BRANCH" '.[] | select(.head.repo.full_name == $repo and (.head.ref | startswith("engine-update/")) and .head.ref != $branch) | "\(.number) \(.head.ref) \(.head.sha)"' |
+            while read -r n ref sha; do
+              old=${ref#engine-update/}
+              if ! [[ $old =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+                [ "$(printf '%s\n%s\n' "$old" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
+                continue
+              fi
+              git -c credential.helper= fetch --quiet --depth=1 origin "$sha"
+              parents=$(git cat-file commit "$sha" | sed '/^$/q' | grep -c '^parent ' || true)
+              if [ "$(git show -s --format=%ce "$sha")" != "$EMAIL" ] ||
+                [ "$(git show -s --format=%B "$sha" | sed -n 's/^Engine-Update-Version: //p')" != "$old" ] ||
+                [ "$parents" != 1 ]; then
+                echo "::warning::#$n ($ref) is superseded by #$NUMBER ($VERSION) but has commits the updater did not write; it is left open for you to close"
+                continue
+              fi
+              gh api -X POST "repos/$REPO/issues/$n/comments" -f body="Superseded by #$NUMBER, which upgrades to $VERSION." > /dev/null
+              gh api -X PATCH "repos/$REPO/pulls/$n" -f state=closed > /dev/null
+              git -c credential.helper= push --quiet --force-with-lease="refs/heads/$ref:$sha" origin ":refs/heads/$ref"
+              echo "Closed #$n ($old), superseded by #$NUMBER ($VERSION)." >> "$GITHUB_STEP_SUMMARY"
+            done

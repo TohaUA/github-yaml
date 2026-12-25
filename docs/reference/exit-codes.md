@@ -26,6 +26,7 @@ A command not listed here never exits 1.
 | `plans unpack` | the file was refused (wrong key, another config dir, another digest, or .plans/ not empty); nothing was written |
 | `new` | the repository exists on GitHub, its name resolves to another repository, or repos/ has it (in any case) |
 | `adopt-check` | it refuses a name |
+| `update-check` | the staged change is not exactly that upgrade |
 | `watch-workflows` | a watched workflow is not active |
 | `export` | --check or --check-unsupported finds differences, --check finds no committed org/org.yaml, or a named repository is empty |
 | `upgrade` | a hand-edited managed file was left alone |

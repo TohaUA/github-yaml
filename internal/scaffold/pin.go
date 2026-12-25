@@ -37,10 +37,15 @@ func ResolveEngineSHA(version string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	run := func(name string, args ...string) ([]byte, error) {
+	return resolveSHA(runIn(dir), version)
+}
+
+// runIn runs a command in dir, outside any module and workspace, and never
+// prompts for credentials.
+func runIn(dir string) func(name string, args ...string) ([]byte, error) {
+	return func(name string, args ...string) ([]byte, error) {
 		cmd := exec.Command(name, args...)
 		cmd.Dir = dir
-		// Outside any module and workspace; never prompt for credentials.
 		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off", "GIT_TERMINAL_PROMPT=0")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -50,7 +55,6 @@ func ResolveEngineSHA(version string) (string, error) {
 		}
 		return out, nil
 	}
-	return resolveSHA(run, version)
 }
 
 // resolveSHA is ResolveEngineSHA with the commands run by run.

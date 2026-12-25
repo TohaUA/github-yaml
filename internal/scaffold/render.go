@@ -21,6 +21,7 @@ var managedFiles = []string{
 	".github/workflows/github-as-code.yml",
 	".github/workflows/rotate-state-key.yml",
 	".github/workflows/adopt.yml",
+	".github/workflows/updatecli-engine.yml",
 	".github/dependabot.yml",
 }
 
