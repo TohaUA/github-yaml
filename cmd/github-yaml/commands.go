@@ -184,6 +184,7 @@ func cmdValidate(args []string, stdout, stderr io.Writer) int {
 				Message: fmt.Sprintf("workflow unsafe %s differs from ci.unsafe %s; run `go tool github-yaml upgrade` to render the caller from github-yaml.yaml", *ciUnsafe, cfg.Unsafe())})
 		}
 		probs = append(probs, validate.CIProblems(cfg)...)
+		probs = append(probs, scaffold.EngineUpdateProblems(*dir, cfg)...)
 		probs = append(probs, validate.SelectedActionsProblems(*dir, configRepos(cfg), engineWorkflowsPattern())...)
 	}
 	for _, p := range probs {

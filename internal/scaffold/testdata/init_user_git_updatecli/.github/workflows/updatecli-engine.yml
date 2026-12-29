@@ -1,0 +1,40 @@
+# Managed by github-yaml v0.1.0 (render sha256:e5956925037d75adf9fa66d25b73c0c268f992bf9b836d4f67482c88e7b9d37d). Do not edit:
+# change github-yaml.yaml `ci:` and run `go tool github-yaml upgrade`.
+#
+# Open a pull request when a new stable engine release exists (github-yaml;
+# the engine's docs/ci.md "Engine updates"): the whole upgrade, go.mod, the
+# config files and these callers together. The jobs run in the engine's
+# reusable workflow, pinned below to a tagged commit; go.mod must pin the
+# same engine release. Nothing here merges or applies.
+#
+# Secrets: GHYAML_UPDATE_APP_CLIENT_ID and GHYAML_UPDATE_APP_KEY, the update
+# App (Contents, Pull requests and Workflows write on this repository
+# only). Keep the key as a secret of the environment engine-update only,
+# deployable from main only: the run fails while it is a repository secret.
+# The App is not the owner: its pull request is planned once the owner
+# closes and reopens it.
+name: engine-update
+
+on:
+  workflow_dispatch:
+  # on.schedule cannot live in a called workflow.
+  schedule:
+    - cron: "20 6 * * 1"
+
+permissions: {}
+
+# Two updater runs never push the same branch at once.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    permissions:
+      contents: read
+    uses: TohaUA/github-yaml/.github/workflows/ghyaml-updatecli.yml@0123456789abcdef0123456789abcdef01234567 # v0.1.0
+    with:
+      runner: ubuntu-latest
+    secrets:
+      GHYAML_UPDATE_APP_CLIENT_ID: ${{ secrets.GHYAML_UPDATE_APP_CLIENT_ID }}
+      GHYAML_UPDATE_APP_KEY: ${{ secrets.GHYAML_UPDATE_APP_KEY }}

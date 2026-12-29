@@ -137,6 +137,14 @@
           "description": "true: CI does the Dependabot step with two GitHub Apps of its own instead of the run's tokens. The Dependabot read App reads each selected repository's Dependabot file and labels at plan; the Dependabot write App creates the missing labels, the proposal branch and the pull request at apply. Their secrets are GHYAML_DEPENDABOT_READ_APP_CLIENT_ID and GHYAML_DEPENDABOT_READ_APP_KEY (repository secrets) and GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID and GHYAML_DEPENDABOT_WRITE_APP_KEY (secrets of the apply environments only). Run upgrade after changing it: the plan-apply caller passes it and the secrets. See docs/dependabot.md.",
           "type": "boolean",
           "default": false
+        },
+        "engine_updates": {
+          "description": "Who opens the pull requests that move this config repository to a new engine release. dependabot (the default): Dependabot bumps the engine in go.mod with the other Go dependencies, and upgrade is run on that pull request by hand. updatecli: the engine's updater workflow opens the whole upgrade (go.mod, config files and callers together), and Dependabot ignores exactly the engine module; it needs the update App and the environment engine-update (docs/ci.md, Engine updates). Run upgrade after changing it.",
+          "enum": [
+            "dependabot",
+            "updatecli"
+          ],
+          "default": "dependabot"
         }
       }
     },
