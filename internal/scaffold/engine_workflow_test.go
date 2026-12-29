@@ -158,6 +158,9 @@ func callCtx(t *testing.T, w workflow, event, ref, actor, visibility string, inp
 		"GHYAML_READ_APP_CLIENT_ID": "read-client-id", "GHYAML_READ_APP_KEY": "read-app-key",
 		"GHYAML_WRITE_APP_CLIENT_ID": "write-client-id", "GHYAML_WRITE_APP_KEY": "write-app-key",
 		"GHYAML_BILLING_EMAIL": "billing",
+		// The Dependabot read App only: its write App's secrets belong to
+		// the apply environments, and a job outside them that sees one fails.
+		"GHYAML_DEPENDABOT_READ_APP_CLIENT_ID": "dep-read-client-id", "GHYAML_DEPENDABOT_READ_APP_KEY": "dep-read-app-key",
 		// The v0.4.0 names, which a caller not yet upgraded still passes:
 		// declared, never read (TestEngine_AppClientIDNotAppID).
 		"GHYAML_READ_APP_ID": "read-app-id", "GHYAML_WRITE_APP_ID": "write-app-id",
@@ -194,6 +197,13 @@ func callInputs(scope, digest string) map[string]any {
 // callInputsKind is callInputs with the kind input (user or org).
 func callInputsKind(kind, scope, digest string) map[string]any {
 	return map[string]any{"runner": testRunner, "scope": scope, "approve_digest": digest, "kind": kind}
+}
+
+// withDependabotApps is in with the dependabot_apps input on
+// (ci.dependabot_apps).
+func withDependabotApps(in map[string]any) map[string]any {
+	in["dependabot_apps"] = true
+	return in
 }
 
 // callInputsUnsafe is callInputsKind with the unsafe input; an empty unsafe
@@ -863,6 +873,12 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 			gating[kind+" push"] = callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
 			gating[kind+" schedule"] = callCtx(t, f.w, "schedule", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", ""), plan)
 			gating[kind+" dispatch"] = callCtx(t, f.w, "workflow_dispatch", "refs/heads/main", testOwner, "private", callInputsKind(kind, "private", digestA), plan)
+			// The same runs with the Dependabot Apps on, so their token
+			// steps are in play.
+			gating[kind+" dependabot PR, apps"] = callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", withDependabotApps(callInputsKind(kind, "private", "")), plan)
+			gating[kind+" owner PR, apps"] = callCtx(t, f.w, "pull_request", "refs/pull/1/merge", testOwner, "private", withDependabotApps(callInputsKind(kind, "private", "")), plan)
+			gating[kind+" push, apps"] = callCtx(t, f.w, "push", "refs/heads/main", testOwner, "private", withDependabotApps(callInputsKind(kind, "private", "")), plan)
+			gating[kind+" push, apps, public"] = callCtx(t, f.w, "push", "refs/heads/main", testOwner, "public", withDependabotApps(callInputsKind(kind, "public", "")), plan)
 		}
 		for name, ctx := range gating {
 			for jn, j := range f.w.Jobs {
@@ -910,6 +926,9 @@ func TestEngine_DependabotApps(t *testing.T) {
 		if _, ok := tok.With["app-id"]; ok {
 			t.Errorf("%s %q passes the deprecated app-id input", tc.job, tc.token)
 		}
+		if _, ok := tok.With["repositories"]; ok {
+			t.Errorf("%s %q limits repositories", tc.job, tc.token)
+		}
 		if tok.If != tc.cond {
 			t.Errorf("%s %q if = %q, want %q", tc.job, tc.token, tok.If, tc.cond)
 		}
@@ -946,12 +965,15 @@ func TestEngine_DependabotApps(t *testing.T) {
 func TestEngine_DependabotValidateOnly(t *testing.T) {
 	f := engineWorkflow(t, planApplyFile)
 	for _, kind := range []string{"user", "org"} {
-		t.Run(kind, func(t *testing.T) { testDependabotValidateOnly(t, f, kind) })
+		t.Run(kind, func(t *testing.T) { testDependabotValidateOnly(t, f, callInputsKind(kind, "private", "")) })
+		t.Run(kind+" with the Dependabot Apps", func(t *testing.T) {
+			testDependabotValidateOnly(t, f, withDependabotApps(callInputsKind(kind, "private", "")))
+		})
 	}
 }
 
-func testDependabotValidateOnly(t *testing.T, f engineFile, kind string) {
-	ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", callInputsKind(kind, "private", ""), nil)
+func testDependabotValidateOnly(t *testing.T, f engineFile, inputs map[string]any) {
+	ctx := callCtx(t, f.w, "pull_request", "refs/pull/1/merge", "dependabot[bot]", "private", inputs, nil)
 	for _, jn := range []string{"preflight", "plan"} {
 		j := f.w.Jobs[jn]
 		if !runsIn(t, j.If, ctx) {

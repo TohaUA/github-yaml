@@ -66,7 +66,7 @@ ci:
 1. Create two GitHub Apps under the owner's account, without a webhook, and install each on the repositories that select `dependabot.ecosystems` (or on all repositories). Repository permissions, from GitHub's REST permission tables and not yet confirmed on a canary:
    - the Dependabot read App: Metadata read, Contents read, and Issues read (labels, for a repository whose `labels` map is not managed);
    - the Dependabot write App: Metadata read, Contents read and write (the proposal branch and the file), Pull requests read and write (the pull request), and Issues read and write (missing labels).
-2. Store each App's client ID (`Iv23…`, "Client ID" on the App's settings page) and a private key as secrets of the config repository: `GHYAML_DEPENDABOT_READ_APP_CLIENT_ID` and `GHYAML_DEPENDABOT_READ_APP_KEY` as repository secrets; `GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID` and `GHYAML_DEPENDABOT_WRITE_APP_KEY` as secrets of the environment `apply`, and of `apply-review` where the repository has one. A write App secret that a job outside those environments can see fails that job's Secrets present step.
+2. Store each App's client ID (`Iv23…`, "Client ID" on the App's settings page) and a private key as secrets of the config repository: `GHYAML_DEPENDABOT_READ_APP_CLIENT_ID` and `GHYAML_DEPENDABOT_READ_APP_KEY` as repository secrets; `GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID` and `GHYAML_DEPENDABOT_WRITE_APP_KEY` as secrets of the environment `apply`, and of `apply-review` where the repository has one. A write App secret stored as a repository secret fails the plan job's Secrets present step.
 3. Set the key and run `github-yaml upgrade`: the plan-apply caller then passes `dependabot_apps: true` and the four secrets. Commit the caller with the config change.
 
 How it works: the plan job mints an installation token of the read App before Plan, and the apply job one of the write App before Apply (and one of the read App before Plan again). Each lasts one hour and reaches the CLI as `GITHUB_YAML_DEPENDABOT_TOKEN`. The CLI uses that variable, when it is set, for the Dependabot step only; OpenTofu never gets it.
@@ -75,5 +75,6 @@ Limits:
 
 - A selected repository the Apps are not installed on fails at the Dependabot step: a private one at plan (GitHub answers 404 for the repository), a public one at apply, when the write is refused. Not confirmed on a canary.
 - Preflight's warning about labels a live Dependabot file names keeps the run's read token: it reads the file of every repository, selected or not.
+- An installation token lasts one hour, and one is minted per step. A Plan or an Apply that runs longer (many stacks, or long rate-limit waits) fails at the Dependabot step of a later stack with GitHub's 401; run the workflow again to finish.
 - Local runs (`task plan`, `task apply`) keep the token from `op.env`, unless `GITHUB_YAML_DEPENDABOT_TOKEN` is set in the environment. The CLI does not mint App tokens.
 - Removing the key and running `upgrade` returns the caller to the run's tokens; the Apps and their secrets can then be deleted.
