@@ -29,6 +29,14 @@
 #   GHYAML_STATE_REPO   owner/name of the private state repository
 {%- end%}
 {%- end%}
+{%- if .DependabotApps%}
+# ci.dependabot_apps: two more Apps read and propose the Dependabot files:
+#   GHYAML_DEPENDABOT_READ_APP_CLIENT_ID, GHYAML_DEPENDABOT_READ_APP_KEY
+#                       Dependabot read App (repository secrets)
+#   GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID, GHYAML_DEPENDABOT_WRITE_APP_KEY
+#                       Dependabot write App, secrets of the apply
+#                       environments only
+{%- end%}
 {%- if eq .Unsafe "auto"%}
 # ci.unsafe auto: an unsafe plan applies on merge to main like a safe one,
 # after the same digest check, drift included; protect main with a ruleset
@@ -78,6 +86,9 @@ jobs:
 {%- if eq .Unsafe "auto"%}
       unsafe: auto
 {%- end%}
+{%- if .DependabotApps%}
+      dependabot_apps: true
+{%- end%}
 {%- if eq .Kind "org"%}
       kind: org
     secrets:
@@ -95,4 +106,10 @@ jobs:
 {%- if eq .Visibility "public"%}
       GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
 {%- end%}
+{%- end%}
+{%- if .DependabotApps%}
+      GHYAML_DEPENDABOT_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
+      GHYAML_DEPENDABOT_READ_APP_KEY: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
+      GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID }}
+      GHYAML_DEPENDABOT_WRITE_APP_KEY: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY }}
 {%- end%}

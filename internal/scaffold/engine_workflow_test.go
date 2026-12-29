@@ -540,9 +540,10 @@ func TestEngine_WorkflowCallContract(t *testing.T) {
 	}
 	want := map[string]contract{
 		planApplyFile: {
-			inputs:   []string{"approve_digest", "kind", "runner", "scope", "unsafe"},
+			inputs:   []string{"approve_digest", "dependabot_apps", "kind", "runner", "scope", "unsafe"},
 			required: []string{"runner", "scope"},
-			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
+			secrets: []string{"GHYAML_BILLING_EMAIL", "GHYAML_DEPENDABOT_READ_APP_CLIENT_ID", "GHYAML_DEPENDABOT_READ_APP_KEY",
+				"GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID", "GHYAML_DEPENDABOT_WRITE_APP_KEY", "GHYAML_READ_APP_CLIENT_ID", "GHYAML_READ_APP_ID", "GHYAML_READ_APP_KEY", "GHYAML_READ_TOKEN",
 				"GHYAML_STATE_KEY", "GHYAML_STATE_REPO", "GHYAML_WRITE_APP_CLIENT_ID", "GHYAML_WRITE_APP_ID", "GHYAML_WRITE_APP_KEY", "GHYAML_WRITE_TOKEN"},
 			reqSecrets: []string{"GHYAML_STATE_KEY"},
 			outputs:    []string{"changes", "class", "plan_digest"},
@@ -802,8 +803,28 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 				if kind != "" {
 					full["KIND"] = kind
 				}
+				// The Dependabot App secrets are checked only when the
+				// caller opted in (inputs.dependabot_apps).
+				optIn := slices.ContainsFunc(need, dependabotSecret)
+				if optIn {
+					if s.Env["DEPENDABOT_APPS"] != "${{ inputs.dependabot_apps }}" {
+						t.Errorf("%s job %s Secrets present DEPENDABOT_APPS = %q, want ${{ inputs.dependabot_apps }}", f.name, jn, s.Env["DEPENDABOT_APPS"])
+					}
+					full["DEPENDABOT_APPS"] = "true"
+				}
 				for _, n := range need {
 					full[n] = "x"
+				}
+				if optIn {
+					off := map[string]string{"DEPENDABOT_APPS": "false"}
+					for k, v := range full {
+						if !dependabotSecret(k) && k != "DEPENDABOT_APPS" {
+							off[k] = v
+						}
+					}
+					if out, code := runStepScript(t, s, "", off, nil); code != 0 {
+						t.Errorf("%s job %s kind %q: no Dependabot App secret without the opt-in, exit %d\n%s", f.name, jn, kind, code, out)
+					}
 				}
 				if out, code := runStepScript(t, s, "", full, nil); code != 0 {
 					t.Errorf("%s job %s kind %q: all secrets set, exit %d\n%s", f.name, jn, kind, code, out)
@@ -856,6 +877,67 @@ func TestEngine_SecretsCheckedBeforeUse(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// dependabotSecret reports a secret of the two Dependabot Apps
+// (ci.dependabot_apps).
+func dependabotSecret(n string) bool { return strings.HasPrefix(n, "GHYAML_DEPENDABOT_") }
+
+// ci.dependabot_apps: each plan-all and apply-all step takes the token of a
+// Dependabot App minted next to it, as GITHUB_YAML_DEPENDABOT_TOKEN:
+// the read App for Plan and Plan again, the write App for Apply alone. The
+// token steps run only with the input, and where their step runs. The write
+// App's secrets reach the apply job only, and Secrets present refuses one
+// that a job outside the apply environments can see.
+func TestEngine_DependabotApps(t *testing.T) {
+	f := engineWorkflow(t, planApplyFile)
+	for _, tc := range []struct{ job, step, token, app, cond string }{
+		{"plan", "Plan", "Dependabot read App token", "READ", "inputs.dependabot_apps && needs.preflight.outputs.validate_only != 'true' && steps.stacks.outputs.none != 'true'"},
+		{"apply", "Plan again", "Dependabot read App token", "READ", "inputs.dependabot_apps && (inputs.scope == 'public' || github.event.repository.visibility == 'public' || needs.plan.outputs.plan_attempt != github.run_attempt)"},
+		{"apply", "Apply", "Dependabot write App token", "WRITE", "inputs.dependabot_apps && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')"},
+	} {
+		j := f.w.Jobs[tc.job]
+		tok := stepByName(t, f.w, tc.job, tc.token)
+		use := stepByName(t, f.w, tc.job, tc.step)
+		// Next to its use: only the kind org token step sits between.
+		if i := stepIndex(j, tc.step); stepIndex(j, tc.token) != i-2 || !strings.Contains(j.Steps[i-1].If, "inputs.kind == 'org'") {
+			t.Errorf("%s: %q is not next to %q, before the kind org token step", tc.job, tc.token, tc.step)
+		}
+		if pin, _, _ := strings.Cut(Actions["create-github-app-token"], " #"); pin == "" || tok.Uses != pin {
+			t.Errorf("%s %q uses %q, want the scaffold pin", tc.job, tc.token, tok.Uses)
+		}
+		if _, ok := tok.With["app-id"]; ok {
+			t.Errorf("%s %q passes the deprecated app-id input", tc.job, tc.token)
+		}
+		if tok.If != tc.cond {
+			t.Errorf("%s %q if = %q, want %q", tc.job, tc.token, tok.If, tc.cond)
+		}
+		pre := "${{ secrets.GHYAML_DEPENDABOT_" + tc.app + "_APP_"
+		if !strings.HasPrefix(tok.Uses, "actions/create-github-app-token@") || tok.With["client-id"] != pre+"CLIENT_ID }}" ||
+			tok.With["private-key"] != pre+"KEY }}" || tok.With["owner"] != "${{ github.repository_owner }}" {
+			t.Errorf("%s %q uses %q with %v", tc.job, tc.token, tok.Uses, tok.With)
+		}
+		if want := "${{ steps." + tok.ID + ".outputs.token }}"; use.Env["GITHUB_YAML_DEPENDABOT_TOKEN"] != want {
+			t.Errorf("%s %q GITHUB_YAML_DEPENDABOT_TOKEN = %q, want %q", tc.job, tc.step, use.Env["GITHUB_YAML_DEPENDABOT_TOKEN"], want)
+		}
+	}
+	for jn, j := range f.w.Jobs {
+		for _, s := range j.Steps {
+			for _, n := range stepSecrets(s) {
+				if strings.HasPrefix(n, "GHYAML_DEPENDABOT_WRITE_APP_") && jn != "apply" && s.Name != "Secrets present" {
+					t.Errorf("job %s step %q takes %s; only the apply job may", jn, s.Name, n)
+				}
+			}
+		}
+	}
+	sp := stepByName(t, f.w, "plan", "Secrets present")
+	if want := "${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY != '' }}"; sp.Env["DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY"] != want {
+		t.Errorf("plan Secrets present DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY = %q, want %q", sp.Env["DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY"], want)
+	}
+	env := map[string]string{"NEED": "", "SCOPE": "private", "KIND": "user", "DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY": "true"}
+	if out, code := runStepScript(t, sp, "", env, nil); code != 1 || !strings.Contains(out, "GHYAML_DEPENDABOT_WRITE_APP_*") {
+		t.Errorf("a Dependabot write App secret outside the apply environments: exit %d, want 1 and its ::error:: line\n%s", code, out)
 	}
 }
 
@@ -4751,7 +4833,9 @@ func TestEngine_TokensMintedNextToUse(t *testing.T) {
 		n := 0
 		for jn, j := range f.w.Jobs {
 			for _, s := range j.Steps {
-				if !strings.HasPrefix(s.Uses, "actions/create-github-app-token@") {
+				// The Dependabot Apps, for either kind, have their own test
+				// (TestEngine_DependabotApps).
+				if !strings.HasPrefix(s.Uses, "actions/create-github-app-token@") || strings.HasPrefix(s.Name, "Dependabot ") {
 					continue
 				}
 				n++

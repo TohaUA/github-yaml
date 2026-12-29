@@ -112,6 +112,12 @@ type CI struct {
 	// merge like a safe plan). Rendered into the plan-apply caller's
 	// with.unsafe only when auto; refused in scope public.
 	Unsafe string `yaml:"unsafe"`
+	// DependabotApps makes CI do the Dependabot step (reading a repository's
+	// Dependabot file and labels, proposing the file by pull request) with
+	// two GitHub Apps of its own, read and write, instead of the tokens the
+	// rest of the run uses. Rendered into the plan-apply caller as
+	// with.dependabot_apps and the four GHYAML_DEPENDABOT_* secrets.
+	DependabotApps bool `yaml:"dependabot_apps"`
 }
 
 // ci.unsafe values.

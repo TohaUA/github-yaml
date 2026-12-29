@@ -114,6 +114,8 @@ Full reference: [docs/reference/ci-workflows.md](reference/ci-workflows.md) and 
 | `GHYAML_READ_APP_CLIENT_ID`, `GHYAML_READ_APP_KEY` | kind `org` | kind `org` | kind `org` | repository secrets ([Organizations](#organizations)) |
 | `GHYAML_BILLING_EMAIL` | kind `org` | — | kind `org` | repository secret |
 | `GHYAML_WRITE_APP_CLIENT_ID`, `GHYAML_WRITE_APP_KEY` | kind `org` | kind `org` | — | environment secrets of `apply` |
+| `GHYAML_DEPENDABOT_READ_APP_CLIENT_ID`, `GHYAML_DEPENDABOT_READ_APP_KEY` | with `ci.dependabot_apps` | — | — | repository secrets ([Dependabot Apps](dependabot.md#github-apps-for-the-dependabot-step)) |
+| `GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID`, `GHYAML_DEPENDABOT_WRITE_APP_KEY` | with `ci.dependabot_apps` | — | — | environment secrets of `apply` (and `apply-review`) |
 | `GHYAML_READ_APP_ID`, `GHYAML_WRITE_APP_ID` | declared, never read (v0.4.0 names) | — | — | delete them after the upgrade to v0.4.1 |
 
 At the `workflow_call` boundary plan-apply and adopt require only

@@ -101,7 +101,7 @@ func (e *engine) planAPI(s Stack, res *Result, pf string, clears []apistep.Prope
 		if err != nil {
 			return d, err
 		}
-		d.Dependabot, err = dependabot.Inspect(e.opt.ctx(), e.gh, e.cfg.Owner, s.Repo, desired, labelsManaged, res.CreatesRepo)
+		d.Dependabot, err = dependabot.Inspect(e.opt.ctx(), e.dependabotClient(e.gh), e.cfg.Owner, s.Repo, desired, labelsManaged, res.CreatesRepo)
 		if err != nil {
 			return d, err
 		}
@@ -322,7 +322,7 @@ func (e *engine) applyAPI(s Stack, d apistep.Diff, pf string) error {
 		err = apistep.Apply(e.opt.ctx(), c, e.cfg.Owner, d, pf)
 	}
 	if err == nil && d.Dependabot != nil {
-		if err = dependabot.Apply(e.opt.ctx(), c, e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
+		if err = dependabot.Apply(e.opt.ctx(), e.dependabotClient(c), e.cfg.Owner, s.Repo, *d.Dependabot); err != nil {
 			if len(d.Changes) > 0 || len(d.ClearProperties) > 0 || errors.Is(err, dependabot.ErrPartial) {
 				if !e.opt.summary() {
 					logf("stack %s: Dependabot reconciliation: %v", StackName(s), err)

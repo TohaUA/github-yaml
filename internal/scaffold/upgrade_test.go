@@ -1118,3 +1118,56 @@ func TestUpgrade_CIUnsafeKeptWhenRunnerWritten(t *testing.T) {
 		}
 	}
 }
+
+// upgrade renders the caller from ci.dependabot_apps: true adds
+// with.dependabot_apps and passes the four Dependabot App secrets; removing
+// the key renders the caller of a config without it again. The public
+// scope, which a user config with public repositories has, is included.
+func TestUpgrade_CIDependabotApps(t *testing.T) {
+	names := []string{"GHYAML_DEPENDABOT_READ_APP_CLIENT_ID", "GHYAML_DEPENDABOT_READ_APP_KEY",
+		"GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID", "GHYAML_DEPENDABOT_WRITE_APP_KEY"}
+	for _, scope := range []string{"private", "public"} {
+		t.Run(scope, func(t *testing.T) {
+			useFakeGo(t)
+			dir := filepath.Join(t.TempDir(), "github-config")
+			o := gitOpts(scope)
+			o.EngineVersion = upgradeVersion
+			if err := Init(dir, o); err != nil {
+				t.Fatal(err)
+			}
+			plain := readFile(t, dir, ciWorkflow)
+			if strings.Contains(string(plain), "DEPENDABOT") || strings.Contains(string(plain), "dependabot_apps") {
+				t.Fatalf("the caller of a config without ci.dependabot_apps names the Dependabot Apps:\n%s", plain)
+			}
+			cfg := readFile(t, dir, config.FileName)
+			if !strings.Contains(string(cfg), "\nci:\n") {
+				t.Fatalf("%s has no ci block:\n%s", config.FileName, cfg)
+			}
+			writeFile(t, dir, config.FileName, []byte(strings.TrimRight(string(cfg), "\n")+"\n  dependabot_apps: true\n"))
+			if !loadCfg(t, dir).CI.DependabotApps {
+				t.Fatal("ci.dependabot_apps: true is not loaded")
+			}
+			r := runUpgrade(t, dir)
+			if !slices.Contains(r.Written, ciWorkflow) || len(r.Conflicts) != 0 {
+				t.Errorf("Written %v Conflicts %v, want the caller", r.Written, r.Conflicts)
+			}
+			w := parseWorkflow(t, readFile(t, dir, ciWorkflow))
+			for jn, job := range w.Jobs {
+				if job.With["dependabot_apps"] != true {
+					t.Errorf("caller job %s with = %v, want dependabot_apps true", jn, job.With)
+				}
+				sec, _ := job.Secrets.(map[string]any)
+				for _, n := range names {
+					if sec[n] != "${{ secrets."+n+" }}" {
+						t.Errorf("caller job %s secret %s = %v", jn, n, sec[n])
+					}
+				}
+			}
+			writeFile(t, dir, config.FileName, cfg)
+			runUpgrade(t, dir)
+			if got := readFile(t, dir, ciWorkflow); string(got) != string(plain) {
+				t.Errorf("without the key the caller differs from the plain one:\n%s", got)
+			}
+		})
+	}
+}
