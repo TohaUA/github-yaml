@@ -246,7 +246,7 @@ jobs:
       - name: Read App token
         id: read_app
         if: inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -436,7 +436,7 @@ jobs:
       - name: Read App token
         id: read_app
         if: inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -484,7 +484,7 @@ jobs:
       - name: Read App token for Export
         id: read_app_export
         if: inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -537,7 +537,7 @@ jobs:
       - name: Read App token for Plan
         id: read_app_plan
         if: inputs.kind == 'org' && steps.export.outputs.names != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -586,7 +586,7 @@ jobs:
       - name: Read App token for the organization plan
         id: read_app_org
         if: inputs.kind == 'org' && steps.export.outputs.names != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}

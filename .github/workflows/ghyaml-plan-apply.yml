@@ -314,7 +314,7 @@ jobs:
       - name: Read App token
         id: read_app
         if: inputs.kind == 'org' && github.actor != 'dependabot[bot]'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -582,7 +582,7 @@ jobs:
       - name: Dependabot read App token
         id: dependabot_read_app
         if: inputs.dependabot_apps && needs.preflight.outputs.validate_only != 'true' && steps.stacks.outputs.none != 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
@@ -590,7 +590,7 @@ jobs:
       - name: Read App token
         id: read_app
         if: needs.preflight.outputs.validate_only != 'true' && inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -954,7 +954,7 @@ jobs:
       - name: Dependabot read App token
         id: dependabot_read_app
         if: inputs.dependabot_apps && (inputs.scope == 'public' || github.event.repository.visibility == 'public' || needs.plan.outputs.plan_attempt != github.run_attempt)
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
@@ -962,7 +962,7 @@ jobs:
       - name: Read App token
         id: read_app
         if: inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_READ_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_READ_APP_KEY }}
@@ -1073,7 +1073,7 @@ jobs:
       - name: Dependabot write App token
         id: dependabot_write_app
         if: inputs.dependabot_apps && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY }}
@@ -1082,7 +1082,7 @@ jobs:
       - name: Write App token
         id: write_app
         if: inputs.kind == 'org'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
@@ -1104,7 +1104,7 @@ jobs:
       - name: Write App token for Push state
         id: write_app_push
         if: always() && inputs.kind == 'org' && steps.org_owner.outcome == 'success'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GHYAML_WRITE_APP_KEY }}
