@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -251,8 +252,11 @@ func stagedChanges(dir string) ([]stagedChange, error) {
 //
 //   - it changes only go.mod, go.sum, the managed files and the config
 //     files, each a regular file (no symlink, no executable, no .new);
-//   - go.mod requires the engine at rel.Version, keeps it as a tool and
-//     does not replace it, and go.sum holds rel's two hashes;
+//   - nothing but a config file is deleted;
+//   - go.mod requires the engine at rel.Version, keeps it as a tool, does
+//     not replace it and has no replace HEAD does not have, and go.sum
+//     holds rel's two hashes;
+//   - a caller HEAD already has keeps its on: unchanged;
 //   - every managed file there is carries an intact managed header for
 //     rel.Version, and every uses: of a caller is an engine workflow pinned
 //     to rel.Commit;
@@ -288,6 +292,11 @@ func VerifyEngineUpdate(dir string, rel EngineRelease) ([]string, error) {
 			bad("%s: an engine upgrade does not change this file", c.path)
 			continue
 		case c.mode == "000000":
+			// A migration may move a config file away. Nothing else goes:
+			// a patch without a caller would merge plan and apply away.
+			if !cfgFile {
+				bad("%s: deleted; an engine upgrade keeps go.mod, go.sum and the managed files", c.path)
+			}
 			continue
 		case c.mode != "100644":
 			bad("%s: mode %s, want a regular file (100644)", c.path, c.mode)
@@ -313,7 +322,7 @@ func VerifyEngineUpdate(dir string, rel EngineRelease) ([]string, error) {
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local")
 	var mod struct {
 		Require []struct{ Path, Version string }
-		Replace []struct{ Old struct{ Path string } }
+		Replace []modReplace
 		Tool    []struct{ Path string }
 	}
 	if out, err := cmd.Output(); err != nil || json.Unmarshal(out, &mod) != nil {
@@ -328,9 +337,15 @@ func VerifyEngineUpdate(dir string, rel EngineRelease) ([]string, error) {
 		if !slices.Equal(got, []string{rel.Version}) {
 			bad("go.mod: requires the engine at %v, want %s", got, rel.Version)
 		}
+		// A replace the default branch does not have would run another
+		// module's code in the first plan of the upgrade.
+		before := headReplaces(dir)
 		for _, r := range mod.Replace {
-			if r.Old.Path == enginePath() {
+			switch {
+			case r.Old.Path == enginePath():
 				bad("go.mod: replaces the engine module")
+			case !slices.Contains(before, r):
+				bad("go.mod: a replace of %s that the default branch does not have", r.Old.Path)
 			}
 		}
 		if !slices.ContainsFunc(mod.Tool, func(t struct{ Path string }) bool { return t.Path == ToolPackage }) {
@@ -371,6 +386,11 @@ func VerifyEngineUpdate(dir string, rel EngineRelease) ([]string, error) {
 		for _, f := range callerFindings(b, rel) {
 			bad("%s: %s", p, f)
 		}
+		// The triggers decide which pushes and pull requests run the
+		// branch's code with the repository's secrets, before any review.
+		if old, err := headFile(dir, p); err == nil && !sameTriggers(old, b) {
+			bad("%s: on: differs from the default branch's (an upgrade that changes a caller's triggers is done by hand)", p)
+		}
 	}
 	if callers == 0 {
 		bad("no managed caller under .github/workflows/")
@@ -397,6 +417,63 @@ func VerifyEngineUpdate(dir string, rel EngineRelease) ([]string, error) {
 		bad("%s: the gomod update does not ignore %s", dependabotFile, enginePath())
 	}
 	return finds, nil
+}
+
+// modReplace is one replace directive of go mod edit -json.
+type modReplace struct {
+	Old, New struct{ Path, Version string }
+}
+
+// headFile is path as HEAD has it; an error when HEAD has no such file.
+func headFile(dir, path string) ([]byte, error) {
+	return exec.Command("git", "-C", dir, "show", "HEAD:"+path).Output()
+}
+
+// headReplaces are the replace directives of HEAD's go.mod, parsed by go
+// mod edit from a copy outside the work tree. None when it cannot be read:
+// every replace of the staged go.mod is then a new one.
+func headReplaces(dir string) []modReplace {
+	b, err := headFile(dir, "go.mod")
+	if err != nil {
+		return nil
+	}
+	tmp, err := os.MkdirTemp("", "ghyaml-gomod-")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(tmp)
+	f := filepath.Join(tmp, "go.mod")
+	if os.WriteFile(f, b, 0o600) != nil {
+		return nil
+	}
+	cmd := exec.Command("go", "mod", "edit", "-json", f)
+	cmd.Dir = tmp
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off", "GOTOOLCHAIN=local")
+	var mod struct{ Replace []modReplace }
+	if out, err := cmd.Output(); err != nil || json.Unmarshal(out, &mod) != nil {
+		return nil
+	}
+	return mod.Replace
+}
+
+// sameTriggers reports whether two workflows have the same on:, compared as
+// YAML values, so that formatting and comments do not count.
+func sameTriggers(a, b []byte) bool {
+	on := func(src []byte) (any, bool) {
+		var doc yaml.Node
+		if yaml.Unmarshal(src, &doc) != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+			return nil, false
+		}
+		n := mappingValue(doc.Content[0], "on")
+		if n == nil {
+			return nil, false
+		}
+		var v any
+		return v, n.Decode(&v) == nil
+	}
+	va, oka := on(a)
+	vb, okb := on(b)
+	return oka && okb && reflect.DeepEqual(va, vb)
 }
 
 // callerJobKeys are the keys a job of a caller may have: it calls an engine

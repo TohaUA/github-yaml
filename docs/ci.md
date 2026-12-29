@@ -759,21 +759,25 @@ it:
 
 - it changes only `go.mod`, `go.sum`, the managed files and the config files
   `validate` reads, each a regular file: no other workflow, no script, no
-  symlink, no `.new`;
-- `go.mod` requires the engine at the resolved version, keeps it a tool and
-  does not replace it, and `go.sum` holds the two resolved hashes;
+  symlink, no `.new`; it deletes none of them but a config file a migration
+  moved;
+- `go.mod` requires the engine at the resolved version, keeps it a tool,
+  does not replace it and has no `replace` that `main` does not have, and
+  `go.sum` holds the two resolved hashes;
 - every managed file carries an intact managed header of that version;
 - every caller is read as YAML: each job only calls an engine workflow
   pinned to the resolved commit with its `# <version>` comment, no job has
   steps, and no caller is triggered by `pull_request_target` or
   `workflow_run`;
+- every caller `main` already has keeps its `on:` as it is there, so the
+  pushed branch starts no run that `main`'s callers would not start;
 - every changed config file names the version in its `$schema` header;
 - the config still opts in, with the updater caller and the engine ignore.
 
 The check is made by the release before the upgrade, so it knows nothing
 about what the new release renders beyond these rules. A release that
-changes them (a new managed file, a new header form) is upgraded by hand
-once.
+changes them (a new managed file, a new header form, a caller's triggers, a
+managed file it drops) is upgraded by hand once.
 
 ### The update App
 

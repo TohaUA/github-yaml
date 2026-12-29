@@ -212,7 +212,7 @@ func TestVerifyEngineUpdate_Refuses(t *testing.T) {
 		"a caller on pull_request_target, restamped": {func(t *testing.T, dir string) {
 			b := strings.Replace(string(readFile(t, dir, ciWorkflow)), "  pull_request:\n", "  pull_request_target:\n", 1)
 			writeFile(t, dir, ciWorkflow, stampHeader([]byte(b), upgradeVersion))
-		}, []string{"triggered by pull_request_target"}},
+		}, []string{"triggered by pull_request_target", "github-as-code.yml: on: differs from the default branch's"}},
 		"an alias in a caller, restamped": {func(t *testing.T, dir string) {
 			b := string(readFile(t, dir, ciWorkflow)) + "  a: &a\n    uses: x\n  b: *a\n"
 			writeFile(t, dir, ciWorkflow, stampHeader([]byte(b), upgradeVersion))
@@ -221,6 +221,27 @@ func TestVerifyEngineUpdate_Refuses(t *testing.T) {
 			b := string(readFile(t, dir, "go.mod")) + "\nreplace " + enginePath() + " => example.invalid/fork v0.3.0\n"
 			writeFile(t, dir, "go.mod", []byte(b))
 		}, []string{"go.mod: replaces the engine module"}},
+		"a replaced dependency": {func(t *testing.T, dir string) {
+			b := string(readFile(t, dir, "go.mod")) + "\nreplace example.invalid/dep => example.invalid/fork v0.3.0\n"
+			writeFile(t, dir, "go.mod", []byte(b))
+		}, []string{"go.mod: a replace of example.invalid/dep that the default branch does not have"}},
+		"a caller run for every push, restamped": {func(t *testing.T, dir string) {
+			b := string(readFile(t, dir, ciWorkflow))
+			i := strings.Index(b, "  push:\n")
+			j := i + len("  push:\n")
+			for strings.HasPrefix(b[j:], "    ") {
+				j += strings.Index(b[j:], "\n") + 1
+			}
+			if i < 0 {
+				t.Fatal("the caller has no push trigger")
+			}
+			writeFile(t, dir, ciWorkflow, stampHeader([]byte(b[:i]+"  push:\n"+b[j:]), upgradeVersion))
+		}, []string{"github-as-code.yml: on: differs from the default branch's"}},
+		"a deleted caller": {func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, ciWorkflow)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"github-as-code.yml: deleted"}},
 		"a dropped opt-in": {func(t *testing.T, dir string) {
 			editFile(t, dir, config.FileName, "engine_updates: updatecli", "engine_updates: dependabot", 1)
 		}, []string{`ci.engine_updates is "dependabot" after the upgrade`}},
