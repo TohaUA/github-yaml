@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.8.0. **Next** is in shipping
+What is planned for github-yaml after v0.9.0. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -61,6 +61,12 @@ versions.
   (`repositories:` in `dependabot-policy.yaml` is deprecated); `help
   [command]`, reference pages generated from the code, and a description
   for every schema key (#48).
+- **v0.9.0:** two opt-in CI features: GitHub Apps of their own for the
+  Dependabot step (`ci.dependabot_apps`, #68), and an updater that opens
+  the whole engine upgrade as one pull request, checked before it is
+  pushed (`ci.engine_updates: updatecli`, `update-resolve` and
+  `update-check`, #66). For kind `user`, a pull request run the owner did
+  not start stops in preflight before any secret.
 
 ## Next
 
@@ -100,6 +106,16 @@ versions.
   check still reports it.
 
 ## Open questions
+
+- **The v0.9.0 opt-ins on live repositories.** The Dependabot Apps'
+  permission sets come from GitHub's REST permission tables, and the
+  updater's three jobs, its kind `org` route and the actor of a reopened
+  pull request are covered by tests of the scripts only. A canary run of
+  each decides whether the documented permissions and review steps hold.
+- **The owner check on pushes.** For kind `user`, preflight stops a pull
+  request run the owner did not start, but not a push run. `update-check`
+  keeps the updater from widening a caller's triggers; whether preflight
+  should refuse such a push as well is open.
 
 - **The provider's new HTTP client** (`legacy_client = false`) sends a
   stack's requests concurrently, but on a primary rate limit it fails the

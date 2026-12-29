@@ -145,6 +145,112 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.8.0 to v0.9.0
+
+A minor release with no new migration. `upgrade` changes the engine pin and
+the version in each managed file's header, and still moves any
+`repositories:` entry of `dependabot-policy.yaml`, as since v0.8.0. The
+callers get no new input, secret or permission unless you set one of the two
+new keys.
+
+Both keys are new in the schema, so a v0.8.x engine refuses them. Upgrade
+to v0.9.0 first, then set a key and run `upgrade` again.
+
+One change reaches every kind `user` config repository
+([Reviewing the pull request](ci.md#reviewing-the-pull-request)):
+
+- Preflight's new step **Pull request started by the owner** fails a pull
+  request run whose actor or re-runner is not the repository owner, before
+  checkout and before any secret. A pull request's plan runs the branch's
+  code with the read token and the state key, and a writer that is not a
+  user (an installed App with Contents write, a deploy key) is not in the
+  collaborator list preflight already checks.
+- Two runs pass as before: Dependabot's, which is validate only and gets no
+  secret, and the adopt pull request `ghyaml-adopt.yml` opens from an
+  `adopt/` branch, which runs once you approve it.
+- Any other pull request run that an App or a bot started, by opening the
+  pull request or by pushing to it, is now red. Review the diff, then close
+  and reopen the pull request: the reopening run is yours and plans like
+  any pull request of yours.
+- Kind `org` is unchanged: its existing organization owner check already
+  covers this.
+
+GitHub Apps for the Dependabot step, opt-in
+([Dependabot](dependabot.md#github-apps-for-the-dependabot-step)):
+
+- Set `ci.dependabot_apps: true` and run `upgrade`: the plan-apply caller
+  then passes `dependabot_apps: true` and four secrets. Commit the caller
+  with the config change.
+- Create two Apps without a webhook and install them on the repositories
+  that select `dependabot.ecosystems`. The Dependabot read App needs
+  Metadata, Contents and Issues: read. The Dependabot write App needs
+  Metadata: read, and Contents, Pull requests and Issues: read and write.
+- `GHYAML_DEPENDABOT_READ_APP_CLIENT_ID` and `GHYAML_DEPENDABOT_READ_APP_KEY`
+  are repository secrets. `GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID` and
+  `GHYAML_DEPENDABOT_WRITE_APP_KEY` are secrets of the environment `apply`,
+  and of `apply-review` where the repository has one. A write App secret
+  stored as a repository or organization secret fails Secrets present.
+- The run's other tokens then need no Pull requests permission for the
+  Dependabot pull request, which the write App's bot opens.
+- Each token lasts one hour and one is minted per step, so a Plan or an
+  Apply that runs longer fails at the Dependabot step of a later stack; run
+  the workflow again to finish.
+- Preflight's warning about labels a live Dependabot file names keeps the
+  run's read token: it reads the file of every repository, selected or not.
+- Local runs keep the token from `op.env` unless
+  `GITHUB_YAML_DEPENDABOT_TOKEN` is set. The CLI does not mint App tokens.
+- To opt out, remove the key and run `upgrade`.
+- Not confirmed on a canary: the two permission sets, which come from
+  GitHub's REST permission tables, and the failure of a selected repository
+  the Apps are not installed on.
+
+The engine's updater, opt-in ([Engine updates](ci.md#engine-updates)):
+
+- Set `ci.engine_updates: updatecli` and run `upgrade`: it renders
+  `.github/workflows/updatecli-engine.yml` and adds an `ignore` of the
+  engine module to `.github/dependabot.yml`. Every other Go dependency is
+  still Dependabot's. `validate` fails while the key, the caller and the
+  ignore disagree.
+- Create the update App, installed on the config repository only, with
+  Contents, Pull requests and Workflows: read and write. Create the
+  environment `engine-update` with `main` as its only deployment branch,
+  and store `GHYAML_UPDATE_APP_KEY` there **only**: the updater's first job
+  fails while the key is also a repository or organization secret.
+  `GHYAML_UPDATE_APP_CLIENT_ID` may sit beside it or be a repository
+  secret.
+- The updater runs weekly or from a dispatch, on `main`. Two jobs without
+  secrets find the release and generate the upgrade; the third checks the
+  patch with `update-check` from the engine `main` already pins, and only
+  then mints the App token and pushes `engine-update/<version>`.
+- The update pull request's first run is red by design (the owner check
+  above). Review the diff, close and reopen, and merge only a plan without
+  unexpected changes. Nothing merges or applies by itself.
+- A failed upgrade publishes nothing: a hand-edited managed file (a
+  `<file>.new`), a failed `validate`, or a second pass that changes the
+  tree. That upgrade is yours to do by hand, as before.
+- The branch is the updater's while its tip is the commit the updater
+  wrote. A run fails and changes nothing once somebody else pushed to it,
+  and a release whose pull request you closed is not proposed again
+  ([Branches and repeated runs](ci.md#branches-and-repeated-runs)).
+- `update-check` knows only the rules of the release before the upgrade. A
+  release that adds or drops a managed file, changes the header form or
+  changes a caller's triggers is upgraded by hand once.
+- The first release the updater can propose is the one after v0.9.0: the
+  caller exists only once the config repository is at v0.9.0.
+- To opt out, remove the key (or set `dependabot`) and run `upgrade`: the
+  caller and the ignore go, and Dependabot bumps the engine again.
+- Not confirmed on a live repository: a run of the three jobs with a real
+  update App and environment; that a reopened pull request's run has the
+  owner as its actor and an App-opened one the App; and the kind `org`
+  route, which is covered by tests of the scripts only.
+
+The CLI:
+
+- `update-resolve` and `update-check` are new. They are the updater's, and
+  `update-check` exits 1 with one line per finding.
+- `GITHUB_YAML_DEPENDABOT_TOKEN`, when set, is the token of the Dependabot
+  step and of nothing else.
+
 ## v0.7.1 to v0.8.0
 
 A minor release. The callers are unchanged: no new input, secret or
