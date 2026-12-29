@@ -132,6 +132,11 @@
             "auto"
           ],
           "default": "hold"
+        },
+        "dependabot_apps": {
+          "description": "true: CI does the Dependabot step with two GitHub Apps of its own instead of the run's tokens. The Dependabot read App reads each selected repository's Dependabot file and labels at plan; the Dependabot write App creates the missing labels, the proposal branch and the pull request at apply. Their secrets are GHYAML_DEPENDABOT_READ_APP_CLIENT_ID and GHYAML_DEPENDABOT_READ_APP_KEY (repository secrets) and GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID and GHYAML_DEPENDABOT_WRITE_APP_KEY (secrets of the apply environments only). Run upgrade after changing it: the plan-apply caller passes it and the secrets. See docs/dependabot.md.",
+          "type": "boolean",
+          "default": false
         }
       }
     },

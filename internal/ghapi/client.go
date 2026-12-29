@@ -111,11 +111,26 @@ func NewFromEnv(opts ...Option) (*Client, error) {
 	if tok == "" {
 		return nil, errors.New("ghapi: neither GH_TOKEN nor GITHUB_TOKEN is set")
 	}
-	base := os.Getenv("GITHUB_API_URL")
-	if base == "" {
-		base = DefaultBaseURL
+	return New(envBaseURL(), tok, opts...), nil
+}
+
+// NewFromEnvVar builds a client whose token is the environment variable
+// name, with NewFromEnv's base URL. ok is false, and the client nil, when
+// the variable is unset or empty.
+func NewFromEnvVar(name string, opts ...Option) (c *Client, ok bool) {
+	tok := os.Getenv(name)
+	if tok == "" {
+		return nil, false
 	}
-	return New(base, tok, opts...), nil
+	return New(envBaseURL(), tok, opts...), true
+}
+
+// envBaseURL is GITHUB_API_URL, or the public API when it is unset.
+func envBaseURL() string {
+	if base := os.Getenv("GITHUB_API_URL"); base != "" {
+		return base
+	}
+	return DefaultBaseURL
 }
 
 func realSleep(ctx context.Context, d time.Duration) error {

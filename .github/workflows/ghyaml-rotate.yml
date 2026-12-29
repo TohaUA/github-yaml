@@ -179,9 +179,15 @@ jobs:
               org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
               user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
             esac
+            # The Dependabot Apps are opt-in, for either kind.
+            case $n in
+              GHYAML_DEPENDABOT_*) if [ "${DEPENDABOT_APPS:-false}" != true ]; then continue; fi ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               case $n in
+                GHYAML_DEPENDABOT_*_APP_CLIENT_ID)
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page)" ;;
                 *_APP_CLIENT_ID)
                   # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
                   # which is not read any more.
@@ -195,6 +201,11 @@ jobs:
           # secret only when it is a repository or organization secret.
           if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
             echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
+          # Either kind: the same for the Dependabot write App.
+          if [ "${DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a Dependabot write App secret (GHYAML_DEPENDABOT_WRITE_APP_*) is a repository or organization secret; move it to the environments that apply"
             missing=1
           fi
           exit "$missing"
@@ -377,9 +388,15 @@ jobs:
               org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
               user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
             esac
+            # The Dependabot Apps are opt-in, for either kind.
+            case $n in
+              GHYAML_DEPENDABOT_*) if [ "${DEPENDABOT_APPS:-false}" != true ]; then continue; fi ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               case $n in
+                GHYAML_DEPENDABOT_*_APP_CLIENT_ID)
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page)" ;;
                 *_APP_CLIENT_ID)
                   # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
                   # which is not read any more.
@@ -393,6 +410,11 @@ jobs:
           # secret only when it is a repository or organization secret.
           if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
             echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
+          # Either kind: the same for the Dependabot write App.
+          if [ "${DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a Dependabot write App secret (GHYAML_DEPENDABOT_WRITE_APP_*) is a repository or organization secret; move it to the environments that apply"
             missing=1
           fi
           exit "$missing"

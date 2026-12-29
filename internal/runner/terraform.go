@@ -118,6 +118,7 @@ type engine struct {
 	store stateStore // git mode: the state clone; nil in s3 mode
 
 	apiGH *ghapi.Client // the API step's writer (apiClient); built on first use
+	depGH dependabotGH  // the Dependabot step's own client (dependabotClient)
 
 	// encryption is the TF_ENCRYPTION every OpenTofu child gets (nil: none)
 	// and keyID the id of its key (stateEncryption).
@@ -214,8 +215,8 @@ func (e *engine) childEnv(dataDir string) []string {
 	drop := map[string]bool{
 		"GITHUB_OWNER": true, "GITHUB_ORGANIZATION": true,
 		"TF_DATA_DIR": true, "TF_PLUGIN_CACHE_DIR": true, "GH_PATH": true,
-		"GITHUB_LEGACY_CLIENT": true,
-		"TF_LOG":               true, "TF_LOG_CORE": true, "TF_LOG_PATH": true, "TF_LOG_PROVIDER": true,
+		"GITHUB_LEGACY_CLIENT": true, EnvDependabotToken: true,
+		"TF_LOG": true, "TF_LOG_CORE": true, "TF_LOG_PATH": true, "TF_LOG_PROVIDER": true,
 	}
 	if e.cfg.Kind == "org" {
 		drop["GITHUB_TOKEN"], drop["GH_TOKEN"] = true, true
@@ -257,7 +258,7 @@ func credentialFreeEnv() []string {
 		}
 		switch k {
 		case "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OWNER", "GITHUB_ORGANIZATION",
-			"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE":
+			"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PEM_FILE", EnvDependabotToken:
 			continue
 		}
 		out = append(out, kv)

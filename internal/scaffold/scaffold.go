@@ -131,6 +131,10 @@ type InitOptions struct {
 	// renders with.unsafe: auto into the plan-apply caller and
 	// ci.unsafe: auto into github-yaml.yaml. Refused in scope public.
 	Unsafe string
+	// DependabotApps is ci.dependabot_apps: true renders
+	// with.dependabot_apps: true and the Dependabot App secrets into the
+	// plan-apply caller. Upgrade carries it; init never sets it.
+	DependabotApps bool
 	// EngineSHA is the commit the EngineVersion tag points to, which the
 	// callers pin (WorkflowRef). Init sets it through ResolveSHA when it
 	// renders callers.

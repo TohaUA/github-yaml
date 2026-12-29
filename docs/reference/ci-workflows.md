@@ -43,6 +43,7 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 | `approve_digest` | string | no | `""` | Digest printed by the held run; empty applies safe changes only |
 | `kind` | string | no | `user` | user or org; must equal kind in github-yaml.yaml |
 | `unsafe` | string | no | `hold` | hold or auto; must equal ci.unsafe in github-yaml.yaml (auto applies unsafe plans on main without approve_digest) |
+| `dependabot_apps` | boolean | no | `false` | true when ci.dependabot_apps is set in github-yaml.yaml (the Dependabot step uses the two Dependabot Apps) |
 
 ### Secrets
 
@@ -59,6 +60,10 @@ The reusable workflows (`on: workflow_call`) in `.github/workflows/`: their inpu
 | `GHYAML_READ_APP_ID` | no | Not read since v0.4.1; set GHYAML_READ_APP_CLIENT_ID |
 | `GHYAML_WRITE_APP_ID` | no | Not read since v0.4.1; set GHYAML_WRITE_APP_CLIENT_ID |
 | `GHYAML_BILLING_EMAIL` | no |  |
+| `GHYAML_DEPENDABOT_READ_APP_CLIENT_ID` | no |  |
+| `GHYAML_DEPENDABOT_READ_APP_KEY` | no |  |
+| `GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID` | no |  |
+| `GHYAML_DEPENDABOT_WRITE_APP_KEY` | no |  |
 
 ### Outputs
 

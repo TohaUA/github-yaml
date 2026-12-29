@@ -43,6 +43,19 @@
 #   GHYAML_STATE_KEY    the state key (repository secret)
 #   GHYAML_BILLING_EMAIL  the organization's billing email
 #                       (TF_VAR_billing_email; repository secret)
+# Either kind, only with inputs.dependabot_apps (ci.dependabot_apps): two
+# more Apps do the Dependabot step (docs/dependabot.md), each token minted
+# next to the step that uses it and passed as
+# GITHUB_YAML_DEPENDABOT_TOKEN; without the input that step keeps the
+# GITHUB_TOKEN above:
+#   GHYAML_DEPENDABOT_READ_APP_CLIENT_ID, GHYAML_DEPENDABOT_READ_APP_KEY
+#                       Dependabot read App (repository secrets): Plan and
+#                       Plan again read each selected repository's
+#                       Dependabot file and labels
+#   GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID, GHYAML_DEPENDABOT_WRITE_APP_KEY
+#                       Dependabot write App, secrets of the apply
+#                       environments only: Apply creates the missing labels,
+#                       the proposal branch and the pull request
 name: ghyaml-plan-apply
 
 on:
@@ -71,6 +84,11 @@ on:
         type: string
         required: false
         default: hold
+      dependabot_apps:
+        description: true when ci.dependabot_apps is set in github-yaml.yaml (the Dependabot step uses the two Dependabot Apps)
+        type: boolean
+        required: false
+        default: false
     # Each job's Secrets present step checks the names of the caller's kind.
     secrets:
       GHYAML_READ_TOKEN:
@@ -97,6 +115,14 @@ on:
         description: Not read since v0.4.1; set GHYAML_WRITE_APP_CLIENT_ID
         required: false
       GHYAML_BILLING_EMAIL:
+        required: false
+      GHYAML_DEPENDABOT_READ_APP_CLIENT_ID:
+        required: false
+      GHYAML_DEPENDABOT_READ_APP_KEY:
+        required: false
+      GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID:
+        required: false
+      GHYAML_DEPENDABOT_WRITE_APP_KEY:
         required: false
     outputs:
       changes:
@@ -216,9 +242,15 @@ jobs:
               org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
               user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
             esac
+            # The Dependabot Apps are opt-in, for either kind.
+            case $n in
+              GHYAML_DEPENDABOT_*) if [ "${DEPENDABOT_APPS:-false}" != true ]; then continue; fi ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               case $n in
+                GHYAML_DEPENDABOT_*_APP_CLIENT_ID)
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page)" ;;
                 *_APP_CLIENT_ID)
                   # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
                   # which is not read any more.
@@ -232,6 +264,11 @@ jobs:
           # secret only when it is a repository or organization secret.
           if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
             echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
+          # Either kind: the same for the Dependabot write App.
+          if [ "${DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a Dependabot write App secret (GHYAML_DEPENDABOT_WRITE_APP_*) is a repository or organization secret; move it to the environments that apply"
             missing=1
           fi
           exit "$missing"
@@ -439,9 +476,12 @@ jobs:
       - name: Secrets present
         if: needs.preflight.outputs.validate_only != 'true'
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_DEPENDABOT_READ_APP_CLIENT_ID GHYAML_DEPENDABOT_READ_APP_KEY
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
+          DEPENDABOT_APPS: ${{ inputs.dependabot_apps }}
+          GHYAML_DEPENDABOT_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
+          GHYAML_DEPENDABOT_READ_APP_KEY: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
@@ -450,6 +490,7 @@ jobs:
           GHYAML_BILLING_EMAIL: ${{ secrets.GHYAML_BILLING_EMAIL }}
           # Presence only, a boolean: no write secret value enters this job.
           WRITE_SECRET_OUTSIDE_APPLY: ${{ secrets.GHYAML_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_WRITE_APP_ID != '' || secrets.GHYAML_WRITE_APP_KEY != '' }}
+          DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID != '' || secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY != '' }}
         run: |
           set -euo pipefail
           missing=0
@@ -459,9 +500,15 @@ jobs:
               org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
               user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
             esac
+            # The Dependabot Apps are opt-in, for either kind.
+            case $n in
+              GHYAML_DEPENDABOT_*) if [ "${DEPENDABOT_APPS:-false}" != true ]; then continue; fi ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               case $n in
+                GHYAML_DEPENDABOT_*_APP_CLIENT_ID)
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page)" ;;
                 *_APP_CLIENT_ID)
                   # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
                   # which is not read any more.
@@ -477,6 +524,11 @@ jobs:
             echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
             missing=1
           fi
+          # Either kind: the same for the Dependabot write App.
+          if [ "${DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a Dependabot write App secret (GHYAML_DEPENDABOT_WRITE_APP_*) is a repository or organization secret; move it to the environments that apply"
+            missing=1
+          fi
           exit "$missing"
       - name: OpenTofu version from the engine
         id: tofu
@@ -490,6 +542,17 @@ jobs:
         with:
           tofu_version: ${{ steps.tofu.outputs.version }}
           tofu_wrapper: false
+      # ci.dependabot_apps: the Dependabot step of Plan reads with this token
+      # (GITHUB_YAML_DEPENDABOT_TOKEN); it lasts one hour. Without the input the
+      # variable is empty, which the engine reads as unset.
+      - name: Dependabot read App token
+        id: dependabot_read_app
+        if: inputs.dependabot_apps && needs.preflight.outputs.validate_only != 'true' && steps.stacks.outputs.none != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       - name: Read App token
         id: read_app
         if: needs.preflight.outputs.validate_only != 'true' && inputs.kind == 'org'
@@ -514,6 +577,7 @@ jobs:
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
+          GITHUB_YAML_DEPENDABOT_TOKEN: ${{ steps.dependabot_read_app.outputs.token }}
           EVENT: ${{ github.event_name }}
           ONLY: ${{ steps.stacks.outputs.only }}
         run: |
@@ -740,9 +804,14 @@ jobs:
           fi
       - name: Secrets present
         env:
-          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_WRITE_TOKEN GHYAML_WRITE_APP_CLIENT_ID GHYAML_WRITE_APP_KEY
+          NEED: GHYAML_READ_TOKEN GHYAML_STATE_KEY GHYAML_STATE_REPO GHYAML_READ_APP_CLIENT_ID GHYAML_READ_APP_KEY GHYAML_BILLING_EMAIL GHYAML_WRITE_TOKEN GHYAML_WRITE_APP_CLIENT_ID GHYAML_WRITE_APP_KEY GHYAML_DEPENDABOT_READ_APP_CLIENT_ID GHYAML_DEPENDABOT_READ_APP_KEY GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID GHYAML_DEPENDABOT_WRITE_APP_KEY
           SCOPE: ${{ inputs.scope }}
           KIND: ${{ inputs.kind }}
+          DEPENDABOT_APPS: ${{ inputs.dependabot_apps }}
+          GHYAML_DEPENDABOT_READ_APP_CLIENT_ID: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
+          GHYAML_DEPENDABOT_READ_APP_KEY: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
+          GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID }}
+          GHYAML_DEPENDABOT_WRITE_APP_KEY: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY }}
           GHYAML_READ_TOKEN: ${{ secrets.GHYAML_READ_TOKEN }}
           GHYAML_STATE_KEY: ${{ secrets.GHYAML_STATE_KEY }}
           GHYAML_STATE_REPO: ${{ secrets.GHYAML_STATE_REPO }}
@@ -761,9 +830,15 @@ jobs:
               org:GHYAML_READ_TOKEN|org:GHYAML_WRITE_TOKEN|org:GHYAML_STATE_REPO) continue ;;
               user:GHYAML_READ_APP_*|user:GHYAML_WRITE_APP_*|user:GHYAML_BILLING_EMAIL) continue ;;
             esac
+            # The Dependabot Apps are opt-in, for either kind.
+            case $n in
+              GHYAML_DEPENDABOT_*) if [ "${DEPENDABOT_APPS:-false}" != true ]; then continue; fi ;;
+            esac
             if [ "$n" = GHYAML_STATE_REPO ] && [ "$SCOPE" != public ]; then continue; fi
             if [ -z "${!n:-}" ]; then
               case $n in
+                GHYAML_DEPENDABOT_*_APP_CLIENT_ID)
+                  echo "::error::$n is empty: set $n (the App's client ID, Iv23…, shown as Client ID on the App's settings page)" ;;
                 *_APP_CLIENT_ID)
                   # v0.4.0 passed the numeric App ID as ${n%_CLIENT_ID}_ID,
                   # which is not read any more.
@@ -777,6 +852,11 @@ jobs:
           # secret only when it is a repository or organization secret.
           if [ "${KIND:-user}" = org ] && [ "${WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
             echo "::error::a write secret of kind org (GHYAML_WRITE_APP_*) is a repository or organization secret; move it to the environment apply"
+            missing=1
+          fi
+          # Either kind: the same for the Dependabot write App.
+          if [ "${DEPENDABOT_WRITE_SECRET_OUTSIDE_APPLY:-false}" = true ]; then
+            echo "::error::a Dependabot write App secret (GHYAML_DEPENDABOT_WRITE_APP_*) is a repository or organization secret; move it to the environments that apply"
             missing=1
           fi
           exit "$missing"
@@ -835,6 +915,16 @@ jobs:
         with:
           tofu_version: ${{ steps.tofu.outputs.version }}
           tofu_wrapper: false
+      # ci.dependabot_apps: Plan again reads the Dependabot files with the
+      # Dependabot read App, as the plan job did.
+      - name: Dependabot read App token
+        id: dependabot_read_app
+        if: inputs.dependabot_apps && (inputs.scope == 'public' || github.event.repository.visibility == 'public' || needs.plan.outputs.plan_attempt != github.run_attempt)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_DEPENDABOT_READ_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       - name: Read App token
         id: read_app
         if: inputs.kind == 'org'
@@ -862,6 +952,7 @@ jobs:
           GITHUB_APP_INSTALLATION_ID: ${{ steps.read_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_READ_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
+          GITHUB_YAML_DEPENDABOT_TOKEN: ${{ steps.dependabot_read_app.outputs.token }}
           WANT: ${{ needs.plan.outputs.plan_digest }}
         run: |
           set -euo pipefail
@@ -943,6 +1034,16 @@ jobs:
               exit 1
             fi
           done
+      # ci.dependabot_apps: minted next to Apply, like the write App token;
+      # kind org only after its organization owner check passed.
+      - name: Dependabot write App token
+        id: dependabot_write_app
+        if: inputs.dependabot_apps && (inputs.kind != 'org' || steps.org_owner.outcome == 'success')
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GHYAML_DEPENDABOT_WRITE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
       # Minted right before Apply, so its hour starts with Apply.
       - name: Write App token
         id: write_app
@@ -961,6 +1062,7 @@ jobs:
           GITHUB_APP_INSTALLATION_ID: ${{ steps.write_app.outputs.installation-id }}
           GITHUB_APP_PEM_FILE: ${{ secrets.GHYAML_WRITE_APP_KEY }}
           TF_VAR_billing_email: ${{ secrets.GHYAML_BILLING_EMAIL }}
+          GITHUB_YAML_DEPENDABOT_TOKEN: ${{ steps.dependabot_write_app.outputs.token }}
         run: go tool github-yaml apply-all --secrets env --log summary
       # Kind org: Apply's write App token may be past its hour by now, so
       # Push state gets one of its own, minted (even after a failed Apply)
