@@ -163,7 +163,8 @@ changes more than them ([Organizations](ci.md#organizations)).
 - The class reason is part of the plan digest, so approve such a plan held
   under v0.9.0 again, with the digest of its new plan.
 
-Every other plan is unchanged.
+A ruleset that is not active both before and after keeps its class; its plan
+only gains the same warning. Every other plan is unchanged.
 
 ## v0.8.0 to v0.9.0
 
