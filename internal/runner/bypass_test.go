@@ -382,7 +382,8 @@ func approvals(m map[string]any, n float64) {
 // change), with the warning. Its bypass actors cannot be compared, so the
 // plan is never safe: ruleset-weakened when the rest loosens, otherwise
 // ruleset-bypass-unreadable (held for review), whether the rest tightens
-// or is neutral (a rename).
+// or is neutral (undoing a rename made on GitHub; a new key in the YAML is a
+// delete and a create instead).
 func TestPlan_UnreadableBypassWithAnotherChange(t *testing.T) {
 	const get = "/repos/jdoe/demo/rulesets/101"
 	const hidden, readable = `{"id":101,"name":"main"}`, `{"id":101,"name":"main","bypass_actors":[]}`
@@ -446,4 +447,44 @@ func TestPlan_UnreadableBypassWithAnotherChange(t *testing.T) {
 			t.Fatalf("plan calls %q, result %+v", plans, res)
 		}
 	})
+}
+
+// Two rulesets with unreadable bypass actors in one plan: only the one whose
+// bypass actors are all that differs is excluded, and the other's change
+// stays in the second plan and is held.
+func TestPlan_UnreadableBypassMixed(t *testing.T) {
+	const otherAddr = `module.repository.github_repository_ruleset.this["release"]`
+	e := setup(t)
+	e.gh.routes["/repos/jdoe/demo/rulesets/101"] = `{"id":101,"name":"main"}`
+	e.gh.routes["/repos/jdoe/demo/rulesets/102"] = `{"id":102,"name":"release"}`
+	only := planFixtureChange(t, "bypass_hidden_unchanged.json", nil)
+	other := planFixtureChange(t, "bypass_hidden_tightened.json", func(before, after map[string]any) {
+		for _, m := range []map[string]any{before, after} {
+			m["name"], m["ruleset_id"] = "release", 102
+		}
+	})
+	other["address"], other["index"] = otherAddr, "release"
+	cfg := tree(t, "user", "", map[string]string{"repos/demo.yaml": "@repo description: d\n"})
+	script(t, e, "show", 1, "Plan: 0 to add, 2 to change, 0 to destroy.", "", 0)
+	script(t, e, "show", 2, planDoc(t, []string{}, only, other), "", 0)
+	script(t, e, "show", 3, "Plan: 0 to add, 1 to change, 0 to destroy.", "", 0)
+	script(t, e, "show", 4, planDoc(t, nil, other), "", 0)
+	opt := DefaultOptions()
+	opt.Classify = true
+	res, err := Plan(cfg, RepoStack("demo"), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := bypassPlanCalls(t, e)
+	if len(plans) != 2 || len(plans[1]) != len(plans[0])+1 || !slices.Contains(plans[1], "-exclude="+repoRulesetAddr) {
+		t.Fatalf("plan calls %q, want a second one that excludes only %s", plans, repoRulesetAddr)
+	}
+	for _, n := range []string{"main", "release"} {
+		if !slices.Contains(res.Warnings, "rulesets["+n+"]: "+bypassWarn) {
+			t.Errorf("warnings %q lack %s", res.Warnings, n)
+		}
+	}
+	if !slices.Equal(res.Changes, []string{otherAddr + " (update)"}) || res.Safe || !slices.Equal(res.Unsafe, []string{ReasonRulesetBypassUnreadable}) {
+		t.Fatalf("result %+v", res)
+	}
 }

@@ -577,9 +577,9 @@ plan (excluding it would drop the other change), with the same warning.
 Applying it writes the YAML's bypass actors, and the plan cannot show whether
 that adds one, so `--classify` never calls such an update of a ruleset that
 is active before and after safe: when its other changes loosen it, it is
-`ruleset-weakened`; when they tighten it or are neutral (a rename), it is
-`ruleset-bypass-unreadable`, held for review like any unsafe plan
-([Gating](#gating)). A ruleset that is not active before and after is
+`ruleset-weakened`; when they tighten it or are neutral (undoing a rename
+made on GitHub), it is `ruleset-bypass-unreadable`, held for review like any
+unsafe plan ([Gating](#gating)). A ruleset that is not active before and after is
 classified as if its bypass actors were readable (a bypass change alone does
 not make it unsafe). A token that can read the bypass actors plans and
 classifies as usual.
