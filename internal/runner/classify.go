@@ -231,8 +231,14 @@ const (
 	ReasonUnreadable = "unreadable"
 )
 
+// ReasonRulesetBypassUnreadable is an update of an active ruleset whose
+// bypass actors this token cannot read and that changes more than them in
+// a way not judged a loosening: never safe (classifyStack). It sits after
+// ruleset-narrowed in reasonOrder.
+const ReasonRulesetBypassUnreadable = "ruleset-bypass-unreadable"
+
 var reasonOrder = []string{
-	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonRulesetNarrowed, ReasonProtectionWeakened,
+	ReasonDelete, ReasonReplace, ReasonForget, ReasonLabelsShrink, ReasonRulesetWeakened, ReasonRulesetNarrowed, ReasonRulesetBypassUnreadable, ReasonProtectionWeakened,
 	ReasonArchive, ReasonVisibility, ReasonCollaboratorRemoved, ReasonPermissionRaised, ReasonCommunityLoosened,
 	ReasonAlertsDisabled, ReasonPropertyChanged, ReasonPropertyCleared, ReasonOIDCClaimsChanged, ReasonSelf,
 }
@@ -595,6 +601,10 @@ var forkPRApprovalStrictness = map[string]int{
 //   - ruleset-narrowed: an update of an active github_organization_ruleset
 //     whose repository selection may now leave out a repository it held
 //     (selectionNarrowed): it removes protection from that repository;
+//   - ruleset-bypass-unreadable: only from classifyStack, for an update of
+//     an active ruleset whose bypass actors GitHub hides from this token
+//     (hiddenBypass) and whose other attributes do not loosen it: what the
+//     update does to its bypass actors is unknown, so it is held;
 //   - protection-weakened: an update that loosens a github_branch_protection
 //     (branchProtectionStrictness);
 //   - archive: github_repository archived turned on in an existing repository;
@@ -656,6 +666,14 @@ var forkPRApprovalStrictness = map[string]int{
 // either is held for review.
 // Unparseable plan JSON is unsafe with ReasonUnreadable.
 func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool, reasons []string) {
+	return classifyStack(planJSON, api, self, nil)
+}
+
+// classifyStack is ClassifyStack with the addresses of the rulesets kept in
+// the plan whose bypass actors GitHub does not return to this token
+// (excludeUnreadableBypass): such a ruleset's before has no bypass actors
+// whatever it holds, so they cannot be compared (rulesetUpdateReason).
+func classifyStack(planJSON []byte, api apistep.Diff, self, hiddenBypass []string) (safe bool, reasons []string) {
 	p, err := parsePlan(planJSON)
 	if err != nil {
 		return false, []string{ReasonUnreadable}
@@ -713,18 +731,20 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
 				found[ReasonRulesetWeakened] = true
 			}
-			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
-				rulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
-				found[ReasonRulesetWeakened] = true
+			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" {
+				if r := rulesetUpdateReason(rulesetStrictness, rc, hiddenBypass); r != "" {
+					found[r] = true
+				}
 			}
 		case "github_organization_ruleset":
 			if deletes || (updates && ch.Before["enforcement"] == "active" &&
 				(ch.After["enforcement"] == "evaluate" || ch.After["enforcement"] == "disabled")) {
 				found[ReasonRulesetWeakened] = true
 			}
-			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" &&
-				orgRulesetStrictness.loosened(ch.Before, ch.After, ch.AfterUnknown) {
-				found[ReasonRulesetWeakened] = true
+			if updates && ch.Before["enforcement"] == "active" && ch.After["enforcement"] == "active" {
+				if r := rulesetUpdateReason(orgRulesetStrictness, rc, hiddenBypass); r != "" {
+					found[r] = true
+				}
 			}
 			if updates && ch.Before["enforcement"] == "active" && selectionNarrowed(ch.Before, ch.After, ch.AfterUnknown) {
 				found[ReasonRulesetNarrowed] = true
@@ -810,6 +830,39 @@ func ClassifyStack(planJSON []byte, api apistep.Diff, self []string) (safe bool,
 		}
 	}
 	return len(reasons) == 0, reasons
+}
+
+// rulesetUpdateReason is the reason an in-place update of a ruleset that is
+// active before and after gets from s, or "" for none. A ruleset whose
+// bypass actors GitHub hid from this token (its address in hidden, no
+// bypass actors before, known ones after) is judged without them:
+// ruleset-weakened when the rest loosens it, ruleset-bypass-unreadable
+// otherwise, even when the rest only tightens it or changes what s ignores
+// (a rename). The update writes the YAML's bypass actors, and what GitHub
+// holds now is unknown, so it is never safe. A bypass list GitHub returned
+// (a before with actors) and an unknown after are compared as usual.
+func rulesetUpdateReason(s strictness, rc resourceChange, hidden []string) string {
+	ch := rc.Change
+	if !slices.Contains(hidden, rc.Address) || emptyToNil(ch.Before["bypass_actors"]) != nil ||
+		emptyToNil(ch.After["bypass_actors"]) == nil || anyTrue(ch.AfterUnknown["bypass_actors"]) {
+		if s.loosened(ch.Before, ch.After, ch.AfterUnknown) {
+			return ReasonRulesetWeakened
+		}
+		return ""
+	}
+	without := func(m map[string]any) map[string]any {
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			if k != "bypass_actors" {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	if s.loosened(without(ch.Before), without(ch.After), ch.AfterUnknown) {
+		return ReasonRulesetWeakened
+	}
+	return ReasonRulesetBypassUnreadable
 }
 
 // propertyChanged reports a custom property definition update that is not

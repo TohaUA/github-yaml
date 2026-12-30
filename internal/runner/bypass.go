@@ -28,7 +28,10 @@ import (
 // token at all. If they are not, the plan is made again without that
 // ruleset (-exclude) and the stack says so in a warning: what the read token
 // cannot see is not compared, as `export` records what it cannot read as
-// `unreadable` and never as a change.
+// `unreadable` and never as a change. A ruleset that changes more than its
+// bypass actors cannot be excluded (its other change would be dropped): it
+// stays in the plan with the same warning, and --classify never calls its
+// update safe while the ruleset is active (rulesetUpdateReason).
 
 // bypassComputed are the attributes of a ruleset the provider computes: they
 // may be unknown or differ on an update that changes nothing else, so they
@@ -39,8 +42,8 @@ var bypassComputed = []string{"id", "etag", "node_id", "ruleset_id"}
 // a token without write access to the ruleset.
 var rulesetTypes = []string{"github_repository_ruleset", "github_organization_ruleset"}
 
-// bypassCandidate is a planned update of a ruleset that only adds bypass
-// actors to a ruleset read back without any.
+// bypassCandidate is a planned update that adds bypass actors to a ruleset
+// read back without any.
 type bypassCandidate struct {
 	Address string
 	Type    string
@@ -48,16 +51,20 @@ type bypassCandidate struct {
 	Name string
 	// ID is the ruleset's id on GitHub (the provider's ruleset_id).
 	ID int64
+	// Other: another attribute differs too (otherDifference), so the
+	// ruleset is never excluded from the plan.
+	Other bool
 }
 
 // bypassCandidates lists the ruleset changes of p that may be an unreadable
 // bypass_actors, in plan order: an update (and nothing else: a replace,
 // create or delete is real) whose before has no bypass actors and whose after
-// has some, and where no other attribute differs. A computed attribute that
-// is unknown does not count (bypassComputed); any other unknown attribute,
-// or an unknown bypass_actors, does: it may be a change, so the plan stands.
-// Empty and null compare equal (emptyToNil), as in classification. A change
-// without a known ruleset id cannot be checked and is no candidate.
+// has some, and whose bypass_actors is known (an unknown one may be any
+// change, so the plan stands). Other marks a candidate where another
+// attribute differs too; a computed attribute that is unknown does not count
+// (bypassComputed), any other unknown attribute does. Empty and null compare
+// equal (emptyToNil), as in classification. A change without a known
+// ruleset id cannot be checked and is no candidate.
 func bypassCandidates(p planJSON) []bypassCandidate {
 	var out []bypassCandidate
 	for _, rc := range p.ResourceChanges {
@@ -81,11 +88,9 @@ func bypassCandidates(p planJSON) []bypassCandidate {
 		if !ok || id < 1 || id != float64(int64(id)) {
 			continue
 		}
-		if otherDifference(c.Before, c.After, c.AfterUnknown) {
-			continue
-		}
 		name, _ := c.After["name"].(string)
-		out = append(out, bypassCandidate{Address: rc.Address, Type: rc.Type, Name: name, ID: int64(id)})
+		out = append(out, bypassCandidate{Address: rc.Address, Type: rc.Type, Name: name, ID: int64(id),
+			Other: otherDifference(c.Before, c.After, c.AfterUnknown)})
 	}
 	return out
 }
@@ -144,7 +149,8 @@ func (e *engine) unreadableBypass(s Stack, cands []bypassCandidate) ([]bypassCan
 	return out, nil
 }
 
-// bypassWarning is the warning for an excluded ruleset. It names the ruleset
+// bypassWarning is the warning for a ruleset whose bypass actors are not
+// compared (excluded, or kept in the plan). It names the ruleset
 // (a key of the YAML, as the preflight warnings name the file) and no value.
 func bypassWarning(c bypassCandidate) string {
 	return fmt.Sprintf("rulesets[%s]: bypass actors not compared: GitHub returns them only to a token with write access to the ruleset", c.Name)
@@ -155,8 +161,10 @@ func bypassWarning(c bypassCandidate) string {
 // again with -exclude for each such ruleset (planArgs are the first plan's
 // arguments, retried like it; the plan file is overwritten), shows the new
 // plan and returns its text and JSON, with a warning per ruleset in res. It
-// never plans more than once more. Without candidates it returns text and js
-// as they were.
+// never plans more than once more. A candidate that changes more (Other)
+// and whose bypass actors are unreadable stays in the plan: its address goes
+// to res.hiddenBypass, for --classify, with the same warning. Without
+// candidates to exclude it returns text and js as they were.
 //
 // An excluded resource is absent from the new plan's resource_changes. A
 // resource_changes entry that still changes one means the plan did not do
@@ -170,15 +178,28 @@ func (e *engine) excludeUnreadableBypass(s Stack, chdir, dd string, planArgs []s
 	if len(cands) == 0 {
 		return text, js, nil
 	}
-	unread, err := e.unreadableBypass(s, cands)
-	if err != nil || len(unread) == 0 {
+	all, err := e.unreadableBypass(s, cands)
+	if err != nil {
 		return text, js, err
+	}
+	name := StackName(s)
+	var unread []bypassCandidate
+	for _, c := range all {
+		if !c.Other {
+			unread = append(unread, c)
+			continue
+		}
+		res.hiddenBypass = append(res.hiddenBypass, c.Address)
+		res.Warnings = append(res.Warnings, bypassWarning(c))
+		logf("stack %s: %s kept in the plan: its bypass actors are not readable with this token and are not compared", name, c.Address)
+	}
+	if len(unread) == 0 {
+		return text, js, nil
 	}
 	args := slices.Clone(planArgs)
 	for _, c := range unread {
 		args = append(args, "-exclude="+c.Address)
 	}
-	name := StackName(s)
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, args...)
 	}); err != nil {

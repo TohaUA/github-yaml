@@ -85,6 +85,11 @@ type Result struct {
 	// stateBlob is the git blob ID of the stack's state file when it was
 	// planned ("" for none); git mode only (StateBlobsFile).
 	stateBlob string
+	// hiddenBypass are the addresses of the rulesets kept in the plan whose
+	// bypass actors this token cannot read (excludeUnreadableBypass);
+	// --classify never calls their update safe while the ruleset is
+	// active (classifyStack).
+	hiddenBypass []string
 }
 
 // Stdout and Stderr receive streamed OpenTofu output (apply, state moves).
@@ -690,8 +695,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	// A ruleset whose only change is bypass actors GitHub hides from this
-	// token is planned again without it (bypass.go); everything below reads
-	// the final plan file.
+	// token is planned again without it, and one that changes more stays
+	// with its address in res.hiddenBypass (bypass.go); everything below
+	// reads the final plan file.
 	res.Text = string(text)
 	res.Text, js, err = e.excludeUnreadableBypass(s, chdir, dd, planArgs, res.Text, js, &res, log)
 	if err != nil {
@@ -757,7 +763,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	if e.opt.Classify {
-		res.Safe, res.Unsafe = ClassifyStack(js, api, e.self)
+		res.Safe, res.Unsafe = classifyStack(js, api, e.self, res.hiddenBypass)
 		if res.Safe {
 			res.Summary += " class=safe"
 		} else {
