@@ -446,7 +446,8 @@ func sha256File(t *testing.T, path string) string {
 // than the upgrade are all refused before any token exists.
 func TestUpdater_PackAndVerify(t *testing.T) {
 	engine := pinnedEngine(t)
-	tools := passthrough(t, "git", "go")
+	// macOS keeps sha256sum in /sbin.
+	tools := passthrough(t, "git", "go", "sha256sum")
 	src := updaterRepo(t, "private")
 	base := gitIn(t, src, "rev-parse", "HEAD")
 	pack := func(t *testing.T, tamper func(dir string)) (patch, sum string) {
@@ -597,7 +598,9 @@ case "$method $path" in
   echo '{}' | emit ;;
 "PATCH repos/$GH_REPO/pulls/"*)
   n=${path##*/}
-  sed -i "s/^$n open /$n $state /" "$GH_STATE/pulls"
+  # Not sed -i: BSD sed reads its next argument as a backup suffix.
+  sed "s/^$n open /$n $state /" "$GH_STATE/pulls" > "$GH_STATE/pulls.new"
+  mv "$GH_STATE/pulls.new" "$GH_STATE/pulls"
   echo '{}' | emit ;;
 *) echo "fake gh: unexpected $method $path" >&2; exit 2 ;;
 esac`
