@@ -1348,7 +1348,20 @@ While a `tofu` child runs longer than 2 min, `stack <name>: tofu
 <op> still running after <d> (the provider may be waiting out a GitHub rate
 limit)` is printed every 2 min, so a long wait never looks like a hang.
 Every stack also prints `stack <name>: started` and `stack <name>: done
-(<summary line>) in <d>`.
+(<summary line>) in <d> [<phases>; <n> engine API calls]`. The phases show
+where the time went; one that rounds to 0s is left out:
+
+- `lookup`: the engine's own GitHub reads;
+- `init`, `state`, `plan`, `show`: `tofu init`, `state pull`, `plan`, `show`;
+- `replan`: the second plan of a stack whose ruleset bypass actors the token
+  cannot read, with its `show` calls;
+- `wait`: rate-limit waits and the back-off before a retry of the engine. A
+  wait inside the provider counts as `plan`;
+- `other`: the rest.
+
+`engine API calls` are the requests the engine sent while planning that
+stack, retries included. OpenTofu's own requests are not among them: the
+engine cannot see them per stack.
 
 When an `init`, `plan` or `apply` fails, its output is matched against known
 errors (lines with a log-level tag such as `[WARN]` are ignored) and only the
@@ -1395,7 +1408,19 @@ pushed`.
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
 as its last line, `# digest: sha256:<hex>` (see [CI](#ci)); on stdout it
 prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`, the same
-value.
+value. Two lines come before them, on stdout only:
+
+- `phases: <phases>; <n> engine API calls (stacks: <s>, jobs: <j>)`: the sum
+  over the stacks, so more than the run's own time with several jobs. It
+  starts with `preflight`, the checks made for one stack after another
+  before any is planned, whose requests no stack's own line counts;
+- `API budget used: about <n> of <limit>`: how far GitHub's hourly REST
+  counter for the token moved during the run, OpenTofu's requests included.
+  It is approximate: anything else on the same token or App counts too, and
+  GraphQL and the Dependabot App have budgets of their own. It is `unknown`
+  when GitHub did not report the counter or the hourly limit reset during the
+  run. For an organization planned with a personal token it covers the
+  engine's requests only and says so.
 
 ### Exit 75
 

@@ -50,7 +50,11 @@ const tokenWarnWithin = 30 * 24 * time.Hour
 // did not report one); a token expiring within 30 days warns. When the checks
 // above sent no request that reported it, one GET /rate_limit asks.
 func Preflight(c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []string, err error) {
-	ctx := context.Background()
+	return preflight(context.Background(), c, cfg, stacks)
+}
+
+// preflight is Preflight, with ctx's Usage counting its requests.
+func preflight(ctx context.Context, c *ghapi.Client, cfg config.Config, stacks []Stack) (warnings []string, err error) {
 	var errs []error
 	for _, s := range stacks {
 		var w []string

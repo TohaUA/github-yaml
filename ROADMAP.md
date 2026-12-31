@@ -75,8 +75,8 @@ versions.
 
 ### In this order
 
-1. **Faster CI, from data** (#40): per-stack phase times and API call
-   counts in `plan-all`, runner sizing and `--jobs`, and the cheaper
+1. **Faster CI, from data** (#40): with the phase times and API call counts
+   `plan-all` prints, runner sizing and `--jobs`, and the cheaper
    per-stack steps they point to (a `tofu show` less per unchanged stack,
    `init` without the registry), plus a warning when a user-kind read
    token's remaining budget is below what a full plan needs.

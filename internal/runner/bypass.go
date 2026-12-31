@@ -134,7 +134,7 @@ func (e *engine) unreadableBypass(s Stack, cands []bypassCandidate) ([]bypassCan
 			path = fmt.Sprintf("/repos/%s/%s/rulesets/%d", e.cfg.Owner, s.Repo, c.ID)
 		}
 		var rs map[string]json.RawMessage
-		err := e.gh.Get(e.opt.ctx(), path, &rs)
+		err := e.gh.Get(e.stackCtx(s), path, &rs)
 		var ae *ghapi.APIError
 		switch {
 		case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
@@ -178,7 +178,10 @@ func (e *engine) excludeUnreadableBypass(s Stack, chdir, dd string, planArgs []s
 	if len(cands) == 0 {
 		return text, js, nil
 	}
+	mt := e.meter(s)
+	mt.enter(phaseLookup)
 	all, err := e.unreadableBypass(s, cands)
+	mt.enter(phaseOther)
 	if err != nil {
 		return text, js, err
 	}
@@ -196,6 +199,8 @@ func (e *engine) excludeUnreadableBypass(s Stack, chdir, dd string, planArgs []s
 	if len(unread) == 0 {
 		return text, js, nil
 	}
+	mt.enter(phaseReplan)
+	defer mt.enter(phaseOther)
 	args := slices.Clone(planArgs)
 	for _, c := range unread {
 		args = append(args, "-exclude="+c.Address)

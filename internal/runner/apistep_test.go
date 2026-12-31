@@ -62,6 +62,7 @@ func TestPlanAll_APIOnlyChangeIsApplied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	everyRequestCounted(t, e)
 	if r := res[RepoStack("demo")]; r.Summary != "No changes. api-changes=1" || !slices.Equal(r.APIChanges, []string{"community.private_vulnerability_reporting"}) || r.AdoptClean {
 		t.Fatalf("demo result %+v", r)
 	}
