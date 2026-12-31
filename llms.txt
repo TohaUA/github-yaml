@@ -34,7 +34,13 @@
 - [Manage Dependabot with an ecosystem selection](docs/dependabot.md)
 - [Upgrades and compatibility](docs/upgrading.md)
 - [How github-yaml works](docs/explanation/how-it-works.md)
+- [Handle drift](docs/how-to/drift.md)
+- [Manage an organization](docs/how-to/organization.md)
+- [Recover from a failed run](docs/how-to/recover.md)
+- [Manage repositories](docs/how-to/repositories.md)
+- [Rotate credentials](docs/how-to/rotate-credentials.md)
 - [Set up CI](docs/how-to/set-up-ci.md)
+- [Split public and private repositories](docs/how-to/split-by-visibility.md)
 
 ## Contributing
 
