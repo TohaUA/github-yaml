@@ -23,6 +23,7 @@
 ## Guides
 
 - [github-yaml](README.md)
+- [github-yaml documentation](docs/README.md)
 - [CI for config repositories](docs/ci.md)
 - [Manage Dependabot with an ecosystem selection](docs/dependabot.md)
 - [Upgrades and compatibility](docs/upgrading.md)

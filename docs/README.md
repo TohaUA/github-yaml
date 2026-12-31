@@ -1,0 +1,45 @@
+# github-yaml documentation
+
+Start with the [README](../README.md): what github-yaml does, what it needs
+and the quick start. Complete config repositories are in
+[`examples/`](../examples/README.md).
+
+## Guides
+
+- [CI for config repositories](ci.md): plan on pull requests, apply on
+  `main`, adoption, key rotation and engine updates from GitHub Actions.
+- [Manage Dependabot](dependabot.md): update settings and labels from one
+  policy file.
+- [Upgrades and compatibility](upgrading.md): how to move a config repository
+  to a new release, and what each release changed.
+
+## Reference
+
+- [CLI](reference/cli.md): every command and flag.
+- [Config files](reference/config/): every key of every file, with its type
+  and default. The files are
+  [`github-yaml.yaml`](reference/config/github-yaml.md),
+  [`repos/<repo>.yaml` and `defaults.yaml`](reference/config/repo.md),
+  [`org/org.yaml`](reference/config/org.md),
+  [`org/members.yaml`](reference/config/members.md),
+  [`org/teams.yaml`](reference/config/teams.md),
+  [`org/runner-groups.yaml`](reference/config/runner-groups.md),
+  [`org/custom-properties.yaml`](reference/config/custom-properties.md),
+  [`org/rulesets.yaml`](reference/config/org-rulesets.md),
+  [`dependabot-policy.yaml`](reference/config/dependabot-policy.md) and
+  [`dependabot/<repo>.yaml`](reference/config/dependabot-repo.md).
+- [Plan output](reference/plan-output.md): summary lines, the digest, the
+  safe and unsafe reasons, and the `--require` gates.
+- [Exit codes](reference/exit-codes.md): what each code means, per command.
+- [Token permissions](reference/permissions.md): what each CI token needs.
+- [CI workflows](reference/ci-workflows.md): inputs, secrets and outputs of
+  the reusable workflows.
+
+## Contributing
+
+- [Contributing](../CONTRIBUTING.md) and
+  [working in the engine](../AGENTS.md).
+- [Adding a repository setting](maintainers/adding-a-repository-setting.md).
+- [Preparing a release](maintainers/release-process.md).
+- [OpenTofu spike findings](opentofu-spike.md): the experiments behind the
+  engine's OpenTofu design.

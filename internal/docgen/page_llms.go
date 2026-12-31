@@ -10,9 +10,9 @@ import (
 	"strings"
 )
 
-// llms.txt (llmstxt.org) lists the engine's pages for LLM readers. Until
-// the docs tree has an index page, its source is the fixed page list below; each
-// entry's text is the page's H1, and the summary is the README's first
+// llms.txt (llmstxt.org) lists the engine's pages for LLM readers. Its
+// source is the page list below (docs/README.md is the index for people);
+// each entry's text is the page's H1, and the summary is the README's first
 // prose paragraph.
 const llmsSource = "internal/docgen/page_llms.go, the listed pages' H1s and the README's first paragraph"
 
