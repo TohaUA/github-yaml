@@ -87,7 +87,7 @@ func renderPermissions(root string) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(Header(permissionsSource) + "\n\n# Token permissions\n\n")
 	b.WriteString("The fine-grained permissions of the four CI tokens. A user's config repository uses two fine-grained PATs, ")
-	b.WriteString("read and write ([README, CI](../../README.md#ci)); an organization's uses two GitHub Apps, ")
+	b.WriteString("read and write ([CI for config repositories, Tokens](../ci.md#tokens)); an organization's uses two GitHub Apps, ")
 	b.WriteString("read and write ([CI for config repositories, Organizations](../ci.md#organizations)). ")
 	b.WriteString("`none`: a source says the token does not need the permission. `not stated`: no engine doc states it for that token.\n")
 	for _, level := range []string{"repository", "organization"} {

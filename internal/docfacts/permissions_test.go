@@ -178,7 +178,7 @@ func permNeither(d permData) string {
 
 func TestPermissionsData_MatchesReadmeTables(t *testing.T) {
 	d := permLoad(t)
-	docs := map[string]string{"README.md": engineRead(t, "README.md")}
+	docs := map[string]string{"docs/ci.md": engineRead(t, "docs/ci.md")}
 	goldens, err := filepath.Glob(filepath.Join("..", "scaffold", "testdata", "init_*", "README.md"))
 	if err != nil {
 		t.Fatal(err)

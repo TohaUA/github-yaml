@@ -21,7 +21,7 @@ git mode), `defaults.yaml`, `repos/`, `org/` (orgs), `.gitignore` (with
 and, for `--kind user` with `--state git`, the CI callers
 `.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and
 `adopt.yml`; for `--kind org` with `--state git` and `--runner`, outside
-`--visibility public`, the same three (see [CI](../../README.md#ci)). The callers pin the
+`--visibility public`, the same three (see [CI](../ci.md)). The callers pin the
 commit of the engine release, which `init` resolves through the Go proxy
 and `git ls-remote` before it writes anything, so it needs the network (as
 `go get` below does). For an organization without callers it prints why:

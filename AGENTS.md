@@ -27,7 +27,7 @@ Users of the engine start at the [README](README.md); contributors also read
 - `compat/<v>/`: the fixtures `TestCompat` replays. `examples/`: example
   config repos.
 - `docs/`: `README.md` (the index: link every new page there), `ci.md`,
-  `upgrading.md`, `explanation/`, `reference/` (a generated page says so on
+  `upgrading.md`, `how-to/`, `explanation/`, `reference/` (a generated page says so on
   its first line) and `maintainers/`
   ([adding a repository setting](docs/maintainers/adding-a-repository-setting.md),
   [preparing a release](docs/maintainers/release-process.md)).

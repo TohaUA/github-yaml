@@ -118,6 +118,7 @@ func TestLLMSTxt_ListsThePages(t *testing.T) {
 		{"docs/reference/*.md", "Reference"},
 		{"docs/reference/config/*.md", "Reference"},
 		{"docs/explanation/*.md", "Guides"},
+		{"docs/how-to/*.md", "Guides"},
 		{"docs/maintainers/*.md", "Contributing"},
 		{"docs/releases/*.md", "Optional"},
 	} {

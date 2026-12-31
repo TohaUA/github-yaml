@@ -6,7 +6,9 @@ and the quick start. Complete config repositories are in
 
 ## Guides
 
-- [CI for config repositories](ci.md): plan on pull requests, apply on
+- [Set up CI](how-to/set-up-ci.md): tokens, secrets and environments, step by
+  step.
+- [CI for config repositories](ci.md), the reference: plan on pull requests, apply on
   `main`, adoption, key rotation and engine updates from GitHub Actions.
 - [Manage Dependabot](dependabot.md): update settings and labels from one
   policy file.

@@ -7,6 +7,119 @@ state mode that sets `ci.runner` (`init --kind org --state git --runner
 [Organizations](#organizations)). A config repository in s3 state mode, of
 either kind, runs locally only.
 
+To turn CI on, follow [Set up CI](how-to/set-up-ci.md). This page is the
+reference.
+
+## At a glance
+
+For a user config repo in git mode, `init` writes thin callers
+(`.github/workflows/github-as-code.yml`, `rotate-state-key.yml` and
+`adopt.yml`, in every scope) of the engine's reusable workflows
+`.github/workflows/ghyaml-plan-apply.yml`, `ghyaml-rotate.yml` and
+`ghyaml-adopt.yml`, each pinned to the commit of the engine release in the
+config repo's `go.mod`. `upgrade` owns the callers and re-renders them from
+`ci:` in `github-yaml.yaml` (`ci.runner`: the runner the jobs use,
+`ubuntu-latest` or a self-hosted label set, in scope `public` a
+GitHub-hosted Ubuntu label only; `ci.watch`: workflows of the owner's other
+repositories, as `<repo>/<file>.yml`, that the drift run checks for being
+disabled; `ci.unsafe`: `hold` or `auto`, rendered as the caller's
+`unsafe: auto` for `auto`). For an organization config repo in git mode with `ci.runner`
+set (scope `private` or `all`), `init` and `upgrade` write the same three
+callers, which pass `kind: org` and the GitHub App secrets each needs
+([Organizations](#organizations)). Every action
+is pinned by commit SHA; no workflow uses `pull_request_target`,
+`secrets: inherit` or `GH_TOKEN`. Each workflow's runs wait
+for earlier runs on the same ref (group `<workflow>-<ref>`), and the two
+state-writing jobs, apply and rekey, share the job concurrency group
+`state`; plans stay out of it. Actions secrets `GHYAML_READ_TOKEN`,
+`GHYAML_WRITE_TOKEN` (an environment secret of the apply environments),
+`GHYAML_STATE_KEY`, `GHYAML_STATE_KEY_NEXT` and, in scope `public`,
+`GHYAML_STATE_REPO` are mapped onto `GITHUB_TOKEN` and the
+`GITHUB_YAML_STATE_*` variables (GitHub refuses secret names that start with
+`GITHUB_`).
+
+To have the engine open its own upgrade pull requests (`go.mod`, config
+files and callers together), set `ci.engine_updates: updatecli` and run
+upgrade. See [Engine updates](#engine-updates).
+
+A run, step by step:
+
+- A preflight fails unless a pull request comes from the same repository, a
+  run started by hand was started by the owner, the engine version in
+  `go.mod` matches the workflow's `ENGINE_VERSION`, every secret is set, and
+  the repository has no collaborator besides its owner. The collaborator
+  check calls "List repository collaborators" with the workflow's own
+  `GITHUB_TOKEN`, not the read PAT: GitHub lists that endpoint under the
+  "Metadata" repository permission (read) for installation access tokens
+  ([Permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps?apiVersion=2022-11-28#repository-permissions-for-metadata)),
+  and `GITHUB_TOKEN` is one. The read PAT still needs the config repository
+  in its selection where the plan reads it: the state branch in scope
+  `private` or `all`, and its stack when `repos/` manages it. In a public
+  repository the preflight of plan-apply and rotate also reads the
+  environment `apply-review` with the read PAT and fails unless it exists
+  and has a required reviewer, since an unsafe plan or a state key rotation
+  would otherwise run unreviewed ([Gating](#gating)).
+  Dependabot runs only validate.
+- The plan job runs `plan-all --secrets env --log summary --classify` with
+  the read token (a pull request plans only the stacks that `changed
+  --base HEAD^1` lists for its files; pushes, dispatches and the daily run
+  plan every stack) and outputs whether any stack changes, whether any is
+  `class=unsafe`, and the plan digest: the `# digest: sha256:<hex>` line
+  `plan-all` writes last in `.plans/summary.txt`, a hash of the summary's
+  stack lines, of `changes.txt` (each change's address, action and a
+  redacted hash of its new values) and of the state it planned against,
+  so two plans with equal counts but different changes differ.
+- The apply job (`main` only) runs in environment `apply` for a safe plan;
+  an unsafe one needs environment `apply-review` (a public repository) or,
+  in a private one, a `workflow_dispatch` from `main` with `approve_digest`
+  set to the digest the held run printed (the owner reads the plan first;
+  `task plan-all -- --classify` prints the same value on stdout, as
+  `digest: sha256:<hex>`, when the tree and the state match what CI
+  planned), unless `ci.unsafe: auto` applies it on merge in environment
+  `apply`, like a safe plan (kind user: only when the owner pushed or
+  merged, and re-ran it if re-run; otherwise it is held). Where the scope
+  and the repository are both not public, a run's first apply unpacks the
+  plans the plan job saved (sealed with the state key, refused unless
+  their digest is the plan job's); in scope `public`, in a public
+  repository, or on a re-run of apply alone it plans again and refuses
+  when the digest differs from the plan job's
+  ([One plan per run](#one-plan-per-run)). Either way it refuses a
+  digest other than the approved one, runs `apply-all` with the write token,
+  and always runs `state push`; if that fails, it uploads the encrypted
+  state files as the artifact `encrypted-state` (7 days), except in scope
+  `public` or when the repository is public, since a public repository's
+  artifacts are public: there it uploads nothing and points to the runbook
+  entry "After exit 75".
+- A daily run plans with `--require no-changes` and never applies; with
+  `ci.watch` it also runs `watch-workflows` and fails when a watched
+  workflow is disabled (a public repository's scheduled workflows stop
+  after 60 days without activity, see
+  [Drift and disabled schedules](#drift-and-disabled-schedules); re-enable it in the
+  Actions tab).
+- `adopt.yml`, dispatched from `main` by the owner (for an organization, an
+  organization owner) with repository names or `missing`, checks the names
+  (`adopt-check`), exports them with the read token, plans them with
+  `plan-all --only <names> --require adopt-clean --classify` (an
+  organization also plans its own stack, which must have no changes), and
+  opens a pull request as `github-actions[bot]` with the files and the plan
+  summary from a separate job that holds only a write `GITHUB_TOKEN`.
+  GitHub holds that pull request's CI until the owner (an organization
+  owner) selects "Approve workflows to run". In scope `public` the logs and
+  step summary carry names and counts, not attribute values; the artifact
+  and pull request carry the adopted repositories' `repos/*.yaml`, which
+  merging publishes anyway, and the unsupported baseline goes to the state
+  repository only.
+- `rotate-state-key.yml` runs only from a `workflow_dispatch` on `main`
+  (since v0.5.0, both kinds); `rekey` runs in environment `apply` (in a
+  public repository `apply-review`) with the write credential.
+- GitHub keeps one pending run or job per concurrency group and cancels the
+  older pending one when a newer one queues (`cancel-in-progress: false`
+  protects only the running one). A pending push-to-main run replaced by a
+  newer push is applied by it; one replaced by a scheduled run is not, so it
+  is re-run with `gh workflow run github-as-code.yml`, and the daily drift
+  run fails on the unapplied change until then. A cancelled pending apply
+  or rekey job is re-run the same way.
+
 ## Architecture
 
 The engine repository holds four reusable workflows, triggered only by
@@ -447,8 +560,60 @@ export --check-unsupported --update`, exit 1; `--update` drops them.
 Both tokens are fine-grained PATs of the owner. The read PAT needs read
 permissions plus Contents read and write (GitHub shows merge settings only to
 contents:write), and Actions read for `ci.watch`. The write PAT is an
-environment secret of the apply environments only. The permission table is
-in the engine README's [CI](../README.md#ci) section.
+environment secret of the apply environments only.
+
+Repository permissions, from GitHub's
+"Permissions required for fine-grained personal access tokens"
+(<https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>,
+read 2026-11-29) for the REST endpoints the engine calls, and "Managing your
+personal access tokens" for git push (Contents write):
+
+| Permission | read PAT | write PAT | For |
+|---|---|---|---|
+| Metadata | read | read | repositories, collaborators, rulesets, private vulnerability reporting |
+| Administration | read | read and write | repository settings, branch protection, rulesets, collaborators and invitations, deploy keys, environments, Actions permissions, fork pull request approval, vulnerability alerts, Dependabot security updates, code scanning default setup |
+| Actions | read | read | environments and their deployment branch policies |
+| Contents | read and write (GitHub shows merge settings only to contents:write) | read and write | merge settings (`GET /repos/{owner}/{repo}` returns them only with Contents read and write), the state branch (the write PAT pushes it; in scope `public` the read PAT pushes the unsupported baseline that `adopt.yml` exports), `.github/dependabot.yml` |
+| Issues (or Pull requests) | read | read and write | labels |
+| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |
+| Variables | read | read and write | Actions variables |
+
+The plan token needs Contents read and write, although the plan job writes
+nothing: GitHub's "Get a repository" returns the merge settings
+(`allow_squash_merge` and the rest) only to a token with Contents read and
+write (<https://docs.github.com/en/rest/repos/repos#get-a-repository>). With
+Contents read only, every plan reads them as unset and plans an update of
+every non-archived repository, so the CI plan shows changes and the daily
+drift run fails (an apply re-sends the values GitHub already has, which is
+harmless); preflight fails such a plan first (see [Preflight](reference/planning.md#preflight)). The cost: the read PAT can push to every
+repository in its selection. Only the owner's own pull requests and pushes
+get the secret (fork pull requests are refused, Dependabot gets no secrets,
+and the preflight refuses other collaborators), so the added risk is a
+stolen token or a bad change in the owner's own pull request.
+
+Neither PAT needs Secrets or Webhooks: the CI adopt job runs `export` with
+the READ PAT, and what that token cannot read (Actions secret names,
+webhooks) is recorded as `unreadable`, never as a change (`export
+--check-unsupported` treats it as unknown and prints `not readable, not
+compared` for it). The scaffolded Taskfile runs
+`export` with the operator's gh token as `GH_TOKEN`, which the CLI prefers
+over `GITHUB_TOKEN`.
+
+A repository the plan creates is not in either PAT's selection when the
+PATs are limited to selected repositories: GitHub does not add a
+repository a fine-grained token creates to that token's selection. The
+apply that creates it then fails after the create, leaving the repository
+on GitHub without the rest of its settings and its state entry tainted;
+the next plan's preflight reports that the token cannot see its merge
+settings. Once the repository exists, add it to the selection of both
+PATs, then run `untaint --repo R` and plan again ("A create that failed
+part-way" under [Plan classification](reference/planning.md#plan-classification-adopt-clean)).
+A PAT with access to all repositories needs no such step.
+
+A missing permission fails the call with 403, possibly after an apply has
+begun writing, and GitHub names the permission it wanted in the response
+header `X-Accepted-GitHub-Permissions`. A missing Contents write on the plan
+token is the exception: GitHub answers 200 without the merge settings.
 
 In scope `public` the read PAT also pushes the state repository: adopt's
 `export --no-push` commits the unsupported baseline in the state clone, and

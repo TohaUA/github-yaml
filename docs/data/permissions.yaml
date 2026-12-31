@@ -2,7 +2,7 @@
 # PATs of a user's config repository and the read and write GitHub Apps of
 # an organization's. docs/reference/permissions.md is generated from this
 # file (go generate ./...). internal/docfacts/permissions_test.go binds it to
-# the hand copies: the PAT table of README.md "CI", the same table in the
+# the hand copies: the PAT table of docs/ci.md "Tokens", the same table in the
 # config repository README (internal/scaffold/templates/README.md.tmpl), and
 # the App paragraphs of docs/ci.md "Organizations". Change all of them
 # together.
@@ -10,7 +10,7 @@
 # A token's value is read, read and write, none (a source says the token
 # does not need it), or "" (no source states it; shown as "not stated").
 # level is repository or organization. or names the alternative permission
-# the README tables accept for the PATs. for is what the engine uses the
+# the PAT tables accept for the PATs. for is what the engine uses the
 # permission for, "" where no source states it.
 tokens: [read-pat, write-pat, read-app, write-app]
 permissions:

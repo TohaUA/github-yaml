@@ -207,8 +207,8 @@ func TestEngineArtifactRule(t *testing.T) {
 	if !strings.Contains(wf, "steps.push.outcome == 'failure' && inputs.scope != 'public' && github.event.repository.visibility != 'public'") {
 		t.Fatal("ghyaml-plan-apply.yml: the upload condition changed; update this test and the docs")
 	}
-	if !strings.Contains(engineDoc(t, "README.md"), "except in scope `public` or when the repository is public") {
-		t.Error("README.md: the artifact rule omits the public repository case")
+	if !strings.Contains(engineDoc(t, "docs/ci.md"), "except in scope `public` or when the repository is public") {
+		t.Error("docs/ci.md, At a glance: the artifact rule omits the public repository case")
 	}
 	if !strings.Contains(engineDoc(t, "docs/ci.md"), "In scope `public`, or when the repository is public, a failed state push uploads nothing") {
 		t.Error("docs/ci.md: the artifact rule omits the public repository case")
@@ -908,7 +908,7 @@ func TestEngineAdoptRotateOrgDocs(t *testing.T) {
 
 // TestEngineAdoptPublicDocs: in scope public adopt.yml commits the
 // unsupported baseline in the state clone (export --no-push) and pushes it
-// with the read PAT (Push the baseline), so docs/ci.md and README.md say
+// with the read PAT (Push the baseline), so docs/ci.md says
 // that the read PAT needs Contents read and write on the state repository
 // there, and name export --no-push.
 func TestEngineAdoptPublicDocs(t *testing.T) {
@@ -919,12 +919,10 @@ func TestEngineAdoptPublicDocs(t *testing.T) {
 		t.Fatal("ghyaml-adopt.yml: export no longer passes --no-push, or Push the baseline no longer uses the read PAT; update the docs and this test")
 	}
 	const want = "the read PAT's selection must include the state repository with Contents read and write"
-	for _, rel := range []string{"docs/ci.md", "README.md"} {
-		doc := engineDoc(t, rel)
-		for _, w := range []string{want, "`export --no-push`"} {
-			if !strings.Contains(doc, w) {
-				t.Errorf("%s: missing %q", rel, w)
-			}
+	doc := engineDoc(t, "docs/ci.md")
+	for _, w := range []string{want, "`export --no-push`"} {
+		if !strings.Contains(doc, w) {
+			t.Errorf("docs/ci.md: missing %q", w)
 		}
 	}
 }
@@ -984,8 +982,8 @@ func TestEngineUntaintDocs(t *testing.T) {
 // The upgrade note says what upgrade deletes, that the first plan imports
 // only (naming both new addresses), that the imports of a self repository
 // are held and fail the drift run, and that Pages needs a token permission;
-// the README and scaffold token tables carry the Pages row, and the README
-// lists the classify reason alerts-disabled.
+// the docs/ci.md and scaffold token tables carry the Pages row, and
+// docs/reference/plan-output.md lists the classify reason alerts-disabled.
 func TestEngineUpgradingV050ProviderDeprecations(t *testing.T) {
 	up := engineSection(t, "docs/upgrading.md", "## v0.4.3 to v0.5.0")
 	for _, want := range []string{
@@ -1009,7 +1007,7 @@ func TestEngineUpgradingV050ProviderDeprecations(t *testing.T) {
 	}
 	const row = "| Pages | read (only when a repository sets pages) | read and write (only when a repository sets pages) | GitHub Pages sites |"
 	docs := map[string]string{
-		"README.md":                    engineRead(t, "README.md"),
+		"docs/ci.md":                   engineRead(t, "docs/ci.md") + engineSection(t, "docs/reference/plan-output.md", "## Reasons"),
 		"init_user_git_private README": templateREADME(t, "init_user_git_private"),
 		"init_user_git_public README":  templateREADME(t, "init_user_git_public"),
 	}
