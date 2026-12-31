@@ -11,6 +11,9 @@ schemas are versioned together.
 Your configuration lives in a separate repository of YAML files (your config
 repo). That repo contains no `.tf` code; this engine owns all of it.
 
+All guides and reference pages are listed in the
+[documentation index](docs/README.md).
+
 Manage Dependabot configuration files and their issue labels through [per-repository ecosystem selections and override files](docs/dependabot.md).
 
 ## Prerequisites

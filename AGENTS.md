@@ -26,8 +26,10 @@ Users of the engine start at the [README](README.md); contributors also read
   call. `ci.yml` is the engine's own CI.
 - `compat/<v>/`: the fixtures `TestCompat` replays. `examples/`: example
   config repos.
-- `docs/`: `ci.md`, `upgrading.md`, `reference/` (generated) and
-  `maintainers/` ([adding a repository setting](docs/maintainers/adding-a-repository-setting.md),
+- `docs/`: `README.md` (the index: link every new page there), `ci.md`,
+  `upgrading.md`, `reference/` (a generated page says so on its first line)
+  and `maintainers/`
+  ([adding a repository setting](docs/maintainers/adding-a-repository-setting.md),
   [preparing a release](docs/maintainers/release-process.md)).
 - `scripts/`: `check-no-owner-data.sh` and `check-release.sh`.
 
