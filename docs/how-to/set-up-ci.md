@@ -16,8 +16,8 @@ an apply on `main`, and a daily check for drift. How it all works is in
   For an organization, only organization owners can write to it. The runs
   check this and fail otherwise.
 
-The first push already started a run. It fails and names the secret it
-misses, which is expected until you finish the steps below.
+Once the workflows are on `main`, every push starts a run. It fails and names
+the secret it misses, which is expected until you finish the steps below.
 
 Then follow the part for your account: [a user](#user-account) or
 [an organization](#organization).
@@ -69,8 +69,8 @@ Two more things, because the config repository may be public:
   run in a second environment, and runs fail until it exists. Create
   `apply-review` right after you make the repository public, deployable from
   `main` only, with yourself as required reviewer. (GitHub Free, Pro and Team
-  offer required reviewers only in public repositories.) Leave "Prevent self-review" off, or you can never approve. It
-  needs the write token as well:
+  offer required reviewers only in public repositories.) Leave "Prevent
+  self-review" off, or you can never approve. It needs the write token as well:
 
   ```sh
   gh secret set GHYAML_WRITE_TOKEN --env apply-review
