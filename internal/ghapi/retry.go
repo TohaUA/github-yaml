@@ -52,7 +52,7 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 		}
 	}
 	for {
-		if err := c.gate.Wait(ctx); err != nil {
+		if err := c.timeWait(ctx, func() error { return c.gate.Wait(ctx) }); err != nil {
 			return nil, nil, err
 		}
 		status, h, raw, err := c.send(ctx, method, u, body)
@@ -94,7 +94,7 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 			d := transientBackoff(failures)
 			c.log("transient error (%s) on %s: retrying in %s (attempt %d/%d)", kind, what, round(d), failures, maxTransientAttempts)
 			markRetry()
-			if err := c.sleep(ctx, d); err != nil {
+			if err := c.timeWait(ctx, func() error { return c.sleep(ctx, d) }); err != nil {
 				return nil, nil, err
 			}
 			continue
@@ -118,7 +118,8 @@ func (c *Client) do(ctx context.Context, method, u string, body []byte, classify
 	}
 }
 
-// send performs one HTTP exchange; it records the token expiry header.
+// send performs one HTTP exchange; it counts the request in ctx's Usage and
+// records the token expiry header.
 func (c *Client) send(ctx context.Context, method, u string, body []byte) (int, http.Header, []byte, error) {
 	var rd io.Reader
 	if body != nil {
@@ -140,6 +141,9 @@ func (c *Client) send(ctx context.Context, method, u string, body []byte) (int, 
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if u := usageOf(ctx); u != nil {
+		u.requests.Add(1)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {

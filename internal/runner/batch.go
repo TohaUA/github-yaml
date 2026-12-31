@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -79,7 +80,8 @@ func onlyStacks(cfg config.Config, all []Stack, only []string) ([]Stack, error) 
 // the plugin cache once; then the pool plans the rest. One budget, client and
 // gate pair serve every job. Below the stack lines the summary carries
 // `# retries: <n>, waited: <d>` (also printed to Stdout as `retries: <n>,
-// waited: <d>`) and ends with the trailer `# digest: sha256:<64hex>`:
+// waited: <d>`, below the run's phase times and API budget use: phases.go)
+// and ends with the trailer `# digest: sha256:<64hex>`:
 // PlanDigest of the summary, of .plans/changes.txt (every planned stack's
 // ChangeLines, sorted; written first) and, in git mode, of the state blobs.
 //
@@ -124,7 +126,10 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 	if err != nil {
 		return nil, err
 	}
-	warns, err := Preflight(gh, cfg, stacks)
+	spent := startBudgetUse(cfg, gh, opt)
+	pre := &meter{current: phasePreflight, since: now()}
+	warns, err := preflight(ghapi.WithUsage(context.Background(), &pre.api), gh, cfg, stacks)
+	pre.enter(phaseOther)
 	if err != nil {
 		return nil, err
 	}
@@ -244,6 +249,8 @@ func PlanAll(cfg config.Config, jobs int, opt Options) (map[Stack]Result, error)
 			return results, err
 		}
 	}
+	fmt.Fprintln(stdWriter{}, e.phaseTotals(pre, stacks, jobs))
+	fmt.Fprintln(stdWriter{}, spent.line())
 	fmt.Fprintln(stdWriter{}, stats)
 	// The same digest as the summary.txt trailer, for comparing with a
 	// workflow's approve_digest without opening the file.

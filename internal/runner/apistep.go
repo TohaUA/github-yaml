@@ -82,7 +82,7 @@ func (e *engine) planAPI(s Stack, res *Result, pf string, clears []apistep.Prope
 		if e.gh == nil {
 			return d, errors.New("runner: no GitHub client to plan the API step with")
 		}
-		if d, err = apistep.Plan(e.opt.ctx(), e.gh, e.cfg.Owner, s.Repo, want); err != nil {
+		if d, err = apistep.Plan(e.stackCtx(s), e.gh, e.cfg.Owner, s.Repo, want); err != nil {
 			return d, err
 		}
 	}
@@ -101,7 +101,7 @@ func (e *engine) planAPI(s Stack, res *Result, pf string, clears []apistep.Prope
 		if err != nil {
 			return d, err
 		}
-		d.Dependabot, err = dependabot.Inspect(e.opt.ctx(), e.dependabotClient(e.gh), e.cfg.Owner, s.Repo, desired, labelsManaged, res.CreatesRepo)
+		d.Dependabot, err = dependabot.Inspect(e.stackCtx(s), e.dependabotClient(e.gh), e.cfg.Owner, s.Repo, desired, labelsManaged, res.CreatesRepo)
 		if err != nil {
 			return d, err
 		}
@@ -165,7 +165,7 @@ func (e *engine) planOrgAPI(res *Result, pf string) (apistep.Diff, error) {
 	if e.gh == nil {
 		return d, errors.New("runner: no GitHub client to plan the API step with")
 	}
-	if d, err = apistep.PlanOrg(e.opt.ctx(), e.gh, e.cfg.Owner, o.CustomProperties); err != nil {
+	if d, err = apistep.PlanOrg(e.stackCtx(OrgStack()), e.gh, e.cfg.Owner, o.CustomProperties); err != nil {
 		return d, err
 	}
 	if d.PlanSHA256, err = apistep.FileSHA256(pf); err != nil {

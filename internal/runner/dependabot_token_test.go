@@ -128,6 +128,7 @@ func TestDependabotToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			everyRequestCounted(t, e)
 			if r := res[RepoStack("demo")]; !slices.Contains(r.APIChanges, "dependabot.file") {
 				t.Fatalf("demo result %+v", r)
 			}

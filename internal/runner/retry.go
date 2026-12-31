@@ -347,11 +347,12 @@ func (e *engine) retryStack(s Stack, op string, run func() (string, error)) erro
 func (e *engine) retryStackApply(s Stack, op string, run func() (string, error), isApply bool) error {
 	ctx := e.opt.ctx()
 	name := StackName(s)
+	mt := e.meter(s)
 	maxAttempts := max(e.opt.MaxAttempts, 1)
 	var rateRetries, fallbacks, failures int
 	for {
 		if op == "plan" || op == "apply" {
-			if err := e.tfGate.Wait(ctx); err != nil {
+			if err := mt.wait(func() error { return e.tfGate.Wait(ctx) }); err != nil {
 				return err
 			}
 		}
@@ -400,7 +401,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			}
 			rateRetries++
 			logf("stack %s: tofu %s hit %s; waiting %s then retrying (retry %d)", name, op, m.name, wait.Round(time.Second), rateRetries)
-			if err := e.tfGate.Wait(ctx); err != nil {
+			if err := mt.wait(func() error { return e.tfGate.Wait(ctx) }); err != nil {
 				return err
 			}
 		case transient:
@@ -413,7 +414,7 @@ func (e *engine) retryStackApply(s Stack, op string, run func() (string, error),
 			}
 			d := transientWait(failures)
 			logf("stack %s: tofu %s hit %s; waiting %s then retrying (attempt %d/%d)", name, op, m.name, d.Round(time.Second), failures, maxAttempts)
-			if err := sleep(ctx, d); err != nil {
+			if err := mt.wait(func() error { return sleep(ctx, d) }); err != nil {
 				return err
 			}
 		}

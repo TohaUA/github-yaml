@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	githubyaml "github.com/TohaUA/github-yaml"
@@ -132,6 +133,9 @@ type engine struct {
 
 	// self is selfRepos, read once by prepare when opt.Classify is set.
 	self []string
+
+	// meters holds each planned stack's *meter (phases.go).
+	meters sync.Map
 }
 
 // prepare reads the state key (stateEncryption: required in state mode
@@ -586,16 +590,18 @@ func plan(cfg config.Config, s Stack, opt Options) (Result, *ghapi.Client, error
 // show and classification of one stack. Terraform output is collected in
 // log; init, the state pull and plan are retried on limits and transient
 // errors (retryStack). `stack <name>: started` and `… done (<summary line>)
-// in <d>` are logged around it.
+// in <d> [<phases>; <n> engine API calls]` are logged around it.
 func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	name, start := StackName(s), now()
+	mt := e.startMeter(s)
 	logf("stack %s: started", name)
 	defer func() {
 		_, line, _ := strings.Cut(summaryEntry(s, res, err), ": ")
 		if e.opt.summary() {
 			line = SummaryLine(line)
 		}
-		logf("stack %s: done (%s) in %s", name, line, now().Sub(start).Round(time.Second))
+		mt.enter(phaseOther)
+		logf("stack %s: done (%s) in %s [%s]", name, line, now().Sub(start).Round(time.Second), mt.usage())
 	}()
 	chdir, dd, pf := e.rootDir(s), e.dataDir(s), e.planFile(s)
 	if err := os.MkdirAll(filepath.Dir(pf), 0o755); err != nil {
@@ -609,7 +615,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			removePlanFiles(e.dir, s)
 		}
 	}()
+	mt.enter(phaseLookup)
 	ids, props, types, err := e.resolveImports(s)
+	mt.enter(phaseOther)
 	if err != nil {
 		return res, err
 	}
@@ -620,17 +628,21 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if res.stateBlob, err = e.stateBlob(s); err != nil {
 		return res, err
 	}
+	mt.enter(phaseInit)
 	if err := e.retryStack(s, "init", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
 	}); err != nil {
 		return res, err
 	}
+	mt.enter(phaseOther)
 	var clears []apistep.PropertyClear
 	var st *tfState
 	if s.Kind == "repo" {
+		mt.enter(phaseState)
 		if st, err = e.checkRecreated(s, ids, log); err != nil {
 			return res, err
 		}
+		mt.enter(phaseOther)
 		if clears, err = e.repoPropertyClears(s, props, st); err != nil {
 			return res, err
 		}
@@ -650,9 +662,11 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 			return res, err
 		}
 		if _, ok := ids["rulesets"]; ok || !oidc.SubjectClaimsSet {
+			mt.enter(phaseState)
 			if st, err = e.checkRecreated(s, ids, log); err != nil {
 				return res, err
 			}
+			mt.enter(phaseOther)
 		}
 	}
 	// Leaving a part (repo: labels, Pages, alerts; org: the OIDC subject
@@ -666,11 +680,13 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		if chdir, err = e.stackRoot(s, parts); err != nil {
 			return res, err
 		}
+		mt.enter(phaseInit)
 		if err := e.retryStack(s, "init", func() (string, error) {
 			return e.tfCall(name, chdir, dd, log, log, e.initArgs(e.key(s))...)
 		}); err != nil {
 			return res, err
 		}
+		mt.enter(phaseOther)
 		if err := os.WriteFile(e.unmanageFile(s), []byte(strings.Join(parts, "\n")+"\n"), 0o644); err != nil {
 			return res, err
 		}
@@ -681,11 +697,13 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 		return res, err
 	}
 	planArgs = append(planArgs, replaces...)
+	mt.enter(phasePlan)
 	if err := e.retryStack(s, "plan", func() (string, error) {
 		return e.tfCall(name, chdir, dd, log, log, planArgs...)
 	}); err != nil {
 		return res, err
 	}
+	mt.enter(phaseShow)
 	text, err := e.tfOut(chdir, dd, log, "show", "-no-color", pf)
 	if err != nil {
 		return res, err
@@ -694,6 +712,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if err != nil {
 		return res, err
 	}
+	mt.enter(phaseOther)
 	// A ruleset whose only change is bypass actors GitHub hides from this
 	// token is planned again without it, and one that changes more stays
 	// with its address in res.hiddenBypass (bypass.go); everything below
@@ -719,7 +738,9 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if s.Kind == "repo" {
 		res.VisibilityChanges = visibilityWarnings(pc, e.cfg.Owner, s.Repo)
 		if pc.createsRepository() {
+			mt.enter(phaseState)
 			has, err := e.stateHasResources(chdir, dd, log)
+			mt.enter(phaseOther)
 			if err != nil {
 				return res, err
 			}
@@ -751,6 +772,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	if n := len(res.Unmanaged); n > 0 {
 		res.Summary += fmt.Sprintf(" live-not-in-yaml=%d", n)
 	}
+	mt.enter(phaseLookup)
 	var api apistep.Diff
 	if s.Kind == "repo" {
 		if api, err = e.planAPI(s, &res, pf, clears); err != nil {
@@ -759,6 +781,7 @@ func (e *engine) planStack(s Stack, log *bytes.Buffer) (res Result, err error) {
 	} else if api, err = e.planOrgAPI(&res, pf); err != nil {
 		return res, err
 	}
+	mt.enter(phaseOther)
 	if res.ChangeLines, err = changeLines(name, js, api); err != nil {
 		return res, err
 	}
@@ -1272,7 +1295,7 @@ func (e *engine) resolveImports(s Stack) (ids imports.Map, props map[string][]st
 	if e.gh == nil {
 		return nil, nil, nil, errors.New("runner: no GitHub client to resolve imports with")
 	}
-	ctx := e.opt.ctx()
+	ctx := e.stackCtx(s)
 	optedIn, rulesetsOptedIn := false, false
 	var rulesetNames []string
 	var unmanagedRulesets map[string]string
