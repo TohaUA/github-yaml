@@ -145,6 +145,27 @@ not on `PATH`; CI has it.
 The CLI refuses to run if the installed OpenTofu (`tofu version`) is outside
 the engine's `required_version`. It never runs `terraform`.
 
+## v0.9.0 to v0.9.1
+
+A patch release with no migration. `upgrade` changes the engine pin and the
+version in each managed file's header. The callers get no new input, secret
+or permission.
+
+One kind of plan reads differently: an update of a ruleset that is active
+before and after, whose bypass actors the plan token cannot read, and that
+changes more than them ([Organizations](ci.md#organizations)).
+
+- When its other changes do not loosen it, its reason is
+  `ruleset-bypass-unreadable` instead of `ruleset-weakened`. The plan is
+  still unsafe and is held or applied as before.
+- It now warns `bypass actors not compared`, as a ruleset left out of the
+  plan already did.
+- The class reason is part of the plan digest, so approve such a plan held
+  under v0.9.0 again, with the digest of its new plan.
+
+A ruleset that is not active both before and after keeps its class; its plan
+only gains the same warning. Every other plan is unchanged.
+
 ## v0.8.0 to v0.9.0
 
 A minor release with no new migration. `upgrade` changes the engine pin and

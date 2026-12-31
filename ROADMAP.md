@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for github-yaml after v0.9.0. **Next** is in shipping
+What is planned for github-yaml after v0.9.1. **Next** is in shipping
 order; only the next two releases have version numbers, because what ships
 after them depends on how they go. **Later** and **Open questions** are not
 ordered. There are no dates. Before 1.0 a minor release may rename or
@@ -67,6 +67,9 @@ versions.
   pushed (`ci.engine_updates: updatecli`, `update-resolve` and
   `update-check`, #66). For kind `user`, a pull request run the owner did
   not start stops in preflight before any secret.
+- **v0.9.1:** an active ruleset with hidden bypass actors that also changes
+  something else is `ruleset-weakened` only when that change loosens it, and
+  `ruleset-bypass-unreadable` otherwise (#71).
 
 ## Next
 
