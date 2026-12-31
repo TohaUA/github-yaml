@@ -13,8 +13,8 @@ printed on stderr first:
 | `is archived on GitHub, but the state still holds` | [A repository was archived on GitHub](#a-repository-was-archived-on-github) |
 
 An interrupted apply and a locked state exit with code 75. Plain `task` hides
-the code (it reports 201); `task -x` shows it. If a run printed both `stopped mid-way` and `state not pushed`,
-push the state first.
+the code (it reports 201); `task -x` shows it. If a run printed both
+`stopped mid-way` and `state not pushed`, push the state first.
 
 ## An apply stopped mid-way
 

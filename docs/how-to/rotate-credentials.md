@@ -32,8 +32,7 @@ The GitHub Apps do not expire. The expiry check looks at your own `gh` token.
 Renew it with `gh auth login`, or regenerate the token `gh` uses, with
 `repo`, `read:org` and `admin:org_hook`, plus `admin:org` to export
 repositories. A fine-grained token needs Contents read and write on the config
-repository, which holds the state.
-Then run `task verify`.
+repository, which holds the state. Then run `task verify`.
 
 To replace an App's private key, generate a new one on the App's settings
 page. Store it where the old one is, in 1Password for `op.env` and in the
@@ -109,10 +108,15 @@ it again. Then finish steps 3 to 5.
 
 Afterwards, delete `.state/` in every local clone of the config repository,
 since it still holds the old history. First check that nothing in it is
-waiting to be pushed; both commands must print nothing:
+waiting to be pushed:
 
 ```sh
 git -C .state status --short
 git -C .state log --oneline "refs/remotes/origin/$(git -C .state symbolic-ref --short HEAD).."
+```
+
+Only if both print nothing, delete it:
+
+```sh
 rm -rf .state
 ```
