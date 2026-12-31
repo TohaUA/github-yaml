@@ -6,10 +6,14 @@
 
 - [CI workflows](docs/reference/ci-workflows.md)
 - [CLI reference](docs/reference/cli.md)
+- [The config repository](docs/reference/config-repo.md)
 - [Exit codes](docs/reference/exit-codes.md)
+- [Export](docs/reference/export.md)
 - [Limits, retries and run flags](docs/reference/limits.md)
+- [Organization features](docs/reference/organization-features.md)
 - [Token permissions](docs/reference/permissions.md)
 - [Plan output](docs/reference/plan-output.md)
+- [Planning and applying](docs/reference/planning.md)
 - [State](docs/reference/state.md)
 - [github-yaml org/custom-properties.yaml](docs/reference/config/custom-properties.md)
 - [github-yaml dependabot-policy.yaml](docs/reference/config/dependabot-policy.md)
@@ -29,6 +33,7 @@
 - [CI for config repositories](docs/ci.md)
 - [Manage Dependabot with an ecosystem selection](docs/dependabot.md)
 - [Upgrades and compatibility](docs/upgrading.md)
+- [How github-yaml works](docs/explanation/how-it-works.md)
 
 ## Contributing
 

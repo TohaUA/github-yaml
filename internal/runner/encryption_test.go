@@ -494,7 +494,7 @@ func TestEncryption_RealTofu_StateFileIsEncrypted(t *testing.T) {
 
 // The engine's TF_ENCRYPTION has no `unencrypted` fallback method, so the
 // real OpenTofu refuses a state already written in plaintext. This pins the
-// documented S3 rule (README "Encryption", docs/upgrading.md): set the state
+// documented S3 rule (docs/reference/state.md, docs/upgrading.md): set the state
 // key only before the first apply; there is no plaintext-to-encrypted
 // migration. A local backend stands in for S3: encryption does not depend on
 // the backend type.

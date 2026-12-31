@@ -629,7 +629,8 @@ caller keeps working until `upgrade` rewrites it to the new pin.
 
 A stack whose plan is refused because its repository is tainted (a create
 that failed part-way) is recovered with `go tool github-yaml untaint --repo
-R` (README, "A create that failed part-way"). `upgrade` does not add the
+R` ([planning](reference/planning.md#plan-classification-adopt-clean), "A
+create that failed part-way"). `upgrade` does not add the
 `untaint` task to an existing `Taskfile.yml`: copy it from a fresh `init`,
 or run the line of the `forget` task with `untaint` in place of `forget`.
 
