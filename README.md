@@ -96,7 +96,14 @@ go tool github-yaml <command>
 `<version>` is a [release](https://github.com/TohaUA/github-yaml/releases)
 tag, or a commit (`@<commit-sha>`) for work not yet tagged.
 
-The operator runbook (adding, renaming and retiring repositories, drift,
+Day-to-day work is in the how-to guides:
+[manage repositories](docs/how-to/repositories.md),
+[manage an organization](docs/how-to/organization.md),
+[handle drift](docs/how-to/drift.md),
+[recover from a failed run](docs/how-to/recover.md) and
+[rotate credentials](docs/how-to/rotate-credentials.md).
+
+The same operator runbook (adding, renaming and retiring repositories, drift,
 "After exit 75", "PAT rotation", "Upgrade the engine", "CI", "State in git",
 "Rotate the state key", "Flip a repository's visibility") lives in the
 `README.md` that `init` writes into the config repo. The CLI's messages refer to its
@@ -116,7 +123,7 @@ Complete, validated config repos for a user and an organization are in
 | `owner` | yes | GitHub user or organization login |
 | `kind` | yes | `user` or `org` |
 | `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](docs/reference/state.md#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
-| `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)). `public` needs `state.mode: git` (the state lives in a separate private repository); with S3 state the config is refused at load (since v0.3.0; v0.2.x only warned) |
+| `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Split public and private repositories](docs/how-to/split-by-visibility.md)). `public` needs `state.mode: git` (the state lives in a separate private repository); with S3 state the config is refused at load (since v0.3.0; v0.2.x only warned) |
 | `repos.self` | no | names of other config and state repositories of the owner that this config repo manages; `--classify` marks any change to one `unsafe(self)`, as it does for this config repo (`GITHUB_REPOSITORY`) and its state repository. Refused with `repos.visibility: public`, where the state repository name stays secret |
 | `backend.bucket` | s3 only | S3 state bucket |
 | `backend.endpoint` | s3 only | S3 endpoint URL |
@@ -194,18 +201,6 @@ Full reference: [docs/reference/cli.md](docs/reference/cli.md) and [exit codes](
   `apply-all`, preflight, import resolution, plan classification and gates.
 - [State](docs/reference/state.md#state-moves): how `rename` and `forget`
   move state.
-
-## Visibility scope
-
-`repos.visibility: public` or `private` splits one owner over two config
-repos. `validate` refuses a repo file whose effective visibility is outside
-the scope, and listing, export, adoption and preflight skip out-of-scope
-repositories. A `public` config repo lists repositories with
-`/users/{owner}/repos`, so private names are never fetched, prints counts
-instead of out-of-scope names, keeps `unsupported.txt` in the state
-repository, and forces `--log summary` when `CI=true`. Flipping a
-repository's visibility moves it between the two (config repo runbook "Flip
-a repository's visibility").
 
 ## State in git
 

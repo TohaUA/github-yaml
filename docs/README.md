@@ -6,6 +6,17 @@ and the quick start. Complete config repositories are in
 
 ## Guides
 
+- [Manage repositories](how-to/repositories.md): adopt, create, change, rename,
+  archive and retire them.
+- [Manage an organization](how-to/organization.md): members, teams, runner
+  groups and settings.
+- [Handle drift](how-to/drift.md): GitHub no longer matches the YAML.
+- [Recover from a failed run](how-to/recover.md): exit 75, state that was not
+  pushed, locks and tainted repositories.
+- [Rotate credentials](how-to/rotate-credentials.md): tokens and the state
+  key.
+- [Split public and private repositories](how-to/split-by-visibility.md) over
+  two config repositories.
 - [Set up CI](how-to/set-up-ci.md): tokens, secrets and environments, step by
   step.
 - [CI for config repositories](ci.md), the reference: plan on pull requests, apply on
