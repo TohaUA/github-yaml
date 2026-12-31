@@ -126,7 +126,7 @@ func TestEngineDigestDocs(t *testing.T) {
 		t.Error(`internal/runner/batch.go: plan-all does not print "digest: sha256:<hex>" on stdout after the retries line, which the docs state`)
 	}
 
-	readme, limits := engineDoc(t, "README.md"), engineDoc(t, "docs/reference/limits.md")
+	planning, limits := engineDoc(t, "docs/reference/planning.md"), engineDoc(t, "docs/reference/limits.md")
 	for _, want := range []string{
 		"`# retries: <n>, waited: <d>` and, as its last line, `# digest: sha256:<hex>`",
 		"prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`",
@@ -151,8 +151,8 @@ func TestEngineDigestDocs(t *testing.T) {
 	if !strings.Contains(batch, "case l == \"\", strings.HasPrefix(l, digestTrailerPrefix):") {
 		t.Fatal("internal/runner/batch.go: updateSummary no longer drops the digest trailer; update this test and the docs")
 	}
-	if !strings.Contains(readme, "drops the `# digest` line") {
-		t.Error("README.md: does not say a single plan drops the # digest line from summary.txt")
+	if !strings.Contains(planning, "drops the `# digest` line") {
+		t.Error("docs/reference/planning.md: does not say a single plan drops the # digest line from summary.txt")
 	}
 }
 
@@ -190,13 +190,13 @@ func TestEngineGateKeepsPlanOnTokenExpiry(t *testing.T) {
 	if !strings.Contains(tf, `if err != nil || (len(failed) > 0 && failed[0] != "token") {`) {
 		t.Fatal("internal/runner/terraform.go: the plan-removal condition changed; update this test and the docs")
 	}
-	readme := engineDoc(t, "README.md")
-	gates := engineSection(t, "README.md", "### Gates (`--require`)")
+	planning := engineDoc(t, "docs/reference/planning.md")
+	gates := engineSection(t, "docs/reference/planning.md", "## Gates (`--require`)")
 	if !strings.Contains(gates, "The token-expiry check of `no-changes` is the exception: it keeps every plan file and summary line") {
-		t.Error("README.md, Gates: does not say the token-expiry gate keeps the plan")
+		t.Error("docs/reference/planning.md, Gates: does not say the token-expiry gate keeps the plan")
 	}
-	if strings.Contains(readme, "so neither `apply` nor `apply-all` applies anything from it; the command exits 1. A token") {
-		t.Error("README.md still says every failed gate deletes the plan")
+	if strings.Contains(planning, "so neither `apply` nor `apply-all` applies anything from it; the command exits 1. A token") {
+		t.Error("docs/reference/planning.md still says every failed gate deletes the plan")
 	}
 }
 
@@ -226,23 +226,23 @@ func TestEngineCheckoutVersion(t *testing.T) {
 	if !strings.Contains(engineRead(t, "internal/runner/extract.go"), `strings.Contains(v, "+dirty")`) {
 		t.Fatal("internal/runner/extract.go: devVersion no longer covers +dirty; update this test and the docs")
 	}
-	readme := engineDoc(t, "README.md")
-	if strings.Contains(readme, "v0.0.0-<date>-<sha>") {
-		t.Error("README.md: still says a checkout build reports v0.0.0-<date>-<sha>")
+	const config, how = "docs/reference/config-repo.md", "docs/explanation/how-it-works.md"
+	if strings.Contains(engineDoc(t, config), "v0.0.0-<date>-<sha>") {
+		t.Error(config + ": still says a checkout build reports v0.0.0-<date>-<sha>")
 	}
-	for _, want := range []string{
-		"a checkout at a release tag reports that tag",
-		"`v0.3.1-0.<yyyymmddhhmmss>-<12-hex commit>`",
-		"`+dirty`",
-		"a `(devel)` or `+dirty` build re-extracts on every run",
+	for _, c := range []struct{ doc, want string }{
+		{config, "a checkout at a release tag reports that tag"},
+		{config, "`v0.3.1-0.<yyyymmddhhmmss>-<12-hex commit>`"},
+		{config, "`+dirty`"},
+		{how, "a `(devel)` or `+dirty` build re-extracts on every run"},
 	} {
-		if !strings.Contains(readme, want) {
-			t.Errorf("README.md: missing %q", want)
+		if !strings.Contains(engineDoc(t, c.doc), c.want) {
+			t.Errorf("%s: missing %q", c.doc, c.want)
 		}
 	}
 }
 
-// TestEngineOpRunCommands: the README names every command that runs inside
+// TestEngineOpRunCommands: docs/explanation/how-it-works.md names every command that runs inside
 // `op run` (the ones calling inOp, plus watch-workflows, which calls
 // runner.EnsureInOp itself).
 func TestEngineOpRunCommands(t *testing.T) {
@@ -257,10 +257,10 @@ func TestEngineOpRunCommands(t *testing.T) {
 	if len(names) < 10 {
 		t.Fatalf("found %d op-run commands, want at least 10: %v", len(names), names)
 	}
-	para := engineBetween(t, "README.md", engineSection(t, "README.md", "## Running OpenTofu"), "", "re-executes itself")
+	para := engineBetween(t, "docs/explanation/how-it-works.md", engineSection(t, "docs/explanation/how-it-works.md", "## Running OpenTofu"), "", "re-executes itself")
 	for _, n := range names {
 		if !strings.Contains(para, "`"+n+"`") {
-			t.Errorf("README.md, Running OpenTofu: `%s` runs inside op run but is not listed", n)
+			t.Errorf("docs/explanation/how-it-works.md, Running OpenTofu: `%s` runs inside op run but is not listed", n)
 		}
 	}
 }
@@ -385,16 +385,16 @@ func TestEngineHelpAndOpHint(t *testing.T) {
 	opexec := engineRead(t, "internal/runner/opexec.go")
 	for _, s := range []string{"op run could not start: %v; install the 1Password CLI (op)", "op run failed before github-yaml started", `"pass --secrets env`} {
 		if !strings.Contains(opexec, s) {
-			t.Errorf("internal/runner/opexec.go: OpRunError no longer says %q, which README states", s)
+			t.Errorf("internal/runner/opexec.go: OpRunError no longer says %q, which docs/reference/config-repo.md states", s)
 		}
 	}
-	op := engineSection(t, "README.md", "### 1Password")
+	op := engineSection(t, "docs/reference/config-repo.md", "## 1Password")
 	for _, want := range []string{
 		"`<command>: runner: op run could not start: <cause>` with the hint to install the 1Password CLI (`op`) or pass `--secrets env`",
 		"`op run failed before github-yaml started` with the hint to fix the `op` error printed above it or pass `--secrets env`",
 	} {
 		if !strings.Contains(op, want) {
-			t.Errorf("README.md, 1Password: missing %q", want)
+			t.Errorf("docs/reference/config-repo.md, 1Password: missing %q", want)
 		}
 	}
 }
@@ -685,7 +685,7 @@ func TestEngineUnsafeAutoScope(t *testing.T) {
 // TestEngineRepositoryDeletionDocs: the repository module always sets
 // archive_on_destroy (the provider's default deletes), a plan that deletes
 // or replaces a repository fails, a deleted repo file fails the git-mode
-// plan, and archived: true is the way to retire one. The README, the
+// plan, and archived: true is the way to retire one. How it works, the
 // release notes and the config repo runbook say so, and name the
 // organization setting github-yaml cannot manage.
 func TestEngineRepositoryDeletionDocs(t *testing.T) {
@@ -700,14 +700,14 @@ func TestEngineRepositoryDeletionDocs(t *testing.T) {
 		t.Fatal("internal/runner/orphan.go: the orphaned-state error changed; update the docs and this test")
 	}
 	const orgSetting = "Allow members to delete or transfer repositories for this organization"
-	sec := engineSection(t, "README.md", "### Repositories are archived, never deleted")
+	sec := engineSection(t, "docs/explanation/how-it-works.md", "## Repositories are archived, never deleted")
 	for _, want := range []string{
 		"`archive_on_destroy = true`", "default is `false`", "`archived: true`",
 		"deletes or replaces a repository", "is gone; restore the file",
 		orgSetting, "`members_can_delete_repositories`",
 	} {
 		if !strings.Contains(sec, want) {
-			t.Errorf("README.md Repositories are archived, never deleted: missing %q", want)
+			t.Errorf("docs/explanation/how-it-works.md Repositories are archived, never deleted: missing %q", want)
 		}
 	}
 	notes := engineDoc(t, "docs/releases/v0.4.0.md")
@@ -950,8 +950,8 @@ func TestEngineReleaseNotesV050(t *testing.T) {
 }
 
 // TestEngineUntaintDocs: untaint is in the release notes, the upgrade
-// section (upgrade does not add the task to an existing Taskfile) and the
-// README, and the tainted-replace refusal in gates.go points to it.
+// section (upgrade does not add the task to an existing Taskfile), the
+// README's command table and docs/reference/planning.md, and the tainted-replace refusal in gates.go points to it.
 func TestEngineUntaintDocs(t *testing.T) {
 	if !strings.Contains(engineRead(t, "internal/runner/gates.go"), "then run github-yaml untaint --repo %s") {
 		t.Fatal("internal/runner/gates.go: the tainted-replace refusal no longer points to untaint; update the docs and this test")
@@ -968,10 +968,13 @@ func TestEngineUntaintDocs(t *testing.T) {
 			t.Errorf("docs/upgrading.md v0.4.3 to v0.5.0: missing %q", want)
 		}
 	}
-	readme := engineFlat(engineDoc(t, "README.md"))
-	for _, want := range []string{"| `untaint --repo R` |", "**A create that failed part-way.**", "`tofu untaint module.repository.github_repository.this`"} {
-		if !strings.Contains(readme, want) {
-			t.Errorf("README.md: missing %q", want)
+	if !strings.Contains(engineFlat(engineDoc(t, "README.md")), "| `untaint --repo R` |") {
+		t.Error("README.md: the command table has no untaint row")
+	}
+	planning := engineFlat(engineDoc(t, "docs/reference/planning.md"))
+	for _, want := range []string{"**A create that failed part-way.**", "`tofu untaint module.repository.github_repository.this`"} {
+		if !strings.Contains(planning, want) {
+			t.Errorf("docs/reference/planning.md: missing %q", want)
 		}
 	}
 }
@@ -1018,8 +1021,8 @@ func TestEngineUpgradingV050ProviderDeprecations(t *testing.T) {
 			t.Errorf("%s: the classify reasons omit alerts-disabled", name)
 		}
 	}
-	if strings.Contains(engineBetween(t, "README.md", engineDoc(t, "README.md"), "Archived repositories omit", "which the provider"), "features.downloads") {
-		t.Error("README.md: archived repositories still omit features.downloads, which no longer exists")
+	if strings.Contains(engineBetween(t, "docs/reference/export.md", engineDoc(t, "docs/reference/export.md"), "Archived repositories omit", "which the provider"), "features.downloads") {
+		t.Error("docs/reference/export.md: archived repositories still omit features.downloads, which no longer exists")
 	}
 }
 

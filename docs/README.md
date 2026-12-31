@@ -10,6 +10,8 @@ and the quick start. Complete config repositories are in
   `main`, adoption, key rotation and engine updates from GitHub Actions.
 - [Manage Dependabot](dependabot.md): update settings and labels from one
   policy file.
+- [How github-yaml works](explanation/how-it-works.md): how the CLI runs
+  OpenTofu, and why it never deletes a repository.
 - [Upgrades and compatibility](upgrading.md): how to move a config repository
   to a new release, and what each release changed.
 
@@ -28,6 +30,13 @@ and the quick start. Complete config repositories are in
   [`org/rulesets.yaml`](reference/config/org-rulesets.md),
   [`dependabot-policy.yaml`](reference/config/dependabot-policy.md) and
   [`dependabot/<repo>.yaml`](reference/config/dependabot-repo.md).
+- [The config repository](reference/config-repo.md): what `init` and `upgrade`
+  write, and the 1Password prompt.
+- [Export](reference/export.md): what `export` reads, writes and only reports.
+- [Organization features](reference/organization-features.md): custom
+  properties, organization rulesets and Actions OIDC claims.
+- [Planning and applying](reference/planning.md): `plan-all` and `apply-all`,
+  preflight, import resolution, plan classification and gates.
 - [State](reference/state.md): encrypted state in git, the state key and its
   rotation, and how `rename` and `forget` move state.
 - [Limits, retries and run flags](reference/limits.md): rate limits, retries,

@@ -102,7 +102,7 @@ type orgExport struct {
 }
 
 // Properties is how an org export treats custom property definitions.
-// Custom properties are opt-in (README "Export, init and upgrade"): a
+// Custom properties are opt-in (docs/reference/organization-features.md): a
 // config repo is opted in while org/custom-properties.yaml exists, and the
 // caller (cmd/github-yaml) decides from that.
 type Properties int

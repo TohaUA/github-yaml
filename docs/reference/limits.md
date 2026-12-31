@@ -99,7 +99,7 @@ pushed`.
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
 `untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
-[1Password](../../README.md#1password)).
+[1Password](config-repo.md#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
 as its last line, `# digest: sha256:<hex>` (see [CI](../../README.md#ci)); on stdout it

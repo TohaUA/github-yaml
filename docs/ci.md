@@ -306,7 +306,7 @@ Then:
   a loosened ruleset), in environment `apply`, with the write credentials
   of that environment. A plan that deletes or replaces a repository still
   fails its stack and never applies
-  ([Repositories are archived, never deleted](../README.md#repositories-are-archived-never-deleted)).
+  ([Repositories are archived, never deleted](explanation/how-it-works.md#repositories-are-archived-never-deleted)).
 - Everything else stays: the apply job applies only plans whose digest
   equals the plan job's (and `approve_digest`, when a dispatch gives one);
   pull requests and the drift run never apply; a dispatch must come from
