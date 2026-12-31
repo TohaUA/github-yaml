@@ -95,14 +95,14 @@ pushed`.
   output, plan text or attribute values (a visibility change warns as
   `visibility-change (<n> stack(s))`, without the repository). It is forced
   in a `public` config repo when `CI=true`;
-- `plan` and `plan-all` also take `--classify` (see [CI](../../README.md#ci)).
+- `plan` and `plan-all` also take `--classify` (see [Reasons](plan-output.md#reasons)).
 
 `plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
 `untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
 [1Password](config-repo.md#1password)).
 
 `plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
-as its last line, `# digest: sha256:<hex>` (see [CI](../../README.md#ci)); on stdout it
+as its last line, `# digest: sha256:<hex>` (see [The digest](../ci.md#the-digest)); on stdout it
 prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`, the same
 value. Two lines come before them, on stdout only:
 

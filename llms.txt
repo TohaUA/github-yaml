@@ -34,6 +34,7 @@
 - [Manage Dependabot with an ecosystem selection](docs/dependabot.md)
 - [Upgrades and compatibility](docs/upgrading.md)
 - [How github-yaml works](docs/explanation/how-it-works.md)
+- [Set up CI](docs/how-to/set-up-ci.md)
 
 ## Contributing
 

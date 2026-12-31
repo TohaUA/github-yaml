@@ -2,7 +2,7 @@
 
 # Token permissions
 
-The fine-grained permissions of the four CI tokens. A user's config repository uses two fine-grained PATs, read and write ([README, CI](../../README.md#ci)); an organization's uses two GitHub Apps, read and write ([CI for config repositories, Organizations](../ci.md#organizations)). `none`: a source says the token does not need the permission. `not stated`: no engine doc states it for that token.
+The fine-grained permissions of the four CI tokens. A user's config repository uses two fine-grained PATs, read and write ([CI for config repositories, Tokens](../ci.md#tokens)); an organization's uses two GitHub Apps, read and write ([CI for config repositories, Organizations](../ci.md#organizations)). `none`: a source says the token does not need the permission. `not stated`: no engine doc states it for that token.
 
 ## Repository permissions
 

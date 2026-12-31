@@ -30,7 +30,7 @@ var llmsSections = []struct {
 	Patterns []string
 }{
 	{"Reference", []string{"docs/reference/*.md", "docs/reference/config/*.md"}},
-	{"Guides", []string{"README.md", "docs/*.md", "docs/explanation/*.md"}},
+	{"Guides", []string{"README.md", "docs/*.md", "docs/explanation/*.md", "docs/how-to/*.md"}},
 	{"Contributing", []string{"AGENTS.md", "CONTRIBUTING.md", "docs/maintainers/*.md"}},
 	{"Optional", []string{"ROADMAP.md", "SECURITY.md", "docs/releases/*.md", "docs/opentofu-spike.md"}},
 }

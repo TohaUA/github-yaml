@@ -87,6 +87,52 @@ reason never names a repository, a resource or a value.
 | `unreadable` | The plan JSON does not parse, so the plan is never safe. Typical cause: a broken or truncated `tofu show -json` output. |
 <!-- END GEN -->
 
+### What counts as unsafe
+
+`--classify` ends each stack's summary line in `class=safe` or
+`class=unsafe(<reasons>)`. Unsafe: a delete, replace or forget; a shrinking
+label set; a ruleset removed or its enforcement lowered, or, while it stays
+active, a rule removed or loosened, a condition narrowed or a bypass actor
+added (`ruleset-weakened`, for repository and organization rulesets); an
+active organization ruleset whose repository selection may now leave out a
+repository it held: a property value or name pattern removed from
+`include`, one added to `exclude`, `protected` changed, the selector
+switched, or a property condition added or removed (`ruleset-narrowed`;
+adding a value or pattern to `include` is safe); an active ruleset whose
+bypass actors the plan's token cannot read and that changes more than them
+without loosening anything else, which includes undoing a rename made on
+GitHub (`ruleset-bypass-unreadable`: the plan cannot show whether a bypass
+actor is added; see [docs/ci.md](../ci.md#organizations)); a branch protection loosened in place: a
+required setting turned off, deletions or force pushes allowed, fewer
+required approvals, a status check or review block removed, any other
+protection field changed (`protection-weakened`); `archived` turned on; a
+visibility change; a collaborator removed; an organization member made
+admin, a team member made maintainer, or a collaborator or team raised to
+`maintain`, `admin` or a custom role, creates included, so a new
+repository whose access grants `admin` or `maintain` is held for review
+(`permission-raised`); a `community` value made looser; Dependabot alerts
+turned off (`alerts-disabled`: an update of
+`github_repository_vulnerability_alerts` whose `enabled` was true, an
+import included, or a create of it whose `enabled` is not true, unless the
+plan creates the repository too); a custom property definition updated in
+a way that can change or clear repository values or who may set them:
+`value_type`, `required`, `default_value` or `values_editable_by` changed,
+or an allowed value removed (`property-changed`; adding an allowed value or
+changing the description is safe; a `value_type` change is normally
+planned as a replace, which is `replace`); a repository's custom property
+value changed, or set on a repository the plan does not create (also
+`property-changed`: a value decides which organization rulesets select the
+repository and its `repo_property_<name>` OIDC claims; a value set on a
+new repository, or imported unchanged, is safe); a repository's custom
+property value cleared by the API step because the YAML does not set it
+(`property-cleared`); a custom property removed from the organization's
+OIDC inclusion list, or any create, update or delete of its OIDC subject
+template (`oidc-claims-changed`; a create replaces GitHub's default `sub`;
+adding an inclusion is safe, and removing `oidc.subject_claims`, which
+forgets the template, is `forget`); any change to the config repository or the state repository,
+renaming either included. Plans
+are never removed for being unsafe.
+
 ## Gates (`--require`)
 
 `--require <gate>` fails a stack whose plan does not pass the gate. The
