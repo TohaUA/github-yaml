@@ -387,7 +387,7 @@ func (e *engine) importsFile(s Stack) string { return filepath.Join(e.dir, Impor
 // backend at the key's file in the state clone. In s3 mode it is the S3
 // backend, with the SDK's own retries raised to 10; state locking
 // (use_lockfile) is off unless backend.lock: true is set, once the lock probe
-// has passed on the state store (README "Limits").
+// has passed on the state store (docs/reference/limits.md).
 func (e *engine) initArgs(key string) []string {
 	if e.cfg.StateMode() == config.StateGit {
 		return []string{"init", "-input=false", "-reconfigure", "-backend-config=path=" + e.store.File(key)}

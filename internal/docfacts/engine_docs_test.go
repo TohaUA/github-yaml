@@ -126,17 +126,17 @@ func TestEngineDigestDocs(t *testing.T) {
 		t.Error(`internal/runner/batch.go: plan-all does not print "digest: sha256:<hex>" on stdout after the retries line, which the docs state`)
 	}
 
-	readme := engineDoc(t, "README.md")
+	readme, limits := engineDoc(t, "README.md"), engineDoc(t, "docs/reference/limits.md")
 	for _, want := range []string{
 		"`# retries: <n>, waited: <d>` and, as its last line, `# digest: sha256:<hex>`",
 		"prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`",
 	} {
-		if !strings.Contains(readme, want) {
-			t.Errorf("README.md: missing %q", want)
+		if !strings.Contains(limits, want) {
+			t.Errorf("docs/reference/limits.md: missing %q", want)
 		}
 	}
-	if strings.Contains(readme, "`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and prints") {
-		t.Error("README.md still says summary.txt ends with # retries; the digest line comes last")
+	if strings.Contains(limits, "`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and prints") {
+		t.Error("docs/reference/limits.md says summary.txt ends with # retries; the digest line comes last")
 	}
 	ci := engineDoc(t, "docs/ci.md")
 	for _, want := range []string{
@@ -156,7 +156,7 @@ func TestEngineDigestDocs(t *testing.T) {
 	}
 }
 
-// TestEngineKeyIDRule: the README states the key-id rule as the regexp
+// TestEngineKeyIDRule: docs/reference/state.md states the key-id rule as the regexp
 // ParseStateKey uses, and the passphrase ban on "${" and "%{".
 func TestEngineKeyIDRule(t *testing.T) {
 	enc := engineRead(t, "internal/runner/encryption.go")
@@ -169,7 +169,7 @@ func TestEngineKeyIDRule(t *testing.T) {
 			t.Fatalf("internal/runner/encryption.go: %s not found; update this test and the docs", ban)
 		}
 	}
-	for _, doc := range []string{"README.md", "docs/releases/v0.3.1.md"} {
+	for _, doc := range []string{"docs/reference/state.md", "docs/releases/v0.3.1.md"} {
 		text := engineDoc(t, doc)
 		if !strings.Contains(text, "`"+m[1]+"`") {
 			t.Errorf("%s: the key-id rule `%s` (internal/runner/encryption.go) is not stated", doc, m[1])
@@ -178,8 +178,8 @@ func TestEngineKeyIDRule(t *testing.T) {
 			t.Errorf("%s: the passphrase ban on `${` and `%%{` is not stated", doc)
 		}
 	}
-	if strings.Contains(engineDoc(t, "README.md"), "1 to 32 of") {
-		t.Error("README.md: states the false key-id rule \"1 to 32 of …\"")
+	if strings.Contains(engineDoc(t, "docs/reference/state.md"), "1 to 32 of") {
+		t.Error("docs/reference/state.md: states the false key-id rule \"1 to 32 of …\"")
 	}
 }
 
@@ -266,7 +266,7 @@ func TestEngineOpRunCommands(t *testing.T) {
 }
 
 // TestEngineExitOneCommands: every command that returns exitFindings is
-// named in the README's list of exit-1 findings.
+// named in docs/reference/limits.md's list of exit-1 findings.
 func TestEngineExitOneCommands(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("..", "..", "cmd", "github-yaml", "*.go"))
 	if err != nil {
@@ -309,25 +309,25 @@ func TestEngineExitOneCommands(t *testing.T) {
 	if len(names) < 8 {
 		t.Fatalf("found %d commands returning exitFindings, want at least 8: %v", len(names), names)
 	}
-	list := engineBetween(t, "README.md", engineDoc(t, "README.md"), "1 on findings (", "; 2 on")
+	list := engineBetween(t, "docs/reference/limits.md", engineDoc(t, "docs/reference/limits.md"), "1 on findings (", "; 2 on")
 	for _, n := range names {
 		if !strings.Contains(list, "`"+n) {
-			t.Errorf("README.md, exit codes: `%s` exits 1 on findings but is not in the list", n)
+			t.Errorf("docs/reference/limits.md, exit codes: `%s` exits 1 on findings but is not in the list", n)
 		}
 	}
 }
 
-// TestEngineLockMessage: the README's lock entry tells git mode to wait and
+// TestEngineLockMessage: docs/reference/limits.md's lock entry tells git mode to wait and
 // rerun, and keeps tofu force-unlock for S3 state only.
 func TestEngineLockMessage(t *testing.T) {
-	bullet := engineBetween(t, "README.md", engineDoc(t, "README.md"), "- `state locked by another run`", "In git mode, `state not pushed`")
+	bullet := engineBetween(t, "docs/reference/limits.md", engineDoc(t, "docs/reference/limits.md"), "- `state locked by another run`", "In git mode, `state not pushed`")
 	for _, want := range []string{
 		"In git mode another github-yaml run on this machine holds the lock: wait for it to end and rerun the same command; never remove the lock by hand.",
 		"With S3 state, if no other run is active, the owner runs `tofu force-unlock <ID>`",
 		`"After exit 75"`,
 	} {
 		if !strings.Contains(bullet, want) {
-			t.Errorf("README.md, state locked: missing %q", want)
+			t.Errorf("docs/reference/limits.md, state locked: missing %q", want)
 		}
 	}
 }
@@ -350,8 +350,8 @@ func TestEnginePrerequisites(t *testing.T) {
 	if !strings.Contains(engineRead(t, "internal/runner/statestore.go"), `case r.Visibility == "public", r.Visibility == "" && r.Private != nil && !*r.Private:`) {
 		t.Fatal("internal/runner/statestore.go: checkStateRepo no longer refuses a public state repository in every scope; update this test and the docs")
 	}
-	if !strings.Contains(engineSection(t, "README.md", "## State in git"), "In every scope the state repository must be private") {
-		t.Error("README.md, State in git: does not say the state repository must be private in every scope")
+	if !strings.Contains(engineSection(t, "docs/reference/state.md", "## State in git"), "In every scope the state repository must be private") {
+		t.Error("docs/reference/state.md, State in git: does not say the state repository must be private in every scope")
 	}
 	pre := engineSection(t, "README.md", "## Prerequisites")
 	for _, want := range []string{
@@ -371,17 +371,16 @@ func TestEnginePrerequisites(t *testing.T) {
 	}
 }
 
-// TestEngineHelpAndOpHint: where the README discusses exit codes and op, it
-// says -h/--help exits 0 (flag.ErrHelp handled in cmd/github-yaml) and that
+// TestEngineHelpAndOpHint: where the docs discuss exit codes and op, they
+// say -h/--help exits 0 (flag.ErrHelp handled in cmd/github-yaml) and that
 // an op that cannot start names --secrets env.
 func TestEngineHelpAndOpHint(t *testing.T) {
 	cmd := engineRead(t, "cmd/github-yaml/commands.go")
 	if !strings.Contains(cmd, "flag.ErrHelp") {
-		t.Error("cmd/github-yaml/commands.go: flag.ErrHelp is not handled, but README says -h exits 0")
+		t.Error("cmd/github-yaml/commands.go: flag.ErrHelp is not handled, but docs/reference/limits.md says -h exits 0")
 	}
-	readme := engineDoc(t, "README.md")
-	if !strings.Contains(readme, "`-h` or `--help`, on its own or after any command, prints the usage on stdout and exits 0") {
-		t.Error("README.md: does not say -h/--help exits 0")
+	if !strings.Contains(engineDoc(t, "docs/reference/limits.md"), "`-h` or `--help`, on its own or after any command, prints the usage on stdout and exits 0") {
+		t.Error("docs/reference/limits.md: does not say -h/--help exits 0")
 	}
 	opexec := engineRead(t, "internal/runner/opexec.go")
 	for _, s := range []string{"op run could not start: %v; install the 1Password CLI (op)", "op run failed before github-yaml started", `"pass --secrets env`} {

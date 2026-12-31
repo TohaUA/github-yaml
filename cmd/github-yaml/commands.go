@@ -30,7 +30,7 @@ var validateVersion = version
 
 // Exit codes: 0 clean, 1 findings (problems, stacks unmanaged), 2 usage or
 // runtime error, 75 a temporary failure (an apply interrupted after writes
-// began, or a held state lock; see README "Limits").
+// began, or a held state lock; see docs/reference/limits.md).
 const (
 	exitFindings = 1
 	exitError    = 2

@@ -38,7 +38,7 @@ writes) needs:
   (`tfstate`) is pushed to it, unless `GITHUB_YAML_STATE_REPO` names another
   repository (required in scope `public`). The state repository must exist
   and be private: the engine refuses a public one, or one the token cannot
-  read, before any state is read (see [State in git](#state-in-git)).
+  read, before any state is read (see [State in git](docs/reference/state.md#state-in-git)).
 - A write PAT: a fine-grained personal access token that `op.env`'s
   `GITHUB_TOKEN` line references; local plans and applies use it. In CI it
   is the environment secret `GHYAML_WRITE_TOKEN`. Its permissions are in
@@ -46,7 +46,7 @@ writes) needs:
 - For CI, a second, read PAT: the repository secret `GHYAML_READ_TOKEN`,
   which the plan, drift and adopt jobs use.
 - A state key, `GITHUB_YAML_STATE_KEY` (locally) and `GHYAML_STATE_KEY` (CI):
-  `<key-id>:<passphrase>`, see [Encryption](#encryption).
+  `<key-id>:<passphrase>`, see [Encryption](docs/reference/state.md#encryption).
 - For CI from a private config repo, a GitHub plan with environments on
   private repositories. GitHub: "Users with GitHub Free plans can only
   configure environments for public repositories", and "Organizations with
@@ -115,7 +115,7 @@ Complete, validated config repos for a user and an organization are in
 |---|---|---|
 | `owner` | yes | GitHub user or organization login |
 | `kind` | yes | `user` or `org` |
-| `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
+| `state.mode` | no | `git` (encrypted state files on a git branch, see [State in git](docs/reference/state.md#state-in-git)) or `s3`; absent means `s3`, so a v0.1 config repo is unchanged. `init` writes `git` |
 | `repos.visibility` | no | `public`, `private` or `all` (default): the repositories this config repo manages, by live visibility (see [Visibility scope](#visibility-scope)). `public` needs `state.mode: git` (the state lives in a separate private repository); with S3 state the config is refused at load (since v0.3.0; v0.2.x only warned) |
 | `repos.self` | no | names of other config and state repositories of the owner that this config repo manages; `--classify` marks any change to one `unsafe(self)`, as it does for this config repo (`GITHUB_REPOSITORY`) and its state repository. Refused with `repos.visibility: public`, where the state repository name stays secret |
 | `backend.bucket` | s3 only | S3 state bucket |
@@ -589,7 +589,7 @@ child is also cleaned (OpenTofu reads the same `TF_*` names):
 - `GITHUB_LEGACY_CLIENT` is removed (the roots pin `legacy_client = true`),
   and `TF_LOG`, `TF_LOG_CORE`, `TF_LOG_PATH` and `TF_LOG_PROVIDER` are
   replaced by `TF_LOG_PROVIDER=WARN`, so the provider's own rate-limit waits
-  reach stderr (see [Limits](#limits)).
+  reach stderr (see [Limits](docs/reference/limits.md)).
 
 `tofu version` runs with none of those credentials or overrides.
 
@@ -622,7 +622,7 @@ others.
 `github-yaml.yaml`; then `init` passes `-backend-config=use_lockfile=true`.
 Turn it on only once locking is proven on the state store (it is not yet, see
 [Status](#status)); until then, run one operator at a time. See
-[Limits](#limits).
+[Limits](docs/reference/limits.md).
 
 ### Preflight
 
@@ -845,7 +845,7 @@ nothing else. The state is written as every state write is (encrypted with
 pushed like a `rename`. The next plan
 refreshes the repository instead of replacing it. If GitHub does not have
 the repository, retire the state with `forget --reason other
---tainted-no-id` instead (see [State moves](#state-moves)).
+--tainted-no-id` instead (see [State moves](docs/reference/state.md#state-moves)).
 
 **A repository archived on GitHub first.** Archive a managed repository
 by setting `archived: true` in its YAML: the apply archives it and forgets
@@ -891,101 +891,6 @@ line (so `apply` and `apply-all` can still apply them), prints `token
 expires <date>; rotate it` and exits 1. A token expiring within 30 days
 also adds `# warning: …` to `summary.txt`.
 
-### State moves
-
-`rename` and `forget` move state only through OpenTofu: `tofu state
-pull` / `state push` from a throwaway root that holds only the backend (S3,
-or in git mode the local backend on the state clone, encrypted with the
-state key). Plaintext copies live only in a `0700` temporary directory
-removed when the command ends. In git mode both commit and push the state
-files they wrote, like any state write.
-They refuse to push onto a key that holds managed resources and pull each
-write back to check it. After a verified copy, the source object is
-**emptied**: a state with no resources, the same lineage and a higher serial
-is pushed over it.
-
-- `rename` copies the state to the new key and empties the old one, so a
-  revived `repos/<from>.yaml` cannot give two stacks one repository. It then
-  `git mv`s `repos/<from>.yaml` and writes and
-  stages the marker `renamed/<from>.yaml` (`to: <name>`, `renamed_on:
-  <YYYY-MM-DD>`; plain YAML without a `$schema` header, like `forgotten/`).
-  `changed` accepts a renamed repo file (`R… repos/a.yaml repos/b.yaml`, or
-  `D repos/a.yaml` with `A repos/b.yaml`) only
-  when the same diff adds that marker with `to: b`; the result is stack `b`
-  (plus the org for an organization). Without the marker a renamed repo file
-  is an error. `validate` ignores `renamed/` and `forgotten/`. A
-  `dependabot/<from>.yaml` moves with `git mv` to `dependabot/<to>.yaml`.
-  `rename` refuses, changing nothing, inside a git work tree when that file
-  is untracked (`git add` it first), when `dependabot-policy.yaml` has a
-  `repositories.<from>` or `repositories.<to>` entry, or when a different
-  file is already at the target.
-- A state that holds `github_repository_pages`,
-  `github_repository_vulnerability_alerts` (every repository that is not
-  archived) or `github_repository_dependabot_security_updates` is renamed
-  on GitHub first. Their `repository` is ForceNew in provider 6.13.0 and
-  never refreshed, so `rename` rewrites it
-  to the new name, and the next plan reads them by that name. `rename`
-  therefore first checks that `GET /repos/<owner>/<to>` answers under the
-  owner with the repository ID in state, and refuses, changing nothing,
-  when it does not (a 404 means: rename on GitHub, then run `rename`). A
-  state without any of them may still be moved first and renamed on
-  GitHub by the next plan.
-- With `state.mode: git` on a case-insensitive disk (macOS by default), a
-  case-only rename (`--from demo --to Demo`) is refused before any state is
-  read: both keys are one file in `.state/`. Run it from a checkout on a
-  case-sensitive disk.
-- A rename is not entirely in place on GitHub: in provider 6.13.0
-  `github_repository_deploy_key` and
-  `github_repository_dependabot_security_updates` are ForceNew on the
-  repository name, so the first plan after a rename replaces them. The effect
-  is transient: Dependabot security updates are briefly toggled off and on,
-  and deploy keys are re-created with new IDs (same keys). A mitigation is
-  deferred to a later release.
-- `forget` first needs GitHub to show the repository gone: `GET
-  /repos/<owner>/<repo>` and `GET /repositories/<id>` (the ID from the state)
-  must each be 404 or resolve to another owner; a state without a repository
-  ID is refused. One case has no ID to check: a create that GitHub carried
-  out, but whose apply failed before the repository was read back, leaves
-  it tainted in state with no repository ID (in provider 6.13.0 the
-  resource ID is set to the name right after the create call, and
-  `repo_id` only when the repository is read back). Such a state is
-  refused by default, because only the name can be checked and a token
-  that cannot see a private repository also gets 404 for it.
-  `--tainted-no-id` accepts it when every instance of the repository in
-  state is tainted and has no ID: the name must still be 404 or resolve to
-  another owner. The flag does not apply to a state that is not tainted,
-  and `--reason moved` refuses it. It then copies the state to
-  `<prefix>/forgotten/<repo>-<date>.tfstate` and empties the original. The
-  tombstone `forgotten/<repo>.yaml` records `forgotten_on`, `reason`,
-  `new_location`, `state_key` (the copy) and `original_key` (the emptied
-  object). `repos/<repo>.yaml`, its plan and its `unsupported.txt` lines are
-  removed, and so is `dependabot/<repo>.yaml`, whose deletion is staged with
-  `git rm --cached` inside a work tree. A legacy `repositories.<repo>` entry in
-  `dependabot-policy.yaml` is left alone.
-
-- `forget --reason moved` is for a repository whose visibility was flipped
-  out of this config repo's `repos.visibility`: instead of the two "gone"
-  checks, the repository must still resolve under this owner with a live
-  visibility outside the scope (it is refused in scope `all`). In scope
-  `public` it writes no tombstone and no `forgotten/` state copy.
-
-Original state objects are emptied, never deleted. Deleting an emptied
-object from the bucket (or file from the state branch) is a manual step for
-the operator.
-
-Deleting `repos/<name>.yaml` by hand does not retire a repository: nothing
-would manage it any more, and its state would stay behind unseen. With
-`state.mode: git`, `plan-all` (whatever `--only` names) and `plan --repo
-<name>` therefore fail before planning anything when `.state/` holds a
-`repos/<name>.tfstate` with a managed resource and no repo file names it
-(compared case-insensitively): `repos/<name>: state exists but
-repos/<name>.yaml is gone; restore the file, then: …` with the way on
-(`archived: true`, `rename` or `forget`; both start from the repo file).
-The states `rename` and `forget` empty, and states with only data sources,
-pass. A state that cannot be read fails the run as well. With
-`state.mode: s3` there is no such check: the engine reaches the bucket only
-through OpenTofu's backend, which cannot list keys.
-
 ### Repositories are archived, never deleted
 
 github-yaml never deletes a repository, and never applies a plan that
@@ -1000,7 +905,7 @@ would:
   ([Plan classification](#plan-classification-adopt-clean)).
 - With `state.mode: git`, deleting `repos/<name>.yaml` fails the next plan:
   `repos/<name>: state exists but repos/<name>.yaml is gone; restore the
-  file, then: …` ([State moves](#state-moves)).
+  file, then: …` ([State moves](docs/reference/state.md#state-moves)).
 - To retire a repository, set `archived: true` and keep its file. A
   repository that left the owner is dropped with `forget`.
 
@@ -1029,69 +934,11 @@ a repository's visibility").
 
 ## State in git
 
-With `state.mode: git`, each stack's state is a file on a branch of a git
-repository; there is no backend service.
-
-- Location, from the environment: `GITHUB_YAML_STATE_REPO` (owner/name;
-  unset means the config repository itself, from `GITHUB_REPOSITORY` or the
-  `origin` remote), `GITHUB_YAML_STATE_BRANCH` (default `tfstate`) and
-  `GITHUB_YAML_STATE_PATH` (default `.`). The scaffolded workflows set
-  neither, so an override reaches CI only when both workflows set it too
-  (the key rotation's history purge pushes to the same
-  `GITHUB_YAML_STATE_BRANCH`). In every scope the state repository must be
-  private: one whose live visibility is public, or that the token cannot
-  read, is refused. A `public` config repo requires
-  `GITHUB_YAML_STATE_REPO` and refuses one that is the config repository,
-  and refuses to run when it cannot tell the config repository
-  (no `GITHUB_REPOSITORY` and no parsable `origin` remote); no error prints
-  its name. Every push, `state push` included, checks the state repository
-  first.
-- Before `init` the engine clones the branch into the git-ignored `.state/`
-  (mode `0700`); a missing branch is started as an orphan with a README and a
-  `.gitignore`, pushed with the first state write. Git runs quiet with no credential helper, and the token from
-  `GITHUB_TOKEN` reaches it only as an HTTP header in its environment.
-- A command that wrote state commits only the `*.tfstate` files it changed
-  (and, in scope `public`, `unsupported.txt`) in one `state: <stacks>
-  (<config-repo>@<sha>)` commit, on success and on failure, then pushes,
-  rebasing and retrying up to 3 times on a non-fast-forward. It never
-  force-pushes. A conflict on the same file is `state moved`; a failed push
-  is `state not pushed`, and `state push` pushes the kept commit later.
-- `plan` records each stack's state blob in `.plans/state-blobs.json`;
-  `apply` and `apply-all` refuse a stack whose state file changed since
-  (`state moved since plan: repos/<r>`) before any write.
-- Locking is the CI concurrency group `state` plus that check. OpenTofu's
-  local lock on a state file is held only while its process runs.
-  `--lock-timeout` and `backend.lock` matter for S3 only.
+See [State](docs/reference/state.md#state-in-git).
 
 ## Encryption
 
-Git mode always encrypts state and plans; S3 mode does when
-`GITHUB_YAML_STATE_KEY` is set, and on S3 it can be set only before the
-first apply. Encryption is enforced with no `unencrypted` fallback method,
-so OpenTofu refuses S3 state already written in plaintext and every plan
-fails until the key is unset: there is no plaintext-to-encrypted migration,
-and an S3 config repo that has applied without the key (every v0.1 one)
-leaves it unset. The key is `<key-id>:<passphrase>` (`key-id`
-matches `^[a-z][a-z0-9-]{0,31}$`: a lower-case letter first, since OpenTofu reads it as an identifier; the passphrase has at least 32 characters and
-holds neither `${` nor `%{`, which OpenTofu would read as a template). The
-engine builds `TF_ENCRYPTION` from it for every `tofu` child, with `pbkdf2`
-key derivation and `aes_gcm`, `enforced = true` for state and plan, and the
-key provider and method named after `key-id`. No key material is in any file
-or argument. A malformed key fails with `state key: …` before any OpenTofu
-call; a wrong one with "cannot decrypt state with key `<id>`". The
-passphrase is never printed.
-
-`rekey` rotates the key: with `GITHUB_YAML_STATE_KEY_NEXT` primary and the
-current key as fallback it pulls each `*.tfstate` (stacks and `forgotten/`)
-and pushes it back with the serial raised by one, then reopens every file
-with the next key alone; one `state: rekey` commit. A state file another
-run pushed during the rekey was not rekeyed: `rekey` then fails after its
-push, and is run again. It refuses a next key
-with the current key's id, and a `.state/` clone that holds commits the
-remote lacks (run `state push` first). The owner then makes the next key the current
-one. If `failed` is not 0, the files that did rekey are already pushed: do not
-swap the keys; fix the cause and run `rekey` again until `failed=0` (it reads
-with the next key first and falls back to the current one).
+See [State](docs/reference/state.md#encryption).
 
 ## CI
 
@@ -1309,163 +1156,8 @@ are never removed for being unsafe.
 
 ## Limits
 
-GitHub REST and GraphQL limits, 5xx and network errors, and state-store
-errors are logged at once, waited out and retried within one bounded budget.
-A write that may have half-happened is never retried.
-
-### The CLI's own GitHub requests
-
-Preflight and the other read-only checks go through one client per
-invocation. Before every request it waits on a shared gate; a rate limit
-blocks that gate for every request at once.
-
-| Response | Kind | Action |
-|---|---|---|
-| 401 | — | no retry; the error adds `(token rejected; it may be expired or revoked)` |
-| 403 or 429 with `Retry-After` | `retry-after` | shared block for `Retry-After` (0 becomes 1 s) |
-| 403 or 429 with `X-RateLimit-Remaining: 0` | `primary` | shared block until `X-RateLimit-Reset` + 1 s |
-| 403 or 429 whose body says `secondary rate limit`, or a bare 429 | `secondary` | shared block for 60 s, doubling per repeat of the request, capped at 15 min |
-| GraphQL 200 or 403 with `errors` and `RATE_LIMITED` or `X-RateLimit-Remaining: 0` | `primary` | shared block until the reset + 1 s (60 s without a reset header) |
-| GraphQL 200 or 403 with `errors` and `Retry-After` or a secondary-limit message | `secondary` | `Retry-After`, else 60 s doubling to 15 min |
-| 500, 502, 503, 504, or a network error | `5xx <code>` / `network` | this request only: 2 s, 4 s, 8 s … capped at 2 min, ±20 % jitter, at most 10 attempts |
-| anything else, including a 403 with no rate-limit signal | — | no retry |
-
-A single wait longer than 65 min fails at once (`rate limited; would wait
-<d>, limit 1h5m0s`), and so does a wait the budget cannot pay
-(`gave up after <n> retries, waited <d>`). Log lines, on stderr, prefixed
-`github-yaml: `:
-
-- `rate limited (<kind>) on <METHOD> <path>: waiting <d> until <HH:MM:SS>Z (retry <k>, waited <total> so far)`
-- `transient error (<kind>) on <METHOD> <path>: retrying in <d> (attempt <k>/10)`
-- `resumed <METHOD> <path> after <d>`
-
-No token, header value or body other than the status line is ever logged.
-
-### OpenTofu children
-
-Both roots pin the provider's `legacy_client = true` (the provider default,
-and the client every proof ran on) and `max_retries = 3`. That client waits
-out primary and secondary limits itself; with `TF_LOG_PROVIDER=WARN` each of
-its waits is shown as `stack <name>: provider waiting on GitHub: <text>`.
-While a `tofu` child runs longer than 2 min, `stack <name>: tofu
-<op> still running after <d> (the provider may be waiting out a GitHub rate
-limit)` is printed every 2 min, so a long wait never looks like a hang.
-Every stack also prints `stack <name>: started` and `stack <name>: done
-(<summary line>) in <d> [<phases>; <n> engine API calls]`. The phases show
-where the time went; one that rounds to 0s is left out:
-
-- `lookup`: the engine's own GitHub reads;
-- `init`, `state`, `plan`, `show`: `tofu init`, `state pull`, `plan`, `show`;
-- `replan`: the second plan of a stack whose ruleset bypass actors the token
-  cannot read, with its `show` calls;
-- `wait`: rate-limit waits and the back-off before a retry of the engine. A
-  wait inside the provider counts as `plan`;
-- `other`: the rest.
-
-`engine API calls` are the requests the engine sent while planning that
-stack, retries included. OpenTofu's own requests are not among them: the
-engine cannot see them per stack.
-
-When an `init`, `plan` or `apply` fails, its output is matched against known
-errors (lines with a log-level tag such as `[WARN]` are ignored) and only the
-failed command is rerun:
-
-- a provider rate limit (`API rate limit exceeded`, `secondary rate limit`,
-  `primary rate limit reached`): wait the stated reset (`[rate reset in …]` or
-  `wait until …`) + 5 s, else 60 s doubling to 15 min, on a gate that holds
-  every job before its next `tofu plan` or `apply`. It is bounded only by
-  the budget and the 65 min single-wait cap. Line: `stack <name>: tofu
-  <op> hit <marker>; waiting <d> then retrying (retry <k>)`.
-- a transient error (REST or GraphQL 5xx, network errors, S3 `5xx` or
-  `SlowDown` from the state store, provider install errors in `init`): 10 s
-  doubling to 2 min, at most `--max-attempts` attempts. Line: `… (attempt
-  <k>/<max>)`; after the last, `failed after <n> attempts on <marker>`.
-
-The S3 backend also gets `-backend-config=max_retries=10`, and every plan and
-apply carries `-lock-timeout=<--lock-timeout>`. In git mode a failed push of
-the state branch is never retried beyond the rebase loop: it is `state not
-pushed`.
-
-### Flags
-
-`plan`, `refresh`, `plan-all`, `apply` and `apply-all` take:
-
-- `--retry-budget` (default `2h`): the wall-clock time one invocation may
-  spend blocked on limits, shared by every stack and by the CLI's requests;
-  `0` fails fast (no wait, no retry of any kind);
-- `--max-attempts` (default `6`): attempts per tofu call on transient
-  errors (rate-limit waits do not count);
-- `--lock-timeout` (default `5m`): passed to every plan and apply; it only
-  has an effect with `backend.lock: true` (S3 state);
-- `--log full|summary` (default `full`; also on `unmanaged`): `summary`
-  prints stack names, counts, class and gate results only, never OpenTofu
-  output, plan text or attribute values (a visibility change warns as
-  `visibility-change (<n> stack(s))`, without the repository). It is forced
-  in a `public` config repo when `CI=true`;
-- `plan` and `plan-all` also take `--classify` (see [CI](#ci)).
-
-`plan`, `apply`, `refresh`, `plan-all`, `apply-all`, `rename`, `forget`,
-`untaint`, `state push`, `rekey` and `watch-workflows` take `--secrets op|env` (see
-[1Password](#1password)).
-
-`plan-all` ends `.plans/summary.txt` with `# retries: <n>, waited: <d>` and,
-as its last line, `# digest: sha256:<hex>` (see [CI](#ci)); on stdout it
-prints `retries: <n>, waited: <d>` and then `digest: sha256:<hex>`, the same
-value. Two lines come before them, on stdout only:
-
-- `phases: <phases>; <n> engine API calls (stacks: <s>, jobs: <j>)`: the sum
-  over the stacks, so more than the run's own time with several jobs. It
-  starts with `preflight`, the checks made for one stack after another
-  before any is planned, whose requests no stack's own line counts;
-- `API budget used: about <n> of <limit>`: how far GitHub's hourly REST
-  counter for the token moved during the run, OpenTofu's requests included.
-  It is approximate: anything else on the same token or App counts too, and
-  GraphQL and the Dependabot App have budgets of their own. It is `unknown`
-  when GitHub did not report the counter or the hourly limit reset during the
-  run. For an organization planned with a personal token it covers the
-  engine's requests only and says so.
-
-### Exit 75
-
-The CLI exits 0 on success; 1 on findings (`validate` problems, an unmanaged `dependabot` preview,
-repositories `unmanaged` lists, `changed` refusing a diff, `export
---check`/`--check-unsupported` differences, a failed `--require` gate, `new`
-on an existing repo, a hand-edited managed file that `upgrade` left alone, a
-name `adopt-check` refuses, a staged change `update-check` does not accept,
-a workflow `watch-workflows` finds not active,
-`rekey` with `failed=` not 0, and every `plans pack` or `plans unpack` failure
-once its flags and the config load: no or a wrong state key, a damaged
-bundle, another plan digest or config directory, a `.plans` that is not
-empty, a file it cannot read or write); 2 on a usage or runtime error (an unknown
-flag included); 75 on a temporary failure. `-h` or `--help`, on its own or
-after any command, prints the usage on stdout and exits 0. When `plan-all`
-hits
-several errors, the code is 1 if any `--require` gate failed (a gate failure
-wins over 2 and 75); else 75 if every error is temporary; else 2. The two
-temporary failures are told apart by their stderr line (prefixed
-`github-yaml: `):
-
-- `stopped mid-way`: a retryable error after the apply had begun writing
-  (`Creating...`, `Modifying...`, `Destroying...` or `Importing...`). GitHub
-  may be partly changed, so it is never retried and the stack's plan is
-  deleted. Single stack: `task plan -- --repo X`, then (owner go)
-  `task apply -- --repo X`. Batch: `task plan-all`, then (owner go)
-  `task apply-all`.
-- `state locked by another run`: `Error acquiring the state lock`, never
-  retried; nothing was changed. In git mode another github-yaml run on this
-  machine holds the lock: wait for it to end and rerun the same command;
-  never remove the lock by hand. OpenTofu's lock on a local state file is
-  held only while its process runs. With S3 state, if no other run is
-  active, the owner runs `tofu force-unlock <ID>` for that stack; the CLI
-  never runs it. The config repo runbook covers both modes under "After
-  exit 75".
-
-In git mode, `state not pushed` means GitHub was changed and the
-state commit is kept in `.state/`: run `state push` before anything else.
-
-go-task reports 201 for any failing command: read the stderr line, or run
-`task -x …` to get the CLI's own exit code
-([go-task exit codes](https://taskfile.dev/docs/reference/cli#exit-codes)).
+See [Limits, retries and run flags](docs/reference/limits.md): rate limits, retries,
+the flags of a run, and what exit 75 means.
 
 ### 1Password
 
