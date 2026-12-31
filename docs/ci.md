@@ -340,7 +340,7 @@ retries: <n>, waited: <d>` and, as its last line, `# digest: sha256:<hex>`: a
 hash of the summary's stack lines, of `changes.txt`, and of the state blob
 each stack planned against. `plan-all` prints the same value on stdout as
 `digest: sha256:<hex>`, after its `phases: …`, `API budget used: …` and
-`retries: <n>, waited: <d>` lines ([README](../README.md#flags)). A later single `plan` drops the `# digest`
+`retries: <n>, waited: <d>` lines ([run flags](reference/limits.md#flags)). A later single `plan` drops the `# digest`
 line from `summary.txt`. Two plans with equal counts but different
 changes, or planned against different state, have different digests.
 

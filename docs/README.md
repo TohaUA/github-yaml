@@ -28,6 +28,10 @@ and the quick start. Complete config repositories are in
   [`org/rulesets.yaml`](reference/config/org-rulesets.md),
   [`dependabot-policy.yaml`](reference/config/dependabot-policy.md) and
   [`dependabot/<repo>.yaml`](reference/config/dependabot-repo.md).
+- [State](reference/state.md): encrypted state in git, the state key and its
+  rotation, and how `rename` and `forget` move state.
+- [Limits, retries and run flags](reference/limits.md): rate limits, retries,
+  the flags of a run, its timing lines, and exit 75.
 - [Plan output](reference/plan-output.md): summary lines, the digest, the
   safe and unsafe reasons, and the `--require` gates.
 - [Exit codes](reference/exit-codes.md): what each code means, per command.
